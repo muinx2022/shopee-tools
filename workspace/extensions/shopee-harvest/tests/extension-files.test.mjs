@@ -87,7 +87,7 @@ test("import tương đối trỏ tới file có thật và có export đúng t�
 test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho ISOLATED, document_start trên host Shopee", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.name, "Shopee Harvest Runner");
-  assert.equal(manifest.version, "1.2.1");
+  assert.equal(manifest.version, "1.2.2");
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.background.type, "module");
   assert.ok(fs.existsSync(path.join(ROOT, manifest.background.service_worker)));
@@ -105,7 +105,7 @@ test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho 
   for (const c of cs) {
     if (!c.js.includes("panel.js")) assert.equal(c.run_at, "document_start");
     assert.equal(c.all_frames, false);
-    assert.deepEqual(c.matches, ["*://shopee.vn/*", "*://*.shopee.vn/*"]);
+    assert.deepEqual(c.matches, ["*://shopee.vn/*", "*://www.shopee.vn/*"]);
     for (const f of c.js) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
   }
 
@@ -114,6 +114,25 @@ test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho 
     for (const m of html.matchAll(/<script[^>]*src="([^"]+)"/g)) assert.ok(fs.existsSync(path.join(ROOT, m[1])), m[1]);
   }
   assert.equal(manifest.options_ui?.page, "options.html");
+});
+
+test("manifest 1.2.2: content script chỉ chạy trên trang SP (shopee.vn, www) — không chạy trên Seller Centre / subdomain khác", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
+  // Khớp host theo luật match pattern của Chrome cho dạng "*://<host>/*" (host "*.x" = x và mọi subdomain).
+  const hostMatches = (pattern, host) => {
+    const h = /^\*:\/\/([^/]+)\/\*$/.exec(pattern)?.[1];
+    if (!h) return false;
+    return h.startsWith("*.") ? host === h.slice(2) || host.endsWith(h.slice(1)) : host === h;
+  };
+  const runsOn = (host) => manifest.content_scripts.every((c) =>
+    c.matches.some((p) => hostMatches(p, host)) && !(c.exclude_matches ?? []).some((p) => hostMatches(p, host)));
+  assert.ok(runsOn("shopee.vn"));
+  assert.ok(runsOn("www.shopee.vn"));
+  for (const host of ["banhang.shopee.vn", "seller.shopee.vn", "accounts.shopee.vn", "s.shopee.vn", "mall.shopee.vn"]) {
+    assert.equal(runsOn(host), false, host);
+  }
+  // Quyền host (executeScript đọc kho, đọc URL tab) giữ nguyên toàn bộ *.shopee.vn — chỉ content script thu hẹp.
+  assert.ok(manifest.host_permissions.includes("*://*.shopee.vn/*"));
 });
 
 test("manifest: icon 16/32/48/128 khai ở icons + action.default_icon, file có thật, là PNG đúng kích thước", () => {

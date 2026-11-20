@@ -192,6 +192,24 @@ test("fetch lỗi mạng → trang nhận đúng lỗi đó, hook không sinh un
   }
 });
 
+test("fetch URL khác get_pc bị lỗi mạng → trả đúng promise gốc, hook không tạo nhánh nào (không unhandled rejection)", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const netErr = new TypeError("Failed to fetch");
+    const original = Promise.reject(netErr);
+    const w = makeWorlds({ fetchImpl: () => original });
+    const got = w.main.fetch("/api/v4/other/endpoint?x=1");
+    assert.equal(got, original);
+    await assert.rejects(got, (err) => err === netErr);
+    await ticks(10);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("hook ném bên trong (clone lỗi, location hỏng) → trang không bị ảnh hưởng", async () => {
   const resp = new FakeResponse(body(5));
   resp.cloneThrows = true;
