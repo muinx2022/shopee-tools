@@ -87,7 +87,7 @@ test("import tương đối trỏ tới file có thật và có export đúng t�
 test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho ISOLATED, document_start trên host Shopee", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.name, "Shopee Harvest Runner");
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.2.1");
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.background.type, "module");
   assert.ok(fs.existsSync(path.join(ROOT, manifest.background.service_worker)));
@@ -114,6 +114,22 @@ test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho 
     for (const m of html.matchAll(/<script[^>]*src="([^"]+)"/g)) assert.ok(fs.existsSync(path.join(ROOT, m[1])), m[1]);
   }
   assert.equal(manifest.options_ui?.page, "options.html");
+});
+
+test("manifest: icon 16/32/48/128 khai ở icons + action.default_icon, file có thật, là PNG đúng kích thước", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
+  for (const [where, map] of [["icons", manifest.icons], ["action.default_icon", manifest.action?.default_icon]]) {
+    assert.deepEqual(Object.keys(map ?? {}).sort((a, b) => a - b), ["16", "32", "48", "128"], where);
+    for (const [size, rel] of Object.entries(map)) {
+      const file = path.join(ROOT, rel);
+      assert.ok(fs.existsSync(file), `${where}[${size}]: không có file ${rel}`);
+      const png = fs.readFileSync(file);
+      // PNG: 8 byte chữ ký, rồi chunk IHDR (chiều rộng/cao là 2 số 32-bit big-endian ở byte 16 và 20).
+      assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${rel}: không phải PNG`);
+      assert.equal(png.readUInt32BE(16), Number(size), `${rel}: sai chiều rộng`);
+      assert.equal(png.readUInt32BE(20), Number(size), `${rel}: sai chiều cao`);
+    }
+  }
 });
 
 test("manifest GĐ7: quyền host tối thiểu — Shopee + Hub (+ localhost khi máy là Hub), không <all_urls>; Hub khác xin lúc Lưu", () => {

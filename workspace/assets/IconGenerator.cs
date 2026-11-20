@@ -452,6 +452,121 @@ public static class IconGenerator
         return bmp;
     }
 
+    /// <summary>
+    /// Sinh bộ icon PNG cho extension shopee-harvest (Chrome): icon16/32/48/128.png trong outputDir.
+    /// 48 và 128 là RenderHarvestIcon thu nhỏ; 16 và 32 dùng bản đơn giản (RenderHarvestSmallIcon).
+    /// </summary>
+    public static void GenerateHarvestExtension(string outputDir)
+    {
+        Directory.CreateDirectory(outputDir);
+        using (var full = RenderHarvestIcon(1024))
+        using (var small = RenderHarvestSmallIcon(1024))
+        {
+            SaveStepDown(full, 128, Path.Combine(outputDir, "icon128.png"));
+            SaveStepDown(full, 48, Path.Combine(outputDir, "icon48.png"));
+            SaveStepDown(small, 32, Path.Combine(outputDir, "icon32.png"));
+            SaveStepDown(small, 16, Path.Combine(outputDir, "icon16.png"));
+        }
+    }
+
+    // Thu nhỏ từng nấc (÷2 mỗi lần) để cỡ bé không bị răng cưa như thu một phát từ 1024.
+    private static void SaveStepDown(Bitmap master, int target, string path)
+    {
+        Bitmap cur = master;
+        while (cur.Width / 2 >= target)
+        {
+            var next = ResizeBitmap(cur, cur.Width / 2);
+            if (!ReferenceEquals(cur, master)) cur.Dispose();
+            cur = next;
+        }
+        using (var last = cur.Width == target ? cur : ResizeBitmap(cur, target))
+        {
+            last.Save(path, ImageFormat.Png);
+            if (!ReferenceEquals(cur, master) && !ReferenceEquals(cur, last)) cur.Dispose();
+        }
+    }
+
+    /// <summary>Bản đơn giản của RenderHarvestIcon cho cỡ 16/32 px: trụ 2 tầng, nét dày, bỏ bóng đổ.</summary>
+    public static Bitmap RenderHarvestSmallIcon(int size)
+    {
+        var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            SetupGraphics(g);
+            g.Clear(Color.Transparent);
+
+            DrawSquircleBase(
+                g,
+                size,
+                Color.FromArgb(255, 52, 211, 153),
+                Color.FromArgb(255, 16, 185, 129),
+                Color.FromArgb(255, 4, 120, 87)
+            );
+
+            float cx = size / 2f;
+            float rx = 300f;
+            float ry = 116f;
+            float topY = 560f;
+            float bandH = 130f;
+            float gap = 34f;
+            int bands = 2;
+            Color edge = Color.FromArgb(255, 4, 120, 87);
+
+            using (var white = new SolidBrush(Color.White))
+            {
+                for (int i = bands - 1; i >= 0; i--)
+                {
+                    float y0 = topY + i * (bandH + gap);
+                    float y1 = y0 + bandH;
+                    using (var bandPath = new GraphicsPath())
+                    {
+                        bandPath.AddArc(cx - rx, y0 - ry, rx * 2f, ry * 2f, 180, -180);
+                        bandPath.AddLine(cx + rx, y0, cx + rx, y1);
+                        bandPath.AddArc(cx - rx, y1 - ry, rx * 2f, ry * 2f, 0, 180);
+                        bandPath.CloseFigure();
+                        g.FillPath(white, bandPath);
+                    }
+                }
+                g.FillEllipse(white, new RectangleF(cx - rx, topY - ry, rx * 2f, ry * 2f));
+            }
+
+            float mouthInset = 36f;
+            using (var mouthBrush = new SolidBrush(edge))
+            {
+                g.FillEllipse(mouthBrush, new RectangleF(cx - rx + mouthInset, topY - ry + mouthInset * 0.6f,
+                    (rx - mouthInset) * 2f, (ry - mouthInset * 0.6f) * 2f));
+            }
+
+            float arrowTop = 84f;
+            float arrowTip = topY + 30f;
+            float wingW = 160f;
+            float wingY = arrowTip - 160f;
+            float stroke = 100f;
+
+            using (var haloPen = new Pen(edge, stroke + 60f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLine(haloPen, cx, topY - ry - 10f, cx, arrowTip - 30f);
+                g.DrawLines(haloPen, new PointF[]
+                {
+                    new PointF(cx - wingW * 0.55f, arrowTip - 160f * 0.55f),
+                    new PointF(cx, arrowTip),
+                    new PointF(cx + wingW * 0.55f, arrowTip - 160f * 0.55f)
+                });
+            }
+            using (var arrowPen = new Pen(Color.White, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                g.DrawLine(arrowPen, cx, arrowTop, cx, arrowTip - 30f);
+                g.DrawLines(arrowPen, new PointF[]
+                {
+                    new PointF(cx - wingW, wingY),
+                    new PointF(cx, arrowTip),
+                    new PointF(cx + wingW, wingY)
+                });
+            }
+        }
+        return bmp;
+    }
+
     public static Bitmap RenderUploadIcon(int size)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
