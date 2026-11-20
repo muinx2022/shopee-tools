@@ -596,6 +596,84 @@ null → `known` không chạy, extension không nhận được cấu hình Hub
 - [ ] Cấu hình Hub của Harvest nằm ở `harvest\hub-client.json`; Lưu ở Harvest không tạo / sửa `hub-client.json` chung (test).
 - [ ] URL http ra ngoài máy: cảnh báo, không lưu, không gửi token; đổi URL không tự gửi token cũ (test); lưu hỏng / token sai báo rõ.
 
+### GĐ7.2 — sửa bấm nút khi chạy thật
+
+**Triệu chứng (2026-11-20, `workspace-harvest-Linh QA.log` dòng 551–635, `scrape.log` ~6700–6793):** 2 cửa sổ (P1 vpyd5qs67g,
+P2 vngccng885, mỗi cửa sổ một proxy KiotProxy) mở lúc 09:02:3x, lưu được dòng 54–56 và 110–112; từ 09:08:32 / 09:08:37 CẢ HAI cửa
+sổ cùng báo "Bấm nút "Lấy dữ liệu" 2 lần mà extension không nhận"; 3 dòng liên tiếp → cầu dao dừng job. Mọi Brave của Harvest đều
+log "Nạp 1 extension từ Brave mặc định: BigSeller- Product Scraper & Promotion Management."
+
+**Điều tra (không mở Brave / app):**
+- (a) Ext BigSeller che hộp — **bác bỏ cho trang SP**: manifest bản cài `kkfocohhekldeddhkllgofalggnlhhae/3.50.6_0` chỉ có content
+  script Shopee cho trang người bán (`banhang.shopee.vn`, `seller.shopee.*`), không có quyền `scripting`/`tabs` → không vẽ gì lên
+  `shopee.vn/...-i.x.y`; các `tabs.create/update` của nó chỉ chạy khi content script của nó (lazada/taobao/tiktok…) nhắn. Vẫn sai:
+  Harvest không được nạp ext lạ. Lỗi ở `BraveProfileManager.CollectUserExtensions` — Harvest chỉ lọc "Product Copy" + runner, ext
+  BigSeller tên khác lọt qua.
+- (c) "(hook)" = `source` của JSON (bắt ngay ở lần chờ đầu, khác `hook-reload`), KHÔNG phân biệt đường bấm hay đường "không có hộp".
+  Đường bấm ĐÃ chạy được: mỗi dòng thành công mất 10–13 s từ "Link tiếp theo … lúc" tới "Đã lấy" (vd dòng 55: 09:04:52 → 09:05:03),
+  còn nhánh không có hộp chỉ chạy khi `waitPanelReady` hết 15 s (`PANEL_READY_WAIT_MS`) → ≥ 15 s + tải trang. Lượt 08:01–09:02 cũng
+  vậy (dòng 5: 08:01:28 → 08:01:38).
+- (d) Popup / modal Shopee đè góc — **bác bỏ cho ca này**: bị che thì PING trả `covered` → không sẵn sàng → nhánh lấy tại chỗ
+  (thành công, không phải "không nhận"). Lời "không nhận" chỉ ra khi hộp báo sẵn sàng, CDP trả lời `mousePressed/Released` không lỗi
+  mà hộp không nhận `click` (state vẫn `pending`) — cả hai lần, cả lần hỏi lại toạ độ.
+- (b') **Máy tắt màn hình — bằng chứng mạnh nhất** (kiểm sau vòng nghiệm thu 1): `powercfg` (chỉ đọc) báo "tắt màn hình sau" khi cắm
+  điện = `0x12c` = **300 s = 5 phút**; ngủ máy khi cắm điện = không bao giờ. Log: người dùng bấm Chạy lúc 09:02:31 (dòng "Dải: từ
+  dòng 2 tới hết"), dòng 56 còn lưu được lúc 09:06:51, dòng 57 tải lúc 09:07:59 rồi cú bấm đầu tiên trượt (kết luận 09:08:32) — tức
+  hỏng đúng vào khoảng ~5 phút sau thao tác cuối của người dùng, ở CẢ HAI cửa sổ cùng lúc. Lượt 08:01–09:02 chạy liền cả giờ vì lúc
+  đó người dùng đang thao tác (mở lại Brave thủ công 08:31…). Chưa chứng minh tuyệt đối (không bật được màn hình tắt để dựng lại),
+  nhưng khớp cả hai điểm: "hai cửa sổ cùng phút" và "trang vẫn báo sẵn sàng". App Scrape / Update KHÔNG có `SetThreadExecutionState`
+  (grep toàn `src` + `suite`) — chạy được vì bấm trong DOM và/hoặc người dùng không rời máy.
+- (b) Cửa sổ thu nhỏ / ẩn — **giả thuyết còn lại, CHƯA dựng lại được** (không được mở Brave): 2 cửa sổ độc lập hỏng CÙNG phút
+  (đồng hồ tường, không theo thời gian chạy — lượt trước chạy cả giờ với cùng ext BigSeller) → nguyên nhân ngoài, kiểu người dùng
+  thu nhỏ / Win+D / khoá màn. Cờ chống bóp nền đã đủ (`--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`,
+  `--disable-background-timer-throttling`, `CalculateNativeWinOcclusion` tắt — `BraveProfileManager.BuildBraveArguments`), nhưng cửa
+  sổ THU NHỎ thì Chromium vẫn ẩn view; elementFromPoint trong trang vẫn chạy (hộp báo sẵn sàng) còn chuột CDP có thể bị bỏ ở phía
+  trình duyệt mà vẫn trả lời thành công. App Scrape không gặp vì bấm nút BigSeller bằng `button.click()` trong DOM
+  (`extensions/shopee-scrape/content.js`), không đi chuột CDP. `Page.bringToFront` KHÔNG dùng: kích hoạt cửa sổ = bung cửa sổ thu
+  nhỏ + cướp focus của người dùng.
+
+**Sửa:**
+1. Harvest KHÔNG nạp extension nào của Brave mặc định (`CollectUserExtensions` trả rỗng cho Harvest); Scrape giữ nguyên.
+2. Log chẩn đoán mỗi cú bấm (log runner, không token): toạ độ bấm, rect nút, khung nhìn, zoom / thu phóng / dpr, `visibilityState`,
+   `hasFocus`, phần tử ở ĐÚNG điểm bấm ngay trước khi bấm (`panelButtonRect` + `probe`), tab CDP nhận chuột (URL, có khớp URL hộp
+   báo không, số tab trang). Sau mỗi lần chưa nhận: các sự kiện chuột trang nhận được (`pointerdown/mousedown/mouseup/click`, pha
+   capture ở window, `isTrusted`, có trúng hộp không) — hộp ghi từ lần PING trước rồi xoá (`panel.js` `diag`).
+3. (Vòng nghiệm thu 1) **Giữ máy thức + màn hình bật** suốt job Harvest: `DisplayKeepAwake` (`Shopee.Core/Platform`, đếm số bên giữ,
+   thread riêng gọi `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)`, nhả khi hết; ngoài Windows
+   no-op; process chết thì Windows tự nhả) — gọi ở đầu `HarvestRunnerLoop.RunAsync` (`using`), nên chỉ app Harvest, mỗi cửa sổ một
+   lượt giữ. An toàn vì: không đổi cài đặt hệ thống (chỉ yêu cầu tạm của tiến trình), chỉ giữ lúc có job, không chặn người dùng
+   khoá máy tay (Win+L vẫn khoá → cú bấm vẫn trượt, lấy tại chỗ lo). Đổi lại màn hình không tự tắt khi job chạy — đúng ý.
+   Cầu dao bấm trượt (`HarvestPanelClickFailure.Message`) nay khuyên thêm: đừng để máy tắt màn hình / khoá máy / bật bảo vệ màn
+   hình. Lấy tại chỗ thay bấm thật liền 5 dòng (`InPlaceWarnEvery`) → một dòng cảnh báo gộp ở log runner (bộ xử lý dòng, `HarvestStepResult.CapturedInPlace`).
+4. (Vòng nghiệm thu 1) **Lệnh `harvestCaptureInPlace` có biểu thức chạy trên SW** (`RunnerExtensionRpc.BuildServiceWorkerMethodExpression`)
+   — bản đầu thiếu case nên rơi xuống đường popup (SW tự `sendMessage` cho chính nó → "Extension không phản hồi") và lấy tại chỗ
+   hỏng ở môi trường thật. Có nhánh extension cũ (chưa có hàm → `state: "unsupported"`). Test chung: MỌI lệnh trong bảng `handlers`
+   của `background.js` (cả shopee-harvest lẫn shopee-scrape) phải có case SW riêng (`PopupOnlyCommands` = rỗng; thêm lệnh đi đường
+   popup phải liệt kê kèm lý do).
+5. (Vòng nghiệm thu 1) Log chẩn đoán cú bấm chỉ ghi khi cú bấm CHƯA được nhận (dòng của các cú bấm trước được giữ đệm rồi xả cùng
+   dòng "chưa nhận"); cú bấm trúng không ghi gì. Lấy tại chỗ kiểm tab vẫn đang ở đúng SP (`expectItemId`): sang SP khác → lượt báo
+   lỗi tạm "Trang đã chuyển sang SP khác … trước khi lấy tại chỗ" (trang không phải SP như đăng nhập vẫn để bước lấy phân loại).
+   `onPanelClick` (bấm "tay" tới muộn) chỉ xoá cờ Dừng khi launcher KHÔNG chạy (`runnerState.running`) và lệnh Dừng cũ hơn 60 s
+   (`ABORT_FRESH_MS`); cú bấm của lượt app tới muộn sau Dừng không còn xoá cờ → không lấy + đẩy Hub sau khi người dùng đã Dừng.
+6. Dự phòng: bấm đủ 2 lần mà không tới → `harvestCaptureInPlace(token)`: extension lấy TẠI CHỖ không cần cú bấm (cùng bước
+   `__launcherExecuteHarvestStep` inPlace, cùng đẩy Hub kèm nguồn) — y như nhánh "không có hộp để bấm" đã có từ GĐ7. Chỉ chạy khi
+   lượt còn `pending` và ngữ cảnh trên tab đúng token; cú bấm tới muộn bị từ chối (hộp đang bận), cú bấm tới trước thì không chạy lần
+   hai. Không bắt đầu được (ext bản cũ, mất ngữ cảnh) → bấm trượt như cũ (cầu dao 3 dòng giữ nguyên). Lý do an toàn: không gọi mạng
+   thêm (JSON lấy từ get_pc trang tự tải), cùng luật captcha / đăng nhập / traffic; chỉ mất "cú bấm người thật" ở dòng đó và log ghi rõ.
+
+**Tiêu chí nghiệm thu GĐ7.2:**
+- [x] Harvest + Brave mặc định có ext BigSeller / AdBlock → `--load-extension` chỉ có `shopee-harvest`, không log "Nạp … Brave mặc
+      định"; Scrape vẫn nạp (test).
+- [x] Bấm 2 lần không tới → nhờ lấy tại chỗ → dòng lưu được, không tính bấm trượt; lấy tại chỗ không bắt đầu được → bấm trượt như cũ
+      (test C# IO giả + JS chạy background.js thật).
+- [x] Mỗi cú bấm có một dòng log chẩn đoán đủ trường; không lộ token (test).
+- [x] `harvestCaptureInPlace` có biểu thức SW, mọi lệnh trong bảng handler có case SW (test C# đối chiếu `background.js`); log chỉ ghi khi
+      cú bấm trượt; lấy tại chỗ kiểm SP; cú bấm tay tới muộn không xoá cờ Dừng; 5 dòng lấy tại chỗ liền → cảnh báo gộp; keep-awake
+      đếm đúng bên giữ (test C# + JS).
+- [ ] Chạy thật: để máy tới khi màn hình tắt (5 phút không đụng chuột) → job Harvest vẫn lưu bằng cú bấm thật, màn hình không tắt.
+- [ ] Chạy thật: thu nhỏ cửa sổ Brave giữa chừng → đọc log xác nhận giả thuyết (b) (`trang hidden` + "không có sự kiện chuột nào");
+      dòng vẫn lưu được nhờ lấy tại chỗ.
+
 ## 4. Tiêu chí nghiệm thu
 
 - [ ] `dotnet build workspace/ShopeeWorkspace.sln -c Release` và `dotnet build suite/server/ShopeeHub.sln` xanh; toàn bộ

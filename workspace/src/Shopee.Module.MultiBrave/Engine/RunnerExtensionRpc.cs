@@ -400,6 +400,13 @@ internal static partial class RunnerExtensionRpc
             "prepareHarvestClick" => $"(async () => globalThis.__launcherPrepareHarvestClick({payloadExpression}))()",
             "getHarvestClickResult" => $"(async () => globalThis.__launcherGetHarvestClickResult({payloadExpression}))()",
             "panelButtonRect" => $"(async () => globalThis.__launcherPanelButtonRect({payloadExpression}))()",
+            // GĐ7.2: bấm không tới → lấy tại chỗ. PHẢI có case riêng: rơi xuống nhánh popup thì SW tự gửi runtime.sendMessage cho
+            // chính nó (Chrome không chuyển) → "Extension không phản hồi". Extension cũ (chưa có hàm) → { started:false } thay vì
+            // "is not a function" (lỗi đó bị coi là SW đang khởi động → thử lại vô ích).
+            "harvestCaptureInPlace" =>
+                "(async () => typeof globalThis.__launcherHarvestCaptureInPlace !== 'function'" +
+                " ? { started: false, state: 'unsupported', reason: 'Extension chưa hỗ trợ lấy tại chỗ.' }" +
+                $" : globalThis.__launcherHarvestCaptureInPlace({payloadExpression}))()",
             // GĐ9: lượt ảnh gốc. Extension cũ (đã có lệnh GĐ7, chưa có lệnh này) → { unsupported: true } thay vì "is not a
             // function" (lỗi đó bị coi là SW đang khởi động → thử lại / đánh thức vô ích).
             "startSourceImages" => SourceImagesExpression("__launcherStartSourceImages", payloadExpression),

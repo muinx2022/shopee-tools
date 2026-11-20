@@ -44,10 +44,19 @@ public static class HarvestPanelClickFailure
     /// <summary>Số dòng liên tiếp bấm trượt thì dừng job.</summary>
     public const int BreakerThreshold = 3;
 
+    /// <summary>Số dòng LIÊN TIẾP phải nhờ extension lấy tại chỗ (cú bấm chuột không tới) thì ghi một dòng cảnh báo gộp.</summary>
+    public const int InPlaceWarnEvery = 5;
+
     public static string Message(int rowNumber, int streak, string? lastReason) =>
         $"{Prefix}{streak} dòng liên tiếp (tới dòng {rowNumber}) app bấm nút \"Lấy dữ liệu\" mà extension không nhận — đặt zoom của " +
-        "tab Shopee về 100% (Ctrl+0), không để cửa sổ / phần tử nào che góc dưới phải trang, rồi chạy lại (không dòng nào bị bỏ). " +
+        "tab Shopee về 100% (Ctrl+0), không để cửa sổ / phần tử nào che góc dưới phải trang, và đừng để máy tắt màn hình / khoá máy / " +
+        "bật bảo vệ màn hình khi đang chạy (Windows ngừng nhận chuột vào trình duyệt lúc đó), rồi chạy lại (không dòng nào bị bỏ). " +
         $"Lần cuối: {HarvestStepPolicy.SafeForClassify(lastReason)}";
+
+    /// <summary>Cảnh báo gộp: <paramref name="streak"/> dòng liên tiếp cú bấm chuột không tới nên extension tự lấy tại chỗ.</summary>
+    public static string InPlaceWarning(int streak) =>
+        $"⚠ {streak} dòng liên tiếp cú bấm \"Lấy dữ liệu\" không tới extension — extension tự lấy tại chỗ thay cho bấm thật (dữ liệu vẫn lưu). " +
+        "Kiểm tra: cửa sổ Brave bị thu nhỏ, máy tắt màn hình / khoá máy.";
 
     public static bool Is(string? message) =>
         message is not null && message.StartsWith(Prefix, StringComparison.Ordinal);

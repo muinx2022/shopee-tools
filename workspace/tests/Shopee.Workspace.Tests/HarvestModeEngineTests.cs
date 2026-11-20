@@ -166,16 +166,77 @@ public sealed class HarvestModeEngineTests
     }
 
     [Fact]
-    public void UserExtensions_HarvestSkipsProductCopyAndRunners_ScrapeUnchanged()
+    public void UserExtensions_HarvestLoadsNone_ScrapeUnchanged()
     {
-        var src = NewSourceUserData(("pc", "Product Copy"), ("hv", "Shopee Harvest Runner"), ("ab", "AdBlock"));
+        var src = NewSourceUserData(("pc", "Product Copy"), ("hv", "Shopee Harvest Runner"), ("ab", "AdBlock"),
+            ("bs", "BigSeller- Product Scraper & Promotion Management"));
         try
         {
             var scrape = BraveProfileManager.CollectUserExtensions(src).Select(e => e.name).OrderBy(n => n).ToList();
-            Assert.Equal(new[] { "AdBlock", "Product Copy", "Shopee Harvest Runner" }, scrape);
+            Assert.Equal(new[] { "AdBlock", "BigSeller- Product Scraper & Promotion Management", "Product Copy", "Shopee Harvest Runner" }, scrape);
 
-            var harvest = BraveProfileManager.CollectUserExtensions(src, RunnerMode.Harvest).Select(e => e.name).ToList();
-            Assert.Equal(new[] { "AdBlock" }, harvest);
+            // GĐ7.2: Harvest KHÔNG nạp extension nào của Brave mặc định (log thật 20/11: "Nạp 1 extension … BigSeller- Product Scraper…").
+            Assert.Empty(BraveProfileManager.CollectUserExtensions(src, RunnerMode.Harvest));
+        }
+        finally { Directory.Delete(src, recursive: true); }
+    }
+
+    // ── Mọi lệnh trong bảng handler của extension phải có biểu thức chạy TRÊN SW ──────────────────────────────────────
+
+    /// <summary>Lệnh cố ý đi đường popup (SW nhận qua LAUNCHER_INVOKE). Hiện KHÔNG có lệnh nào — thêm vào đây kèm lý do nếu cần.</summary>
+    private static readonly HashSet<string> PopupOnlyCommands = [];
+
+    [Theory]
+    [InlineData(RunnerMode.Harvest)]
+    [InlineData(RunnerMode.Scrape)]
+    public void MoiLenhTrongBangHandlerCuaExtension_CoCaseRiengTrenSW_KhongRoiXuongDuongPopup(RunnerMode mode)
+    {
+        var dir = RunnerExtensionPaths.ResolveLoadDirectory(mode);
+        Assert.NotNull(dir);
+        var src = File.ReadAllText(Path.Combine(dir!, "background.js"));
+        var start = src.IndexOf("const handlers = {", StringComparison.Ordinal);
+        Assert.True(start >= 0, "không thấy bảng handlers trong background.js");
+        var end = src.IndexOf("\n    };", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        // Khoá cấp 1 của bảng (thụt 6 ô trắng); thân hàm async lồng bên trong thụt sâu hơn nên không lọt.
+        var names = System.Text.RegularExpressions.Regex.Matches(src[start..end], @"^ {6}(\w+):\s", System.Text.RegularExpressions.RegexOptions.Multiline)
+            .Select(m => m.Groups[1].Value).ToList();
+        Assert.True(names.Count >= 8, $"parse bảng handlers chỉ ra {names.Count} lệnh");
+
+        var profile = RunnerModeProfile.For(mode);
+        foreach (var name in names.Where(n => !PopupOnlyCommands.Contains(n)))
+        {
+            var expr = RunnerExtensionRpc.BuildServiceWorkerMethodExpression(name, "null", profile);
+            Assert.False(expr.Contains("LAUNCHER_INVOKE", StringComparison.Ordinal),
+                $"lệnh '{name}' của {dir} không có case riêng trong BuildServiceWorkerMethodExpression → rơi xuống đường popup (SW tự gửi sendMessage cho chính nó, không bao giờ có phản hồi)");
+        }
+    }
+
+    [Fact]
+    public void LenhHarvestCaptureInPlace_ChayTrenSW_GoiDungHam_CoNhanhExtensionCu()
+    {
+        var expr = RunnerExtensionRpc.BuildServiceWorkerMethodExpression(
+            "harvestCaptureInPlace", "JSON.parse(\"{}\")", RunnerModeProfile.Harvest);
+        Assert.DoesNotContain("LAUNCHER_INVOKE", expr);
+        Assert.DoesNotContain("sendMessage", expr);
+        Assert.Contains("globalThis.__launcherHarvestCaptureInPlace(JSON.parse(", expr);
+        Assert.Contains("unsupported", expr);                                  // extension cũ chưa có hàm → trả lời rõ, không "is not a function"
+    }
+
+    [Fact]
+    public void BraveArgs_Harvest_WithUserExtensions_LoadsOnlyHarvestRunner_NoLog()
+    {
+        var src = NewSourceUserData(("ab", "AdBlock"), ("bs", "BigSeller- Product Scraper & Promotion Management"));
+        try
+        {
+            var logs = new List<string>();
+            var args = BraveProfileManager.BuildBraveArguments(
+                9222, @"C:\p", "http://1.2.3.4:5", logs.Add, src, mode: RunnerMode.Harvest);
+            var load = args[(args.IndexOf("--load-extension=", StringComparison.Ordinal) + "--load-extension=".Length)..];
+            Assert.Contains("shopee-harvest", load);
+            Assert.DoesNotContain(src, load, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(",", load);                               // đúng MỘT thư mục extension
+            Assert.DoesNotContain(logs, l => l.Contains("Brave mặc định"));
         }
         finally { Directory.Delete(src, recursive: true); }
     }

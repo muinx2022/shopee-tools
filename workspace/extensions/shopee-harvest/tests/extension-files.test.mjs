@@ -153,7 +153,8 @@ test("background: có __launcherExecuteHarvestStep và probe trả cờ hasHarve
   // GĐ7: 3 lệnh của chế độ tự động có hàm + có trong bảng handler (C# gọi tên lệnh qua SW / popup).
   // GĐ9: + 2 lệnh lượt ảnh gốc do app điều nhịp.
   for (const [fn, method] of [["__launcherPrepareHarvestClick", "prepareHarvestClick"], ["__launcherGetHarvestClickResult", "getHarvestClickResult"], ["__launcherPanelButtonRect", "panelButtonRect"],
-    ["__launcherStartSourceImages", "startSourceImages"], ["__launcherSourceImagesStatus", "sourceImagesStatus"]]) {
+    ["__launcherStartSourceImages", "startSourceImages"], ["__launcherSourceImagesStatus", "sourceImagesStatus"],
+    ["__launcherHarvestCaptureInPlace", "harvestCaptureInPlace"]]) {   // GĐ7.2: bấm không tới → lấy tại chỗ
     assert.match(src, new RegExp(`globalThis\\.${fn}\\s*=`));
     assert.match(src, new RegExp(`${method}: globalThis\\.${fn},`));
   }

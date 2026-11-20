@@ -28,7 +28,8 @@ public sealed record HarvestStepResult(
     long? CapturedAtMs = null,
     bool LoginRequired = false,
     HarvestHubPush? HubPush = null,
-    bool ClickMissed = false)
+    bool ClickMissed = false,
+    bool CapturedInPlace = false)   // GĐ7.2: bấm không tới → app nhờ extension lấy tại chỗ (không có cú bấm thật)
 {
     /// <summary>Kết quả lỗi dựng phía C# (RPC không tới được / không có phản hồi) — mọi cờ false.</summary>
     public static HarvestStepResult Failure(string message, int? tabId, string? pageUrl) =>

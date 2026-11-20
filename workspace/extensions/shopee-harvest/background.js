@@ -39,6 +39,9 @@ const STEP_TOTAL_TIMEOUT_MS = 540_000;
 const DEFAULT_BLOCK_ERROR_CODES = [90309999];
 
 let abortRequested = false;
+let abortAt = 0; // lúc lệnh Dừng gần nhất tới (chỉ có nghĩa khi abortRequested)
+/** Xoá cờ Dừng (+ mốc giờ đi kèm). MỌI chỗ xoá cờ đi qua đây. */
+const clearAbort = () => { abortRequested = false; abortAt = 0; };
 // Mỗi lần gọi __launcherExecuteHarvestStep nhận một số thứ tự; bước cũ thấy số hiện hành khác số của mình thì
 // dừng ở điểm kiểm kế tiếp, không ghi gì.
 let harvestStepSeq = 0;
@@ -613,7 +616,7 @@ globalThis.__launcherExecuteHarvestStep = async (payload) => {
   return finish(await (async () => {
   try {
     // keepAbort (luồng hộp nổi GĐ7): lệnh Dừng đến TRƯỚC khi bước bắt đầu vẫn phải có hiệu lực — không xoá cờ huỷ.
-    if (!payload?.keepAbort) abortRequested = false;
+    if (!payload?.keepAbort) clearAbort();
     startKeepAlive(); // đang chạy → chắc chắn giữ SW sống dù launcher chưa kịp set running.
     const link = normalizeLink(payload?.link);
     const rowNumber = Number(payload?.rowNumber) || 0;
@@ -984,7 +987,8 @@ globalThis.__launcherExecuteHarvestStep = async (payload) => {
 //   (chrome.storage.local "hubSettings"), KHÔNG gắn nguồn (không account / sheet / dòng).
 // - tự động (app Harvest): app gọi prepareHarvestClick (mở link + gửi ngữ cảnh: nguồn + cấu hình Hub của app) → chờ hộp sẵn
 //   sàng → app BẤM NÚT bằng chuột thật qua CDP (isTrusted) → hộp báo về đây → lấy + đẩy Hub kèm nguồn → app đọc kết quả bằng
-//   getHarvestClickResult(token).
+//   getHarvestClickResult(token). App bấm đủ số lần mà cú bấm không tới → harvestCaptureInPlace(token): lấy tại chỗ không cần
+//   cú bấm (GĐ7.2), như khi không có hộp để bấm.
 // Lấy JSON đi đúng __launcherExecuteHarvestStep (inPlace: không điều hướng lại) nên luật chờ / tải lại một lần / captcha /
 // notProduct / loginRequired / traffic giữ nguyên. Hub chưa nhận (mất mạng, 5xx) → hàng đợi BỀN (hub-queue.js) + alarm gửi lại.
 
@@ -1209,16 +1213,31 @@ const runCapture = async ({ tabId, link, ctx, token }) => {
   return result;
 };
 
+/** Lệnh Dừng tới trong chừng này thì cú bấm "tay" tới sau đó coi là cú bấm của lượt app bị dừng, không phải ý định mới. */
+const ABORT_FRESH_MS = 60_000;
+
 /** Hộp báo người dùng / app vừa bấm "Lấy dữ liệu" (cú bấm isTrusted). */
-const onPanelClick = (tabId, href) => {
+const onPanelClick = async (tabId, href) => {
+  // Cờ Dừng chỉ xoá khi đây là cú bấm TAY THẬT: không có ngữ cảnh lượt app, launcher KHÔNG đang chạy (runnerState.running) và
+  // lệnh Dừng không mới. Cú bấm của app tới muộn sau Dừng (ngữ cảnh đã bị gỡ) trông như bấm tay — không được xoá cờ, nếu không
+  // lượt app vừa bị Dừng vẫn lấy + đẩy Hub. Đọc trạng thái (async) TRƯỚC phần đồng bộ bên dưới để không chen giữa kiểm bận / gỡ ngữ cảnh.
+  const peek = autoContexts.get(tabId) || null;
+  const peekIds = isShopeeProductUrl(href) ? extractProductIds(href) : null;
+  const peekUsesCtx = Boolean(peek) && (!peek.expectItemId || peekIds?.itemId === peek.expectItemId);
+  let manualMayClearAbort = false;
+  if (!peekUsesCtx && abortRequested) {
+    let running = false;
+    try { running = Boolean((await readState())?.running); } catch (_) {}
+    manualMayClearAbort = !running && Date.now() - abortAt > ABORT_FRESH_MS;
+  }
   if (panelBusy.has(tabId)) return { accepted: false, reason: "Đang xử lý lần bấm trước." };
   const ctx = autoContexts.get(tabId) || null;
   if (ctx) autoContexts.delete(tabId); // ngữ cảnh tự động chỉ dùng MỘT lần
   const ids = isShopeeProductUrl(href) ? extractProductIds(href) : null;
   const useCtx = ctx && (!ctx.expectItemId || ids?.itemId === ctx.expectItemId) ? ctx : null;
-  // Bấm tay = ý định mới của người dùng: lệnh Dừng cũ của launcher không áp cho cú bấm này. Cú bấm của lượt app thì giữ cờ
-  // (Dừng giữa lúc chờ bấm phải dừng thật).
-  if (!useCtx) abortRequested = false;
+  // Bấm tay = ý định mới của người dùng: lệnh Dừng cũ của launcher không áp cho cú bấm này (điều kiện ở trên). Cú bấm của lượt
+  // app thì giữ cờ (Dừng giữa lúc chờ bấm phải dừng thật).
+  if (!useCtx && manualMayClearAbort) clearAbort();
   if (ctx && !useCtx) {
     // Trang đã sang SP khác trước khi bấm: lượt của app không có kết quả hợp lệ (lỗi tạm), cú bấm này thành bấm tay.
     clickRuns.set(ctx.token, {
@@ -1231,9 +1250,9 @@ const onPanelClick = (tabId, href) => {
 };
 
 /** Hỏi hộp trên tab: sẵn sàng bấm chưa + toạ độ nút. null = không trả lời / chưa sẵn sàng. */
-const pingPanel = async (tabId, patch) => {
+const pingPanel = async (tabId, patch, probe = null) => {
   try {
-    return await timed(chrome.tabs.sendMessage(tabId, { type: "HARVEST_PANEL_PING", state: patch }), PANEL_PING_TIMEOUT_MS);
+    return await timed(chrome.tabs.sendMessage(tabId, { type: "HARVEST_PANEL_PING", state: patch, ...(probe ? { probe } : {}) }), PANEL_PING_TIMEOUT_MS);
   } catch (_) {
     return null;
   }
@@ -1264,6 +1283,7 @@ const readyAnswer = async (token, tabId, res, pageUrl) => ({
   zoom: await tabZoom(tabId),
   pageScale: res.pageScale ?? null,
   devicePixelRatio: res.devicePixelRatio ?? null,
+  diag: res.diag ?? null,
 });
 
 /** Lệnh Dừng tới giữa lúc chuẩn bị lượt bấm: không lấy, không gửi Hub; trả keepalive về đúng trạng thái launcher. */
@@ -1296,7 +1316,7 @@ const waitPanelReady = async (tabId, ctx) => {
  * kết quả như bước cũ (lấy được thì vẫn tự đẩy Hub kèm nguồn).
  */
 globalThis.__launcherPrepareHarvestClick = async (payload) => {
-  abortRequested = false;
+  clearAbort();
   startKeepAlive();
   const link = normalizeLink(payload?.link);
   const token = String(payload?.token || "");
@@ -1360,13 +1380,54 @@ globalThis.__launcherGetHarvestClickResult = async (payload) => {
   return run.state === "done" ? { state: "done", result: run.result } : { state: run.state, tabId: run.tabId };
 };
 
-/** Toạ độ nút để app bấm lại (lần bấm trước không tới). */
+/** Toạ độ nút để app bấm lại (lần bấm trước không tới). probe {x,y} (GĐ7.2) → hộp báo thêm phần tử ở đúng điểm app sắp bấm;
+ * lời đáp nào cũng kèm diag của hộp (sự kiện chuột trang nhận từ lần hỏi trước) để app ghi log. */
 globalThis.__launcherPanelButtonRect = async (payload) => {
   const tabId = Number(payload?.tabId);
   const ctx = autoContexts.get(tabId);
   if (!tabId || !ctx) return { ready: false, reason: "Không còn ngữ cảnh lượt bấm trên tab." };
-  const res = await pingPanel(tabId, autoPanelPatch(ctx));
-  return res?.ready ? readyAnswer(ctx.token, tabId, res, res.href) : { ready: false, reason: res?.reason || "Hộp không trả lời." };
+  const p = payload?.probe;
+  const probe = p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) ? { x: Number(p.x), y: Number(p.y) } : null;
+  const res = await pingPanel(tabId, autoPanelPatch(ctx), probe);
+  return res?.ready
+    ? readyAnswer(ctx.token, tabId, res, res.href)
+    : { ready: false, reason: res?.reason || "Hộp không trả lời.", diag: res?.diag ?? null };
+};
+
+/**
+ * GĐ7.2 — app bấm "Lấy dữ liệu" đủ số lần mà cú bấm không tới (cửa sổ Brave thu nhỏ / bị ẩn…): lấy TẠI CHỖ không cần cú bấm,
+ * y như nhánh "không có hộp để bấm" của prepareHarvestClick. Chỉ khi lượt còn "pending" và ngữ cảnh trên tab đúng token — cú
+ * bấm tới muộn sau đó gặp panelBusy (bị từ chối), cú bấm tới trước thì lượt đã "running" → không chạy lần hai. Không chờ: app
+ * đọc kết quả bằng getHarvestClickResult. Trả { started, state[, reason] }.
+ */
+globalThis.__launcherHarvestCaptureInPlace = async (payload) => {
+  const token = String(payload?.token || "");
+  const run = clickRuns.get(token);
+  if (!run) return { started: false, state: "unknown", reason: "Extension không còn giữ lượt bấm." };
+  if (run.state !== "pending") return { started: false, state: run.state };
+  const ctx = autoContexts.get(run.tabId);
+  if (!ctx || ctx.token !== token) return { started: false, state: run.state, reason: "Không còn ngữ cảnh lượt bấm trên tab." };
+  // Tab vẫn phải ở đúng SP của lượt (trang SPA / chuyển hướng có thể đã sang SP khác): lấy tại chỗ trên SP khác = ghi dữ liệu
+  // SP khác vào dòng này. Không phải trang SP (đăng nhập / xác minh) thì để bước lấy tự phân loại như nhánh "không có hộp".
+  const tab = await getTabSafe(run.tabId);
+  const ids = tab?.url && isShopeeProductUrl(tab.url) ? extractProductIds(tab.url) : null;
+  // await ở trên: kiểm lại lượt vẫn còn chờ + ngữ cảnh vẫn của lượt này (cú bấm / Dừng có thể chen vào).
+  if (clickRuns.get(token)?.state !== "pending" || autoContexts.get(run.tabId) !== ctx)
+    return { started: false, state: clickRuns.get(token)?.state ?? "unknown", reason: "Lượt bấm vừa đổi trạng thái." };
+  if (ctx.expectItemId && ids && ids.itemId !== ctx.expectItemId) {
+    autoContexts.delete(run.tabId);
+    const result = harvestResult({
+      message: `Trang đã chuyển sang SP khác (${ids.itemId}) trước khi lấy tại chỗ.`,
+      tabId: run.tabId,
+      pageUrl: tab.url,
+    });
+    clickRuns.set(token, { state: "done", tabId: run.tabId, at: Date.now(), result });
+    return { started: false, state: "done", reason: "trang đã chuyển sang SP khác" };
+  }
+  if (panelBusy.has(run.tabId)) return { started: false, state: run.state, reason: "Hộp đang xử lý một lần bấm khác." };
+  autoContexts.delete(run.tabId);
+  runCapture({ tabId: run.tabId, link: ctx.link, ctx, token });
+  return { started: true, state: "running" };
 };
 
 /**
@@ -1404,7 +1465,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender?.tab?.id;
     if (!tabId) return undefined;
     if (message.op === "status") return reply(panelStatus(tabId, String(message.href || sender.tab.url || "")));
-    if (message.op === "click") { sendResponse(onPanelClick(tabId, String(message.href || sender.tab.url || ""))); return undefined; }
+    if (message.op === "click") return reply(onPanelClick(tabId, String(message.href || sender.tab.url || "")));
     if (message.op === "openOptions") { try { chrome.runtime.openOptionsPage(); } catch (_) {} sendResponse({ ok: true }); return undefined; }
     return undefined;
   }
@@ -1468,6 +1529,7 @@ globalThis.__launcherHideOverlay = async ({ tabId }) => {
 
 globalThis.__launcherAbortStep = async () => {
   abortRequested = true;
+  abortAt = Date.now();
   autoContexts.clear(); // lượt bấm chưa tới thì thôi — cú bấm sau đó (nếu có) là bấm tay
   sourceImages.abort(); // GĐ9: lượt ảnh gốc đang chạy dừng ngay (việc dở giữ cho lượt sau)
   return { ok: true };
@@ -1565,6 +1627,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       prepareHarvestClick: globalThis.__launcherPrepareHarvestClick,
       getHarvestClickResult: globalThis.__launcherGetHarvestClickResult,
       panelButtonRect: globalThis.__launcherPanelButtonRect,
+      harvestCaptureInPlace: globalThis.__launcherHarvestCaptureInPlace,
       startSourceImages: globalThis.__launcherStartSourceImages,
       sourceImagesStatus: globalThis.__launcherSourceImagesStatus,
       checkBeforeNextLink: globalThis.__launcherCheckBeforeNextLink,

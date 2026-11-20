@@ -74,6 +74,9 @@ internal static class HarvestRunnerLoop
         Func<Task>? onAfterExtensionReady = null,
         Action<bool>? onCaptchaState = null)
     {
+        // GĐ7.2: giữ máy thức + màn hình bật suốt job — màn hình tắt / khoá máy thì chuột CDP không tới trang (nhả khi RunAsync xong).
+        using var keepAwake = Shopee.Core.Platform.DisplayKeepAwake.Shared.Acquire();
+
         var sheet = config.DataSheet?.Trim()
             ?? throw new InvalidOperationException("Thiếu sheet.");
 
@@ -170,7 +173,7 @@ internal static class HarvestRunnerLoop
 
         var processor = new HarvestRowProcessor(config, options, breaker, log);
         var host = new LoopHost(cdpPort, profileRoot, config, sheet, startRow, endRow.Value, totalLinks, onProgress,
-            options.BlockErrorCodes, accountHeader, options);
+            options.BlockErrorCodes, accountHeader, options, log);
         var tab = new System.Runtime.CompilerServices.StrongBox<int?>(tabId);
 
         try
@@ -505,7 +508,7 @@ internal static class HarvestRunnerLoop
     private sealed class LoopHost(
         int cdpPort, DirectoryInfo profileRoot, InstanceConfig config, string sheet, int startRow, int endRow,
         int totalLinks, Action onProgress, IReadOnlyList<long>? blockErrorCodes, string accountHeader,
-        HarvestRunOptions options) : IHarvestRowHost, IHarvestLoopIo
+        HarvestRunOptions options, Action<string> log) : IHarvestRowHost, IHarvestLoopIo
     {
         private static readonly Random ClickRandom = new();
 
@@ -527,7 +530,7 @@ internal static class HarvestRunnerLoop
                     tabId, link));
             var request = new HarvestClickRequest(link, rowNumber, statusText, config.DisplayName, tabId, blockErrorCodes,
                 config.HubAccountId, sheet, CurrentSourceLink, options.RunId, hub, DisplayRow: options.Row(rowNumber));
-            return HarvestClickStep.RunAsync(new CdpHarvestClickIo(cdpPort, profileRoot), request, ClickRandom, cancellationToken);
+            return HarvestClickStep.RunAsync(new CdpHarvestClickIo(cdpPort, profileRoot), request, ClickRandom, cancellationToken, log);
         }
 
         public Task PushDisplayStateAsync(int linkIndex, int? tabId, CancellationToken cancellationToken) =>

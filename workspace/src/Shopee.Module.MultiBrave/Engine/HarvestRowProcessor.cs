@@ -65,6 +65,7 @@ internal sealed class HarvestRowProcessor
     private bool _sessionProven;      // link mẫu vừa chứng minh phiên ổn trong chuỗi notProduct đang chạy → khỏi kiểm lại tới khi chuỗi bị cắt
     private bool _noSampleChain;      // chuỗi đang chạy đã gặp "không có link mẫu" → phần còn lại của chuỗi bỏ qua (đã log một lần)
     private int _clickMisses;         // GĐ7: số dòng LIÊN TIẾP app bấm nút hộp nổi mà extension không nhận
+    private int _inPlaceStreak;       // GĐ7.2: số dòng LIÊN TIẾP cú bấm không tới → extension lấy tại chỗ
 
     public HarvestRowProcessor(InstanceConfig config, HarvestRunOptions options, HarvestPdpBreaker breaker, Action<string> log)
     {
@@ -117,6 +118,12 @@ internal sealed class HarvestRowProcessor
             }
         }
         else _clickMisses = 0;
+        if (step.CapturedInPlace)
+        {
+            if (++_inPlaceStreak % HarvestPanelClickFailure.InPlaceWarnEvery == 0)
+                _log(HarvestPanelClickFailure.InPlaceWarning(_inPlaceStreak));
+        }
+        else _inPlaceStreak = 0;
         // Kết quả dòng KHÁC notProduct (lưu / lỗi dòng / pdpError) cắt chuỗi notProduct → các dòng đang chờ là lỗi dòng thật.
         if (decision.Action is HarvestStepAction.Save or HarvestStepAction.PdpError
             || (decision.Action == HarvestStepAction.RowFailed && !IsNotProduct(decision.Action, step)))

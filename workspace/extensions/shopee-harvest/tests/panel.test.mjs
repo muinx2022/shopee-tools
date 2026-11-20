@@ -139,13 +139,21 @@ const makePanel = ({ href = PRODUCT, status = { hubConfigured: true, known: { st
     clickReply: { accepted: true },
     cover: null,
     points: [],
+    winListeners: {},
+    visibility: "visible",
+    focused: true,
   };
   const ctx = {
     URL, Date, setImmediate,
     location: { href },
-    window: { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1.25, visualViewport: { scale: 1 } },
+    window: {
+      innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1.25, visualViewport: { scale: 1 },
+      addEventListener: (type, fn, opts) => { (env.winListeners[type] ||= []).push({ fn, opts }); },
+    },
     document: {
       createElement: (t) => new El(t), body, documentElement: new El("html"),
+      get visibilityState() { return env.visibility; },
+      hasFocus: () => env.focused,
       // Tâm nút: mặc định trúng host của hộp; env.cover = phần tử trang đè lên.
       elementFromPoint: (x, y) => { env.points.push([x, y]); return env.cover ?? body.children[0] ?? null; },
     },
@@ -175,7 +183,9 @@ const makePanel = ({ href = PRODUCT, status = { hubConfigured: true, known: { st
     return response;
   };
   const click = (isTrusted) => { for (const fn of button().listeners.click) fn({ isTrusted }); };
-  return { ctx, env, sent, host, button, rows, dispatch, click, tickInterval: () => intervals.forEach((f) => f()) };
+  // Sự kiện chuột tới window (pha capture) như trình duyệt phát.
+  const fire = (type, ev) => { for (const { fn } of env.winListeners[type] || []) fn({ type, ...ev }); };
+  return { ctx, env, sent, host, button, rows, dispatch, click, fire, tickInterval: () => intervals.forEach((f) => f()) };
 };
 
 test("panel.js: trang SP → hỏi trạng thái, vẽ hộp trong shadow ĐÓNG, góc dưới phải, z-index cao nhất", async () => {
@@ -253,6 +263,47 @@ test("panel.js: nút bị phần tử trang che (tâm nút không phải hộp) 
   assert.match(r.reason, /^covered: .*div#modal/);
   p.env.cover = null;
   assert.equal(p.dispatch({ type: "HARVEST_PANEL_PING" }).ready, true);
+});
+
+test("panel.js (GĐ7.2): PING kèm diag — trạng thái trang, phần tử ở điểm app sắp bấm, sự kiện chuột từ lần PING trước rồi xoá", async () => {
+  const p = makePanel();
+  await ticks();
+  for (const t of ["pointerdown", "mousedown", "mouseup", "click"]) {
+    const reg = p.env.winListeners[t];
+    assert.equal(reg?.length, 1, `chưa nghe ${t} ở window`);
+    assert.equal(reg[0].opts.capture, true);                           // pha capture: trang chặn bubble cũng vẫn thấy
+  }
+  const first = p.dispatch({ type: "HARVEST_PANEL_PING", state: { hubConfigured: true } });
+  assert.equal(first.ready, true);
+  assert.deepEqual(plain(first.diag), { visibility: "visible", focused: true, events: [] });
+
+  // Cú bấm CDP tới trang: một sự kiện thật trúng hộp, một sự kiện giả ngoài hộp.
+  p.fire("pointerdown", { isTrusted: true, target: p.host(), clientX: 1100.4, clientY: 755.6 });
+  p.fire("click", { isTrusted: false, target: {}, clientX: 5, clientY: 6 });
+  p.env.visibility = "hidden";
+  p.env.focused = false;
+  const second = p.dispatch({ type: "HARVEST_PANEL_PING", state: { hubConfigured: true }, probe: { x: 1100, y: 755 } });
+  assert.deepEqual(plain(second.diag), {
+    visibility: "hidden", focused: false, atPoint: "panel",
+    events: [
+      { type: "pointerdown", trusted: true, onPanel: true, x: 1100, y: 756 },
+      { type: "click", trusted: false, onPanel: false, x: 5, y: 6 },
+    ],
+  });
+  assert.deepEqual(p.env.points.at(-1), [1100, 755]);                  // probe hỏi đúng điểm app đưa
+  assert.deepEqual(plain(p.dispatch({ type: "HARVEST_PANEL_PING" }).diag.events), []);   // đã xoá sau khi báo
+
+  // Lời đáp KHÔNG sẵn sàng cũng kèm diag; điểm bị che → tên phần tử đè.
+  p.env.cover = Object.assign(new El("DIV"), { id: "chat" });
+  const covered = p.dispatch({ type: "HARVEST_PANEL_PING", probe: { x: 1, y: 2 } });
+  assert.equal(covered.ready, false);
+  assert.equal(covered.diag.atPoint, "div#chat");
+
+  // Giữ tối đa 8 sự kiện gần nhất.
+  for (let i = 0; i < 12; i++) p.fire("mousedown", { isTrusted: true, target: {}, clientX: i, clientY: 0 });
+  const many = p.dispatch({ type: "HARVEST_PANEL_PING" }).diag.events;
+  assert.equal(many.length, 8);
+  assert.equal(many[0].x, 4);
 });
 
 test("panel.js: chưa cấu hình Hub → nút Mở cài đặt mở trang Cài đặt, PING không sẵn sàng", async () => {

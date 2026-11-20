@@ -142,6 +142,7 @@ internal static class BraveProfileManager
 
         // Nạp THÊM các extension người dùng đã cài trong Brave mặc định (vd ext "product copy" của
         // BigSeller) vào profile scrape — vì profile scrape là bản tách riêng, không có sẵn ext đã cài.
+        // Harvest: danh sách rỗng (CollectUserExtensions) → chỉ nạp runner của mình.
         var userExts = CollectUserExtensions(sourceUserData, mode);
         foreach (var (dir, _) in userExts)
             extPaths.Add(dir);
@@ -179,12 +180,13 @@ internal static class BraveProfileManager
 
     /// <summary>Liệt kê các extension người dùng đã cài trong Brave mặc định (sourceUserData) để
     /// nạp vào profile scrape qua --load-extension. Bỏ qua theme và chính "Shopee Data Runner".
-    /// Harvest: bỏ thêm runner của mình ("Shopee Harvest Runner") và extension BigSeller "Product Copy" — harvest không
-    /// dùng BigSeller và đã bỏ proxy-bypass bigseller, nạp Product Copy thì nó gọi BigSeller qua IP proxy Shopee.</summary>
+    /// Harvest (GĐ7.2): KHÔNG nạp extension nào của Brave mặc định — chỉ chạy "Shopee Harvest Runner" (bản bundle). Harvest
+    /// không dùng BigSeller (đã bỏ proxy-bypass bigseller), ext lạ chỉ thêm rủi ro: gọi BigSeller qua IP proxy Shopee, mở tab /
+    /// đè giao diện lên trang SP lúc app bấm nút hộp nổi.</summary>
     internal static List<(string dir, string name)> CollectUserExtensions(string? sourceUserData, RunnerMode mode = RunnerMode.Scrape)
     {
         var result = new List<(string, string)>();
-        if (string.IsNullOrWhiteSpace(sourceUserData))
+        if (mode == RunnerMode.Harvest || string.IsNullOrWhiteSpace(sourceUserData))
             return result;
 
         var extRoot = Path.Combine(sourceUserData, "Default", "Extensions");
@@ -214,10 +216,6 @@ internal static class BraveProfileManager
                 name = ResolveLocalizedName(name, versionDir, root);
                 if (name.Contains("Shopee Data Runner", StringComparison.OrdinalIgnoreCase))
                     continue; // tránh nạp trùng runner (đã load qua bản bundle)
-                if (mode == RunnerMode.Harvest &&
-                    (name.Contains(RunnerModeProfile.Harvest.ExtensionDisplayName, StringComparison.OrdinalIgnoreCase) ||
-                     name.Contains("Product Copy", StringComparison.OrdinalIgnoreCase)))
-                    continue;
                 result.Add((versionDir, string.IsNullOrWhiteSpace(name) ? Path.GetFileName(extIdDir) : name));
             }
             catch { }

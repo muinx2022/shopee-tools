@@ -10,6 +10,8 @@ namespace OpenMultiBraveLauncherV3;
 /// captcha tay): đi đường tracked của bước harvest (<see cref="DeliverHarvestStepAsync"/>) — chỉ gửi lại khi CHẮC chưa tới
 /// extension, không bao giờ gọi chồng.</item>
 /// <item><c>getHarvestClickResult</c> / <c>panelButtonRect</c> — NGẮN, chỉ đọc: đường thường, thử lại ít.</item>
+/// <item><c>harvestCaptureInPlace</c> (GĐ7.2) — NGẮN: chỉ bắt đầu lấy tại chỗ (extension không chờ), gọi lại an toàn — lượt đã
+/// "running" thì extension không chạy lần hai.</item>
 /// </list>
 /// </summary>
 internal static partial class RunnerExtensionRpc
@@ -75,13 +77,16 @@ internal static partial class RunnerExtensionRpc
         return new HarvestClickPoll(state, result);
     }
 
+    /// <summary>Toạ độ nút + chẩn đoán của hộp. <paramref name="probe"/> = điểm app sắp bấm (GĐ7.2: hộp báo phần tử ở đó).</summary>
     public static async Task<HarvestClickPrepare> PanelButtonRectAsync(
-        int cdpPort, DirectoryInfo profileRoot, int tabId, CancellationToken cancellationToken)
+        int cdpPort, DirectoryInfo profileRoot, int tabId, (double X, double Y)? probe, CancellationToken cancellationToken)
     {
         try
         {
+            var payload = new Dictionary<string, object?> { ["tabId"] = tabId };
+            if (probe is { } p) payload["probe"] = new Dictionary<string, object?> { ["x"] = p.X, ["y"] = p.Y };
             var value = await EvaluateShortAsync(cdpPort, profileRoot, "panelButtonRect",
-                JsonSerializer.Serialize(new Dictionary<string, object?> { ["tabId"] = tabId }), cancellationToken).ConfigureAwait(false);
+                JsonSerializer.Serialize(payload), cancellationToken).ConfigureAwait(false);
             return value is { } v ? HarvestClickPrepare.Parse(v) : HarvestClickPrepare.NotReady("extension không trả toạ độ nút");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -89,6 +94,21 @@ internal static partial class RunnerExtensionRpc
         {
             return HarvestClickPrepare.NotReady(HarvestStepPolicy.SafeForClassify(ex.Message));
         }
+    }
+
+    /// <summary>GĐ7.2 — bấm không tới: nhờ extension lấy tại chỗ (không cần cú bấm). Lỗi RPC → NÉM (người gọi coi là không bắt
+    /// đầu được). Extension bản cũ chưa có hàm → biểu thức SW trả <c>state = "unsupported"</c> → như trước GĐ7.2 (bấm trượt).
+    /// Lệnh PHẢI có case riêng trong <c>BuildServiceWorkerMethodExpression</c> (test đối chiếu bảng handler của extension).</summary>
+    public static async Task<HarvestInPlaceStart> HarvestCaptureInPlaceAsync(
+        int cdpPort, DirectoryInfo profileRoot, string token, CancellationToken cancellationToken)
+    {
+        var value = await EvaluateShortAsync(cdpPort, profileRoot, "harvestCaptureInPlace",
+            JsonSerializer.Serialize(new Dictionary<string, object?> { ["token"] = token }), cancellationToken).ConfigureAwait(false);
+        if (value is not { ValueKind: JsonValueKind.Object } v) throw new InvalidOperationException("extension không trả lời lệnh lấy tại chỗ");
+        static string? Str(JsonElement o, string name) =>
+            o.TryGetProperty(name, out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+        return new HarvestInPlaceStart(
+            v.TryGetProperty("started", out var st) && st.ValueKind == JsonValueKind.True, Str(v, "state"), Str(v, "reason"));
     }
 
     private static async Task<JsonElement?> EvaluateShortAsync(

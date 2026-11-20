@@ -45,7 +45,13 @@ public sealed class HarvestClickFlowTests
         public List<(string? Url, double X, double Y, DateTimeOffset At)> Clicks { get; } = [];
         public List<string> PollTokens { get; } = [];
         public int RectCalls { get; private set; }
+        public List<(double X, double Y)> Probes { get; } = [];
+        public HarvestPanelDiag? ProbeDiag { get; set; }
         public int PollFailures { get; set; }
+        /// <summary>Lời đáp harvestCaptureInPlace (GĐ7.2); mặc định = extension bản cũ (chưa hỗ trợ lệnh).</summary>
+        public Func<FakeIo, HarvestInPlaceStart> InPlace { get; set; } = _ => throw new InvalidOperationException("Extension chưa hỗ trợ harvestCaptureInPlace.");
+        public List<DateTimeOffset> InPlaceCalls { get; } = [];
+        public List<string> Logs { get; } = [];
 
         public Task<HarvestClickPrepare> PrepareAsync(string payloadJson, CancellationToken cancellationToken)
         {
@@ -53,11 +59,11 @@ public sealed class HarvestClickFlowTests
             return Task.FromResult(Prepare);
         }
         public Exception? ClickFails { get; set; }
-        public Task ClickAsync(string? pageUrl, double x, double y, CancellationToken cancellationToken)
+        public Task<string?> ClickAsync(string? pageUrl, double x, double y, CancellationToken cancellationToken)
         {
             if (ClickFails is not null) throw ClickFails;
             Clicks.Add((pageUrl, x, y, Now));
-            return Task.CompletedTask;
+            return Task.FromResult<string?>("https://shopee.vn/x · 1 tab trang");
         }
         public Task<HarvestClickPoll> PollAsync(string token, CancellationToken cancellationToken)
         {
@@ -65,10 +71,21 @@ public sealed class HarvestClickFlowTests
             if (PollFailures > 0) { PollFailures--; throw new InvalidOperationException("SW không trả lời"); }
             return Task.FromResult(Poll(this));
         }
-        public Task<HarvestClickPrepare> ButtonRectAsync(int tabId, string token, CancellationToken cancellationToken)
+        public Task<HarvestClickPrepare> ButtonRectAsync(int tabId, string token, (double X, double Y)? probe, CancellationToken cancellationToken)
         {
+            if (probe is { } p)
+            {
+                Probes.Add(p);
+                return Task.FromResult(Rect with { Diag = ProbeDiag });
+            }
             RectCalls++;
             return Task.FromResult(Rect);
+        }
+        public Task<HarvestInPlaceStart> CaptureInPlaceAsync(string token, CancellationToken cancellationToken)
+        {
+            PollTokens.Add(token);
+            InPlaceCalls.Add(Now);
+            return Task.FromResult(InPlace(this));
         }
         public Task DelayAsync(int ms, CancellationToken cancellationToken)
         {
@@ -78,7 +95,7 @@ public sealed class HarvestClickFlowTests
         public double SinceFirstClick => Clicks.Count == 0 ? 0 : (Now - Clicks[0].At).TotalSeconds;
     }
 
-    private static Task<HarvestStepResult> Run(FakeIo io) => HarvestClickStep.RunAsync(io, Req(), new Random(7), CancellationToken.None);
+    private static Task<HarvestStepResult> Run(FakeIo io) => HarvestClickStep.RunAsync(io, Req(), new Random(7), CancellationToken.None, io.Logs.Add);
 
     [Fact]
     public async Task HopSanSang_BamDungGiuaNut_ChoKetQua_DocKetQuaGuiHub()
@@ -155,6 +172,129 @@ public sealed class HarvestClickFlowTests
         Assert.False(r.HarvestOk);
         Assert.Contains("không nhận", r.Message);
         Assert.DoesNotContain("No SW", r.Message);
+    }
+
+    // ── GĐ7.2: bấm không tới → extension lấy tại chỗ; log chẩn đoán mỗi cú bấm ────────────────────────────────────────
+
+    [Fact]
+    public async Task BamHaiLanKhongNhan_NhoExtensionLayTaiCho_RaKetQua_KhongTinhBamTruot()
+    {
+        var io = new FakeIo
+        {
+            InPlace = _ => new(true, "running", null),
+            Poll = f => f.InPlaceCalls.Count == 0 ? new("pending", null)
+                : (f.Now - f.InPlaceCalls[0]).TotalSeconds >= 3 ? new("done", Json(SavedResult)) : new("running", null),
+        };
+        var r = await Run(io);
+        Assert.Equal(HarvestClickStep.MaxClicks, io.Clicks.Count);                              // không bấm thêm
+        Assert.Single(io.InPlaceCalls);
+        Assert.True(io.InPlaceCalls[0] - io.Clicks[^1].At >= HarvestClickStep.ClickAckTimeout); // chờ đủ hạn rồi mới nhờ
+        Assert.True(r.HarvestOk);
+        Assert.False(r.ClickMissed);
+        Assert.True(r.HubPush!.IsSaved);
+        Assert.Contains(io.Logs, l => l.Contains("tự lấy tại chỗ"));
+        var token = JsonDocument.Parse(io.Payloads[0]).RootElement.GetProperty("token").GetString();
+        Assert.All(io.PollTokens, t => Assert.Equal(token, t));                                 // cùng lượt (token) với lúc chuẩn bị
+    }
+
+    [Fact]
+    public async Task CuBamTrung_KhongGhiLogChanDoan_LogKhongPhinh()
+    {
+        var io = new FakeIo { Poll = f => f.SinceFirstClick >= 3 ? new("done", Json(SavedResult)) : new("running", null) };
+        var r = await Run(io);
+        Assert.True(r.HarvestOk);
+        Assert.False(r.CapturedInPlace);
+        Assert.Empty(io.Logs);                                                                  // bấm trúng: không dòng log nào
+    }
+
+    [Fact]
+    public async Task NhoLayTaiCho_KetQuaDanhDauCapturedInPlace_CuBamToiMuonThiKhong()
+    {
+        var late = new FakeIo { InPlace = _ => new(false, "running", null), Poll = f => f.InPlaceCalls.Count == 0 ? new("pending", null) : new("done", Json(SavedResult)) };
+        Assert.False((await Run(late)).CapturedInPlace);                                        // cú bấm thật tới trước → không phải lấy tại chỗ
+
+        var byApp = new FakeIo { InPlace = _ => new(true, "running", null), Poll = f => f.InPlaceCalls.Count == 0 ? new("pending", null) : new("done", Json(SavedResult)) };
+        Assert.True((await Run(byApp)).CapturedInPlace);
+    }
+
+    [Fact]
+    public async Task NhoLayTaiCho_CuBamVuaToi_ChoKetQuaLuotDangChay()
+    {
+        var io = new FakeIo
+        {
+            InPlace = _ => new(false, "running", null),
+            Poll = f => f.InPlaceCalls.Count == 0 ? new("pending", null) : new("done", Json(SavedResult)),
+        };
+        var r = await Run(io);
+        Assert.True(r.HarvestOk);
+        Assert.Contains(io.Logs, l => l.Contains("đã nhận lượt này (running)"));
+    }
+
+    [Fact]
+    public async Task NhoLayTaiCho_KhongBatDauDuoc_BamTruotNhuCu_KemLyDo()
+    {
+        var io = new FakeIo { Poll = _ => new("pending", null), InPlace = _ => new(false, "pending", "Không còn ngữ cảnh lượt bấm trên tab.") };
+        var r = await Run(io);
+        Assert.True(r.ClickMissed);
+        Assert.Contains("không nhận", r.Message);
+        Assert.Contains("Không còn ngữ cảnh", r.Message);
+        Assert.Single(io.InPlaceCalls);
+    }
+
+    [Fact]
+    public async Task NhoLayTaiCho_MaVanPending_KhongChoToi600s()
+    {
+        var io = new FakeIo { Poll = _ => new("pending", null), InPlace = _ => new(true, "running", null) };
+        var r = await Run(io);
+        Assert.True(r.ClickMissed);
+        Assert.Contains("lấy tại chỗ cũng không bắt đầu", r.Message);
+        Assert.True(io.SinceFirstClick < 60);
+    }
+
+    [Fact]
+    public async Task MoiCuBam_GhiLogChanDoan_ToaDo_Rect_Zoom_TrangThaiTrang_PhanTuTaiDiem_SuKien()
+    {
+        var events = new[] { new HarvestPanelEvent("mousedown", true, false, 12, 30) };
+        var io = new FakeIo
+        {
+            Poll = _ => new("pending", null),
+            ProbeDiag = new HarvestPanelDiag("hidden", false, "panel", []),
+            Rect = Ready(x: 900, y: 700) with { Diag = new HarvestPanelDiag("hidden", false, null, events) },
+        };
+        await Run(io);
+
+        // Hộp được hỏi phần tử ở ĐÚNG điểm sắp bấm, ngay trước mỗi cú bấm.
+        Assert.Equal(io.Clicks.Select(c => (c.X, c.Y)), io.Probes);
+        var clickLines = io.Logs.Where(l => l.Contains("bấm \"Lấy dữ liệu\" lần")).ToList();
+        Assert.Equal(2, clickLines.Count);
+        var first = clickLines[0];
+        Assert.Contains($"tại ({io.Clicks[0].X:0},{io.Clicks[0].Y:0})", first);
+        Assert.Contains("nút (1000,740 276×31)", first);
+        Assert.Contains("khung 1280×800", first);
+        Assert.Contains("zoom 1 ", first);
+        Assert.Contains("dpr 1.25", first);
+        Assert.Contains("trang hidden, không focus, tại điểm: panel", first);
+        Assert.Contains("tab CDP: https://shopee.vn/x · 1 tab trang", first);
+        Assert.Contains("nút (900,700 276×31)", clickLines[1]);                                  // lần 2: toạ độ mới hộp báo
+
+        var missLines = io.Logs.Where(l => l.Contains("extension chưa nhận")).ToList();
+        Assert.Equal(2, missLines.Count);                                                         // sau lần 1 và sau lần 2
+        Assert.All(missLines, l => Assert.Contains("mousedown thật ngoài hộp (12,30)", l));
+        Assert.All(io.Logs, l => Assert.DoesNotContain("tok-app", l));                            // không lộ token Hub
+    }
+
+    [Fact]
+    public void PanelDiag_Parse_DocDungTuLoiDapExtension()
+    {
+        var p = HarvestClickPrepare.Parse(Json(
+            "{\"ready\":true,\"tabId\":7,\"rect\":{\"x\":1,\"y\":2,\"width\":3,\"height\":4},\"viewport\":{\"width\":5,\"height\":6}," +
+            "\"diag\":{\"visibility\":\"visible\",\"focused\":true,\"atPoint\":\"div#chat\"," +
+            "\"events\":[{\"type\":\"pointerdown\",\"trusted\":true,\"onPanel\":true,\"x\":10,\"y\":20},{\"type\":\"click\",\"trusted\":false,\"onPanel\":false,\"x\":1,\"y\":2}]}}"));
+        var d = Assert.IsType<HarvestPanelDiag>(p.Diag);
+        Assert.Equal("trang visible, có focus, tại điểm: div#chat", d.PageText());
+        Assert.Equal("pointerdown thật trúng hộp (10,20) · click giả ngoài hộp (1,2)", d.EventsText());
+        Assert.Null(HarvestClickPrepare.Parse(Json("{\"ready\":true}")).Diag);
+        Assert.Equal("không có sự kiện chuột nào", HarvestPanelDiag.Parse(Json("{\"visibility\":\"hidden\"}"))!.EventsText());
     }
 
     [Fact]
@@ -384,6 +524,8 @@ public sealed class HarvestClickFlowTests
         Assert.True(HarvestPanelClickFailure.Is(x.Cfg.LastRunnerMessage));
         Assert.Contains("3 dòng liên tiếp", x.Cfg.LastRunnerMessage);
         Assert.Contains("zoom", x.Cfg.LastRunnerMessage);
+        Assert.Contains("tắt màn hình", x.Cfg.LastRunnerMessage);                  // GĐ7.2: máy tắt màn hình / khoá máy cũng làm bấm trượt
+        Assert.Contains("khoá máy", x.Cfg.LastRunnerMessage);
         Assert.Equal(ScrapeFailureAction.StopJob, Action(x.Cfg));
         Assert.DoesNotContain(x.Cfg.SnapshotFailedRows(), f => f.Row == 8);       // dòng dừng không vào sổ bỏ qua
         var reason = ScrapeRunner.Classify(x.Cfg).Reason;
@@ -402,6 +544,29 @@ public sealed class HarvestClickFlowTests
         Assert.Equal(HarvestRowNext.Done, (await Handle(x.P, Miss(), 10)).Next);
         Assert.Equal(HarvestRowNext.Done, (await Handle(x.P, HarvestStepResult.Failure("hết giờ", 7, Link), 11)).Next);   // lỗi khác cũng cắt
         Assert.Equal(HarvestRowNext.Done, (await Handle(x.P, Miss(), 12)).Next);
+    }
+
+    [Fact]
+    public async Task LayTaiChoLienTiep_5Dong_GhiMotDongCanhBaoGop_DongBamTrungCatChuoi()
+    {
+        var logs = new List<string>();
+        var cfg = new InstanceConfig { StartRow = 2, EndRow = 40, NextRunRow = 2, Mode = RunnerMode.Harvest, HubAccountId = "harvest" };
+        var options = new HarvestRunOptions(new RecSink(), "", RecordDone: true, FailureSink: new RecFailures(), RunId: "run-1",
+            ExtensionPush: new HarvestExtensionPush(() => Hub));
+        var p = new HarvestRowProcessor(cfg, options, new HarvestPdpBreaker(3), logs.Add);
+        var saved = new HarvestHubPush(HarvestHubPush.Saved, null, true);
+        HarvestStepResult InPlace() => Captured(saved) with { CapturedInPlace = true };
+
+        for (var row = 6; row < 10; row++) await Handle(p, InPlace(), row);
+        Assert.DoesNotContain(logs, l => l.Contains("tự lấy tại chỗ"));                       // 4 dòng: chưa cảnh báo
+        await Handle(p, InPlace(), 10);
+        var warn = Assert.Single(logs, l => l.Contains("tự lấy tại chỗ"));
+        Assert.Contains("5 dòng liên tiếp", warn);
+        await Handle(p, Captured(saved), 11);                                                  // bấm trúng: cắt chuỗi
+        for (var row = 12; row < 16; row++) await Handle(p, InPlace(), row);
+        Assert.Single(logs, l => l.Contains("tự lấy tại chỗ"));                                // chuỗi mới mới 4 dòng
+        await Handle(p, InPlace(), 16);
+        Assert.Equal(2, logs.Count(l => l.Contains("tự lấy tại chỗ")));
     }
 
     [Fact]

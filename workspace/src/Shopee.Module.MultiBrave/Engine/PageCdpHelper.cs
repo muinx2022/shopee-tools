@@ -180,6 +180,12 @@ internal static class PageCdpHelper
     /// <summary>Chọn TARGET ID của tab "làm việc" khớp hint nhất (ưu tiên đúng URL, rồi shopee), bỏ chrome/extension.
     /// GĐ7 dùng thêm để bấm nút hộp nổi (<see cref="CdpHarvestClickIo"/>).</summary>
     internal static async Task<string?> FindWorkPageTargetIdAsync(
+        int cdpPort, string pageUrlHint, CancellationToken cancellationToken) =>
+        (await FindWorkPageTargetAsync(cdpPort, pageUrlHint, cancellationToken))?.Id;
+
+    /// <summary>Như <see cref="FindWorkPageTargetIdAsync"/> kèm URL tab chọn được, tab đó có khớp hint không và tổng số tab trang
+    /// (GĐ7.2: ghi log tab nhận cú bấm hộp nổi).</summary>
+    internal static async Task<(string Id, string Url, bool UrlMatched, int PageCount)?> FindWorkPageTargetAsync(
         int cdpPort, string pageUrlHint, CancellationToken cancellationToken)
     {
         var hint = (pageUrlHint ?? "").Trim();
@@ -199,11 +205,12 @@ internal static class PageCdpHelper
         if (pages.Count == 0)
             return null;
 
-        return pages
-            .OrderByDescending(p => !string.IsNullOrWhiteSpace(hint) &&
-                                    p.url.Contains(hint, StringComparison.OrdinalIgnoreCase))
+        bool Matches(string url) => !string.IsNullOrWhiteSpace(hint) && url.Contains(hint, StringComparison.OrdinalIgnoreCase);
+        var best = pages
+            .OrderByDescending(p => Matches(p.url))
             .ThenByDescending(p => p.url.Contains("shopee", StringComparison.OrdinalIgnoreCase))
-            .First().id;
+            .First();
+        return (best.id, best.url, Matches(best.url), pages.Count);
     }
 
     public static async Task<List<VideoCandidate>> CollectVideoCandidatesAsync(

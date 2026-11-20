@@ -9,7 +9,8 @@
  *   bấm hộ được.
  * - Trang SPA đổi URL không tải lại: kiểm location mỗi giây, đổi SP thì hỏi lại trạng thái.
  * - Background hỏi "hộp sẵn sàng chưa" (HARVEST_PANEL_PING): hộp cuộn nút vào tầm nhìn rồi trả toạ độ nút (CSS px theo
- *   viewport) để app bấm đúng chỗ.
+ *   viewport) để app bấm đúng chỗ. Mọi lời đáp PING kèm `diag` (GĐ7.2): visibilityState / hasFocus của trang, các sự kiện
+ *   chuột trang nhận từ lần PING trước, phần tử ở điểm app sắp bấm (khi PING có `probe`) — app ghi log khi cú bấm không tới.
  */
 (() => {
   if (globalThis.__shopeeHarvestPanel) return;
@@ -43,6 +44,44 @@
   let rowsEl = null;
   let button = null;
   let lastView = null;
+
+  // GĐ7.2 — chẩn đoán cú bấm của app: sự kiện chuột trang nhận được (window, pha capture) từ lần PING trước. App ghi vào log
+  // runner khi cú bấm không tới → biết chuột CDP có tới trang không, isTrusted không, có trúng hộp không.
+  const MAX_EVENTS = 8;
+  let events = [];
+  const recordEvent = (e) => {
+    if (events.length >= MAX_EVENTS) events.shift();
+    events.push({
+      type: e.type,
+      trusted: Boolean(e.isTrusted),
+      onPanel: Boolean(host) && e.target === host, // shadow đóng: ở window, target của cú bấm vào hộp là host
+      x: Math.round(e.clientX),
+      y: Math.round(e.clientY),
+    });
+  };
+  for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+    try { window.addEventListener(type, recordEvent, { capture: true, passive: true }); } catch (_) {}
+  }
+
+  /** Phần tử ở (x, y): "panel" = hộp (host), còn lại tên thẻ#id. */
+  const describeAt = (x, y) => {
+    let top = null;
+    try { top = document.elementFromPoint(x, y); } catch (_) {}
+    if (top && top === host) return "panel";
+    return top ? `${String(top.tagName || "?").toLowerCase()}${top.id ? `#${top.id}` : ""}` : "none";
+  };
+
+  /** Tình trạng trang + sự kiện chuột từ lần PING trước (rồi xoá). probe {x,y} → phần tử ở đúng điểm app sắp bấm. */
+  const diag = (probe) => {
+    const out = {
+      visibility: document.visibilityState,
+      focused: typeof document.hasFocus === "function" ? document.hasFocus() : null,
+      events,
+    };
+    if (probe && Number.isFinite(probe.x) && Number.isFinite(probe.y)) out.atPoint = describeAt(probe.x, probe.y);
+    events = [];
+    return out;
+  };
 
   const ensureHost = () => {
     if (host && host.isConnected) return;
@@ -123,15 +162,16 @@
   }
 
   /** Trả lời background: hộp sẵn sàng bấm chưa + toạ độ nút (sau khi cuộn nút vào tầm nhìn). */
-  const ping = (patch) => {
+  const ping = (patch, probe) => {
+    const answer = (a) => ({ ...a, diag: diag(probe) });
     if (patch && typeof patch === "object") Object.assign(state, patch);
     state.href = location.href;
     const v = render();
-    if (!v.visible || !v.itemId) return { ready: false, reason: "not-product", href: location.href };
-    if (!v.button.enabled || v.button.action !== "harvest") return { ready: false, reason: state.busy ? "busy" : "not-ready", href: location.href, itemId: v.itemId };
+    if (!v.visible || !v.itemId) return answer({ ready: false, reason: "not-product", href: location.href });
+    if (!v.button.enabled || v.button.action !== "harvest") return answer({ ready: false, reason: state.busy ? "busy" : "not-ready", href: location.href, itemId: v.itemId });
     try { button.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_) {}
     const r = button.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0)) return { ready: false, reason: "hidden", href: location.href, itemId: v.itemId };
+    if (!(r.width > 0 && r.height > 0)) return answer({ ready: false, reason: "hidden", href: location.href, itemId: v.itemId });
     // Tâm nút phải thật sự là hộp (shadow đóng → elementFromPoint trả về chính host): bị phần tử trang che thì cú bấm trúng
     // trang chứ không trúng nút.
     const cx = r.left + r.width / 2;
@@ -140,10 +180,10 @@
     try { top = document.elementFromPoint(cx, cy); } catch (_) {}
     if (top !== host) {
       const what = top ? `${String(top.tagName || "?").toLowerCase()}${top.id ? `#${top.id}` : ""}` : "không có phần tử";
-      return { ready: false, reason: `covered: nút bị che bởi ${what}`, href: location.href, itemId: v.itemId };
+      return answer({ ready: false, reason: `covered: nút bị che bởi ${what}`, href: location.href, itemId: v.itemId });
     }
     const vv = window.visualViewport;
-    return {
+    return answer({
       ready: true,
       itemId: v.itemId,
       href: location.href,
@@ -151,7 +191,7 @@
       viewport: { width: window.innerWidth, height: window.innerHeight },
       pageScale: vv && Number.isFinite(vv.scale) ? vv.scale : 1, // thu phóng bằng chạm / ctrl+cuộn trên trang (pinch)
       devicePixelRatio: Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : null,
-    };
+    });
   };
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -162,7 +202,7 @@
       return undefined;
     }
     if (message.type === "HARVEST_PANEL_PING") {
-      sendResponse(ping(message.state));
+      sendResponse(ping(message.state, message.probe));
       return undefined;
     }
     return undefined;

@@ -87,9 +87,11 @@ globalThis.chrome = {
     sendMessage: async (tabId, msg) => {
       if (msg.type === "HARVEST_PANEL_PING") {
         sc.pings = (sc.pings || 0) + 1;
+        sc.lastProbe = msg.probe;
+        if (sc.notReadyDiag) return { ready: false, reason: "busy", diag: sc.diag };
         if (sc.panelReadyAfterPings != null && sc.pings < sc.panelReadyAfterPings) return { ready: false, reason: "not-ready" };
         if (sc.noPanel) throw new Error("Receiving end does not exist");
-        return { ready: true, itemId: ITEM, href: tab.url, rect: { x: 1000, y: 740, width: 276, height: 31 }, viewport: { width: 1280, height: 800 }, pageScale: 1, devicePixelRatio: 1.25 };
+        return { ready: true, itemId: ITEM, href: tab.url, rect: { x: 1000, y: 740, width: 276, height: 31 }, viewport: { width: 1280, height: 800 }, pageScale: 1, devicePixelRatio: 1.25, ...(sc.diag ? { diag: sc.diag } : {}) };
       }
       if (msg.type === "HARVEST_PANEL_UPDATE") (sc.updates ||= []).push(msg.state);
       return undefined;
@@ -279,6 +281,130 @@ test("tự động: không có hộp (bị đẩy sang trang đăng nhập) → 
   assert.equal(p.result.hub, undefined);
   assert.equal(fetches.length, 0);
   assert.equal((await result()).result.loginRequired, true);
+});
+
+// ── GĐ7.2: bấm không tới → harvestCaptureInPlace; PING kèm diag; probe ────────────────────────────────────────────────
+
+const inPlace = (token = "t-1") => globalThis.__launcherHarvestCaptureInPlace({ token });
+
+test("GĐ7.2: cú bấm không tới → lấy tại chỗ KHÔNG điều hướng lại, đẩy Hub KÈM nguồn, kết quả về đúng token; gọi lần hai không chạy lại", async () => {
+  reset();
+  await prepare();
+  const opened = sc.opened;
+  assert.deepEqual(await inPlace(), { started: true, state: "running" });
+  // Cú bấm tới muộn trong lúc đang lấy: hộp bị từ chối (đang bận), không lấy lần hai.
+  const late = await fromPanel({ op: "click", href: tab.url, itemId: ITEM });
+  assert.equal(late.accepted, false);
+  const again = await inPlace();
+  assert.equal(again.started, false);
+  const r = await waitDone();
+  assert.equal(sc.opened, opened, "lấy tại chỗ không được điều hướng lại trang");
+  assert.equal(r.ok, true);
+  assert.equal(r.hub.status, "saved");
+  const batches = fetches.filter((f) => f.url.endsWith("/batch"));
+  assert.equal(batches.length, 1);
+  const item = batches[0].body.items[0];
+  assert.deepEqual([item.accountId, item.sheet, item.rowNo, item.sourceUrl], ["harvest", "Shop A", 12, `${LINK}?sp_atk=x`]);
+  assert.equal((await inPlace()).state, "done");
+  assert.equal((await fromPanel({ op: "status", href: tab.url })).auto, null);   // ngữ cảnh đã dùng
+});
+
+test("GĐ7.2: cú bấm đã tới trước → lấy tại chỗ không chạy (lượt đang running); token lạ → unknown", async () => {
+  reset();
+  await prepare();
+  await fromPanel({ op: "click", href: tab.url, itemId: ITEM });
+  const r1 = await inPlace();
+  assert.equal(r1.started, false);
+  assert.notEqual(r1.state, "pending");
+  await waitDone();
+  assert.equal(fetches.filter((f) => f.url.endsWith("/batch")).length, 1);
+  assert.deepEqual(await inPlace("nope"), { started: false, state: "unknown", reason: "Extension không còn giữ lượt bấm." });
+});
+
+test("GĐ7.2: lời đáp prepare / panelButtonRect chuyển nguyên diag của hộp; probe {x,y} tới được hộp", async () => {
+  reset();
+  sc.diag = { visibility: "hidden", focused: false, events: [{ type: "mousedown", trusted: true, onPanel: false, x: 1, y: 2 }] };
+  const p = await prepare();
+  assert.deepEqual(p.diag, sc.diag);
+  const rect = await globalThis.__launcherPanelButtonRect({ tabId: 7, probe: { x: 1100, y: 755 } });
+  assert.equal(rect.ready, true);
+  assert.deepEqual(sc.lastProbe, { x: 1100, y: 755 });
+  assert.deepEqual(rect.diag, sc.diag);
+  await globalThis.__launcherPanelButtonRect({ tabId: 7, probe: { x: "a", y: 1 } });
+  assert.equal(sc.lastProbe, undefined);                                          // probe hỏng → không gửi
+  sc.notReadyDiag = true;
+  const nr = await globalThis.__launcherPanelButtonRect({ tabId: 7 });
+  assert.equal(nr.ready, false);
+  assert.deepEqual(nr.diag, sc.diag);                                             // không sẵn sàng cũng kèm diag
+  await inPlace();
+  await waitDone();
+});
+
+test("GĐ7.2: lấy tại chỗ nhưng tab đã sang SP KHÁC → không lấy, không gửi Hub, lượt báo lỗi rõ; sang trang không phải SP thì vẫn để bước lấy phân loại", async () => {
+  reset();
+  await prepare();
+  tab.url = "https://shopee.vn/Khac-i.1.2";
+  const r = await inPlace();
+  assert.equal(r.started, false);
+  assert.equal(r.state, "done");
+  const out = await waitDone();
+  assert.equal(out.ok, false);
+  assert.match(out.message, /chuyển sang SP khác \(2\) trước khi lấy tại chỗ/);
+  assert.equal(fetches.length, 0);
+  assert.equal((await fromPanel({ op: "status", href: tab.url })).auto, null);   // ngữ cảnh đã gỡ
+
+  // Bị đẩy sang trang đăng nhập (không phải SP khác): vẫn lấy tại chỗ để ra đúng loại kết quả (loginRequired).
+  reset({ store: false });
+  await prepare({ token: "t-2" });
+  tab.url = "https://shopee.vn/buyer/login?next=x";
+  const started = await inPlace("t-2");
+  assert.equal(started.started, true);
+  assert.equal((await waitDone("t-2")).loginRequired, true);
+});
+
+// ── GĐ7.2: cú bấm "tay" tới muộn không được xoá cờ Dừng ───────────────────────────────────────────────────────────────
+
+const manualHub = () => {
+  storage.hubSettings = { url: "https://hub.example.com", token: "tok-tay", machineId: "ext-may" };
+  tab.url = LINK;
+};
+const batches = () => fetches.filter((f) => f.url.endsWith("/batch")).length;
+/** Xoá cờ Dừng còn sót (bước thường xoá cờ) để test sau không bị ảnh hưởng. */
+const clearAbortFlag = async () => { await globalThis.__launcherExecuteHarvestStep({ link: LINK, tabId: 7, inPlace: true }); };
+
+test("GĐ7.2: Dừng vừa tới, cú bấm tay tới muộn (cú bấm của lượt app bị gỡ ngữ cảnh) → cờ Dừng GIỮ, không lấy / không gửi Hub", async () => {
+  reset();
+  manualHub();
+  storage.runnerState = { running: false };
+  await globalThis.__launcherAbortStep();
+  assert.deepEqual(await fromPanel({ op: "click", href: LINK, itemId: ITEM }), { accepted: true });
+  await ticks(300);
+  assert.equal(batches(), 0, "cú bấm tới sau Dừng không được lấy + đẩy Hub");
+  await clearAbortFlag();
+});
+
+test("GĐ7.2: launcher đang chạy → cú bấm không ngữ cảnh KHÔNG xoá cờ Dừng, dù lệnh Dừng đã cũ", async () => {
+  reset();
+  manualHub();
+  storage.runnerState = { running: true };
+  await globalThis.__launcherAbortStep();
+  clock += 10 * 60_000;
+  await fromPanel({ op: "click", href: LINK, itemId: ITEM });
+  await ticks(300);
+  assert.equal(batches(), 0);
+  await clearAbortFlag();
+});
+
+test("GĐ7.2: bấm tay THẬT (launcher không chạy, Dừng đã cũ) → xoá cờ Dừng cũ, lấy + gửi Hub như trước", async () => {
+  reset();
+  manualHub();
+  storage.runnerState = { running: false };
+  await globalThis.__launcherAbortStep();
+  clock += 10 * 60_000;
+  await fromPanel({ op: "click", href: LINK, itemId: ITEM });
+  for (let i = 0; i < 200 && sc.updates?.at(-1)?.last == null; i++) await ticks(5);
+  assert.equal(batches(), 1);
+  assert.equal(sc.updates.at(-1).last.status, "saved");
 });
 
 test("tự động: Hub 503 → mục vào hàng đợi extension (queued) + hẹn alarm gửi lại; app KHÔNG được coi là đã lưu", async () => {
