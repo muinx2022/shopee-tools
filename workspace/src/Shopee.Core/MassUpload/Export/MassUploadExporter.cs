@@ -90,6 +90,8 @@ public sealed record ExportMissingTemplate(long TopCategoryId, IReadOnlyList<Exp
 /// <param name="MissingSku">(GĐ10) Dòng có link SP mà thiếu SKU — không xuất.</param>
 /// <param name="SkuConflicts">(GĐ10) Dòng có SKU trùng dòng của SP khác — không xuất.</param>
 /// <param name="SkuWarnings">(GĐ10) Cùng SP mà dòng sau khác SKU dòng đầu — dùng dòng đầu.</param>
+/// <param name="EditReport">(GĐ8d) Số SP đã xuất dùng tên / mô tả / giá từ Excel nguồn, phần còn lại rơi về dữ liệu cào. null = nguồn không đọc cột sửa.</param>
+/// <param name="EditNotes">(GĐ8d) Cảnh báo theo SP về dữ liệu sửa từ Excel (giá sai / dưới sàn / bị kẹp trần, tên hoặc mô tả rỗng sau khi làm sạch) — SP đã xuất, phần đó dùng dữ liệu cào (hoặc giá kẹp).</param>
 public sealed record MassUploadExportResult(
     string BatchId,
     IReadOnlyList<string> Files,
@@ -116,7 +118,9 @@ public sealed record MassUploadExportResult(
     IReadOnlyList<ExportItemNote>? AlreadyOnShopee = null,
     IReadOnlyList<ExportSourceSkuNote>? MissingSku = null,
     IReadOnlyList<ExportSourceSkuNote>? SkuConflicts = null,
-    IReadOnlyList<ExportSourceSkuNote>? SkuWarnings = null);
+    IReadOnlyList<ExportSourceSkuNote>? SkuWarnings = null,
+    ExportEditReport? EditReport = null,
+    IReadOnlyList<ExportItemNote>? EditNotes = null);
 
 /// <summary>Lượt xuất dừng vì cấu hình / dữ liệu vào sai (chưa ghi file nào). Câu lỗi để hiện thẳng cho user.</summary>
 public sealed class MassUploadExportException(string message, Exception? inner = null) : Exception(message, inner);
@@ -261,7 +265,7 @@ public sealed class MassUploadExporter
         _store = store;
         _worker = worker;
         _fetch = fetch;
-        _readSource = readSource ?? ExportSourceReader.ReadAsync;
+        _readSource = readSource ?? ((path, sheet, from, to, token) => ExportSourceReader.ReadAsync(path, sheet, from, to, token));
         _clock = clock ?? (() => DateTimeOffset.Now);
         _opt = options ?? new MassUploadExportOptions();
     }
@@ -329,6 +333,7 @@ public sealed class MassUploadExporter
         if (source.SkuColumn is null && source.MissingSku is { Count: > 0 })
             notices.Add("Sheet nguồn không có cột SKU (sheet không tiêu đề, không có cột D) — mọi dòng thiếu SKU.");
         if (_shopeeExisting is not null && shopeeShopId.Note is { } shopNote) notices.Add(shopNote);
+        if (source.Edit is { } editSheet) notices.AddRange(EditSheetNotices(editSheet, req.Sheet));
 
         // 2b. Chống trùng (GĐ10): SP nguồn trùng SP trên shop Shopee (Hub, kể cả SP đã mất) hoặc đã có trong sổ SKU đã xuất → bỏ, trừ khi
         // chọn xuất cả.
@@ -469,6 +474,9 @@ public sealed class MassUploadExporter
             var cdnItems = new List<ExportItemNote>();
             var groups = new Dictionary<ExportTemplate, List<MassUploadProduct>>();
             var notices2 = new List<string>();
+            // GĐ8d: dữ liệu sửa từ Excel nguồn. Đếm trên SP ĐÃ vào file (SP bị bỏ ở mapper không tính).
+            var editNotes = new List<ExportItemNote>();
+            int editProducts = 0, editName = 0, editDescription = 0, editPrice = 0, editAll = 0, editEmptySell = 0;
             if (dropped.Count > 0)
             {
                 notices2.Add($"{dropped.Count} ảnh chưa xong sau {minutes} phút chờ — đã bỏ (bấm \"Làm lại ảnh lỗi\" / xuất lại để thử lại).");
@@ -481,14 +489,36 @@ public sealed class MassUploadExporter
             {
                 if (dropped.Count > 0 && itemKeys[listing.ItemId].Count(dropped.Contains) is var n && n > 0)
                     warnings.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, $"{n} ảnh chưa xong, đã bỏ"));
-                var r = MassUploadMapper.Map(listing, defaults, template.Schema, resolve, parentSku: row.Sku);
+                var editWarnings = new List<string>();
+                var editUse = default(ExportEditUse);
+                var mapListing = row.Edit is { } edit
+                    ? ExportEdits.Apply(listing, edit, MassUploadLimits.Default, editWarnings, out editUse)
+                    : listing;
+                var r = MassUploadMapper.Map(mapListing, defaults, template.Schema, resolve, parentSku: row.Sku);
                 if (r is MassUploadSkip skip)
                 {
-                    var note = new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, skip.Reason);
-                    (skip.Reason.Contains("ảnh", StringComparison.OrdinalIgnoreCase) ? imageSkipped : skipped).Add(note);
+                    // Tên / mô tả đã bị thay bằng chữ từ Excel mà quá ngắn: nói rõ sửa ở cột nào, dòng nào.
+                    var reason = editUse.Name && skip.Reason.StartsWith("tên SP dưới", StringComparison.Ordinal)
+                        ? $"tên lấy từ cột \"{ExportEdits.NameHeader}\" ở dòng {row.ExcelRow} của file nguồn — {skip.Reason}"
+                        : editUse.Description && skip.Reason.StartsWith("mô tả dưới", StringComparison.Ordinal)
+                            ? $"mô tả lấy từ cột \"{ExportEdits.DescriptionHeader}\" ở dòng {row.ExcelRow} của file nguồn — {skip.Reason}"
+                            : skip.Reason;
+                    var note = new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, reason);
+                    (reason.Contains("ảnh", StringComparison.OrdinalIgnoreCase) ? imageSkipped : skipped).Add(note);
                     continue;
                 }
                 var product = (MassUploadProduct)r;
+                if (source.Edit is not null)
+                {
+                    editProducts++;
+                    if (editUse.Name) editName++;
+                    if (editUse.Description) editDescription++;
+                    if (editUse.Price) editPrice++;
+                    if (editUse is { Name: true, Description: true, Price: true }) editAll++;
+                    // Ô giá bán rỗng = không sửa giá (không phải lỗi): chỉ đếm, báo MỘT dòng cho cả lượt.
+                    if (source.Edit.HasSell && row.Edit is { Price: null, PriceProblem: null }) editEmptySell++;
+                    foreach (var w in editWarnings) editNotes.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, w));
+                }
                 foreach (var w in product.Warnings) warnings.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, w));
                 foreach (var note in product.Notes ?? []) itemNotes.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, note));
                 if (product.NeedsFix)
@@ -507,6 +537,7 @@ public sealed class MassUploadExporter
                         : $"{itemCdn.Count} ảnh tải từ CDN (chưa có trên Hub)"));
             }
             notices.AddRange(notices2);
+            if (editEmptySell > 0) notices.Add($"{editEmptySell} SP để trống giá bán → dùng giá cào.");
             // Hạn thật của lượt: CHỈ ảnh đi đường cũ (kho tạm) mà file trỏ tới. Link kho ảnh gốc Hub không hạn. Ảnh bảng size luôn
             // đi kho tạm: có ảnh SP đường cũ thì gộp vào hạn lượt; lượt toàn link Hub thì hạn lượt = null, chỉ báo hạn bảng size.
             var sizeChartExpiresAt = await _store.GetEarliestExpiryAsync(req.ShopKey, [sizeChart.Key], CancellationToken.None)
@@ -578,7 +609,8 @@ public sealed class MassUploadExporter
             return new MassUploadExportResult(req.BatchId, moved.ToList(), exported, source.Items.Count, source.DuplicateRows, notHarvested,
                 source.NoItemId, missingTemplates, imageSkipped, skipped, warnings, needsFix, failedImages, notices, true, expiresAt,
                 dropped.Count, itemNotes, usedHub, usedCdn, cdnItems, sizeChartExpiresAt, alreadyOnShopee, source.MissingSku, source.SkuConflicts,
-                source.SkuWarnings);
+                source.SkuWarnings, source.Edit is null ? null : new ExportEditReport(editProducts, editName, editDescription, editPrice, editAll),
+                source.Edit is null ? null : editNotes);
         }
         catch (Exception ex)
         {
@@ -610,6 +642,26 @@ public sealed class MassUploadExporter
                 throw new MassUploadExportException($"Ghi file lỗi: {ex.Message}{leftoverNote}", ex);
             throw;
         }
+    }
+
+    /// <summary>(GĐ8d) Cảnh báo MỘT lần cho cả lượt về cột sửa thiếu ở sheet nguồn (phần đó dùng dữ liệu cào).</summary>
+    internal static List<string> EditSheetNotices(ExportEditSheet sheet, string sheetName)
+    {
+        var notices = new List<string>();
+        if (!sheet.HasHeaderRow)
+        {
+            notices.Add($"Sheet \"{sheetName}\" không có dòng tiêu đề → không đọc được dữ liệu đã sửa; tên, mô tả, giá đều dùng dữ liệu cào.");
+            return notices;
+        }
+        var missing = new List<string>();
+        if (!sheet.HasName) missing.Add($"\"{ExportEdits.NameHeader}\" (tên)");
+        if (!sheet.HasDescription) missing.Add($"\"{ExportEdits.DescriptionHeader}\" (mô tả)");
+        if (!sheet.HasSell) missing.Add($"\"{ExportEdits.SellHeader}…\" (giá)");
+        if (missing.Count > 0)
+            notices.Add($"Sheet \"{sheetName}\" thiếu cột {string.Join(", ", missing)} → phần đó dùng dữ liệu cào.");
+        if (sheet.HasSell && !sheet.HasOriginal)
+            notices.Add($"Sheet \"{sheetName}\" không có cột \"{ExportEdits.OriginalHeader}\" → mọi phân loại lấy đúng giá bán (không giữ chênh lệch giữa các phân loại).");
+        return notices;
     }
 
     /// <summary>(GĐ10) shop_id Shopee dùng để chống trùng: shop đang gắn; chưa gắn thì ô D2 của file mẫu (kèm ghi chú). D2 khác shop đang gắn

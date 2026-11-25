@@ -1133,3 +1133,15 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:87-88`; `workspace/src/Shopee.Core/Scrape/HubVideoBulkPush.cs:79-105`
 - **Bằng chứng**: phản biện sửa backup 2026-11-25; không có code tự khôi phục.
 - **Vì sao không sửa ngay**: rủi ro chấp nhận; khi khôi phục tay: giữ `files/videos` hiện có hoặc `DELETE FROM files WHERE name LIKE 'videos/%'`.
+
+### P-20261125-19 · [MỞ] · NHẸ — Mapper tách cụm giá: hai cụm đông bằng nhau thì giữ cụm RẺ
+- **Thấy lúc**: phản biện GĐ8d app đăng SP (2026-11-25)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs:357-361`
+- **Bằng chứng**: `n > bestCount` giữ `lo` nhỏ nhất khi hoà; model [5.000, 100.000] chỉ còn phân loại 5.000. Có từ trước GĐ8d.
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ8d; cần chốt luật chọn cụm.
+
+### P-20261125-20 · [MỞ] · NHẸ — Hàm bỏ dấu `Fold` có 4 bản riêng trong Core
+- **Thấy lúc**: GĐ8d app đăng SP (2026-11-25)
+- **Ở đâu**: `ImportShopMatcher`, `ImportPostClickClassifier`, `ProductLimitToastClassifier` (`workspace/src/Shopee.Core/BigSeller/`), `workspace/src/Shopee.Core/MassUpload/Export/ExportSourceEdits.cs`
+- **Bằng chứng**: cùng việc bỏ dấu + `đ→d`, viết lại 4 lần; sửa luật một chỗ dễ lệch chỗ khác.
+- **Vì sao không sửa ngay**: dọn mã, không đổi hành vi.

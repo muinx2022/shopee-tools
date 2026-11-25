@@ -1473,6 +1473,27 @@ Khi xuất, app dùng các cột này để ghi đè dữ liệu cào, nên file
      cắt.
 5. **Báo cáo:** mỗi lượt ghi số SP đã dùng tên / mô tả / giá từ Excel, và số SP rơi về dữ liệu cào.
 6. **Làm sau GĐ10**, vì cùng đụng `ExportSourceReader` / exporter.
+7. **Chốt 2026-11-25** (GĐ10/10b/14 đã commit `6d0c04f`; user duyệt làm GĐ8d):
+   - User sửa thẳng trong **file Excel nguồn**, trên sheet theo tên shop (ô Sheet của tài khoản), ở đúng dòng của SP.
+     Lượt này chỉ đọc nguồn đó; **chưa làm** ô "File dữ liệu đã sửa" chọn file khác (đợi khi user cần).
+   - Đọc cùng một bản byte và cùng lần đọc sheet với `ExportSourceReader` (link, SKU), để dòng sửa luôn là dòng của SP đó.
+   - Ô giá có thể là số, hoặc chữ kiểu `200.000`, `200,000`, `200.000đ`, `200k`; đọc theo kiểu VN. Đọc không chắc chắn thì coi là sai:
+     dùng giá cào và cảnh báo, không đoán.
+   - Cùng một SP xuất hiện ở nhiều dòng (đã khử trùng theo itemId, giữ dòng đầu): dùng dữ liệu sửa của dòng đầu.
+8. **Kết quả 2026-11-25: XONG (nghiệm thu 13/13; phản biện 2 vòng), chưa commit.**
+   - Luật chốt thêm sau phản biện:
+     - giá Excel không chắc chắn thì cả SP dùng giá cào và có cảnh báo theo SP. Không chắc chắn là khi: giá bán hoặc giá gốc
+       < 1.000; chênh âm; sheet có cột giá gốc mà ô giá gốc rỗng; hoặc có model ra < 1.000;
+     - trần 120.000.000 thì kẹp và cảnh báo;
+     - model có giá cào ≤ 0 thì không áp giá Excel;
+     - ô giá bán rỗng thì chỉ đếm, cả lượt có một dòng gom;
+     - hai cột cùng khớp một loại thì dừng lượt xuất (màn đồng bộ Shopee đọc với `readEdits: false` nên không bị chặn);
+     - tên sửa < 10 ký tự, hoặc mô tả quá ngắn, thì bỏ SP, câu lỗi nêu cột và dòng.
+   - Chạy thật `ReadAsync` trên file "Linh QA – 18 shops" (19 sheet × 3.703 SP): 100% có giá Excel hợp lệ, 0 sheet trùng cột.
+     Chênh 170k / 265k / 264k.
+   - Test: Core MassUpload 681 pass, Upload 180 pass.
+   - Còn mở: giá gốc gõ thiếu số nhưng vẫn ≥ 1.000 (vd 12.900 thay 129.000) thì chênh phình mà không có cảnh báo. Cần user chốt trần
+     chênh, nếu muốn.
 
 ### GĐ10b: Tách app Upload thành 2 màn (user yêu cầu 2026-11-20)
 

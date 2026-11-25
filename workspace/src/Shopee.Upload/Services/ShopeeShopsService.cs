@@ -43,7 +43,7 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeSh
 
     public async Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default)
     {
-        var source = await ExportSourceReader.ReadAsync(workbookPath, sheet, 0, 0, ct).ConfigureAwait(false);
+        var source = await ExportSourceReader.ReadAsync(workbookPath, sheet, 0, 0, ct, readEdits: false).ConfigureAwait(false);
         var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in source.Items) map.TryAdd(row.Sku.Trim(), row.ItemId);
         return map;

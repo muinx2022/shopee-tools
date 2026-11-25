@@ -97,6 +97,10 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
         HubLinksRetryDelays = [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(20)],
     };
 
+    // GĐ8d: tình trạng cột sửa của nguồn giả (null = nguồn không đọc cột sửa). realSource = đọc file Excel thật bằng ExportSourceReader.
+    private ExportEditSheet? _editSheet;
+    private bool _realSource;
+
     private MassUploadExporter Exporter() => new(_store, _worker,
         (ids, _) =>
         {
@@ -104,7 +108,9 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
             if (_fetchThrow?.Invoke() is { } fx) throw fx;
             return Task.FromResult<IReadOnlyList<HarvestedItemData>>(ids.Where(_hubData.ContainsKey).Select(i => _hubData[i]).ToList());
         },
-        (_, _, _, _, _) => Task.FromResult(new ExportSource(_rows.ToList(), [new ExportSourceLink(99, "https://shopee.vn/shop-abc")], 1, _rows.Count + 2)),
+        _realSource ? null
+            : (_, _, _, _, _) => Task.FromResult(new ExportSource(_rows.ToList(), [new ExportSourceLink(99, "https://shopee.vn/shop-abc")], 1, _rows.Count + 2,
+                Edit: _editSheet)),
         () => _clock.Now, _options, hubLinks: _hubLinks is null ? null : (shop, ids, ct) =>
         {
             lock (_hubLinkCalls) _hubLinkCalls.Add((shop, ids));
@@ -1280,5 +1286,329 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
         var r = await Run(Request(Advanced) with { ShopeeShopId = 123, AllowTemplateShopeeShopMismatch = true });
         Assert.Equal(1, r.ExportedItems);
         Assert.Contains(r.Notices, n => n.Contains($"File mẫu của shop_id {templateShop}", StringComparison.Ordinal));
+    }
+
+    // ── GĐ8d: dữ liệu đã sửa từ Excel nguồn ─────────────────────────────────────────────────────────────────────────
+
+    private const string EditedName = "Vòng tay bạc nữ đã sửa tên từ file Excel nguồn";
+    private static readonly string EditedDescription = "Mô tả đã sửa từ file Excel nguồn: " + MassUploadTestData.LongText(150);
+
+    /// <summary>(SKU cha, giá trị) của cột <paramref name="code"/> theo thứ tự dòng của file xuất.</summary>
+    private static List<(string Sku, string Value)> Column(string xlsx, string code)
+    {
+        var schema = TemplateSchema.Load(xlsx);
+        Assert.True(schema.TryGetColumn(MassUploadMapper.ColParentSku, out var sku));
+        Assert.True(schema.TryGetColumn(code, out var col));
+        return ReadSheet(xlsx, TemplateSchema.MainSheetName).Where(r => r.Key >= TemplateSchema.DataStartRow).OrderBy(r => r.Key)
+            .Select(r => (r.Value.TryGetValue(sku.Letter, out var s) ? s.Value : "", r.Value.TryGetValue(col.Letter, out var c) ? c.Value : ""))
+            .ToList();
+    }
+
+    private static List<long> PricesOf(string xlsx, string sku) =>
+        Column(xlsx, MassUploadMapper.ColPrice).Where(x => x.Sku == sku).Select(x => long.Parse(x.Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+
+    private static ExportRowEdit Edit(string? name = null, string? desc = null, long? sell = null, long? original = null, string? problem = null) =>
+        new(name, desc, sell is { } s ? new ExportRowPrice(s, original) : null, problem);
+
+    [Fact]
+    public async Task DuLieuSua_TenMoTaGiaTuExcel_VaoFileXuat_GiaCongChenhTungPhanLoai_SpOTrongGiuDuLieuCao_BaoCaoDem()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        var baseline = await Run(Request(Advanced));                       // lượt đối chứng: chưa có dữ liệu sửa
+        var baseFile = Assert.Single(baseline.Files);
+        Assert.Equal(new ExportEditReport(2, 0, 0, 0, 0), baseline.EditReport);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+
+        _rows[0] = _rows[0] with { Edit = Edit(EditedName, EditedDescription, sell: 350_000, original: 200_000) };   // chênh +150.000
+        _rows[1] = _rows[1] with { Edit = Edit() };                                                                   // mọi ô rỗng
+        var r = await Run(Request(Advanced) with { BatchId = "lot-2" });
+
+        var file = Assert.Single(r.Files);
+        var skuA = SkuOf(a);
+        var skuB = SkuOf(b);
+        Assert.All(Column(file, MassUploadMapper.ColName).Where(x => x.Sku == skuA), x => Assert.Equal(EditedName, x.Value));
+        Assert.All(Column(file, MassUploadMapper.ColDescription).Where(x => x.Sku == skuA), x => Assert.Equal(EditedDescription, x.Value));
+        var basePricesA = PricesOf(baseFile, skuA);
+        Assert.Equal(basePricesA.Count, PricesOf(file, skuA).Count);
+        Assert.Equal(basePricesA.Select(p => p + 150_000), PricesOf(file, skuA));               // từng phân loại cộng chênh, giữ chênh lệch giữa chúng
+        Assert.True(basePricesA.Distinct().Count() > 1);                                         // fixture thật có nhiều giá → test có nghĩa
+        // SP b: ô rỗng → y hệt lượt đối chứng (tên, mô tả, giá cào).
+        foreach (var code in new[] { MassUploadMapper.ColName, MassUploadMapper.ColDescription, MassUploadMapper.ColPrice })
+            Assert.Equal(Column(baseFile, code).Where(x => x.Sku == skuB), Column(file, code).Where(x => x.Sku == skuB));
+        Assert.Equal(new ExportEditReport(2, 1, 1, 1, 1), r.EditReport);
+        Assert.Equal((1, 1, 1, 1), (r.EditReport!.NameFallback, r.EditReport.DescriptionFallback, r.EditReport.PriceFallback, r.EditReport.FallbackProducts));
+        Assert.Empty(r.EditNotes!);
+        Assert.Equal(["1 SP để trống giá bán → dùng giá cào."], r.Notices);   // SP b: ô giá bán rỗng, chỉ MỘT dòng gom cho cả lượt
+    }
+
+    [Fact]
+    public async Task DuLieuSua_ChiGiaBan_MoiPhanLoaiBangGiaBan()
+    {
+        var a = AddSource(Vong2Tang);
+        _editSheet = new ExportEditSheet(true, true, true, true, false);
+        _rows[0] = _rows[0] with { Edit = Edit(sell: 299_000) };
+
+        var r = await Run(Request(Advanced));
+
+        var prices = PricesOf(Assert.Single(r.Files), SkuOf(a));
+        Assert.NotEmpty(prices);
+        Assert.All(prices, p => Assert.Equal(299_000, p));
+        Assert.Equal(new ExportEditReport(1, 0, 0, 1, 0), r.EditReport);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_GiaKepVaGiaSai_CanhBaoTheoSp_SpBiMapperBoKhongTinhVaoBaoCao()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        var c = AddSource(Na4Model);                                       // ngành 100637: không có mẫu → không xuất
+        var baseline = await Run(Request(Advanced));                       // giá cào của a
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(sell: 2_000, original: 900_000_000) };                              // chênh âm cực lớn → model ra < 1.000
+        _rows[1] = _rows[1] with { Edit = Edit(name: "Áo", sell: 300_000, original: 100_000) };                    // tên sửa < 10 ký tự → mapper bỏ SP
+        _rows[2] = _rows[2] with { Edit = Edit(problem: "giá bán ở file nguồn không đọc được → dùng giá cào") };
+
+        var r = await Run(Request(Advanced) with { BatchId = "lot-2" });
+
+        Assert.Equal(1, r.ExportedItems);
+        Assert.Equal(new ExportEditReport(1, 0, 0, 0, 0), r.EditReport);   // chỉ SP a đã vào file; giá Excel KHÔNG dùng → không đếm
+        var note = Assert.Single(r.EditNotes!);
+        Assert.Equal((a, _rows[0].ExcelRow), (note.ItemId, note.ExcelRow));
+        Assert.Contains("dưới 1000", note.Text);
+        Assert.Contains("dùng giá cào", note.Text);
+        Assert.Equal(PricesOf(baseline.Files[0], SkuOf(a)), PricesOf(Assert.Single(r.Files), SkuOf(a)));   // giá cào nguyên vẹn, không bị kẹp lên 1.000
+        var skip = Assert.Single(r.Skipped);
+        Assert.Equal(b, skip.ItemId);
+        Assert.Contains("tên SP dưới 10 ký tự", skip.Text);
+        Assert.Contains($"tên lấy từ cột \"Tên sp đã sửa\" ở dòng {_rows[1].ExcelRow} của file nguồn", skip.Text);
+        Assert.Equal([c], r.MissingTemplates.SelectMany(m => m.Items).Select(i => i.ItemId));
+    }
+
+    [Fact]
+    public async Task DuLieuSua_GiaTren120Trieu_KepVeTran_ConTinhLaGiaTuExcel_CanhBao()
+    {
+        var a = AddSource(Vong2Tang);
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(sell: 500_000_000, original: 100_000) };
+
+        var r = await Run(Request(Advanced));
+
+        Assert.All(PricesOf(Assert.Single(r.Files), SkuOf(a)), p => Assert.Equal(120_000_000, p));
+        Assert.Equal(new ExportEditReport(1, 0, 0, 1, 0), r.EditReport);
+        Assert.Contains("vượt 120000000", Assert.Single(r.EditNotes!).Text);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_MoTaExcelQuaNganLamSpBiBo_CauLoiNeuCotVaDong()
+    {
+        var a = AddSource(Vong2Tang, title: "Vòng tay bạc");               // tên cào ngắn → mô tả ghép thêm vẫn dưới 100
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(desc: ".") };
+
+        var r = await Run(Request(Advanced));
+
+        Assert.Empty(r.Files);
+        var skip = Assert.Single(r.Skipped);
+        Assert.Equal(a, skip.ItemId);
+        Assert.Contains($"mô tả lấy từ cột \"Mô tả sản phẩm\" ở dòng {_rows[0].ExcelRow} của file nguồn", skip.Text);
+        Assert.Contains("mô tả dưới 100 ký tự", skip.Text);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_TenMoTaChiCoKyTuKhongHopLe_QuayVeChuCao_CanhBaoTheoSp_KhongDemLaTuExcel()
+    {
+        AddSource(Vong2Tang);
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(name: "\u0001", desc: "\u0002") };
+
+        var r = await Run(Request(Advanced));
+
+        Assert.Equal(new ExportEditReport(1, 0, 0, 0, 0), r.EditReport);
+        Assert.Equal(2, r.EditNotes!.Count);
+        Assert.Contains(r.EditNotes!, n => n.Text.Contains("\"Tên sp đã sửa\"") && n.Text.Contains("dùng tên cào"));
+    }
+
+    [Fact]
+    public async Task DuLieuSua_CauGomGiaBanTrong_ChiDemORong_KhongDemGiaSaiKhongDemGiaRoiVeCao_KhongBaoKhiKhongCoCotGiaBan()
+    {
+        var a = AddSource(Vong2Tang);            // ô giá bán rỗng
+        var b = AddSource(VongMotaAnh);          // giá sai (cảnh báo riêng)
+        var c = AddSource(Na4Model);             // giá Excel hợp lệ
+        var d = AddSource(AoKhongBienThe);       // giá Excel không dùng được: model ra dưới sàn
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit() };
+        _rows[1] = _rows[1] with { Edit = Edit(problem: "giá bán \"abc\" ở file nguồn không đọc được → dùng giá cào") };
+        _rows[2] = _rows[2] with { Edit = Edit(sell: 300_000, original: 100_000) };
+        _rows[3] = _rows[3] with { Edit = Edit(sell: 2_000, original: 900_000_000) };
+
+        var r = await Run(Request(Advanced, Basic));
+
+        Assert.Equal(4, r.ExportedItems);
+        Assert.Equal(["1 SP để trống giá bán → dùng giá cào."], r.Notices.Where(n => n.Contains("để trống giá bán", StringComparison.Ordinal)));
+        Assert.Equal(2, r.EditNotes!.Count);                                // b (giá sai) và d (dưới sàn); a không có cảnh báo
+        Assert.Equal(new ExportEditReport(4, 0, 0, 1, 0), r.EditReport);
+        _ = (a, b, c, d);
+
+        // Sheet không có cột giá bán: ô giá "rỗng" của mọi SP không phải là "để trống" — không có câu gom.
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        _editSheet = new ExportEditSheet(true, true, true, false, false);
+        _rows[2] = _rows[2] with { Edit = Edit() };
+        var noSell = await Run(Request(Advanced, Basic) with { BatchId = "lot-2" });
+        Assert.DoesNotContain(noSell.Notices, n => n.Contains("để trống giá bán", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DuLieuSua_HaiCotGiaBanTrongSheet_DungLuot_NeuTenCot_ChuaTaoLuotChuaGhiFile()
+    {
+        var a = AddSource(Vong2Tang);
+        var listing = ShopeeListingReader.Read(HarvestTestData.Fixture(Vong2Tang));
+        var path = Path.Combine(_dir, "nguon-trung-cot.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws = wb.AddWorksheet("Shop Một");
+            string[] headers = ["link sp", "giá gốc", "giá bán", "SKU", "Giá bán (giá gốc +150k)"];
+            for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+            ws.Cell(2, 1).Value = $"https://shopee.vn/sp-i.{listing.ShopId}.{a}";
+            ws.Cell(2, 4).Value = SkuOf(a);
+            wb.SaveAs(path);
+        }
+        _realSource = true;
+
+        var ex = await Assert.ThrowsAsync<MassUploadExportException>(() => Run(Request(Advanced) with { WorkbookPath = path, Sheet = "Shop Một" }));
+
+        Assert.Contains("\"giá bán\"", ex.Message);
+        Assert.Contains("\"Giá bán (giá gốc +150k)\"", ex.Message);
+        Assert.Empty(await _store.ListBatchesAsync());
+        Assert.False(Directory.Exists(OutDir) && Directory.GetFileSystemEntries(OutDir).Length > 0);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_AllFromExcel_CanDuCaTenMoTaGia()
+    {
+        AddSource(Vong2Tang);
+        AddSource(VongMotaAnh);
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(EditedName, null, sell: 350_000, original: 200_000) };             // tên + giá, không mô tả
+        _rows[1] = _rows[1] with { Edit = Edit(EditedName, EditedDescription, sell: 350_000, original: 200_000) };   // đủ ba
+
+        var r = await Run(Request(Advanced));
+
+        Assert.Equal(new ExportEditReport(2, 2, 1, 2, 1), r.EditReport);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_GiaBanRongHoacSai_DungGiaCao_CanhBaoGhiRoDong()
+    {
+        var a = AddSource(Vong2Tang);
+        var baseline = await Run(Request(Advanced));                       // nguồn chưa có cột sửa → không báo cáo
+        Assert.Null(baseline.EditReport);
+        Assert.Null(baseline.EditNotes);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        _rows[0] = _rows[0] with { Edit = Edit(problem: "giá bán \"liên hệ\" ở file nguồn không đọc được → dùng giá cào") };
+
+        var r = await Run(Request(Advanced) with { BatchId = "lot-2" });
+
+        Assert.Equal(PricesOf(baseline.Files[0], SkuOf(a)), PricesOf(r.Files[0], SkuOf(a)));
+        var note = Assert.Single(r.EditNotes!);
+        Assert.Contains("\"liên hệ\"", note.Text);
+        Assert.Equal(new ExportEditReport(1, 0, 0, 0, 0), r.EditReport);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_OTenMoTaGiaBanRong_KhongCanhBaoTungSp_ChiDem_MotDongGomChoCaLuot()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        var baseline = await Run(Request(Advanced));
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        _editSheet = new ExportEditSheet(true, true, true, true, true);
+        // Cả hai SP: tên, mô tả, giá bán rỗng (user không sửa). Dòng của a có giá gốc nhưng giá bán rỗng.
+        _rows[0] = _rows[0] with { Edit = new ExportRowEdit(null, null, null, null) };
+        _rows[1] = _rows[1] with { Edit = new ExportRowEdit(null, null, null, null) };
+
+        var r = await Run(Request(Advanced) with { BatchId = "lot-2" });
+
+        Assert.Equal(2, r.ExportedItems);
+        Assert.Empty(r.EditNotes!);                                                    // không cảnh báo theo từng SP
+        Assert.Empty(r.Warnings.Where(w => w.Text.Contains("giá bán", StringComparison.Ordinal)));
+        Assert.Equal(["2 SP để trống giá bán → dùng giá cào."], r.Notices);            // một dòng gom
+        Assert.Equal(new ExportEditReport(2, 0, 0, 0, 0), r.EditReport);              // vẫn đếm vào "rơi về dữ liệu cào"
+        Assert.Equal(PricesOf(baseline.Files[0], SkuOf(a)), PricesOf(r.Files[0], SkuOf(a)));
+        Assert.Equal(PricesOf(baseline.Files[0], SkuOf(b)), PricesOf(r.Files[0], SkuOf(b)));
+    }
+
+    [Fact]
+    public async Task DuLieuSua_ThieuCot_BaoMotLanChoCaLuot()
+    {
+        AddSource(Vong2Tang);
+        AddSource(VongMotaAnh);
+        _editSheet = new ExportEditSheet(true, false, false, true, false);
+
+        var r = await Run(Request(Advanced));
+
+        Assert.Equal(2, r.ExportedItems);
+        var missing = Assert.Single(r.Notices, n => n.Contains("thiếu cột", StringComparison.Ordinal));
+        Assert.Contains("\"Tên sp đã sửa\" (tên), \"Mô tả sản phẩm\" (mô tả)", missing);
+        Assert.Single(r.Notices, n => n.Contains("mọi phân loại lấy đúng giá bán", StringComparison.Ordinal));
+        Assert.Equal(new ExportEditReport(2, 0, 0, 0, 0), r.EditReport);
+    }
+
+    [Fact]
+    public async Task DuLieuSua_DocThatTuFileExcel_TenMoTaGia_DungDongCuaSp_TrungDongDungDongDau()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        var listingA = ShopeeListingReader.Read(HarvestTestData.Fixture(Vong2Tang));
+        var listingB = ShopeeListingReader.Read(HarvestTestData.Fixture(VongMotaAnh));
+        var baseline = await Run(Request(Advanced));
+        var baseFile = Assert.Single(baseline.Files);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+
+        var path = Path.Combine(_dir, "nguon-that.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws = wb.AddWorksheet("Shop Một");
+            string[] headers = ["link sp", "giá gốc", "Giá bán (giá gốc +150k)", "SKU", "Tên sp", "Tên SP đã sửa", "Mô tả sản phẩm"];
+            for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+            // Dòng 2: SP b — chỉ giá (chữ kiểu Việt), tên / mô tả rỗng.
+            ws.Cell(2, 1).Value = $"https://shopee.vn/sp-i.{listingB.ShopId}.{b}";
+            ws.Cell(2, 2).Value = "100.000đ";
+            ws.Cell(2, 3).Value = "250k";
+            ws.Cell(2, 4).Value = SkuOf(b);
+            // Dòng 3: SP a — số Excel + tên + mô tả.
+            ws.Cell(3, 1).Value = $"https://shopee.vn/sp-i.{listingA.ShopId}.{a}";
+            ws.Cell(3, 2).Value = 200000;
+            ws.Cell(3, 3).Value = 350000;
+            ws.Cell(3, 4).Value = SkuOf(a);
+            ws.Cell(3, 5).Value = "tên gốc không dùng";
+            ws.Cell(3, 6).Value = EditedName;
+            ws.Cell(3, 7).Value = EditedDescription;
+            // Dòng 4: lại SP a (trùng dòng) với dữ liệu khác → bị bỏ, dùng dòng 3.
+            ws.Cell(4, 1).Value = $"https://shopee.vn/product/{listingA.ShopId}/{a}";
+            ws.Cell(4, 3).Value = 999000;
+            ws.Cell(4, 4).Value = SkuOf(a);
+            ws.Cell(4, 6).Value = "tên của dòng trùng, không được dùng";
+            wb.SaveAs(path);
+        }
+        _realSource = true;
+
+        var r = await Run(Request(Advanced) with { WorkbookPath = path, Sheet = "Shop Một", BatchId = "lot-2" });
+
+        var file = Assert.Single(r.Files);
+        Assert.Equal(2, r.ExportedItems);
+        Assert.Equal(1, r.DuplicateRows);
+        Assert.Empty(r.Notices);
+        Assert.All(Column(file, MassUploadMapper.ColName).Where(x => x.Sku == SkuOf(a)), x => Assert.Equal(EditedName, x.Value));
+        Assert.All(Column(file, MassUploadMapper.ColDescription).Where(x => x.Sku == SkuOf(a)), x => Assert.Equal(EditedDescription, x.Value));
+        Assert.Equal(PricesOf(baseFile, SkuOf(a)).Select(p => p + 150_000), PricesOf(file, SkuOf(a)));         // 350.000 − 200.000
+        Assert.Equal(PricesOf(baseFile, SkuOf(b)).Select(p => p + 150_000), PricesOf(file, SkuOf(b)));         // 250k − 100.000đ
+        foreach (var code in new[] { MassUploadMapper.ColName, MassUploadMapper.ColDescription })
+            Assert.Equal(Column(baseFile, code).Where(x => x.Sku == SkuOf(b)), Column(file, code).Where(x => x.Sku == SkuOf(b)));
+        Assert.Equal(new ExportEditReport(2, 1, 1, 2, 1), r.EditReport);
+        Assert.Empty(r.EditNotes!);
     }
 }

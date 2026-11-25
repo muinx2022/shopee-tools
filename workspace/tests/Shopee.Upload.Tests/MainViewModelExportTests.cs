@@ -1212,4 +1212,46 @@ a_1.xlsx"]) with
         Assert.Contains("Thiếu SKU — dòng 3: l3", lines);
         Assert.Contains("Trùng SKU — dòng 4 (SP 300): SKU B00004 trùng ở dòng 4, 5 (SP khác nhau) — không xuất", lines);
     }
+
+    // ─────────────── GĐ8d: dữ liệu đã sửa từ Excel nguồn ───────────────
+
+    [Fact]
+    public void BaoCao_DuLieuSuaTuExcel_DemTheoTungPhan_CanhBaoGiaTheoSp()
+    {
+        var r = Result("lot", [@"D:\ra\a_1.xlsx"]) with
+        {
+            EditReport = new ExportEditReport(10, 8, 7, 9, 6),
+            EditNotes = [new ExportItemNote(4, 44, "l4", "giá bán \"liên hệ\" ở file nguồn không đọc được → dùng giá cào")],
+            Notices = ["Sheet \"Shop A\" thiếu cột \"Mô tả sản phẩm\" (mô tả) → phần đó dùng dữ liệu cào."],
+        };
+
+        var lines = MainViewModel.DescribeResult(r);
+
+        Assert.Contains("Dữ liệu sửa từ Excel (trên 10 SP đã xuất): dùng tên 8, mô tả 7, giá 9; rơi về dữ liệu cào: tên 2, mô tả 3, giá 1 " +
+                        "(4 SP có ít nhất một phần dùng dữ liệu cào).", lines);
+        Assert.Contains("Dữ liệu sửa — dòng 4 (SP 44): giá bán \"liên hệ\" ở file nguồn không đọc được → dùng giá cào", lines);
+        Assert.Contains("Lưu ý: Sheet \"Shop A\" thiếu cột \"Mô tả sản phẩm\" (mô tả) → phần đó dùng dữ liệu cào.", lines);
+        // Nguồn không đọc cột sửa: không có dòng nào về dữ liệu sửa.
+        Assert.DoesNotContain(MainViewModel.DescribeResult(Result("lot", [@"D:\ra\a_1.xlsx"])), l => l.Contains("Excel", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Xuat_CoDuLieuSua_TomTatVaChiTietHienOKetQua()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "a_1.xlsx")]) with
+            {
+                EditReport = new ExportEditReport(2, 2, 1, 2, 1),
+            }),
+        };
+        var vm = NewVm(export, new FakePrompts());
+        vm.Settings.ExportDirectory = @"D:\ra";
+
+        await vm.ExportCommand.ExecuteAsync(null);
+
+        Assert.Contains("dữ liệu sửa từ Excel: tên 2/2, mô tả 1/2, giá 2/2", vm.ExportStatus);
+        Assert.Contains("rơi về dữ liệu cào: tên 0, mô tả 1, giá 0 (1 SP", vm.ExportResultText);
+    }
 }

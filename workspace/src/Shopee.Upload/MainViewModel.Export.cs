@@ -486,6 +486,7 @@ public sealed partial class MainViewModel
                       (r.SkuConflicts is { Count: > 0 } skuDup ? $" · trùng SKU {skuDup.Count} dòng" : "") +
                       (r.DuplicateRows > 0 ? $" · dòng trùng SP {r.DuplicateRows}" : "") +
                       (r.ImagesDroppedPending > 0 ? $" · ảnh chưa xong đã bỏ {r.ImagesDroppedPending}" : "") +
+                      (r.EditReport is { } er ? $" · dữ liệu sửa từ Excel: tên {er.NameFromExcel}/{er.Products}, mô tả {er.DescriptionFromExcel}/{er.Products}, giá {er.PriceFromExcel}/{er.Products}" : "") +
                       $" · cảnh báo cắt {r.Warnings.Count} · thiếu thuộc tính {r.NeedsFix.Count}" +
                       $" · ảnh: {r.HubImages} từ Hub, {r.CdnImages} tải CDN." +
                       (r.Files.Count > 0 ? " " + DeadlineText(r) : "");
@@ -517,6 +518,13 @@ public sealed partial class MainViewModel
         if (r.HubImages > 0 || r.CdnImages > 0) lines.Add($"Ảnh SP: {r.HubImages} lấy link Hub, {r.CdnImages} tải từ CDN.");
         foreach (var n in r.CdnItems ?? []) lines.Add($"Tải CDN — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
         foreach (var n in r.Notices) lines.Add("Lưu ý: " + n);
+        if (r.EditReport is { } er)
+        {
+            lines.Add($"Dữ liệu sửa từ Excel (trên {er.Products} SP đã xuất): dùng tên {er.NameFromExcel}, mô tả {er.DescriptionFromExcel}, " +
+                      $"giá {er.PriceFromExcel}; rơi về dữ liệu cào: tên {er.NameFallback}, mô tả {er.DescriptionFallback}, giá {er.PriceFallback} " +
+                      $"({er.FallbackProducts} SP có ít nhất một phần dùng dữ liệu cào).");
+            foreach (var n in r.EditNotes ?? []) lines.Add($"Dữ liệu sửa — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
+        }
         foreach (var m in r.MissingTemplates)
             lines.Add($"Thiếu mẫu ngành {m.TopCategoryId} ({m.Items.Count} SP): dòng " +
                       string.Join(", ", m.Items.Select(i => i.ExcelRow.ToString(CultureInfo.InvariantCulture))));
