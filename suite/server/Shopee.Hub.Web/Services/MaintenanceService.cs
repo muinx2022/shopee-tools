@@ -6,7 +6,7 @@ namespace Shopee.Hub.Web.Services;
 /// Bảo trì nền: (1) mỗi 60s gọi ListAssignments() để KÍCH SweepStaleLocked chạy KỂ CẢ khi không có client
 /// nào poll (trên máy Hub WPF cũ, sweep chỉ chạy khi có traffic /fleet hoặc /assignments) → việc 'running'
 /// mồ côi vẫn được đánh 'failed' đúng hạn, nhả khoá tài khoản. (2) Mỗi ngày ~03:00 UTC: snapshot hub.db +
-/// copy thư mục files\ vào backups\yyyyMMdd\ (giữ 7 bản) + wal_checkpoint(TRUNCATE) cho WAL khỏi phình.
+/// copy thư mục files\ (trừ videos\) vào backups\yyyyMMdd\ (giữ 7 bản) + wal_checkpoint(TRUNCATE) cho WAL khỏi phình.
 /// (3) Mỗi nhịp: xoá ảnh hết hạn của kho ảnh công khai (<see cref="PublicMediaStore"/>).
 /// </summary>
 public sealed class MaintenanceService : BackgroundService
@@ -85,25 +85,58 @@ public sealed class MaintenanceService : BackgroundService
         Directory.CreateDirectory(dir);
 
         _db.VacuumInto(Path.Combine(dir, "hub.db"));    // snapshot nhất quán + checkpoint WAL
-        CopyDir(_db.FilesDir, Path.Combine(dir, "files"));
+        CopyDir(_db.FilesDir, Path.Combine(dir, "files"), boQuaThuMucCap1: "videos");
 
-        // Giữ 7 bản mới nhất.
+        // Giữ 7 bản ngày mới nhất; chỉ đụng thư mục tên yyyyMMdd (pg, pre-*... của người/cron khác để nguyên).
         try
         {
-            var old = Directory.GetDirectories(backupsRoot).OrderByDescending(Path.GetFileName).Skip(7);
-            foreach (var d in old) Directory.Delete(d, recursive: true);
+            foreach (var d in ChonBanNgayCanXoa(Directory.GetDirectories(backupsRoot), GiuBanNgay))
+                Directory.Delete(d, recursive: true);
         }
         catch { }
         _log.LogInformation("backup done → {Dir}", dir);
     }
 
-    private static void CopyDir(string src, string dst)
+    private const int GiuBanNgay = 7;
+
+    /// <summary>
+    /// Trong các thư mục con của backups\, chọn thư mục NGÀY (đúng 8 chữ số yyyyMMdd, ngày hợp lệ) cũ hơn
+    /// <paramref name="giu"/> bản mới nhất để xoá. Thư mục tên khác (pg, pre-*, 20261399...) không bao giờ có mặt
+    /// trong kết quả.
+    /// </summary>
+    internal static List<string> ChonBanNgayCanXoa(IEnumerable<string> thuMucCon, int giu)
+    {
+        return thuMucCon
+            .Select(d => (Dir: d, Ten: Path.GetFileName(d)))
+            .Where(x => LaTenBanNgay(x.Ten))
+            .OrderByDescending(x => x.Ten, StringComparer.Ordinal)
+            .Skip(giu)
+            .Select(x => x.Dir)
+            .ToList();
+    }
+
+    private static bool LaTenBanNgay(string ten)
+        => ten.Length == 8 && ten.All(char.IsAsciiDigit)
+           && DateTime.TryParseExact(ten, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+               System.Globalization.DateTimeStyles.None, out _);
+
+    /// <summary>
+    /// Chép cây thư mục. <paramref name="boQuaThuMucCap1"/> chỉ bỏ thư mục con CẤP 1 trùng tên (phân biệt hoa thường,
+    /// như IsVideoName); cùng tên ở cấp sâu hơn vẫn chép. Backup đêm bỏ <c>files/videos</c>: đó là bộ đệm chuyển video
+    /// giữa các máy, có hạn 30 ngày, đẩy lại được — chép mỗi đêm hàng chục GB làm đầy đĩa VPS.
+    /// </summary>
+    internal static void CopyDir(string src, string dst, string? boQuaThuMucCap1 = null)
     {
         if (!Directory.Exists(src)) return;
         Directory.CreateDirectory(dst);
         foreach (var f in Directory.GetFiles(src))
             File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), overwrite: true);
         foreach (var d in Directory.GetDirectories(src))
-            CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
+        {
+            var ten = Path.GetFileName(d);
+            if (boQuaThuMucCap1 is not null && string.Equals(ten, boQuaThuMucCap1, StringComparison.Ordinal))
+                continue;
+            CopyDir(d, Path.Combine(dst, ten));
+        }
     }
 }

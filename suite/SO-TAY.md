@@ -1085,3 +1085,51 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `workspace/tests/Shopee.Core.Tests/HarvestOutboxWorkerTests.cs`
 - **Bằng chứng**: gặp ở các vòng GĐ8 — phải chạy lọc `Harvest|LocalMedia|Pdp` và tách riêng OutboxWorker (47 đạt).
 - **Vì sao không sửa ngay**: dọn hạ tầng test là việc riêng.
+
+### P-20261125-11 · [MỞ] · NHẸ — **Nghi ngờ**: test `HarvestMediaServiceTests.LuotAnh_LamHetViec_GhiSoLieuCongDon_ViecXongRoiHang_FileHangDoiRong` chập chờn khi máy bận
+- **Thấy lúc**: phiên app đăng SP chạy đủ `Shopee.Core.Tests` (2026-11-25)
+- **Ở đâu**: `workspace/tests/Shopee.Core.Tests/HarvestMediaServiceTests.cs`
+- **Bằng chứng**: đỏ 1 lần trong một lượt chạy kéo dài 19 phút (thường ~2,5 phút); chạy riêng lại 69/69 xanh, chưa dựng lại được.
+- **Vì sao không sửa ngay**: chưa tái hiện; nghi phụ thuộc thời gian/độ trễ máy.
+
+### P-20261125-12 · [MỞ] · VỪA — Backup đêm của Hub chép nguyên `files/` (11 GB, gần hết là `files/videos`) mỗi ngày: 2 bản giữ lại chiếm 22 GB trên VPS, mỗi lần chạy ghi lại 11 GB
+- **Thấy lúc**: kiểm VPS đầy (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:81-108` (`Backup`, `CopyDir`)
+- **Bằng chứng**: `du` trên VPS — `/var/lib/shopee-hub/backups/20261124` 11G, `/20261125` 11G; `files/videos` 11G (5.337 file `.mp4`, 0 file mới trong 7 ngày) — chép lại y nguyên mỗi đêm.
+- **Vì sao không sửa ngay**: cần user quyết (bỏ video khỏi backup / chép bằng hard link / giữ ít bản hơn).
+
+### P-20261125-13 · [MỞ] · NHẸ — Luật "giữ 7 bản backup mới nhất" đếm cả thư mục không phải ngày (`pg`, `pre-*`, `predelete-*`) nên thực tế chỉ giữ 2 bản ngày
+- **Thấy lúc**: kiểm VPS đầy (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:93`
+- **Bằng chứng**: `backups/` có 5 thư mục không phải ngày + 2 thư mục ngày = đúng 7; sắp xếp giảm dần theo tên thì chữ đứng trước số nên bản ngày cũ nhất bị xoá trước.
+- **Vì sao không sửa ngay**: ngoài phạm vi; hiện vô tình lại giúp đỡ tốn đĩa.
+
+### P-20261125-14 · [MỞ] · NHẸ — Test ghi vào thư mục video THẬT của máy: `D:\shopee-videos\424242.none.json` (itemId giả của test)
+- **Thấy lúc**: kiểm ảnh/video trên máy (2026-11-25)
+- **Ở đâu**: test Harvest đọc `local-media.json` / thư mục mặc định thật (cùng gốc với P-20261125-9)
+- **Bằng chứng**: file 118 byte tạo 2026-11-25 03:44, itemId 424242 không phải SP thật.
+- **Vì sao không sửa ngay**: vô hại (không SP nào trùng id); dọn hạ tầng test là việc riêng.
+
+### P-20261125-15 · [MỞ] · VỪA — Bước xoay vòng backup đêm chạy SAU snapshot + chép file: đĩa đầy thì `Backup` ném lỗi trước khi xóa bản cũ, đĩa đầy không tự thoát, thư mục ngày chép dở vẫn chiếm một suất
+- **Thấy lúc**: sửa backup đêm Hub (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:87-96`
+- **Bằng chứng**: phản biện sửa backup 2026-11-25 — `VacuumInto`/`CopyDir` ném ra `catch` ngoài, khối xoay vòng không chạy.
+- **Vì sao không sửa ngay**: ngoài phạm vi bản vá; nay đĩa còn trống nhiều.
+
+### P-20261125-16 · [MỞ] · NHẸ — `catch { }` quanh vòng xóa bản backup cũ không ghi log — xóa lỗi (khóa, quyền root) lặp lại mỗi đêm không dấu vết
+- **Thấy lúc**: sửa backup đêm Hub (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:91-96`
+- **Bằng chứng**: nghiệm thu + phản biện sửa backup 2026-11-25.
+- **Vì sao không sửa ngay**: giữ nguyên hành vi cũ theo phạm vi.
+
+### P-20261125-17 · [MỞ] · NHẸ — **Nghi ngờ**: restart service trong khung 03:xx UTC → backup chạy lại vào cùng thư mục ngày, `VacuumInto` đòi đích chưa tồn tại nên chỉ log "backup failed"
+- **Thấy lúc**: sửa backup đêm Hub (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:18,54-58`; `suite/server/Shopee.Hub.Web/Data/HubDatabase.cs:185`
+- **Bằng chứng**: phản biện — đọc code, chưa dựng.
+- **Vì sao không sửa ngay**: vô hại (bản đầu trong ngày đã có).
+
+### P-20261125-18 · [MỞ] · NHẸ — Backup đêm nay không có `files/videos` nhưng `hub.db` trong backup vẫn có dòng manifest `videos/%` → khôi phục bằng cách thay cả `files/` sẽ ra manifest lệch blob (video 404, nút "Đẩy video" tưởng đã có)
+- **Thấy lúc**: sửa backup đêm Hub (2026-11-25)
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/MaintenanceService.cs:87-88`; `workspace/src/Shopee.Core/Scrape/HubVideoBulkPush.cs:79-105`
+- **Bằng chứng**: phản biện sửa backup 2026-11-25; không có code tự khôi phục.
+- **Vì sao không sửa ngay**: rủi ro chấp nhận; khi khôi phục tay: giữ `files/videos` hiện có hoặc `DELETE FROM files WHERE name LIKE 'videos/%'`.
