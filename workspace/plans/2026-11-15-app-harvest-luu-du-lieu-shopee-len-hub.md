@@ -674,6 +674,158 @@ log "Nạp 1 extension từ Brave mặc định: BigSeller- Product Scraper & Pr
 - [ ] Chạy thật: thu nhỏ cửa sổ Brave giữa chừng → đọc log xác nhận giả thuyết (b) (`trang hidden` + "không có sự kiện chuột nào");
       dòng vẫn lưu được nhờ lấy tại chỗ.
 
+### GĐ7.3 — cột has_video + sửa bỏ sót link video
+
+**Vấn đề (2026-11-24, đọc DB thật qua `ssh vps-muinx`, chỉ SELECT):** 1271 SP; 730 SP có `raw.data.product_images.video` là object nhưng
+chỉ 726 SP có `video_urls` không rỗng. 4 SP lệch: 3 SP `default_format = formats = null` nhưng `video_id` là đường dẫn
+(`api/v4/11110105/mms/vn-….mp4`) → bộ tách (C# `ShopeePdpParser.VideoUrls`, JS `pdp-clean.js`) bỏ sót link; 1 SP (`17645623770`) `vid = ""`,
+`video_id` hex 32 ký tự (dạng cũ), `duration = 24`, không format → không dựng được link. Ngoài ra app đăng / cập nhật SP đồng bộ từ Hub
+muốn lọc thẳng SP có video, không đọc lại raw từng SP.
+
+**Kiểm tiền tố link trên dữ liệu thật** (chỉ đọc):
+- 726/726 `default_format.url` có host `https://mms.vod.susercontent.com` và đường dẫn `api/v4/<cc>/mms/<vid>.default.mp4`. KHÔNG phải
+  `video_id`: ghép `https://mms.vod.susercontent.com/` + `video_id` ra link đúng 0/686 lần so với `default_format.url` (686 SP có
+  `video_id` dạng `api/…` và `default_format`). `video_id` = đường dẫn của một rendition (`<vid>.1600008….mp4`; `formats[].path` trùng `video_id` ở 475/760 mục format,
+  còn lại là rendition khác); `formats[].url` dùng host luân phiên `down-{ws,zl,bs,aka,tx}-vn.vod.susercontent.com`.
+- Thử GET `Range: 0-0` (1 byte) trên CDN: `mms.vod…/` + `video_id` của 3 SP lệch → HTTP 206 `video/mp4`; cùng video với đuôi
+  `.default.mp4` → 206; cặp đối chứng (SP có đủ cả hai) cũng 206 cả hai. Kết luận: link dựng từ `video_id` dùng được (là rendition, không
+  phải bản `.default`), nên giữ đúng luật đã chốt: `VIDEO_BASE + video_id`.
+
+**Làm:**
+- Tách link: `default_format.url` → `formats[].url` như cũ; nếu CHƯA có link nào thì thử `video_id`: đã là `http(s)://` → giữ nguyên;
+  chứa `/` hoặc kết thúc `.mp4` (không phân biệt hoa thường) → `https://mms.vod.susercontent.com/` + id (bỏ `/` đầu, cắt khoảng trắng kiểu .NET);
+  còn lại (hex cũ, rỗng, không phải chuỗi) → không có link. C# (`VideoPathUrl`) và JS (`videoPathUrl`) cùng luật, khoá bằng 11 ca mới
+  `video-*` trong `Fixtures/pdp-clean/cases.json` + `expected.json` (sinh lại bằng `HARVEST_PDP_GOLDEN_WRITE=1`).
+- Hub migration 8: cột `harvested_products.has_video boolean NOT NULL DEFAULT false`; hàm `harvest_has_video(jsonb)` (một chỗ cho cả backfill
+  lẫn upsert): `true` khi `data.product_images.video` là object và có ≥ 1 dấu hiệu `vid ≠ ""`, `video_id ≠ ""`, `default_format ≠ null`,
+  `formats` không rỗng (mảng/object), `duration > 0` (số). Backfill `has_video` toàn bảng; backfill `video_urls` cho dòng đang rỗng
+  (hoặc null) mà `video_id` là đường dẫn và raw không có `default_format.url` / `formats[].url` — không đụng `updated_at` / `harvest_count`.
+  Không đặt chỉ mục (≈ 57% dòng true, truy vấn đọc đi qua khoá chính `item_id`).
+- Upsert: Hub TỰ TÍNH `has_video = harvest_has_video($raw)` trên raw đã qua `HarvestRawGuard`; không có trường nào của client nói về cờ này
+  (app cũ / ext / app mới ra cùng kết quả). Bản ghi đè theo hash khác thì cờ đi theo raw mới.
+- API đọc (chỉ THÊM): `HarvestedSourceRow.HasVideo`, `HarvestedItemData.HasVideo` (tham số cuối, mặc định `false` → mã dựng tay cũ vẫn biên dịch);
+  JSON `hasVideo`. `GET /api/harvested-products/rows` thêm tham số tuỳ chọn `hasVideo=true|false` (lọc TRONG truy vấn nên con trỏ + `limit`
+  vẫn đúng). `by-items` không thêm bộ lọc: client đã chọn id cụ thể và có `hasVideo` trong từng mục để tự lọc; lọc phía Hub sẽ làm "id vắng
+  mặt" mơ hồ (chưa cào hay không có video).
+- Chưa làm (cố ý): `HubClient` chưa truyền `hasVideo` vào trang rows, app đăng SP chưa dùng cờ — thuộc phiên app đăng SP.
+
+**Tiêu chí nghiệm thu GĐ7.3:**
+- [x] Parser C# và JS ra cùng kết quả trên 11 ca video mới (chung `expected.json`); hex cũ → `videoUrls = []`.
+- [x] Migration 8 (Postgres thật): backfill đúng 4 dạng (có format, chỉ `video_id` đường dẫn, hex cũ, không video) + biên (khối rỗng, link tay
+      không bị đè, URL đầy đủ, `.mp4` không có `/`, `video_urls` null); idempotent; không đổi `updated_at`.
+- [x] Upsert tự tính `has_video`, kể cả raw bị `HarvestRawGuard` cắt và raw đổi giữa các lần cào; rows / by-items trả `HasVideo`; lọc `hasVideo`
+      có phân trang.
+- [ ] Deploy Hub (migration 8 chạy trên DB thật) + đối chiếu: số `has_video = true` = 730, 3 SP lệch có `video_urls` 1 link, SP hex cũ
+      `has_video = true` và `video_urls = []`. CHƯA deploy.
+
+### GĐ8 — lưu ảnh & video về ổ máy cào (thay GĐ9 đẩy Hub) — 2026-11-25
+
+**Vì sao:** user chốt 2026-11-24, qua phiên Harvest: *"Chuyển hết về máy cào dữ liệu"*. Ổ VPS chỉ còn khoảng 29 GB trong khi kho ảnh gốc GĐ9
+trên Hub đã 2,9 GB cho ~1.271 SP (25 nghìn SP ≈ 57 GB). Từ GĐ8: **ảnh gốc và video nằm trên ổ máy cào; Hub chỉ giữ JSON**. Máy cào cũng là
+máy chạy app Upload (cập nhật SP) nên đọc thẳng các thư mục này.
+
+**Thay đổi so với GĐ9 (code đã bỏ):** extension không còn hàng đợi / đẩy `/api/source-images`; app không còn driver "start + poll status", không
+còn mốc "Hub hết chỗ". Endpoint `/api/source-images` trên Hub và dữ liệu Hub **không đụng** (việc dọn thuộc phiên app đăng SP). Hợp đồng bên
+dưới đã thống nhất với phiên đó.
+
+#### Hợp đồng file (chung với app Upload)
+
+1. **Cấu hình chung** `%AppData%\ShopeeBackend\Workspace\shared\local-media.json` (= `SuitePaths.ModuleDir("shared")`):
+   `{ "imagesDir": "D:\\shopee-images", "videosDir": "D:\\shopee-videos" }`. Thiếu file / thiếu khoá / không phải đường dẫn tuyệt đối → mặc định
+   như trên (theo từng khoá). Ghi nguyên tử (tmp → rename), UTF-8 **không BOM**, giữ nguyên khoá lạ của phiên khác. Đọc LẠI mỗi lượt (đổi
+   thư mục không cần khởi động lại).
+2. **Ảnh** `<imagesDir>\<itemId>\` (`itemId` = id SP gốc trên Shopee):
+   - ảnh SP `p01..p12.<ext>` đúng thứ tự trên Shopee (`index` = vị trí trong `product_images.images` sau khi bỏ phần tử rỗng; tối đa 12);
+   - ảnh lựa chọn phân loại nhóm 1 `v1-01..<ext>` — `index` = **vị trí lựa chọn** trong `tier_variations[0].options` (lựa chọn không có ảnh thì
+     không có file, không có dòng `skipped`); SP không biến thể thì không có `v1-*`;
+   - đuôi theo **byte thật** của ảnh: `.jpg` / `.png` / `.webp` (không theo link, không theo `Content-Type`);
+   - mã ảnh trùng giữa ảnh SP và ảnh phân loại: tải MỘT lần, ghi hai file (cùng `shopeeHash`);
+   - `manifest.json` ghi **CUỐI CÙNG**, nguyên tử (ghi `manifest.json.<guid>.tmp` rồi rename). **Không có manifest = chưa tải xong, app Upload không tin
+     file nào trong thư mục.**
+   ```json
+   { "version": 1, "itemId": 24395796182, "savedAt": "2026-11-25T03:00:00.0000000Z",
+     "images":  [ { "kind": "product"|"variation", "index": 1, "file": "p01.jpg", "shopeeHash": "vn-11134207-…",
+                    "md5": "<hex thường>", "bytes": 123456, "contentType": "image/jpeg", "width": 800, "height": 800 } ],
+     "skipped": [ { "kind": "product", "index": 3, "shopeeHash": "vn-11134207-…", "reason": "CDN trả HTTP 404" } ] }
+   ```
+   `itemId` là **số** JSON. `images` xếp ảnh SP trước (theo `index`) rồi ảnh phân loại; `skipped` cùng thứ tự. Ảnh không đọc được kích thước thì
+   `width`/`height` = 0.
+3. **Video** `<videosDir>\<itemId>.mp4` + `<videosDir>\<itemId>.json` (json ghi **CUỐI CÙNG**, nguyên tử):
+   ```json
+   { "version": 1, "itemId": 24395796182, "savedAt": "…Z", "sourceUrl": "https://mms.vod.susercontent.com/…default.mp4",
+     "shopeeVideoId": "vn-11110105-6v8h4-…", "durationSec": 35, "bytes": 2285382, "md5": "<hex>", "contentType": "video/mp4",
+     "withinShopeeLimits": true, "reason": "…chỉ có khi false" }
+   ```
+   - Tải **mọi** SP có video, kể cả ngoài giới hạn: chỉ ghi cờ `withinShopeeLimits` (= MP4 thật · 10–60 giây · ≤ 30 MB, 1 MB = 1024²) kèm `reason`
+     (gộp mọi điều kiện hỏng), **không cắt**. `durationSec` lấy từ JSON `product_images.video.duration` (không có → bỏ trường, cờ `false`,
+     "không rõ thời lượng").
+   - Có `<itemId>.json` hợp lệ **và** `.mp4` đúng `bytes` = đủ cặp. Video lỗi vĩnh viễn (mọi link 404 / quá 300 MB / host lạ) thì **không** ghi gì: app
+     Upload coi như SP chưa có video.
+   - `sourceUrl` = link đầu tiên của `video_urls` tải được (thứ tự: `default_format.url` → `formats[].url` → dựng từ `video_id`). `shopeeVideoId` =
+     `vid`, không có thì `video_id`.
+
+#### Quyết định thiết kế (kèm lý do)
+
+- **Ai làm gì:** extension chỉ "gọi CDN trong trình duyệt"; ghi ổ là việc của app C# (`HarvestMediaService`, `Shopee.Core/Harvest/`). Việc cần danh sách
+  ảnh / link video lấy từ **JSON sạch của chính SP vừa lưu** (`HarvestStepResult.Json`, có ở cả luồng bấm nút lẫn luồng cũ) — không cần hỏi Hub.
+- **Ảnh đi qua extension, từng ảnh một, base64 trong kết quả RPC `fetchSourceImage`.** Lý do: (1) GĐ9 đã chốt "cùng proxy / IP lúc cào", ảnh Shopee
+  tải từ chính trình duyệt đang cào trông như người xem trang; (2) ảnh gốc ≲ 1 MB (đo 3 ảnh thật: 128 KB), trần 5 MB ⇒ một tin nhắn CDP ≲ 7 MB. `CdpClient.SendAsync` ghép
+  mọi frame của một tin nhắn (bộ đệm 512 KB, lặp tới `EndOfMessage`) nên không bị giới hạn kích thước; trần tin nhắn phía Chromium (theo trí nhớ về mã nguồn: ~256 MB chiều
+  browser → client) **chưa kiểm trên máy này**; test đọc lại đúng từng byte một ảnh 5 MB trong kết quả RPC; (3) **không gom nhiều ảnh** vào một tin nhắn và
+  **không** đưa video qua đường này. CDN ảnh (`cf.shopee.vn`, `down-vn.img.susercontent.com`) công khai, không cần cookie.
+- **Video do app tải THẲNG bằng `HttpClient`, không qua extension / CDP.** Lý do: video vài – vài chục MB, base64 qua CDP gấp 1,33 lần + giữ cả file trong RAM
+  của SW + dễ vỡ ở hạn chờ 15–35 s của RPC; `HttpClient` ghi thẳng ra `.part` (80 KB mỗi lượt đọc) rồi đổi tên.
+  - **Cookie / Referer: không cần.** Thử `Range: bytes=0-1023` (request nhỏ, không cookie, không Referer, User-Agent curl) trên link thật
+    `mms.vod.susercontent.com/…default.mp4` và `down-zl-vn.vod.susercontent.com/….mp4` → cả hai **HTTP 206 `video/mp4`**, có `Content-Length` /
+    `Content-Range` / `Accept-Ranges: bytes`; ảnh `cf.shopee.vn/file/<id>` và `down-vn.img.susercontent.com/file/<id>` cũng 206 `image/jpeg`
+    (cùng ETag). App vẫn gửi `User-Agent` kiểu Chrome + `Referer: https://shopee.vn/` cho giống trình duyệt.
+  - **Không qua proxy tài khoản.** (a) CDN công khai, không gắn phiên tài khoản nên IP khác IP proxy không làm lộ / hỏng tài khoản nào;
+    (b) KiotProxy tính theo băng thông — 700+ video × vài – vài chục MB sẽ đốt băng thông trả tiền; (c) địa chỉ proxy hiện hành nằm trong
+    `BraveInstanceSession` (lúc mở profile), không có ở vòng Harvest — kéo ra là đụng thêm phần xoay proxy / watchdog. `UseProxy = false`: cũng không
+    theo proxy hệ thống. Mỗi lúc chỉ MỘT video, nên tốc độ gọi CDN thấp. **Chưa thử tải hàng loạt thật** — nếu CDN chặn / giới hạn IP máy cào, mã 401 / 403
+    / 429 / 5xx được coi là lỗi TẠM (nghỉ lùi, thử lại ≤ 5 lượt) chứ không bỏ video; muốn đi qua proxy thì thêm sau.
+  - **Giới hạn thử:** mỗi link tối đa 3 lần liền (nghỉ 2 s, 8 s); 404 / 410 thì sang link kế của SP; hết link lỗi tạm → hoãn 2·k phút (k = số lần hỏng, tối đa 30
+    phút). Một lần hỏng chỉ **tính vào giới hạn bỏ video (5 lần, rồi tính vào "lỗi")** khi CDN video vừa tải được / trả 404 cho video khác trong 30 phút gần nhất; CDN chặn
+    hay mất mạng cả loạt thì không video nào mất lần thử (giữ nguyên hàng đợi, thử lại chậm). Việc chưa hỏng lần nào đi trước (video lỗi dai không chặn đầu hàng).
+    Trần 300 MB mỗi video và 10 phút mỗi lần tải. Xoá file tạm khi lỗi / Dừng. `Dừng` không tính là lỗi.
+- **Hàng đợi bền** `harvest\media-queue.json` (cạnh `harvest-outbox.db`): mỗi SP lưu xong là một việc (ảnh + video độc lập, cờ xong riêng); khởi động lại app
+  làm tiếp. SP đã có manifest / cặp video **hợp lệ và khớp** JSON hiện tại thì không vào hàng (kiểm: manifest đúng `version` / `itemId`, mọi file còn
+  đúng `bytes`, khớp từng `kind`/`index`/`shopeeHash`). JSON đổi ảnh (cào lại sau `MaxAgeDays`) → xoá `manifest.json` TRƯỚC, dọn `pNN` / `v1-NN` của
+  lần cũ (không đụng file lạ người dùng bỏ vào) rồi tải lại.
+- **Ảnh tải trong khoảng nghỉ giữa 2 SP** (như GĐ9, `HarvestImageBudget`: chừa 15 s, trần 100 s, < 10 s thì bỏ): chạy song song với phần nghỉ, hạn chót **cứng**
+  (`budget + 5 s`, kể cả khi RPC bỏ qua token). Mọi lỗi media chỉ vào log / bộ đếm, không bao giờ làm hỏng dòng đang cào.
+- **Lỗi từng ảnh → `skipped`:** CDN 404 / 410, ảnh > 5 MB, mã sai luật → bỏ ngay. Lỗi TẠM (401 / 403 / 407 / 408 / 429 / 5xx, mất mạng, quá 20 s, 200 mà
+  không phải ảnh, file cắt dở, extension không trả lời) → giữ, thử ở lượt sau. Lần hỏng chỉ **tính vào ô** khi cùng lượt CDN đã trả lời bình thường cho ảnh khác (ảnh về
+  hoặc 404 / quá lớn): CDN chặn / mất mạng / extension chết cả lượt thì không ô nào mất lần thử, dù qua nhiều lượt. Đủ **4 lần tính** → bỏ ô kèm lý do "(đã thử 4 lần)"
+  (manifest ghi ở lần nhặt việc kế). Cầu dao: 5 lỗi tạm liên tiếp thì dừng lượt (không đốt cả hàng đợi khi CDN đang chặn). Hết ô pending mới ghi manifest.
+- **Ổ gần đầy:** ổ chứa `imagesDir` / `videosDir` còn dưới **5 GB** (`LocalMediaDisk.MinFreeBytes`) → ngừng tải ảnh + video (không tính là lần thử hỏng), cảnh báo ở log
+  **một lần** mỗi lần đổi trạng thái + dòng đỏ ở màn Lấy dữ liệu / Cài đặt; **vẫn cào JSON và vẫn xếp việc**. Có chỗ lại (dọn ổ / đổi thư mục) thì tự tải tiếp. Đường mạng
+  UNC không đo được → không chặn.
+- **Dừng:** nút Dừng huỷ worker video; việc dở nằm nguyên trong hàng, bấm Chạy lại thì tải tiếp. Bấm tay (extension không có app): không lưu ảnh / video.
+
+#### Giao diện
+
+- Cài đặt Harvest → nhóm **"Lưu ảnh & video trên máy"** (sau "Kết nối Hub"): hai ô thư mục + `Chọn…` (lưu ngay) + `Mở` + `Lưu`, dung lượng ổ còn trống từng thư mục,
+  dòng đỏ khi dưới ngưỡng, đường dẫn file cấu hình.
+- Màn Lấy dữ liệu: `Ảnh trên máy: đã lưu N SP (M ảnh) · chờ P SP · bỏ K ảnh · video: đã lưu V (X ngoài giới hạn Shopee) · chờ Q · lỗi E` + dòng đỏ ổ đầy + lỗi gần nhất
+  (thay dòng "Ảnh gốc: đã đẩy…" của GĐ9). Bảng tổng kết cuối khối (overlay trên trang) có thêm đúng dòng đó dưới dòng Hub; dòng "đã lưu link video" của từng SP đổi thành "🎬 Có video".
+
+#### Điểm đã báo / cần phiên app đăng SP xác nhận
+
+- `itemId` trong `manifest.json` / `<itemId>.json` là **số** (không phải chuỗi).
+- `skipped[].reason`, `reason` của video là chữ tiếng Việt cho người đọc, không phải mã máy đọc.
+- Thư mục ảnh vẫn có thể chứa file lạ của người dùng; manifest chỉ liệt kê file do Harvest ghi.
+- SP cào TRƯỚC GĐ8 (1.271 SP đã có trên Hub, đã có ảnh trên Hub) **chưa có ảnh / video trên ổ** và sẽ không tự có: lượt Harvest bỏ qua SP đã có dữ liệu còn hạn trên Hub nên không
+  xếp việc cho chúng. Cần một việc "bù" riêng (xem mục báo cáo thực thi GĐ8).
+
+**Tiêu chí nghiệm thu GĐ8:**
+- [x] Đúng tên file / thứ tự / đuôi; manifest ghi cuối + nguyên tử; bỏ qua khi đã có; `skipped`; video `.json` + `withinShopeeLimits`; đọc / ghi `local-media.json`; ổ đầy thì
+      ngừng tải mà vẫn cào (test C# + test JS, kèm thử phá — xem Báo cáo thực thi).
+- [x] Extension không còn gọi Hub khi tải ảnh; lệnh `fetchSourceImage` có trong bảng handler và `BuildServiceWorkerMethodExpression`.
+- [ ] Chạy thật trên Brave: tải ảnh qua `fetchSourceImage` (một tin nhắn CDP ~ vài MB), video tải thẳng, thư mục / manifest / json đúng hợp đồng, app Upload đọc được. **CHƯA chạy thật**
+      (phiên làm việc không mở app / Brave).
+- [ ] Thử tải hàng loạt video từ IP máy cào (CDN có giới hạn không?).
+
 ## 4. Tiêu chí nghiệm thu
 
 - [ ] `dotnet build workspace/ShopeeWorkspace.sln -c Release` và `dotnet build suite/server/ShopeeHub.sln` xanh; toàn bộ
@@ -820,3 +972,168 @@ log "Nạp 1 extension từ Brave mặc định: BigSeller- Product Scraper & Pr
 - Hub: `HarvestRawGuard` tự cắt khối riêng tư client gửi sót và tính lại hash; batch nhận mục không nguồn.
 - Test: JS 235, Core 1434 (+1 skip của phiên đăng SP), Workspace 399, Hub 382 (Postgres thật). 1 vòng nghiệm thu ĐẠT,
   1 vòng phản biện (không chặn; đã sửa Dừng lúc chờ hộp, chặn đầu hàng đợi, bấm trượt/zoom, số Hub, 4xx bấm tay).
+
+### GĐ8 — lưu ảnh & video về ổ máy cào (2026-11-25): XONG phần code + test (chưa chạy thật trên Brave, chưa nghiệm thu bởi nghiem-thu / phan-bien)
+
+- Thay GĐ9 đẩy `/api/source-images`: extension `shopee-harvest` 1.3.0 chỉ còn lệnh `fetchSourceImage` (tải MỘT ảnh `cf.shopee.vn` trong trình duyệt, trả base64); app C# ghi ổ
+  (`HarvestMediaService` + `HarvestImageSaver` + `HarvestVideoSaver` + `LocalMediaSettings*` trong `Shopee.Core/Harvest/`). Xoá `HarvestSourceImages.cs`, hàng đợi / Hub trong
+  `source-images.js`, hai lệnh `startSourceImages` / `sourceImagesStatus`, dòng "Ảnh gốc" ở popup. Hub / `HubClient` / `/api/source-images` không đụng.
+- UI: nhóm "Lưu ảnh & video trên máy" (Cài đặt Harvest), dòng ảnh / video ở màn Lấy dữ liệu + bảng tổng kết cuối khối; vòng dòng gọi `EnqueueMedia` sau mỗi SP lưu xong.
+- Test: Core 1886 (+2 skip) · Workspace 466 · JS 274, đều xanh; build 0 lỗi 0 cảnh báo (Core, MultiBrave, Workspace, Scrape, Update, hai project test: Release; Harvest: Debug vì exe đang chạy).
+  Mới / viết lại: Core 105 test trong nhóm `LocalMedia*` + `HarvestImageSaver` + `HarvestVideoSaver` + `HarvestMediaService`; Workspace: 11 hàm trong `HarvestLocalMediaTests`, 10 hàm `AnhGoc_*` / `fetchSourceImage`
+  trong `HarvestModeEngineTests` (thay các hàm GĐ9 cũ), `ApplyMedia`; JS: 16 test trong `source-images.test.mjs` (viết lại).
+- **Thử phá (đột biến → test đỏ):** (1) bỏ chặn "còn ô pending thì chưa ghi manifest" → 6 test Core đỏ; (2) `IsAlreadyComplete` luôn false → 3 đỏ; (3) bỏ kiểm ổ đầy trong saver → 1 đỏ;
+  (4) giới hạn video `> 60` thành `>= 60` → 1 đỏ (biên 60 giây); (5) việc ảnh chưa xong bị nhặt lại ngay trong cùng lượt (bỏ `tried`) → 1 đỏ; (6) `local-media.json` nhận đường dẫn tương đối → 1 đỏ;
+  (7) HTTP 403 của video coi là "hết video" thay vì lỗi tạm → 1 đỏ; (8) `classifyCdn` coi 403 là lỗi riêng ảnh (JS) → 2 đỏ; (9) bỏ `catch` của lượt ảnh trong vòng dòng → `AnhGoc_Nem_KhongHongDong` đỏ.
+- Còn thiếu: chạy thật; "bù" ảnh / video cho SP đã cào trước GĐ8 (xem mục điểm cần xác nhận).
+
+#### GĐ8.1 — sửa sau phản biện (2026-11-25)
+
+Phản biện GĐ8 + migration 8 tìm ra 8 lỗi; đã sửa cả 8 (mỗi lỗi có test đỏ khi bỏ phần sửa). Không đụng ca hẹp "cửa sổ B nhặt lại việc A vừa nhả" (`HarvestMediaService`) và lỗi
+"client cũ ghi đè `video_urls`" (`ProductDb.Harvest.cs`) — chuyển vào sổ.
+
+1. **Manifest liệt kê ảnh không có trong thư mục** (`HarvestImageSaver.RunAsync`): `MediaJob.ImagesDir` lưu thư mục ảnh lúc bắt đầu; khác thư mục hiện tại (người dùng đổi `imagesDir`),
+   hoặc hàng đợi cũ đã "started" mà thiếu trường này (không biết ô "saved" nằm đâu) → làm lại từ đầu (ô về pending, dọn thư mục mới như lần đầu; ô mã sai luật vẫn bỏ). Trước vòng tải và
+   NGAY trước `WriteManifest`, mọi ô "saved" phải còn file đúng số byte, không thì về pending và lượt đó không ghi manifest (`RevertMissingSaved`).
+2. **SP cào lại có video mới vẫn giữ video cũ** (`VideoMeta.TryReadComplete(settings, itemId, expectedVideoId)`, dùng ở `HarvestMediaService.Enqueue` + `HarvestVideoSaver.RunAsync`): so
+   `ShopeeVideoId` với `plan.VideoId` (không so `sourceUrl`; host `down-*-vn` luân phiên); lệch → tải lại. Ghi đè an toàn: xoá `<itemId>.json` cũ TRƯỚC khi mp4 mới thay vào (không xoá được →
+   lỗi tạm, cặp cũ còn nguyên); json mới vẫn ghi cuối. Plan không có `VideoId` → giữ hành vi cũ.
+3. **Hàng đợi lỗi đọc là mất cả hàng** (`HarvestMediaService.Load`): lỗi IO tạm thử lại 3 lần × 150 ms; file hỏng / không phải hàng đợi / vẫn không đọc được → đổi tên
+   `media-queue.json.bad-<yyyyMMddHHmmss>` (không đè bản .bad cũ) rồi chạy tiếp với hàng trống, ghi log. Mọi đường rơi việc âm thầm nay có `_log`: hàng đầy `MaxJobs`, `Enqueue` bị từ chối vì
+   việc cũ đang chạy mà ảnh / video đã đổi, hàng đợi nạp quá `MaxJobs`.
+4. **`PurgeOwnFiles`**: xoá `manifest.json` RIÊNG và ĐẦU TIÊN; không xoá được manifest hoặc bất kỳ file `pNN` cũ nào → ném `MediaDirBusyException` (việc chưa "started", nằm lại hàng, lượt sau
+   thử lại; không bao giờ ghi manifest mới lên ảnh cũ lẫn lộn). Dịch vụ ghi lỗi riêng SP đó rồi CHẠY TIẾP việc khác trong lượt (không dừng cả lượt vì một thư mục bị khoá).
+5. **Đường dẫn không tuyệt đối** (`LocalMediaSettings`): `Path.IsPathFullyQualified` thay `IsPathRooted` — `\shopee-images`, `D:shopee-images`, `/x` dùng mặc định.
+6. **Làm tròn thời lượng** (`HarvestMediaPlan`, `VideoMeta`, `ShopeeVideoLimits.Evaluate`): thời lượng giữ `double?`, so giới hạn 10–60 theo số thực (9,5 s và 60,5 s không còn lọt).
+   **Ảnh hưởng hợp đồng:** `durationSec` trong `<itemId>.json` có thể là số thập phân (`9.5`); video thời lượng nguyên vẫn ghi `35` như cũ. App đăng SP phải đọc số (không ép int).
+7. **SQL trim lệch .NET** (migration 8, `ProductDb.cs`): `btrim` → `regexp_replace` với đúng tập khoảng trắng của `string.Trim()` / `dotNetTrim` (U+0009–000D, U+0020, U+0085, U+00A0, U+1680,
+   U+2000–200A, U+2028, U+2029, U+202F, U+205F, U+3000). Sửa thẳng trong khối migration 8 (chưa deploy).
+8. **JPEG có dữ liệu đuôi** (`LocalImageInfo.Detect`): hợp lệ nếu đọc được SOF và có EOI (FFD9) sau SOS — dữ liệu thừa SAU EOI không còn bị loại (extension vốn chỉ kiểm byte đầu); JPEG cắt dở vẫn bị loại.
+
+Test mới: Core `HarvestImageSaverTests` (7), `HarvestMediaServiceTests` (+9, 1 sửa), `HarvestVideoSaverTests` (+3, theory +2 ca), `LocalMediaFormatsTests` (+4 hàm gồm 1 theory 4 ca; theory giới hạn +4 ca), `LocalMediaSettingsTests`
+(+2 theory); Hub `HarvestedVideoMigrationTests` (+1 ca trong test backfill); JS `source-images.test.mjs` (+1).
+
+#### GĐ8.2 — sửa sau phản biện lần hai (2026-11-25)
+
+Phản biện lần hai + nghiệm thu tìm thêm 4 điểm và 1 test thiếu; đã sửa cả 5 (mỗi điểm có test đỏ khi bỏ phần sửa).
+
+1. **Video mới lỗi vĩnh viễn thì cặp video CŨ còn nguyên** (`HarvestMediaService`, `HarvestVideoSaver`, `VideoPair` trong `LocalMediaFiles.cs`). Cặp cũ "lỗi thời" = có `<itemId>.json` mà (a) JSON hiện tại
+   không còn video nào (không link, không mã video) hoặc (b) plan có `VideoId` khác `ShopeeVideoId` của json (json hỏng / thiếu mã cũng tính là khác). Plan không có mã video thì không so được → KHÔNG động tới;
+   cùng mã video → KHÔNG động tới (mp4 thiếu là việc tải lại, không phải gỡ). Bỏ video mới (mọi link 404 / quá 300 MB / host lạ → `Gone`, hoặc hết `MaxVideoAttempts` lần thử) thì `GiveUpVideo`
+   gỡ cặp cũ: json TRƯỚC, mp4 sau. json không gỡ được (bị khoá) → lỗi tạm: `MediaJob.VideoGaveUp` + nghỉ lùi, việc nằm lại, lần sau chỉ gỡ tiếp, KHÔNG tải lại link hỏng. `Enqueue` xếp việc dọn khi có cặp cũ lỗi
+   thời dù plan không có link (ca "chỉ có `video_id` hex cũ", ca "SP gỡ video"); `RunnableVideo` bỏ điều kiện "có link".
+   **Quyết định: SP không còn video nào cũng gỡ cặp cũ** — dữ liệu Hub / JSON mới nhất nói SP không có video, để json cũ lại thì app đăng SP đăng video đã gỡ khỏi SP. Kết quả mới `VideoResult.NoVideo`
+   (không phải lỗi: không tính video hỏng, không gọi mạng). Đổi hành vi test cũ: plan không video nào trước đây `Gone`, nay `NoVideo`; plan chỉ có mã video không link vẫn `Gone`.
+2. **Hàng đợi bị khoá lâu lúc mở app thì bị ghi đè bằng hàng trống** (`HarvestMediaService.Load` / `Save`): không đọc được VÀ không đổi tên được → `_loadPending`; `Enqueue` / `Save` / `EnsureVideoWorker`
+   thử nạp lại (một lần đọc, không ngủ chờ), gộp với hàng trong RAM (cùng itemId: bản RAM thắng), chưa đọc được thì `Save` KHÔNG ghi file. Log một lần khi vào trạng thái, một lần khi đọc lại được.
+3. **`local-media.json` đọc lỗi thì lặng lẽ dùng mặc định** (`LocalMediaSettingsStore.Load(Action<string>? log)`): không có file → mặc định (kể cả file bị xoá giữa chừng); có file mà đọc / parse lỗi → thử lại
+   2 lần × 60 ms, rồi dùng cấu hình đọc được gần nhất trong tiến trình (chưa từng đọc được → mặc định); log một lần mỗi lần chuyển trạng thái (dịch vụ truyền `_log`).
+4. **Thư mục ảnh khoá vĩnh viễn kẹt mãi, log lặp** (`HarvestMediaService.RunImagesAsync`): `MediaJob.ImageBusyCount` (bền) + `ImageNotBefore` (RAM) nghỉ lùi 2 phút × số lần khoá, tối đa 30 phút; chỉ log / NoteError
+   ở lần đầu và khi đạt `ImageBusyWarnAt` = 5; không bỏ việc; về 0 khi dọn được thư mục.
+5. **Test thiếu**: nhánh log "hàng đợi nạp quá `MaxJobs`" (`HangDayMaxJobs_NapLaiQuaTran_...`).
+
+Hợp đồng với app đăng SP không đổi khuôn. Khác biệt hành vi: `<itemId>.json` (+ mp4) có thể BIẾN MẤT khi SP cào lại đổi / gỡ video mà video mới không về được — app đăng SP đang chờ "json xuất hiện"
+nên coi đó là "SP không có video" (không phải "chưa xong"); cặp chỉ bị gỡ khi dữ liệu mới xác nhận video cũ đã sai, không gỡ giữa lúc còn đang thử tải.
+Test: Core 488 trong nhóm `Harvest|LocalMedia|Pdp` (không `HarvestOutboxWorker`), Workspace 466, JS 275; 16 hàm test mới, 3 hàm viết lại. Build 0 lỗi 0 cảnh báo.
+
+#### GĐ8.3 — sửa sau phản biện GĐ8.2 + file đánh dấu `<itemId>.none.json` (2026-11-25)
+
+Phản biện GĐ8.2 tìm ra 8 lỗi; thêm file đánh dấu "SP không có video" theo yêu cầu phiên app đăng SP. Mỗi mục có test đỏ khi bỏ phần sửa (trừ mục 5, xem dưới).
+
+1. **`Gone` không gọi mạng bị coi là "CDN khoẻ"** (`HarvestMediaService.ApplyVideo`, `HarvestVideoSaver`). `VideoOutcome.CdnAnswered`: true chỉ khi có phản hồi HTTP thật (404 / 410, hoặc kích thước quá trần
+   đọc từ header / dòng dữ liệu). `Gone` của "SP không có link video" và "host lạ" (không gọi mạng) không còn cập nhật `_lastVideoOkAt` — CDN chặn cả loạt mà có một SP hex-không-link thì các video khác
+   không bị tính lần thử / bị bỏ oan.
+2. **Gộp hàng đợi nạp muộn làm sống lại việc cũ** (`HarvestMediaService.LoadLocked`). Trong lúc `_loadPending`, `Enqueue` ghi `itemId` vào `_enqueuedWhilePending` (cùng khoá `_gate` với cờ, nên không SP nào
+   lọt khe); lúc gộp bỏ việc trên ổ thuộc tập đó — kể cả khi việc RAM đã xong và bị `Prune`. Tập được xoá khi hết chờ nạp (gộp xong / file không còn / file hỏng đã đổi tên giữ lại).
+3. **JSON thiếu khối ảnh / video làm xoá video tốt** (`HarvestMediaPlan.VideoStateKnown` / `NoVideoConfirmed`, `VideoPair.IsStale`, `HarvestMediaService.VideoSettled`). "SP không còn video" chỉ kết luận khi
+   `product_images` có ≥ 1 ảnh SP **và** khoá `video` có mặt (object hoặc `null` — fixture thật luôn ghi `"video": null` khi không có video). Chọn tiêu chí chặt hơn `Images.Count > 0` vì `Images` còn gồm
+   ảnh phân loại (SP rút gọn chỉ còn `tier_variations` vẫn có ảnh) và vì "Shopee đổi khuôn" thường làm mất đúng khoá `video`. Không đủ chắc → `HasVideo = false` nhưng **không động tới ổ**: không gỡ cặp, không ghi
+   `.none.json`. `VideoStateKnown` lưu bền trong hàng đợi (hàng đợi ghi trước đó đọc lại thành `false` = không chắc).
+4. **Mã video so sánh lẫn loại** (`LocalMediaIds.SameVideoId`, dùng trong `VideoPair.IsStale` và `VideoNone.Matches`). **[Luật "theo loại" dưới đây đã THAY bằng luật KHOÁ VIDEO ở GĐ8.4.]** `<itemId>.json` chỉ lưu chuỗi mã, không nói nó từ `vid` hay `video_id`, nên đoán loại theo hình
+   dạng: đường dẫn / URL (có `/`, đuôi `.mp4`, http) · hex 32 ký tự · còn lại (`vn-…`) = "vid". Chỉ coi là KHÁC khi cả hai CÙNG loại mà chữ khác; khác loại → "không so được": giữ cặp, không gỡ. Có link thì vẫn
+   có thể tải lại (`TryReadComplete` so chuỗi chặt), nhưng tải hỏng / bỏ video thì cặp cũ ở lại (và không ghi `.none.json` vì `<itemId>.json` còn). Hệ quả chấp nhận: SP đổi sang video có mã hex không link
+   mà cặp cũ mã `vn-…` thì cặp cũ ở lại (trước đây gỡ) — ca cực hiếm so với ca "một lần cào thiếu `vid`". Giữ nguyên: json cũ thiếu / hỏng mã vẫn tính là "khác" khi plan có mã.
+5. **`_loadPending = false` hạ trước khi gộp** (`LoadLocked`): nay hạ SAU khối gộp, trong cùng khoá `_gate`. Một `Save` chạy giữa lúc đang gộp thấy "chưa nạp xong" và không ghi file (trước đây có khe chụp hàng RAM
+   chưa có việc trên ổ rồi ghi đè file — mất việc nếu app chết ngay trong khe đó). Không dựng được test xác định (cần chèn bước giữa hai câu lệnh trong khoá); chỉ lập luận.
+6. **`Save()` ghi file ngoài khoá** (`HarvestMediaService.Save`): `_saveLock` — chụp + ghi cùng trong khoá này (thứ tự `_saveLock` → `_gate`, `_gate` chỉ giữ lúc chụp), nên bản chụp cũ không bao giờ ghi sau
+   bản mới; hai lần ghi không còn tranh `File.Move` đè nhau.
+7. **Đóng app khi `_loadPending` còn bật** (`FlushPendingQueue`, gọi cuối `StopVideoWorkerAsync` — đường đóng app của `HarvestRuntime.ShutdownAsync` — và `Dispose`): thử nạp lần cuối; được thì gộp + ghi xuống ổ; vẫn
+   không được thì log + `Progress.NoteError` "N việc sắp mất". Hàng đợi bình thường thì không làm gì.
+8. **`LocalMediaSettingsStore.Save`** đọc file lỗi tạm rồi ghi bản sạch: nay thử lại đọc (2 × 60 ms như `Load`); file CÓ mà vẫn không đọc / parse được (kể cả 0 byte, `[]`) thì KHÔNG ghi, trả `false` + câu báo qua `log`
+   (UI hiện, nêu đường dẫn file để sửa / xoá); không có file thì ghi mới.
+
+**Hợp đồng `<videosDir>\<itemId>.none.json` (mục 9, đã thống nhất với phiên app đăng SP).** Nghĩa: "SP này KHÔNG có video để đăng" — để app phân biệt với "video chưa tải xong".
+- Khuôn (UTF-8 không BOM, ghi nguyên tử như file khác; trường null bị bỏ):
+  `{ "version": 1, "itemId": <số>, "reason": "<chữ tiếng Việt>", "shopeeVideoId": "<mã video, bỏ khi không có>", "at": "<ISO 8601 UTC>",
+  "reasonCode": "<mã lý do, GĐ8.4>", "triedLinks": ["<url>", …] }`
+  `reason`: "SP không có video" (SP không có / không còn video) hoặc "Không tải được video: <lý do>" (video lỗi vĩnh viễn). `shopeeVideoId` = mã video của bản JSON hiện tại (video lỗi vĩnh viễn); bỏ khi SP không có video.
+  **GĐ8.4 — hai trường THÊM ở cuối khuôn (app đăng SP bỏ qua trường lạ; trường cũ giữ nguyên tên + thứ tự):** `reasonCode` ∈ `noVideo` (SP không có / không còn video) · `noLink` (có mã video mà không có link nào) ·
+  `hostDenied` (mọi link ngoài danh sách host cho phép, không gọi mạng) · `cdnGone` (CDN 404 / 410) · `tooLarge` (mọi link quá 300 MB) · `attempts` (hết `MaxVideoAttempts` lần thử lỗi tạm); `triedLinks` = các link video của plan lúc bỏ
+  (mảng, rỗng khi không có link; để Harvest biết lần cào sau có link MỚI hay không). File ghi trước GĐ8.4 không có hai trường này → Harvest coi là "không chắc" và xếp việc lại khi cào lại.
+- **GHI** khi: (a) SP CHẮC CHẮN không có video (`NoVideoConfirmed`, mục 3) — kết quả `NoVideo`, có hoặc không có cặp cũ; ghi SAU khi đã gỡ cặp cũ (không gỡ được thì chưa ghi, thử lại); (b) video mới lỗi vĩnh viễn
+  (`GiveUpVideo`: 404 / 410 / quá 300 MB / không link / host lạ, hoặc hết `MaxVideoAttempts` lần thử), cũng SAU khi đã gỡ cặp cũ lỗi thời. Nếu `<itemId>.json` còn trên ổ (cặp cũ được giữ vì không so được mã / cùng mã) thì
+  KHÔNG ghi. Vì SP không video nào cũng cần file này, `Enqueue` nay xếp việc video cho SP "chắc chắn không video" chưa có `.none.json` (việc không gọi mạng, chỉ ghi file); SP có video mà không có link cũng thành việc
+  (bỏ video + ghi none) thay vì "không link = xong im lặng".
+- **GỠ** khi: tải được video mới — gỡ `.none.json` TRƯỚC khi mp4 mới thay vào và TRƯỚC khi ghi `<itemId>.json` (gỡ không được → không ghi json, lỗi tạm); hoặc SP cào lại có video và đã có cặp hợp lệ khớp mã
+  (`AlreadyHave` thấy `.none.json` lạc thì gỡ; không gỡ được → thử lại).
+- KHÔNG ghi khi SP có video đang chờ tải / lỗi tạm / dữ liệu không đủ chắc (mục 3).
+- `.none.json` và `<itemId>.json` không bao giờ cùng tồn tại (mọi đường ghi / gỡ đều theo thứ tự trên). `Enqueue` không xếp lại việc video khi `.none.json` khớp: SP vẫn không video, hoặc (GĐ8.4) plan có CÙNG KHOÁ video đã
+  bỏ **và** `reasonCode` là loại chắc chắn (`noVideo` / `noLink` / `cdnGone` / `tooLarge`) **và** plan không có link nào ngoài `triedLinks` (so theo đường dẫn, bỏ host / query — host `down-*-vn` luân phiên); khoá khác / thiếu
+  mã / `hostDenied` / `attempts` / file cũ không có `reasonCode` / có link mới → xếp như thường (cào lại là thử lại).
+
+Ảnh hưởng với app đăng SP: SP không video / video bỏ hẳn nay có `<itemId>.none.json` (trước đây không có gì); `<itemId>.json` không còn bị gỡ khi JSON thiếu khối hoặc mã khác loại. Khuôn `manifest.json` /
+`<itemId>.json` không đổi.
+
+Test: Core 523 (nhóm `Harvest|LocalMedia|Pdp` không `HarvestOutboxWorker`; trước 488 — thêm 35 ca, sửa 6 hàm cũ), Workspace 466, JS 275. Build 0 lỗi 0 cảnh báo.
+
+#### GĐ8.4 — luật KHOÁ VIDEO + `.none.json` không còn vĩnh viễn + dọn lỗi sau phản biện GĐ8.3 (2026-11-25)
+
+Phản biện / nghiệm thu GĐ8.3 + phiên app đăng SP chốt: bỏ luật so mã "theo loại", thay bằng KHOÁ VIDEO (cả hai bên dùng đúng một luật). Mỗi mục có test đỏ khi phá phần sửa (bảng thử phá bên dưới).
+
+**Luật KHOÁ VIDEO (đã chốt với app đăng SP)** — `LocalMediaIds.VideoKey`, một chỗ duy nhất, mọi chỗ so mã video đều đi qua `SameVideoId` (= so hai khoá): bỏ query / fragment (`?…`, `#…`) → lấy đoạn sau dấu `/` cuối cùng → cắt từ dấu `.` đầu tiên →
+chữ thường. `vn-11110105-6v8h1-mhh2y0micrgn8c` (vid), `api/v4/11110105/mms/vn-11110105-6v8h1-mhh2y0micrgn8c.16000081764039404.mp4` (video_id) và `https://down-zl-vn.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6v8h1-mhh2y0micrgn8c.16003091764039417.mp4`
+(URL) cùng một khoá. Khoá bằng nhau → CÙNG video; khác → KHÁC video (xử lý như "đổi video": giữ cặp cũ trong lúc còn thử tải, tải được thì thay, lỗi vĩnh viễn thì gỡ cặp + ghi none); một bên không có mã / không rút được khoá → "không so được"
+(bảo thủ: không gỡ). Dùng ở `VideoPair.IsStale`, `VideoNone.Matches`, `VideoMeta.TryReadComplete`. Chuỗi rút không ra khoá (`""`, `api/x/.mp4`) = không có mã. Test bảng: `KhoaVideo_BangLuat` (15 ca), `SoMaVideo_TheoKhoa` (14 ca),
+fixture THẬT `pdp-2tang-8model.json` + `pdp-video-1tang-11model-2capdm.json` (vid, video_id, mọi link cùng khoá). Hệ quả: SP đổi sang video mã hex không link mà cặp cũ mã `vn-…` nay bị gỡ (khoá khác) — GĐ8.3 mục 4 giữ lại.
+
+1. **Khoá video** (`LocalMediaFiles.cs`): thay `VideoIdKind` / `SameVideoId` "theo loại". `TryReadComplete(expectedVideoId)`: mã mong đợi CÓ khoá thì json phải chứng minh được cùng khoá (khác khoá hoặc json thiếu mã → không "đủ"); mã mong đợi không có khoá → chỉ kiểm cặp file.
+2. **`.none.json` không còn "cùng mã là xong vĩnh viễn"** (`VideoNone`, `VideoNoneReason`, `HarvestVideoSaver.RunAsync`, `HarvestMediaService.GiveUpVideo`, `MediaJob.VideoGiveUpCode`): none ghi thêm `reasonCode` + `triedLinks` (xem mục hợp đồng ở trên). `Matches` cùng khoá chỉ
+   true khi lý do chắc chắn (`noVideo`/`noLink`/`cdnGone`/`tooLarge`) và plan không có link nào ngoài `triedLinks` (so đường dẫn, bỏ host + query). `hostDenied`, `attempts`, file cũ không có mã → cào lại là xếp việc lại. `VideoOutcome.ReasonCode` mang mã từ saver
+   (404/410 → `cdnGone`; MỌI link quá lớn → `tooLarge`, lẫn 404 → `cdnGone`; không link → `noLink`; chỉ host lạ → `hostDenied`, nay kiểm TRƯỚC kiểm ổ đầy vì không gọi mạng). Mã lý do lưu bền trong hàng đợi cho lần thử ghi lại (`VideoGiveUpCode`).
+   Sửa test `VideoNone_GhiDocKhopVaGo` (đang khẳng định `Matches` true chỉ vì cùng mã).
+3. **Khối `video` là object rỗng mã / link không phải "không video"** (`HarvestMediaPlan.FromJson`): `VideoStateKnown` chỉ khi `product_images.video` là JSON `null` (+ ≥ 1 ảnh SP). Object không đọc được mã / link → không biết: không gỡ cặp, không ghi none.
+4. **`<itemId>.json` mồ côi khi bỏ video** (`HarvestMediaService.WriteNone`): json còn mà cặp KHÔNG đủ (`TryReadComplete(cfg, id)` null: mp4 mất / sai dung lượng / json hỏng) → gỡ json (rồi mp4) TRƯỚC, ghi none SAU; không gỡ được → lỗi tạm, thử lại. Cặp đủ → giữ json, không ghi none.
+5. **json cũ thiếu `shopeeVideoId`** (`VideoPair.IsStale`): "không so được", không lỗi thời; chỉ json hỏng (không đọc được) mới lỗi thời khi plan có mã. Hệ quả: `TryReadComplete` với mã mong đợi trả null → có link thì tải lại (json mới có mã); plan có mã mà không có link (và không none)
+   thì `VideoSettled` coi là xong im lặng (không `GiveUpVideo`, không tính "lỗi" mỗi lần cào lại) — lệch nhỏ so với spec, xem báo cáo.
+6. **Việc chỉ-ghi-file chạy trước, không bị ổ thấp chặn** (`HarvestVideoSaver.NeedsNetwork`, `HarvestMediaService.VideoLoopAsync`): việc không gọi mạng (SP không video, đã quyết bỏ, không link / chỉ host lạ, cặp đủ chỉ cần gỡ none lạc) đi TRƯỚC việc cần tải và chạy kể cả khi ổ dưới ngưỡng;
+   ổ thấp chỉ chặn việc cần tải, cảnh báo ổ đầy chỉ hiện khi CÒN việc tải bị chặn. `PendingVideoItems` / `VideoPending` không đếm việc của SP không có video (`!HasVideo`).
+7. **Tải lại vô ích** (`HarvestVideoSaver.RunAsync`, `VideoResult.IoBusy`): `.none.json` cũ gỡ NGAY TRƯỚC khi tải; gỡ không được → `IoBusy` (không tải, không tính lần thử CDN, nghỉ lùi). SP cào lại có cặp khoá khác mà không link: lần đầu gỡ cặp + ghi none `noLink`, các lần cào sau none khớp →
+   không xếp việc, không `GiveUpVideo`, không tăng `VideosFailed`.
+8. **Test mất assertion** (`HarvestMediaServiceTests`, `OĐầy_NgungTai…`): `Assert.Null(LowDiskMessage)` dính vào comment → khôi phục (kèm kiểm none đã ghi dù ổ đầy). Grep toàn bộ test GĐ8 (Core + Workspace) tìm lệnh dính vào comment: chỉ có đúng dòng đó.
+9. **Test mục 2 GĐ8.3** (`HangDoiKhoaLauLucMoApp_ViecRamDaXongVaBiPrune…`): `await svc.VideoWorkerTask` trước `Enqueue(41)`.
+10. **Hint UI** (`HarvestLocalMediaViewModel.Hint`): nhắc `<itemId>.none.json`.
+
+**Thử phá (sửa ngược → test đỏ → khôi phục; lớp media 246 test, chạy bằng `--filter "HarvestMediaService|HarvestVideoSaver|LocalMedia|HarvestImageSaver"`):**
+
+| Việc | Phá | Đỏ |
+|---|---|---|
+| 1 | `VideoKey` không cắt từ dấu `.` đầu | 22 (bảng `KhoaVideo_BangLuat`, `SoMaVideo_TheoKhoa`, 2 fixture thật, `CapCuLoiThoi…`, `CapCuMaVid…`, 4 ca `VideoNone_Matches…`, 2 test dịch vụ) |
+| 1 | `TryReadComplete` so chuỗi chặt thay vì khoá | 2 (`CapCuMaVid…`, `SpCaoLaiThieuVid_DuongDanCungKhoa…`) |
+| 1 | `IsStale` so chuỗi chặt | 6 |
+| 1 | `VideoNone.Matches` so chuỗi chặt | 6 (`NoneCdnGone…`, các ca chắc chắn của `VideoNone_Matches…`) |
+| 2 | `Matches` bỏ kiểm "không có link mới" | 7 |
+| 2 | `IsDefinitive` luôn true (hostDenied / attempts / không mã cũng khớp) | 7 |
+| 2 | `VideoLinkSignature` không bỏ host | 2 (`…DoiHostCdnKhongPhaiLinkMoi`, `NoneCdnGone…`) |
+| 3 | `VideoStateKnown` nhận cả `video` là object (`Object or Null`) | 2 (`JsonThieuKhoiAnhVideo…`, `SpCaoLaiVideoObjectRong…`) |
+| 4 | `WriteNone` không gỡ json mồ côi trước khi ghi none | 2 (`BoVideo_JsonConMaMp4Mat…`, `CungMaVideoHoacKhongCoMa…`) |
+| 4 | `WriteNone` luôn giữ json khi còn | 2 |
+| 5 | `IsStale`: json thiếu mã → lỗi thời (như cũ) | 4 |
+| 6 | ổ thấp chặn cả việc chỉ-ghi-file | 2 (`OĐầy_NgungTai…`, `OĐầy_ViecChiGhiNoneVanChay…`) |
+| 6 | bỏ thứ tự "việc chỉ-ghi-file trước" | 1 (`ViecChiGhiNone_ChayTruocViecTai…`) |
+| 6 | `PendingVideoItems` đếm cả SP không video | 1 (cùng test) |
+| 7 | bỏ gỡ none trước khi tải | 2 (`NoneCuBiKhoa…`, `TaiDuocVideoMoi_GoNoneTruoc…`) |
+| 8 | cảnh báo ổ đầy video đặt cả khi không còn việc tải bị chặn (khác bản sửa) | 1 (`OĐầy_NgungTai…`, đúng dòng `Assert.Null(LowDiskMessage)` vừa khôi phục) |
+| 9 | bỏ `await svc.VideoWorkerTask` trước `Enqueue(41)` | KHÔNG đỏ (12 lần chạy không `await`, và 8 lần có `await`, đều xanh) — đây là cuộc đua về thứ tự, không dựng được test đỏ tất định; `await` chỉ làm test tất định |
+
+Test: Core 573 (nhóm `Harvest|LocalMedia|Pdp` không `HarvestOutboxWorker`; trước 523: +50 ca), Workspace 466, JS 275. Lớp media (246) chạy 3 lần liên tiếp đều xanh. Build 0 lỗi 0 cảnh báo (Core, MultiBrave, UpdateProduct, CheckAccount, Workspace, Scrape, Update, hai project test: Release; Harvest: Debug).
+Hàm test mới / viết lại: `KhoaVideo_BangLuat`, `SoMaVideo_TheoKhoa`, `KhoaVideo_FixtureThat_…`, `CapCuMaVid_…CungKhoa…`, `JsonCuThieuMaVideo_…`, `VideoNone_Khuon…`, `VideoNone_Matches_…`, `Gone_CoMaLyDoMayDoc_…`, `NeedsNetwork_…` (`HarvestVideoSaverTests`); `NoneCdnGone_…`, `NoneHostDenied_VaAttempts_…`, `VideoHetLuotThu_…`, `VideoQuaLon_…`, `CapKhoaKhac_PlanKhongLink_…`, `SpCaoLaiVideoObjectRong_…`, `BoVideo_JsonConMaMp4Mat_…`, `JsonCuThieuMa_…`, `OĐầy_ViecChiGhiNoneVanChay_…`, `ViecChiGhiNone_ChayTruocViecTai_…`, `NoneCuBiKhoa_…`, `GhiNoneKhongDuoc_BoVideoKhongLink_…` (`HarvestMediaServiceTests`).

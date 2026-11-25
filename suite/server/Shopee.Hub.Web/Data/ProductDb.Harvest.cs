@@ -109,20 +109,23 @@ public sealed partial class ProductDb
     // PostgresException của MỤC (IsItemFaultPg: 22/23/54) → Ok=false cho đúng mục đó, rollback, làm tiếp mục sau —
     // nếu ném 500 thì client gửi lại lần nào cũng chết ở đúng mục đó, hàng đợi tắc vĩnh viễn. Lớp khác và lỗi không
     // phải PostgresException (mất kết nối, timeout) ném ra ngoài → 500 → client gửi lại cả lô (an toàn vì idempotent).
+    // has_video (migration 8) do Hub TỰ TÍNH từ raw đã qua HarvestRawGuard bằng hàm harvest_has_video($16) — không nhận cờ nào
+    // từ client, nên app cũ / extension / app mới cho cùng kết quả.
     public async Task<HarvestedProductBatchResponse> UpsertHarvestedAsync(
         IReadOnlyList<HarvestedProductItem?> items, string? machineId, DateTimeOffset clientNow, CancellationToken ct)
     {
         const string sqlProduct = @"
 INSERT INTO harvested_products (item_id, shop_id, url, name, cat_id, category_ids, brand_id, price_min, price_max,
   price_before_discount, tier_count, model_count, image_urls, video_urls, size_chart_url, raw, raw_hash, machine_id,
-  harvested_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+  harvested_at, has_video)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, harvest_has_video($16))
 ON CONFLICT (item_id) DO UPDATE SET
   shop_id = EXCLUDED.shop_id, url = EXCLUDED.url, name = EXCLUDED.name, cat_id = EXCLUDED.cat_id,
   category_ids = EXCLUDED.category_ids, brand_id = EXCLUDED.brand_id, price_min = EXCLUDED.price_min,
   price_max = EXCLUDED.price_max, price_before_discount = EXCLUDED.price_before_discount,
   tier_count = EXCLUDED.tier_count, model_count = EXCLUDED.model_count, image_urls = EXCLUDED.image_urls,
   video_urls = EXCLUDED.video_urls, size_chart_url = EXCLUDED.size_chart_url, raw = EXCLUDED.raw,
+  has_video = EXCLUDED.has_video,
   raw_hash = EXCLUDED.raw_hash, machine_id = EXCLUDED.machine_id, harvested_at = EXCLUDED.harvested_at,
   harvest_count = harvested_products.harvest_count + 1, updated_at = now()
 WHERE harvested_products.raw_hash IS DISTINCT FROM EXCLUDED.raw_hash

@@ -59,6 +59,9 @@ export const MAX_DEPTH = 64;
 /** CDN ảnh Shopee VN (ShopeePdpParser.ImageBase). */
 export const IMAGE_BASE = "https://down-vn.img.susercontent.com/file/";
 
+/** CDN video Shopee VN (ShopeePdpParser.VideoBase) — ghép với video_id dạng đường dẫn khi không có link ở default_format / formats. */
+export const VIDEO_BASE = "https://mms.vod.susercontent.com/";
+
 const PRICE_DIVISOR = 100000n;
 const INT64_MIN = -(2n ** 63n);
 const INT64_MAX = 2n ** 63n - 1n;
@@ -416,6 +419,19 @@ const imageUrl = (id) => {
 };
 const distinct = (arr) => [...new Set(arr)];
 
+/**
+ * video_id dạng ĐƯỜNG DẪN (có "/" hoặc kết thúc .mp4) → VIDEO_BASE + đường dẫn (bỏ "/" đầu); đã là http(s):// thì giữ nguyên;
+ * hex cũ / rỗng / không phải chuỗi → null (ShopeePdpParser.VideoPathUrl).
+ */
+const videoPathUrl = (id) => {
+  if (isNullOrWhiteSpace(id)) return null;
+  const t = dotNetTrim(id);
+  if (/^https?:\/\//i.test(t)) return t;
+  if (!t.includes("/") && !/\.mp4$/i.test(t)) return null;
+  const path = t.replace(/^\/+/, "");
+  return path === "" ? null : VIDEO_BASE + path;
+};
+
 function countTiers(item) {
   const tiers = get(item, "tier_variations");
   if (!isArr(tiers)) return 0;
@@ -484,6 +500,7 @@ export function summarize(cleanJson) {
       if (d) videos.push(d);
       const formats = get(video, "formats");
       if (isArr(formats)) for (const f of formats.items) { const u = isObj(f) ? strOf(get(f, "url")) : null; if (u) videos.push(u); }
+      if (videos.length === 0) { const fromId = videoPathUrl(strOf(get(video, "video_id"))); if (fromId !== null) videos.push(fromId); }
     }
   }
 

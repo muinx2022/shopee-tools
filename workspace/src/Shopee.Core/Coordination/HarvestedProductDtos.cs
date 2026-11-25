@@ -90,9 +90,10 @@ public sealed record HarvestedProductStats(long Rows, long Products);
 /// (<c>harvested_product_sources.harvested_at</c>); <see cref="HarvestedAt"/> = mốc của bản <see cref="Raw"/> đang giữ
 /// (<c>harvested_products.harvested_at</c>, đồng hồ Hub); <see cref="Raw"/> = JSON <c>get_pc</c> dạng LỒNG (không phải
 /// chuỗi). Từ migration 5 khoá liên kết là (account, sheet, itemId) nên MỘT rowNo có thể ra nhiều dòng (SP cũ từng ở
-/// dòng đó vẫn giữ liên kết).</summary>
+/// dòng đó vẫn giữ liên kết). <see cref="HasVideo"/> = cờ có/không có video do Hub tự tính từ <see cref="Raw"/> (cột
+/// <c>harvested_products.has_video</c>); client cũ không đọc trường này vẫn chạy (chỉ thêm).</summary>
 public sealed record HarvestedSourceRow(int RowNo, string? Url, long ItemId, long ShopId, DateTimeOffset HarvestedAt,
-    DateTimeOffset LinkedAt, JsonElement Raw);
+    DateTimeOffset LinkedAt, JsonElement Raw, bool HasVideo = false);
 
 /// <summary>Con trỏ trang: lấy các dòng có (rowNo, itemId) LỚN HƠN (<see cref="AfterRow"/>, <see cref="AfterItemId"/>).</summary>
 public sealed record HarvestedRowsCursor(int AfterRow, long AfterItemId);
@@ -105,8 +106,9 @@ public sealed record HarvestedRowsPage(List<HarvestedSourceRow> Rows, HarvestedR
 public sealed record HarvestedByItemsRequest(List<long>? ItemIds);
 
 /// <summary>1 SP đã harvest: <see cref="HarvestedAt"/> = mốc của bản <see cref="Raw"/> (đồng hồ Hub);
-/// <see cref="Raw"/> = JSON <c>get_pc</c> dạng LỒNG.</summary>
-public sealed record HarvestedItemData(long ItemId, long ShopId, DateTimeOffset HarvestedAt, JsonElement Raw);
+/// <see cref="Raw"/> = JSON <c>get_pc</c> dạng LỒNG; <see cref="HasVideo"/> = cờ có/không có video do Hub tự tính từ
+/// <see cref="Raw"/> (cột <c>harvested_products.has_video</c>) — lọc SP có video khỏi phải đọc lại raw từng SP.</summary>
+public sealed record HarvestedItemData(long ItemId, long ShopId, DateTimeOffset HarvestedAt, JsonElement Raw, bool HasVideo = false);
 
 /// <summary>Kết quả của <see cref="HubRoutes.HarvestedProductsByItems"/>: các SP CÓ dữ liệu, theo thứ tự id gửi lên
 /// (đã khử trùng); id chưa có dữ liệu thì không có mặt.</summary>

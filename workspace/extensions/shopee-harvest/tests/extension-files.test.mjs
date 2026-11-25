@@ -87,7 +87,7 @@ test("import tương đối trỏ tới file có thật và có export đúng t�
 test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho ISOLATED, document_start trên host Shopee", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   assert.equal(manifest.name, "Shopee Harvest Runner");
-  assert.equal(manifest.version, "1.2.2");
+  assert.equal(manifest.version, "1.3.0");
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.background.type, "module");
   assert.ok(fs.existsSync(path.join(ROOT, manifest.background.service_worker)));
@@ -116,7 +116,7 @@ test("manifest: tên/phiên bản, file trỏ tới có thật, hook MAIN + kho 
   assert.equal(manifest.options_ui?.page, "options.html");
 });
 
-test("manifest 1.2.2: content script chỉ chạy trên trang SP (shopee.vn, www) — không chạy trên Seller Centre / subdomain khác", () => {
+test("manifest 1.3.0: content script chỉ chạy trên trang SP (shopee.vn, www) — không chạy trên Seller Centre / subdomain khác", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
   // Khớp host theo luật match pattern của Chrome cho dạng "*://<host>/*" (host "*.x" = x và mọi subdomain).
   const hostMatches = (pattern, host) => {
@@ -186,21 +186,25 @@ test("background: có __launcherExecuteHarvestStep và probe trả cờ hasHarve
   const src = fs.readFileSync(path.join(ROOT, "background.js"), "utf8");
   assert.match(src, /globalThis\.__launcherExecuteHarvestStep\s*=/);
   // GĐ7: 3 lệnh của chế độ tự động có hàm + có trong bảng handler (C# gọi tên lệnh qua SW / popup).
-  // GĐ9: + 2 lệnh lượt ảnh gốc do app điều nhịp.
+  // GĐ8: + lệnh tải MỘT ảnh gốc về cho app ghi ra ổ (thay 2 lệnh lượt ảnh đẩy Hub của GĐ9).
   for (const [fn, method] of [["__launcherPrepareHarvestClick", "prepareHarvestClick"], ["__launcherGetHarvestClickResult", "getHarvestClickResult"], ["__launcherPanelButtonRect", "panelButtonRect"],
-    ["__launcherStartSourceImages", "startSourceImages"], ["__launcherSourceImagesStatus", "sourceImagesStatus"],
+    ["__launcherFetchSourceImage", "fetchSourceImage"],
     ["__launcherHarvestCaptureInPlace", "harvestCaptureInPlace"]]) {   // GĐ7.2: bấm không tới → lấy tại chỗ
     assert.match(src, new RegExp(`globalThis\\.${fn}\\s*=`));
     assert.match(src, new RegExp(`${method}: globalThis\\.${fn},`));
   }
   assert.match(src, /hasHarvestStep:\s*\n?\s*typeof globalThis\.__launcherExecuteHarvestStep === "function"/);
-  assert.match(src, /hasSourceImages:\s*typeof globalThis\.__launcherStartSourceImages === "function"/);
-  // GĐ9: clearHubFull phải bỏ mốc Hub hết chỗ TRƯỚC khi xét "đang có lượt khác" (không bị bỏ qua khi lượt khác đang chạy).
-  const start = src.slice(src.indexOf("globalThis.__launcherStartSourceImages ="));
-  const clearAt = start.indexOf("sourceImages.clearHubFull()");
-  const busyAt = start.indexOf("if (sourceRound)");
-  assert.ok(clearAt > 0 && busyAt > 0 && clearAt < busyAt, `clearHubFull ở ${clearAt}, kiểm lượt đang chạy ở ${busyAt}`);
-  assert.match(start.slice(0, start.indexOf("\n};")), /hubFullCleared/);
+  assert.match(src, /hasSourceImageFetch:\s*typeof globalThis\.__launcherFetchSourceImage === "function"/);
+  // GĐ8: không còn đường đẩy ảnh lên Hub / hàng đợi ảnh trong extension; lệnh Dừng huỷ ảnh đang tải.
+  assert.equal(/__launcherStartSourceImages|__launcherSourceImagesStatus|createSourceImageQueue|source-images\/|SOURCE_IMAGES/.test(src), false);
+  assert.match(src.slice(src.indexOf("globalThis.__launcherAbortStep =")), /imageFetcher\.abort\(\)/);
+});
+
+test("popup / hộp nổi: không còn dòng 'Ảnh gốc' của GĐ9 (ảnh nằm trên ổ máy chạy app, extension không giữ trạng thái)", () => {
+  for (const name of ["popup.js", "popup.html"]) {
+    const src = fs.readFileSync(path.join(ROOT, name), "utf8");
+    assert.equal(/sourceImages|SOURCE_IMAGES|renderSourceImages/.test(src), false, name);
+  }
 });
 
 test("background/popup KHÔNG gọi thẳng get_pc (không fetch, không URL get_pc) — chống thêm lại đường gọi thẳng", () => {

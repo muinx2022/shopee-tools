@@ -813,5 +813,282 @@
     "clean": "{\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:\u0022 51\u0022,\u0022shop_id\u0022:1}}}",
     "hash": "741a5e16461c05d8f9f671ce87d1d0fc80e28be7c5857b77a062faae07e200ed",
     "summaryRejected": true
+  },
+  {
+    "name": "video-chi-co-video-id-duong-dan",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:52,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022vid\u0022:\u0022vn-11110105-6va09-mo6kxbyip89213\u0022,\u0022formats\u0022:null,\u0022version\u0022:1,\u0022duration\u0022:18,\u0022mms_data\u0022:null,\u0022video_id\u0022:\u0022api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4\u0022,\u0022thumb_url\u0022:\u0022vn-11110105-6va09-mo6kxbyip89213_cover\u0022,\u0022item_cover\u0022:null,\u0022default_format\u0022:null}}}}",
+    "hash": "3f32dd2fd66da014f00786a3c1852cba5b5e0a553c0f824fa97576dad2ebd68d",
+    "summary": {
+      "itemId": "52",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "https://mms.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-hex-cu-khong-dung-duoc-link",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:53,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022vid\u0022:\u0022\u0022,\u0022formats\u0022:null,\u0022version\u0022:1,\u0022duration\u0022:24,\u0022video_id\u0022:\u0022bfe32018a83facadefc27ee3fb26d500\u0022,\u0022thumb_url\u0022:\u00221ce6f49148ad0e0ac9fe2ed500fd87db\u0022,\u0022default_format\u0022:null}}}}",
+    "hash": "5890b338db784e9eda6ce47306c761fdc5c022546e333372d2eb056dde4c6b64",
+    "summary": {
+      "itemId": "53",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-co-link-thi-khong-dung-video-id",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:54,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022vid\u0022:\u0022v\u0022,\u0022video_id\u0022:\u0022api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4\u0022,\u0022default_format\u0022:{\u0022url\u0022:\u0022https://mms.vod.susercontent.com/api/v4/11110105/mms/v.default.mp4\u0022},\u0022formats\u0022:[{\u0022url\u0022:\u0022https://down-ws-vn.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4\u0022}]}}}}",
+    "hash": "e3475cb5689d9866ec793c9153bc8d690320902df33fa0d2ff995c4eca065bde",
+    "summary": {
+      "itemId": "54",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "https://mms.vod.susercontent.com/api/v4/11110105/mms/v.default.mp4",
+        "https://down-ws-vn.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-formats-url-rong-van-dung-video-id",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:55,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022vid\u0022:\u0022v\u0022,\u0022video_id\u0022:\u0022api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4\u0022,\u0022default_format\u0022:{\u0022url\u0022:\u0022\u0022},\u0022formats\u0022:[{\u0022url\u0022:\u0022\u0022},{\u0022defn\u0022:\u0022V720P\u0022},\u0022x\u0022]}}}}",
+    "hash": "7bdb6b4a83e6b1165449562fda4de92b2aa0fa5935e755e8853f958a8f280270",
+    "summary": {
+      "itemId": "55",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "https://mms.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6va09-mo6kxbyip89213.16000101778658440.mp4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-url-day-du-giu-nguyen",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:56,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022HTTPS://cdn.example/a/b.mp4\u0022,\u0022default_format\u0022:null,\u0022formats\u0022:[]}}}}",
+    "hash": "6596fde4c81322a6039e4c426fda91652c45ee424469150e3f9ee5c47fd4d08e",
+    "summary": {
+      "itemId": "56",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "HTTPS://cdn.example/a/b.mp4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-gach-dau-va-khoang-trang",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:57,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022 //api/v4/1/mms/x.mp4\\u00A0\\u0085 \u0022,\u0022default_format\u0022:null,\u0022formats\u0022:null}}}}",
+    "hash": "8233b090d245590f8de4c15a38dea1465997bc74264b7812e93e540183cd4b12",
+    "summary": {
+      "itemId": "57",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "https://mms.vod.susercontent.com/api/v4/1/mms/x.mp4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-chi-co-mp4-khong-gach",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:58,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022clip.MP4\u0022}}}}",
+    "hash": "e0b3b1a1b6386979faa9ca091b1d8c220a05fe4c989dd3aabdac4e1c3ee7552e",
+    "summary": {
+      "itemId": "58",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [
+        "https://mms.vod.susercontent.com/clip.MP4"
+      ],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-khong-hop-le-khong-link",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:59,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022/\u0022,\u0022default_format\u0022:null}}}}",
+    "hash": "c0c3273b3a17a9e249b5025f6a105a8773e96f927100a1fce5017448afff55ae",
+    "summary": {
+      "itemId": "59",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-khong-phai-chuoi-khong-link",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:60,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:123,\u0022default_format\u0022:null}}}}",
+    "hash": "056938cc897a5425fa8ee67bbfc96018bd82a041de8a315b66f82476e693568b",
+    "summary": {
+      "itemId": "60",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-toan-trang-khong-link",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:61,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022 \\u00A0 \u0022,\u0022default_format\u0022:null}}}}",
+    "hash": "8a3c71c2b12efa972216e56d31aad61e456d6c603edaf912f1b8304fd2007e0b",
+    "summary": {
+      "itemId": "61",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [],
+      "sizeChartUrl": null
+    }
+  },
+  {
+    "name": "video-id-khong-gach-khong-mp4-khong-link",
+    "rejected": false,
+    "clean": "{\u0022error\u0022:null,\u0022data\u0022:{\u0022item\u0022:{\u0022item_id\u0022:62,\u0022shop_id\u0022:9},\u0022product_images\u0022:{\u0022images\u0022:[\u0022vn-a\u0022],\u0022video\u0022:{\u0022video_id\u0022:\u0022abc.mp4x\u0022}}}}",
+    "hash": "3291dcd449b0e657b742b4d7be97f2bf67fb7134a1e5dd55e4f3ff97f9c4ca07",
+    "summary": {
+      "itemId": "62",
+      "shopId": "9",
+      "name": null,
+      "catId": null,
+      "categoryIds": [],
+      "brandId": null,
+      "priceMin": null,
+      "priceMax": null,
+      "priceBeforeDiscount": null,
+      "tierCount": 0,
+      "modelCount": 0,
+      "imageUrls": [
+        "https://down-vn.img.susercontent.com/file/vn-a"
+      ],
+      "videoUrls": [],
+      "sizeChartUrl": null
+    }
   }
 ]

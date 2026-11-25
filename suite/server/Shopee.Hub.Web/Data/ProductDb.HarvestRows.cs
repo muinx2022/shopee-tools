@@ -1,4 +1,5 @@
 using Npgsql;
+using NpgsqlTypes;
 using Shopee.Core.Coordination;
 
 namespace Shopee.Hub;
@@ -16,7 +17,7 @@ public sealed partial class ProductDb
     {
         if (itemIds.Count == 0) return [];
         const string sql = @"
-SELECT item_id, shop_id, harvested_at, raw::text FROM harvested_products WHERE item_id = ANY($1);";
+SELECT item_id, shop_id, harvested_at, raw::text, has_video FROM harvested_products WHERE item_id = ANY($1);";
         var found = new Dictionary<long, HarvestedItemData>(itemIds.Count);
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, conn);
@@ -26,7 +27,7 @@ SELECT item_id, shop_id, harvested_at, raw::text FROM harvested_products WHERE i
         {
             using var doc = JsonDocument.Parse(rd.GetString(3));
             var id = rd.GetInt64(0);
-            found[id] = new HarvestedItemData(id, rd.GetInt64(1), Utc(rd.GetDateTime(2)), doc.RootElement.Clone());
+            found[id] = new HarvestedItemData(id, rd.GetInt64(1), Utc(rd.GetDateTime(2)), doc.RootElement.Clone(), rd.GetBoolean(4));
         }
         return itemIds.Where(found.ContainsKey).Select(id => found[id]).ToList();
     }
@@ -40,15 +41,18 @@ SELECT item_id, shop_id, harvested_at, raw::text FROM harvested_products WHERE i
     // không chuẩn hoá) và như GetHarvestedStatsAsync lọc. JOIN trong: liên kết mà SP chưa có trong harvested_products thì
     // không trả. Con trỏ (row_no, item_id) chứ không chỉ row_no: từ migration 5 một row_no có thể có nhiều SP. Đọc dư 1
     // dòng để biết còn trang sau không — trang vừa đủ limit mà hết dữ liệu thì Next = null, client khỏi gọi thêm.
+    // hasVideo (GĐ7.3, tuỳ chọn): true/false = chỉ trả SP có/không có video (cột harvested_products.has_video); null = không lọc.
+    // Lọc nằm TRONG truy vấn nên con trỏ + limit vẫn đúng (không bị trang thưa do lọc phía client).
     public async Task<HarvestedRowsPage> GetHarvestedRowsAsync(string account, string sheet, int fromRow, int toRow,
-        int afterRow, long afterItemId, int limit, CancellationToken ct)
+        int afterRow, long afterItemId, int limit, CancellationToken ct, bool? hasVideo = null)
     {
         const string sql = @"
-SELECT s.row_no, s.url, p.item_id, p.shop_id, p.harvested_at, s.harvested_at AS linked_at, p.raw::text
+SELECT s.row_no, s.url, p.item_id, p.shop_id, p.harvested_at, s.harvested_at AS linked_at, p.raw::text, p.has_video
 FROM harvested_product_sources s
 JOIN harvested_products p ON p.item_id = s.item_id
 WHERE s.account_id = $1 AND s.sheet = $2 AND s.row_no BETWEEN $3 AND $4
   AND (s.row_no, s.item_id) > ($5, $6)
+  AND ($8::boolean IS NULL OR p.has_video = $8)
 ORDER BY s.row_no, s.item_id
 LIMIT $7;";
         var rows = new List<HarvestedSourceRow>(limit + 1);
@@ -61,6 +65,7 @@ LIMIT $7;";
         cmd.Parameters.AddWithValue(afterRow);
         cmd.Parameters.AddWithValue(afterItemId);
         cmd.Parameters.AddWithValue(limit + 1);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = hasVideo.HasValue ? hasVideo.Value : DBNull.Value });
         await using var rd = await cmd.ExecuteReaderAsync(ct);
         while (await rd.ReadAsync(ct))
         {
@@ -68,7 +73,7 @@ LIMIT $7;";
             using var doc = JsonDocument.Parse(rd.GetString(6));
             rows.Add(new HarvestedSourceRow(
                 rd.GetInt32(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.GetInt64(2), rd.GetInt64(3),
-                Utc(rd.GetDateTime(4)), Utc(rd.GetDateTime(5)), doc.RootElement.Clone()));
+                Utc(rd.GetDateTime(4)), Utc(rd.GetDateTime(5)), doc.RootElement.Clone(), rd.GetBoolean(7)));
         }
         HarvestedRowsCursor? next = null;
         if (rows.Count > limit)

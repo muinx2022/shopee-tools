@@ -25,6 +25,11 @@ public static class ShopeePdpParser
     /// <summary>CDN ảnh Shopee VN — đã thử 200 với cả id tiền tố <c>sg-</c> lẫn <c>vn-</c>.</summary>
     public const string ImageBase = "https://down-vn.img.susercontent.com/file/";
 
+    /// <summary>CDN video Shopee VN (host <c>mms</c>, cùng host với <c>default_format.url</c>) — ghép với
+    /// <c>video.video_id</c> dạng đường dẫn khi <c>default_format</c> / <c>formats</c> không có link. Đã thử 206 video/mp4
+    /// trên cả link dựng từ <c>video_id</c> lẫn <c>.default.mp4</c> của cùng video.</summary>
+    public const string VideoBase = "https://mms.vod.susercontent.com/";
+
     /// <summary>Giá trong JSON là micro-VND: chia cho số này ra VND.</summary>
     public const long PriceDivisor = 100000;
 
@@ -105,7 +110,9 @@ public static class ShopeePdpParser
             .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary><c>product_images.video.default_format.url</c> trước, rồi <c>formats[].url</c>; bỏ trùng.</summary>
+    /// <summary><c>product_images.video.default_format.url</c> trước, rồi <c>formats[].url</c>; bỏ trùng. Cả hai đều không có
+    /// link (vài SP chỉ có <c>video_id</c>, <c>default_format</c> / <c>formats</c> = null) → thử dựng từ <c>video_id</c>
+    /// (<see cref="VideoPathUrl"/>); dạng hex cũ không dựng được thì rỗng.</summary>
     private static string[] VideoUrls(JsonElement data)
     {
         if (!TryObj(data, "product_images", out var pi) || !TryObj(pi, "video", out var video)) return [];
@@ -114,7 +121,22 @@ public static class ShopeePdpParser
         if (TryArr(video, "formats", out var formats))
             foreach (var f in formats.EnumerateArray())
                 if (f.ValueKind == JsonValueKind.Object && Str(f, "url") is { Length: > 0 } u) urls.Add(u);
+        if (urls.Count == 0 && VideoPathUrl(Str(video, "video_id")) is { } fromId) urls.Add(fromId);
         return urls.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary><c>video_id</c> dạng ĐƯỜNG DẪN (có '/' hoặc kết thúc <c>.mp4</c>, vd <c>api/v4/11110105/mms/vn-….mp4</c>) →
+    /// <see cref="VideoBase"/> + đường dẫn (bỏ '/' đầu); đã là http(s):// thì giữ nguyên. Id hex 32 ký tự cũ, rỗng, null →
+    /// null (không dựng được link). Hub backfill (migration 8) và <c>pdp-clean.js</c> chạy cùng luật.</summary>
+    private static string? VideoPathUrl(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        id = id.Trim();
+        if (id.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || id.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return id;
+        if (!id.Contains('/') && !id.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) return null;
+        var path = id.TrimStart('/');
+        return path.Length == 0 ? null : VideoBase + path;
     }
 
     /// <summary>Id ảnh → URL CDN; đã là URL thì giữ; rỗng/null → null.</summary>

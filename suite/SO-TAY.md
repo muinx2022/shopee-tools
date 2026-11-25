@@ -1025,3 +1025,63 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `workspace/extensions/shopee-seller-sync/background.js:17`, `lock.js:27`
 - **Bằng chứng**: chỉ `tabs.onRemoved` nhả khoá ngay; F5 thì phải chờ hết TTL, trong lúc đó bấm Xoá/Đồng bộ báo "đang chạy ở tab khác". README chưa nhắc. Cùng đợt: `prepareDelete` bỏ kiểm `busy` không test nào bắt; `popup.js` chưa có test; `clearInterval` heartbeat chưa có test.
 - **Vì sao không sửa ngay**: không gây xoá sai; ghi lại để sửa cùng lượt sau.
+
+### P-20261125-1 · [MỞ] · NẶNG — Khoảng 1.271 SP cào trước GĐ8 chưa có ảnh/video trên máy cào; app đăng SP vẫn phải lấy ảnh từ kho `source-images` trên Hub (2,9 GB), kho này chưa dọn được
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: kho `source-images` + endpoint GĐ9 trên Hub; `workspace/src/Shopee.Core/Harvest/HarvestMediaService.cs`
+- **Bằng chứng**: truy vấn chỉ đọc DB Hub — các SP có `harvested_at` trước GĐ8 không có thư mục `<imagesDir>\<itemId>`.
+- **Vì sao không sửa ngay**: chờ user quyết có tải bù không; nếu không bù phải báo phiên app đăng SP.
+
+### P-20261125-2 · [MỞ] · VỪA — **Nghi ngờ**: mỗi job media ghi lại toàn bộ `media-queue.json` → số byte ghi đĩa tăng bậc hai khi hàng đợi lớn (tới 5000 job)
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/HarvestMediaService.cs` (đường lưu hàng đợi dưới `_saveLock`)
+- **Bằng chứng**: phản biện GĐ8.4 — ước lượng theo code, chưa đo.
+- **Vì sao không sửa ngay**: cần đo khi chạy thật trước khi đổi sang ghi nối / nhật ký.
+
+### P-20261125-3 · [MỞ] · VỪA — **Nghi ngờ**: CDN chặn kéo dài thì job video không bao giờ bị bỏ (breaker chỉ hoãn) → hàng đợi chạm `MaxJobs` 5000 và chặn SP mới
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/HarvestMediaService.cs` (`_lastVideoOkAt`, `MaxJobs`)
+- **Bằng chứng**: phản biện GĐ8.4 — đọc code.
+- **Vì sao không sửa ngay**: chưa dựng ca thật.
+
+### P-20261125-4 · [MỞ] · NHẸ — SP chỉ có link video mà không có mã (`vid`/`video_id`): file `.json` không có mã nên app đăng SP không xác minh được (bỏ qua, tốn băng thông) và đổi video không phát hiện được
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/LocalMediaFiles.cs` (`VideoKey`, `SameVideoId`)
+- **Bằng chứng**: quét Hub chỉ đọc — 1/730 SP có video không có mã dùng được.
+- **Vì sao không sửa ngay**: theo luật chung với phiên app đăng SP: thiếu mã = không so được (bảo thủ).
+
+### P-20261125-5 · [MỞ] · NHẸ — Lỗi IO lúc đọc `<itemId>.json` (file bị khoá) bị coi như file hỏng; `IsStale` xét `VideoId is null` thay vì `VideoKey`; `.none.json` lạc có thể nằm cạnh cặp đầy đủ thiếu mã
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/LocalMediaFiles.cs` (`VideoMeta.TryReadComplete`, `VideoPair.IsStale`)
+- **Bằng chứng**: nghiệm thu / phản biện GĐ8.4 — đọc code.
+- **Vì sao không sửa ngay**: ca biên, app vẫn tin `.json` khi có cả hai.
+
+### P-20261125-6 · [MỞ] · NHẸ — Cào lại làm lặp việc với video đã bỏ vì 404 / `hostDenied` / `attempts`; một lần 404 trên mỗi link gần như bỏ vĩnh viễn; ca biên none bị xoá rồi job bị gỡ thì SP về "đang chờ" mà không ai làm
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/HarvestVideoSaver.cs` (~110), `workspace/src/Shopee.Core/Harvest/HarvestMediaService.cs` (`GiveUpVideo`)
+- **Bằng chứng**: phản biện GĐ8.4 — **nghi ngờ** phần ca biên, chưa dựng.
+- **Vì sao không sửa ngay**: theo dõi số "video lỗi" khi chạy thật.
+
+### P-20261125-7 · [MỞ] · NHẸ — `NeedsNetwork` đọc đĩa cho từng job mỗi vòng (O(n²) khi hàng đợi lớn); `SameMediaAs` so `VideoUrls` dạng chuỗi thô nên host CDN xoay sẽ bị coi là đổi media
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Core/Harvest/HarvestVideoSaver.cs` (~81), `workspace/src/Shopee.Core/Harvest/HarvestMediaPlan.cs:140`
+- **Bằng chứng**: nghiệm thu / phản biện GĐ8.4 — đọc code.
+- **Vì sao không sửa ngay**: chỉ tốn công, không sai dữ liệu.
+
+### P-20261125-8 · [MỞ] · NHẸ — Dọn dẹp GĐ8: `HarvestRuntime.Media` không được Dispose; `Load` bỏ qua job không hợp lệ mà không báo; đổi `imagesDir` không dọn thư mục cũ; còn tên/docstring GĐ9 (`source-images`) cũ
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/src/Shopee.Workspace/Infrastructure/HarvestRuntime.cs`; `workspace/src/Shopee.Core/Harvest/HarvestMediaService.cs`; `workspace/src/Shopee.Module.MultiBrave/Engine/RunnerExtensionRpc.SourceImages.cs`
+- **Bằng chứng**: nghiệm thu / phản biện GĐ8–8.4.
+- **Vì sao không sửa ngay**: dọn sau.
+
+### P-20261125-9 · [MỞ] · NHẸ — Test Workspace đọc `local-media.json` thật và `D:\shopee-images` của máy chạy test
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/tests/Shopee.Workspace.Tests/HarvestLocalMediaTests.cs`
+- **Bằng chứng**: phản biện GĐ8.4 — đọc code.
+- **Vì sao không sửa ngay**: dọn hạ tầng test là việc riêng.
+
+### P-20261125-10 · [MỞ] · NHẸ — Chạy cả bộ Core.Tests đôi khi treo; `HarvestOutboxWorkerTests` chạy ~5 phút
+- **Thấy lúc**: GĐ7.3 + GĐ8–8.4 plan harvest (lưu ảnh/video về máy cào)
+- **Ở đâu**: `workspace/tests/Shopee.Core.Tests/HarvestOutboxWorkerTests.cs`
+- **Bằng chứng**: gặp ở các vòng GĐ8 — phải chạy lọc `Harvest|LocalMedia|Pdp` và tách riêng OutboxWorker (47 đạt).
+- **Vì sao không sửa ngay**: dọn hạ tầng test là việc riêng.

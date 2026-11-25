@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:hv="clr-namespace:Shopee.Workspace.Modules.Harvest"
              x:Name="Root">
-    <!-- Màn "Cài đặt" DUY NHẤT của app Harvest: Kết nối Hub (đầu) · Hiệu năng · Thu phóng · Kho tài khoản & Proxy · Extension.
+    <!-- Màn "Cài đặt" DUY NHẤT của app Harvest: Kết nối Hub (đầu) · Lưu ảnh & video trên máy · Hiệu năng · Thu phóng · Kho tài khoản & Proxy · Extension.
          Không có AI (màn chung LocalSettingsView của app Scrape / Update giữ nguyên). -->
     <UserControl.Resources>
         <Style x:Key="groupTitle" TargetType="{x:Type TextBlock}">
@@ -30,7 +30,43 @@
                 <hv:HarvestHubView DataContext="{Binding Hub}" />
             </Border>
 
-            <!-- 2. Hiệu năng: trần cửa sổ Brave của cả app (Harvest mở Brave qua đúng trần này). -->
+            <!-- 2. GĐ8: ảnh gốc + video của SP lưu về ổ máy này (không đẩy Hub) — thư mục, dung lượng ổ, cảnh báo ổ gần đầy. -->
+            <Border x:Name="LocalMediaGroup" Style="{StaticResource group}" DataContext="{Binding LocalMedia}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource groupTitle}" Text="Lưu ảnh &amp; video trên máy" />
+                    <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding Hint}" />
+
+                    <TextBlock Text="Thư mục ảnh gốc" Margin="0,0,0,2" />
+                    <DockPanel Margin="0,0,0,2">
+                        <Button DockPanel.Dock="Right" Content="Mở" Command="{Binding OpenImagesCommand}" Margin="6,0,0,0" MinWidth="52" />
+                        <Button DockPanel.Dock="Right" Content="Chọn…" Command="{Binding PickImagesCommand}" Margin="6,0,0,0" MinWidth="64" />
+                        <TextBox Text="{Binding ImagesDir, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" FontSize="12" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource caption}" Text="{Binding ImagesFree}" Margin="0,0,0,8" />
+
+                    <TextBlock Text="Thư mục video" Margin="0,0,0,2" />
+                    <DockPanel Margin="0,0,0,2">
+                        <Button DockPanel.Dock="Right" Content="Mở" Command="{Binding OpenVideosCommand}" Margin="6,0,0,0" MinWidth="52" />
+                        <Button DockPanel.Dock="Right" Content="Chọn…" Command="{Binding PickVideosCommand}" Margin="6,0,0,0" MinWidth="64" />
+                        <TextBox Text="{Binding VideosDir, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" FontSize="12" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource caption}" Text="{Binding VideosFree}" Margin="0,0,0,8" />
+
+                    <TextBlock Text="{Binding Warning}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" FontWeight="SemiBold" Margin="0,0,0,8"
+                               Visibility="{Binding Warning, Converter={StaticResource StringToVis}}" />
+                    <TextBlock Style="{StaticResource caption}" Text="{Binding ThresholdText}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Lưu" Command="{Binding SaveCommand}" Margin="0,0,8,0" MinWidth="64" />
+                        <Button Content="Đo lại ổ" Command="{Binding RefreshDiskCommand}" MinWidth="72" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Visibility="{Binding Status, Converter={StaticResource StringToVis}}" />
+                    <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextWrapping="Wrap"
+                               Text="{Binding ConfigPath, StringFormat=File cấu hình (app Upload đọc chung): {0}}" />
+                </StackPanel>
+            </Border>
+
+            <!-- 3. Hiệu năng: trần cửa sổ Brave của cả app (Harvest mở Brave qua đúng trần này). -->
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Hiệu năng" />
@@ -52,7 +88,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- 3. Thu phóng giao diện. -->
+            <!-- 4. Thu phóng giao diện. -->
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Thu phóng giao diện" />
@@ -65,7 +101,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- 4. Kho tài khoản Shopee & Proxy (DB dùng chung với app Scrape). -->
+            <!-- 5. Kho tài khoản Shopee & Proxy (DB dùng chung với app Scrape). -->
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Kho tài khoản Shopee &amp; Proxy" />
@@ -78,7 +114,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- 5. Extension shopee-harvest cạnh exe (cài lên máy khác: Load unpacked). -->
+            <!-- 6. Extension shopee-harvest cạnh exe (cài lên máy khác: Load unpacked). -->
             <Border Style="{StaticResource group}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Extension Shopee Harvest" />

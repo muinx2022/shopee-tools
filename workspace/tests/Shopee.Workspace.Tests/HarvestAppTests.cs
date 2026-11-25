@@ -1276,6 +1276,27 @@ public sealed class HarvestAppTests
         }
     }
 
+    /// <summary>GĐ8: màn Lấy dữ liệu hiện số ảnh / video đã lưu trên máy, cảnh báo ổ gần đầy và lỗi gần nhất (thay dòng "Ảnh gốc: đã đẩy…" của GĐ9).</summary>
+    [Fact]
+    public void ApplyMedia_HienSoAnhVideoTrenMay_CanhBaoODay_VaLoi()
+    {
+        var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(),
+            new HarvestSettingsStore(Path.Combine(Path.GetTempPath(), "hs-" + Guid.NewGuid().ToString("N") + ".json")),
+            hub: new FakeHubPort(), suiteHubConfigPath: KhongCo());
+        Assert.Equal("Ảnh trên máy: đã lưu 0 SP (0 ảnh) · video: đã lưu 0", vm.MediaLine);
+        Assert.Equal("", vm.MediaLowDisk);
+
+        vm.ApplyMedia(new HarvestMediaSnapshot(12, 108, 3, 4, 5, 1, 2, 6, "Ổ chứa D:\\shopee-images còn 1,0 GB (dưới 5,0 GB) — dừng tải ảnh / video, vẫn cào JSON.", "Video SP 9: CDN trả HTTP 404"));
+        Assert.Equal("Ảnh trên máy: đã lưu 12 SP (108 ảnh) · chờ 4 SP · bỏ 3 ảnh · video: đã lưu 5 (1 ngoài giới hạn Shopee) · chờ 6 · lỗi 2", vm.MediaLine);
+        Assert.StartsWith("Ổ chứa D:\\shopee-images còn 1,0 GB", vm.MediaLowDisk);
+        Assert.Equal("Video SP 9: CDN trả HTTP 404", vm.MediaError);
+        Assert.DoesNotContain("Hub", vm.MediaLine);
+
+        vm.ApplyMedia(new HarvestMediaSnapshot(12, 108, 3, 0, 5, 1, 2, 0, null, null));
+        Assert.Equal("", vm.MediaLowDisk);
+        Assert.Equal("", vm.MediaError);
+    }
+
     [Fact]
     public void HubHarvest_ChuaCauHinh_BaoChuaNoi()
     {

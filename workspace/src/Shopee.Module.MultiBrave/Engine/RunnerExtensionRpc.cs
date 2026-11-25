@@ -407,10 +407,9 @@ internal static partial class RunnerExtensionRpc
                 "(async () => typeof globalThis.__launcherHarvestCaptureInPlace !== 'function'" +
                 " ? { started: false, state: 'unsupported', reason: 'Extension chưa hỗ trợ lấy tại chỗ.' }" +
                 $" : globalThis.__launcherHarvestCaptureInPlace({payloadExpression}))()",
-            // GĐ9: lượt ảnh gốc. Extension cũ (đã có lệnh GĐ7, chưa có lệnh này) → { unsupported: true } thay vì "is not a
-            // function" (lỗi đó bị coi là SW đang khởi động → thử lại / đánh thức vô ích).
-            "startSourceImages" => SourceImagesExpression("__launcherStartSourceImages", payloadExpression),
-            "sourceImagesStatus" => SourceImagesExpression("__launcherSourceImagesStatus", "null"),
+            // GĐ8: tải MỘT ảnh gốc từ CDN trong trình duyệt, trả bytes cho app ghi ra ổ. Extension cũ (đã có lệnh GĐ7, chưa có lệnh này)
+            // → { unsupported: true } thay vì "is not a function" (lỗi đó bị coi là SW đang khởi động → thử lại / đánh thức vô ích).
+            "fetchSourceImage" => SourceImagesExpression("__launcherFetchSourceImage", payloadExpression),
             "setDisplayState" => $"(async () => globalThis.__launcherSetDisplayState({payloadExpression}))()",
             "getRunnerState" => "(async () => globalThis.__launcherGetRunnerState())()",
             "applyFormConfig" => $"(async () => globalThis.__launcherApplyFormConfig({payloadExpression}))()",

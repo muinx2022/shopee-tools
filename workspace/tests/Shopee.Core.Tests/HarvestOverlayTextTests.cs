@@ -3,7 +3,7 @@ using static Shopee.Core.Tests.HarvestTestData;
 
 namespace Shopee.Core.Tests;
 
-/// <summary>GĐ5 — chữ overlay của vòng Harvest: dòng kết quả (tên rút gọn · biến thể · ảnh · video đã lưu link) và bảng
+/// <summary>GĐ5 — chữ overlay của vòng Harvest: dòng kết quả (tên rút gọn · biến thể · ảnh · có / không video) và bảng
 /// tổng kết cuối khối (có/không dòng Hub).</summary>
 public sealed class HarvestOverlayTextTests
 {
@@ -15,7 +15,8 @@ public sealed class HarvestOverlayTextTests
         var line = HarvestOverlayText.RowSaved(12, s);
 
         Assert.StartsWith("✓ Đã xong dòng 12: ", line);
-        Assert.Contains(" · 8 biến thể · 5 ảnh · 🎬 Có video (đã lưu link)", line);
+        Assert.Contains(" · 8 biến thể · 5 ảnh · 🎬 Có video", line);
+        Assert.DoesNotContain("đã lưu link", line);
         Assert.DoesNotContain("\n", line);
     }
 

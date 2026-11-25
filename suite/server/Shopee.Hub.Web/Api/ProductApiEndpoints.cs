@@ -278,9 +278,9 @@ public static class ProductApiEndpoints
         // ── Đọc: 1 trang liên kết dòng nguồn → SP (kèm raw). CHỈ TRA CỨU: from/to/rowNo là chỉ số dòng NÉN theo Harvest, có
         //    thể cũ sau chèn/xoá dòng — bước đăng SP KHÔNG dùng route này (dùng by-items). account + sheet BẮT BUỘC (khác
         //    stats): thiếu mà coi là "không lọc" thì lộ dữ liệu mọi shop. from thiếu = 1, to thiếu = hết sheet. limit kẹp
-        //    [1..MaxRowsPage]. ──
+        //    [1..MaxRowsPage]. hasVideo (tuỳ chọn, GĐ7.3): true/false = chỉ SP có/không có video, vắng = không lọc. ──
         api.MapGet(HubRoutes.HarvestedProductsRows, (string? account, string? sheet, int? from, int? to,
-            int? afterRow, long? afterItemId, int? limit, IServiceProvider sp, CancellationToken ct) =>
+            int? afterRow, long? afterItemId, int? limit, bool? hasVideo, IServiceProvider sp, CancellationToken ct) =>
             WithPgHarvest(sp, async pdb =>
             {
                 if (string.IsNullOrEmpty(account) || string.IsNullOrEmpty(sheet))
@@ -290,7 +290,7 @@ public static class ProductApiEndpoints
                 if (toRow < fromRow) return Results.BadRequest(new { error = "bad-range" });
                 var n = Math.Clamp(limit ?? HarvestedProductLimits.MaxRowsPage, 1, HarvestedProductLimits.MaxRowsPage);
                 return Results.Json(await pdb.GetHarvestedRowsAsync(account, sheet, fromRow, toRow,
-                    afterRow ?? 0, afterItemId ?? 0, n, ct));
+                    afterRow ?? 0, afterItemId ?? 0, n, ct, hasVideo));
             }));
     }
 }

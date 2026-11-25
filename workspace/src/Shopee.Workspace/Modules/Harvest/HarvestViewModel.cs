@@ -56,14 +56,14 @@ public sealed partial class HarvestViewModel : ObservableObject
             {
                 var st = await rt.GetStatsAsync().ConfigureAwait(false);
                 var err = rt.Worker.LastError ?? "";
-                var img = rt.SourceImages.Snapshot();
+                var media = rt.Media.Progress.Snapshot();
                 UiThread.Post(() =>
                 {
                     HubSaved = st.HubReceivedTotal;   // GĐ7: outbox app đẩy + extension tự đẩy
                     HubPending = st.Pending;
                     HubFailed = st.Failed;
                     HubError = err;
-                    ApplySourceImages(img);
+                    ApplyMedia(media);
                 });
             });
             rt.StatsChanged += RefreshHubStats;
@@ -504,30 +504,19 @@ public sealed partial class HarvestViewModel : ObservableObject
     private int _hubFailed;
     [ObservableProperty] private string _hubError = "";
 
-    // ── GĐ9: ảnh gốc extension đẩy lên Hub (cộng dồn từ lúc mở app, mọi cửa sổ) ──
-    /// <summary>Số ảnh gốc Harvest đã đẩy lên kho ảnh gốc Hub.</summary>
-    [ObservableProperty] private long _sourcePushed;
-    /// <summary>Số ảnh của các SP đã cào còn chờ đẩy (đẩy dần trong các khoảng nghỉ sau).</summary>
-    [ObservableProperty] private int _sourceMissing;
-    /// <summary>Số ảnh không lấy được (app Upload tự tải từ CDN lúc xuất).</summary>
-    [ObservableProperty] private long _sourceFailed;
-    /// <summary>" · bỏ N SP" khi extension đã bỏ ảnh của SP nào đó (lỗi riêng lặp lại / hàng đợi đầy); rỗng = không.</summary>
-    [ObservableProperty] private string _sourceDroppedText = "";
-    /// <summary>Dòng đỏ khi Hub hết chỗ lưu ảnh gốc; rỗng = không.</summary>
-    [ObservableProperty] private string _sourceHubFull = "";
-    /// <summary>Lỗi gần nhất của lượt ảnh; rỗng = không.</summary>
-    [ObservableProperty] private string _sourceError = "";
+    // ── GĐ8: ảnh gốc + video lưu về ổ máy này (cộng dồn từ lúc mở app, mọi cửa sổ) ──
+    /// <summary>"Ảnh trên máy: đã lưu N SP (M ảnh) · chờ P SP · video: đã lưu K · chờ Q" — xem <see cref="HarvestMediaSnapshot.Line"/>.</summary>
+    [ObservableProperty] private string _mediaLine = new HarvestMediaSnapshot(0, 0, 0, 0, 0, 0, 0, 0, null, null).Line();
+    /// <summary>Dòng đỏ khi ổ chứa ảnh / video dưới ngưỡng (đã ngừng tải, vẫn cào JSON); rỗng = đủ chỗ.</summary>
+    [ObservableProperty] private string _mediaLowDisk = "";
+    /// <summary>Lỗi gần nhất của việc lưu ảnh / video; rỗng = không.</summary>
+    [ObservableProperty] private string _mediaError = "";
 
-    internal void ApplySourceImages(HarvestSourceImageSnapshot s)
+    internal void ApplyMedia(HarvestMediaSnapshot s)
     {
-        SourcePushed = s.Pushed;
-        SourceMissing = s.Missing;
-        SourceFailed = s.Failed;
-        SourceDroppedText = s.Dropped > 0 ? $" · bỏ {s.Dropped} SP" : "";
-        SourceHubFull = s.HubFullCode is { } code
-            ? $"Hub hết chỗ ({code}) — đã dừng đẩy ảnh; dọn kho ảnh gốc ở app Upload rồi bấm Chạy lại."
-            : "";
-        SourceError = s.LastError ?? "";
+        MediaLine = s.Line();
+        MediaLowDisk = s.LowDiskMessage ?? "";
+        MediaError = s.LastError ?? "";
     }
 
     private readonly CoalescingRefresher? _hubStatsRefresher;

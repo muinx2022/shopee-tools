@@ -95,7 +95,7 @@ public sealed partial class ScrapeViewModel
             IsBusy = true;
             ShopeeAccountUsage.Shared.BeginRun();
             _jobFatal.TryRemove(HarvestSource.AccountId, out _);
-            rt.SourceImages.ResetHubFull();   // GĐ9: người dùng có thể vừa dọn kho ảnh gốc trên Hub → thử đẩy lại
+            rt.Media.EnsureVideoWorker();   // GĐ8: tải tiếp video còn dở của lượt trước (nếu ổ đã có chỗ / lần Dừng trước)
             OnUi(() =>
             {
                 LogLines.Clear();
@@ -115,6 +115,7 @@ public sealed partial class ScrapeViewModel
         {
             callbacks?.Running?.Invoke(null);
             Status = session.MasterCts.IsCancellationRequested ? "Đã dừng." : $"Xong {done}/{sheets.Count} sheet.";
+            if (session.MasterCts.IsCancellationRequested) _ = rt.Media.StopVideoWorkerAsync();   // GĐ8: Dừng cũng dừng tải video nền
             Log($"── {Status} ──");
             try { AccountStore.Shared.SaveOverlayOnly(); } catch { }
             _session = null;
@@ -244,7 +245,7 @@ public sealed partial class ScrapeViewModel
                     SampleLink: () => HarvestRuntime.Current?.Outbox.LastSavedLink(),
                     ExtensionPush: new HarvestExtensionPush(rt.HubAccess),
                     DisplayRow: showRow,
-                    SourceImages: rt.SourceImages),   // GĐ9: ảnh gốc lên Hub trong khoảng nghỉ giữa 2 SP
+                    Media: rt.Media),   // GĐ8: ảnh gốc + video của SP lưu về ổ máy cào (ảnh trong khoảng nghỉ giữa 2 SP, video nền)
             };
             s.Jobs.TryUpdate(key, j => j.Runner = runner);
             RunnerCreated?.Invoke(runner);

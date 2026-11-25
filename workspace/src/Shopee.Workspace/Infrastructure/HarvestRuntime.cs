@@ -32,9 +32,9 @@ public sealed class HarvestRuntime
     /// <summary>GĐ7 — URL / token / mã máy Hub app đang dùng, truyền cho extension (null = chưa nối Hub).</summary>
     public Func<HarvestHubAccess?> HubAccess { get; }
 
-    /// <summary>GĐ9 — số liệu ảnh gốc extension đẩy lên Hub trong các khoảng nghỉ (cộng dồn mọi cửa sổ, từ lúc mở app). Đổi → bắn
-    /// <see cref="StatsChanged"/>.</summary>
-    public HarvestSourceImageProgress SourceImages { get; } = new();
+    /// <summary>GĐ8 — lưu ảnh gốc + video của SP đã cào về ổ máy cào (không đẩy Hub): hàng đợi bền, lượt ảnh trong khoảng nghỉ, worker
+    /// tải video nền, cảnh báo ổ đầy. Số liệu cộng dồn ở <see cref="HarvestMediaService.Progress"/>; đổi → bắn <see cref="StatsChanged"/>.</summary>
+    public HarvestMediaService Media { get; }
 
     /// <summary>Số liệu có thể đã đổi (lưu mới / đẩy xong / lỗi / requeue) — UI gọi lại <see cref="GetStatsAsync"/>. Bắn từ
     /// luồng nền.</summary>
@@ -62,7 +62,10 @@ public sealed class HarvestRuntime
             RaiseStatsChanged();
         });
         ExtensionSink = new ExtensionPushedHarvestSink(Outbox, HubAccess, RaiseStatsChanged);
-        SourceImages.Changed += RaiseStatsChanged;
+        // Hàng đợi ảnh / video nằm cạnh outbox (cùng thư mục "harvest") nên test dựng runtime ở thư mục tạm không đụng dữ liệu thật.
+        Media = new HarvestMediaService(queuePath: Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dbPath)) ?? ".", "media-queue.json"),
+            log: m => Log?.Invoke(m));
+        Media.Progress.Changed += RaiseStatsChanged;
     }
 
     /// <summary>Dựng outbox tại đường dẫn mặc định + chạy worker nền. Gọi MỘT lần lúc khởi động app Harvest, sau khi
@@ -82,17 +85,20 @@ public sealed class HarvestRuntime
     /// <summary>Vừa nối lại Hub (lưu cấu hình Hub): worker bỏ mốc lùi dần "chưa kết nối" và đẩy ngay.</summary>
     public Task OnHubReconnectedAsync() => Worker.ResetBackoffAsync();
 
-    /// <summary>Dòng "Hub: đã nhận P · chờ đẩy Q · lỗi R" cho bảng tổng kết cuối khối (engine tự giới hạn thời gian chờ).</summary>
+    /// <summary>Dòng "Hub: đã nhận P · chờ đẩy Q · lỗi R" + dòng ảnh / video trên máy cho bảng tổng kết cuối khối (engine tự giới hạn
+    /// thời gian chờ).</summary>
     public async Task<string?> HubStatusLineAsync(CancellationToken cancellationToken)
     {
         var st = await GetStatsAsync().ConfigureAwait(false);
-        return HarvestOverlayText.HubLine(st.HubReceivedTotal, st.Pending, st.Failed);   // GĐ7: gồm cả SP extension tự đẩy
+        // GĐ7: gồm cả SP extension tự đẩy. GĐ8: thêm dòng ảnh / video đã lưu trên máy.
+        return HarvestOverlayText.HubLine(st.HubReceivedTotal, st.Pending, st.Failed) + "\n" + Media.Progress.Snapshot().Line();
     }
 
     /// <summary>Đóng app: dừng vòng nền rồi đẩy nốt trong <paramref name="flushTimeout"/>. Trả true nếu hàng chờ đã rỗng.</summary>
     public async Task<bool> ShutdownAsync(TimeSpan flushTimeout)
     {
         await Worker.StopAsync().ConfigureAwait(false);
+        await Media.StopVideoWorkerAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);   // việc dở nằm bền trong media-queue.json
         return await Worker.FlushAsync(flushTimeout).ConfigureAwait(false);
     }
 

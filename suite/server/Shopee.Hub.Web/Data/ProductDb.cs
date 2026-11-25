@@ -189,6 +189,50 @@ ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_created_at  tim
 ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_modified_at timestamptz;
 DROP INDEX IF EXISTS ix_ssp_shop_sku;
 CREATE INDEX ix_ssp_shop_sku ON seller_shop_products(shop_id, upper(btrim(parent_sku)));"),
+        // GĐ7.3: cột has_video = SP có video hay không, để app đăng/cập nhật SP lọc thẳng SP có video thay vì đọc lại raw từng SP.
+        // Luật nằm ở HÀM harvest_has_video(raw) — MỘT chỗ cho cả backfill dưới đây lẫn upsert (UpsertHarvestedAsync gọi lại hàm này
+        // trên raw đã qua HarvestRawGuard, KHÔNG tin cờ client): data.product_images.video là object và có ít nhất một dấu hiệu
+        // trong {vid ≠ rỗng, video_id ≠ rỗng, default_format ≠ null, formats không rỗng, duration > 0}. Đổi luật sau này = migration
+        // mới CREATE OR REPLACE hàm + backfill lại. Bước cuối: SP chỉ có video_id dạng ĐƯỜNG DẪN (default_format và formats rỗng →
+        // client cũ không rút được link) được dựng link CDN theo đúng luật của ShopeePdpParser / pdp-clean.js: video_id chứa '/'
+        // hoặc kết thúc .mp4 → https://mms.vod.susercontent.com/ + video_id (bỏ '/' đầu; đã là http(s):// thì giữ nguyên). Dạng hex
+        // cũ (không có '/', không .mp4) không dựng được → video_urls để rỗng nhưng has_video vẫn true. KHÔNG đụng updated_at /
+        // harvest_count: raw không đổi, chỉ sửa cột rút ra. Cắt video_id bằng regexp_replace với đúng tập khoảng trắng của C# string.Trim()
+        // / dotNetTrim (btrim chỉ cắt dấu cách nên tab, xuống dòng, NBSP, U+0085… làm link dính rác). Không đặt chỉ mục: ~57% dòng là true (không chọn lọc) và mọi truy vấn
+        // đọc đi qua khoá chính item_id. Idempotent (IF NOT EXISTS / OR REPLACE): chạy lại trên DB đã có cột vẫn đúng.
+        (8, @"
+ALTER TABLE harvested_products ADD COLUMN IF NOT EXISTS has_video boolean NOT NULL DEFAULT false;
+CREATE OR REPLACE FUNCTION harvest_has_video(j jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $fn$
+SELECT coalesce((
+  SELECT jsonb_typeof(v) = 'object' AND (
+       coalesce(v->>'vid', '') <> ''
+    OR coalesce(v->>'video_id', '') <> ''
+    OR coalesce(jsonb_typeof(v->'default_format'), 'null') <> 'null'
+    OR CASE jsonb_typeof(v->'formats')
+         WHEN 'array' THEN jsonb_array_length(v->'formats') > 0
+         WHEN 'object' THEN v->'formats' <> '{}'::jsonb
+         ELSE false END
+    OR CASE WHEN jsonb_typeof(v->'duration') = 'number' THEN (v->>'duration')::numeric > 0 ELSE false END)
+  FROM (SELECT j #> '{data,product_images,video}' AS v) s), false)
+$fn$;
+UPDATE harvested_products SET has_video = harvest_has_video(raw) WHERE has_video IS DISTINCT FROM harvest_has_video(raw);
+UPDATE harvested_products p SET video_urls = jsonb_build_array(
+    CASE WHEN x.id ~* '^https?://' THEN x.id ELSE 'https://mms.vod.susercontent.com/' || ltrim(x.id, '/') END)
+FROM (SELECT item_id, regexp_replace(raw #>> '{data,product_images,video,video_id}',
+                    '^[\t-\r \u0085   -     　]+|[\t-\r \u0085   -     　]+$', '', 'g') AS id
+      FROM harvested_products
+      WHERE jsonb_typeof(raw #> '{data,product_images,video}') = 'object'
+        AND jsonb_typeof(raw #> '{data,product_images,video,video_id}') = 'string'
+        AND coalesce(raw #>> '{data,product_images,video,default_format,url}', '') = ''
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(raw #> '{data,product_images,video,formats}') = 'array'
+                                                   THEN raw #> '{data,product_images,video,formats}' ELSE '[]'::jsonb END) f
+          WHERE coalesce(f->>'url', '') <> '')) x
+WHERE p.item_id = x.item_id
+  AND (p.video_urls IS NULL OR jsonb_typeof(p.video_urls) <> 'array' OR jsonb_array_length(p.video_urls) = 0)
+  AND ltrim(x.id, '/') <> ''
+  AND (x.id LIKE '%/%' OR lower(x.id) LIKE '%.mp4');"),
     };
 
     public ProductDb(string connString)

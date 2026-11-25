@@ -65,9 +65,17 @@ Trước khi gửi, extension cắt thông tin tài khoản Shopee đang đăng 
 (`delivery_address`, cả toạ độ), phí / kênh giao theo địa chỉ, voucher của người xem. Hub cũng tự cắt các khối này nếu có
 client nào gửi lên.
 
+## Ảnh gốc và video (chỉ khi app Shopee Harvest điều khiển)
+
+Ảnh gốc và video của SP **không đẩy lên Hub** mà lưu trên ổ của máy chạy app (thư mục đặt ở app: Cài đặt → "Lưu ảnh & video
+trên máy"). Extension chỉ giúp một việc: app gọi lệnh `fetchSourceImage`, extension tải MỘT ảnh từ `cf.shopee.vn` bằng chính
+trình duyệt (cùng proxy / IP lúc cào) rồi trả bytes về cho app ghi file. Video do app tải thẳng. Bấm tay (không có app) thì
+không lưu ảnh / video.
+
 ## Cho người phát triển
 
 - Test: `node --test "extensions/shopee-harvest/tests/*.test.mjs"` (chạy từ thư mục `workspace/`).
+- Lệnh `fetchSourceImage` phải có CẢ ở bảng handler trong `background.js` LẪN `BuildServiceWorkerMethodExpression` của app (test `HarvestModeEngineTests` đối chiếu).
 - `pdp-clean.js` là bản JS của `Shopee.Core/Harvest/HarvestPayloadCleaner.cs` + `ShopeePdpParser.cs` — phải ra **giống
   hệt** (cùng JSON sạch, cùng `raw_hash`). Cả hai bên đối chiếu file `tests/Shopee.Core.Tests/Fixtures/pdp-clean/expected.json`.
   Cố ý đổi luật làm sạch: sửa CẢ HAI bản, thêm ca vào `cases.json`, sinh lại file kỳ vọng bằng

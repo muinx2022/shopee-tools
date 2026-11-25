@@ -309,8 +309,8 @@ internal static class HarvestRunnerLoop
             }
 
             tab.Value = outcome.TabId ?? tab.Value;
-            // "Đã xong" = đã lưu vào kho trên máy; Hub nhận sau (số Hub ở bảng tổng kết cuối khối). Harvest không tải
-            // video — chỉ báo có/không và đã lưu link.
+            // "Đã xong" = đã lưu vào kho trên máy; Hub nhận sau (số Hub ở bảng tổng kết cuối khối). Ảnh gốc + video của SP
+            // tải sau về ổ máy cào (GĐ8) — dòng này chỉ báo có / không có video.
             var rowOutcomeOverlay = outcome.Saved
                 ? HarvestOverlayText.RowSaved(processor.Row(rowNumber), HarvestOverlayText.TrySummarize(step.Json))
                 : $"Dòng {processor.Row(rowNumber)}: không lấy được dữ liệu";
@@ -318,6 +318,9 @@ internal static class HarvestRunnerLoop
             // được lần watchdog mở lại giữa khối.
             if (outcome.Saved) config.HarvestSavedRows++;
             else config.HarvestFailedRows++;
+
+            // GĐ8: SP đã lưu xong → xếp việc ảnh gốc + video về ổ máy cào (tải ở khoảng nghỉ / nền, KHÔNG chặn việc cào).
+            if (outcome.Saved) io.EnqueueMedia(step.Json);
 
             // Tiến độ (lastCompletedRow) tới extension CHỈ ở đây — sau khi sink đã lưu (extension không tự ghi).
             await host.ReportAsync(tab.Value, cancellationToken).ConfigureAwait(false);
@@ -334,8 +337,9 @@ internal static class HarvestRunnerLoop
                 var waitMsg = $"{accountHeader}\n{nextMsg}\n{rowOutcomeOverlay}";
                 var pageUrl = step.PageUrl ?? link;
 
-                // GĐ9: lượt ảnh gốc chạy SONG SONG với phần nghỉ (lướt trang + kiểm captcha), chờ xong ngay trước khi chờ nốt tới
-                // nextAt — mốc mở link kế KHÔNG đổi (driver tự cắt mọi RPC ở hạn chót + grace). Nghỉ quá ngắn → chỉ hỏi số ảnh còn chờ.
+                // GĐ8: lượt ảnh gốc (về ổ máy cào) chạy SONG SONG với phần nghỉ (lướt trang + kiểm captcha), chờ xong ngay trước khi chờ
+                // nốt tới nextAt — mốc mở link kế KHÔNG đổi (HarvestMediaService tự cắt mọi RPC ở hạn chót + grace). Nghỉ quá ngắn → chỉ
+                // hỏi số SP còn chờ.
                 // Lối dừng sớm vẫn quan sát task (finally) để lỗi không lạc.
                 var imageBudget = HarvestImageBudget.For(restMs);
                 var images = imageBudget > 0
@@ -409,7 +413,7 @@ internal static class HarvestRunnerLoop
                         if (imageBudget == 0 && rest.Missing is > 0 and var waiting && !warnedShortRest)
                         {
                             warnedShortRest = true;   // một lần mỗi khối
-                            log(SourceImageRound.PendingWarning(waiting, SourceImageRound.WhyShortRest));
+                            log(MediaRound.PendingWarning(waiting, MediaRound.WhyShortRest));
                         }
                     }
 
@@ -424,8 +428,8 @@ internal static class HarvestRunnerLoop
             }
         }
 
-        // GĐ9: hết khối mà hàng đợi ảnh còn việc (SP cuối khối không có khoảng nghỉ sau) → MỘT lượt dọn ngắn trước khi đóng khối
-        // (không còn SP kế nên không kéo dài nghỉ giữa SP); vẫn còn thì cảnh báo — các khoảng nghỉ của khối sau đẩy tiếp.
+        // GĐ8: hết khối mà hàng đợi ảnh còn việc (SP cuối khối không có khoảng nghỉ sau) → MỘT lượt dọn ngắn trước khi đóng khối
+        // (không còn SP kế nên không kéo dài nghỉ giữa SP); vẫn còn thì cảnh báo — các khoảng nghỉ của khối sau tải tiếp.
         await FinishBlockImagesAsync(io, log, cancellationToken).ConfigureAwait(false);
 
         await processor.FlushPendingNotProductAsync(cancellationToken).ConfigureAwait(false);   // chuỗi notProduct chưa tới ngưỡng = lỗi dòng thật
@@ -443,17 +447,17 @@ internal static class HarvestRunnerLoop
     {
         try
         {
-            var round = await io.RunSourceImagesAsync(budgetMs, cancellationToken).ConfigureAwait(false);
-            return new RestImages(round, round?.QueueIds);
+            var round = await io.RunMediaAsync(budgetMs, cancellationToken).ConfigureAwait(false);
+            return new RestImages(round, round?.PendingItems);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return new RestImages(null, null); }
     }
 
-    /// <summary>Chỉ hỏi số ảnh còn chờ (không chạy lượt) — lỗi bất kỳ thành null. Chỉ huỷ của job mới được ném ra.</summary>
+    /// <summary>Chỉ hỏi số SP còn chờ ảnh (không chạy lượt) — lỗi bất kỳ thành null. Chỉ huỷ của job mới được ném ra.</summary>
     internal static async Task<RestImages> MissingOnlyAsync(IHarvestLoopIo io, CancellationToken cancellationToken)
     {
-        try { return new RestImages(null, await io.SourceImagesMissingAsync(cancellationToken).ConfigureAwait(false)); }
+        try { return new RestImages(null, await io.MediaPendingAsync(cancellationToken).ConfigureAwait(false)); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return new RestImages(null, null); }
     }
@@ -469,11 +473,11 @@ internal static class HarvestRunnerLoop
         var rest = await RunSourceImagesSafeAsync(io, BlockEndImageBudgetMs, cancellationToken).ConfigureAwait(false);
         if (rest.Round?.LogLine() is { } line) log(line);
         var left = rest.Round is not null ? rest.Missing : missing;
-        if (left is > 0 and var n) log(SourceImageRound.PendingWarning(n, SourceImageRound.WhyBlockEnd));
+        if (left is > 0 and var n) log(MediaRound.PendingWarning(n, MediaRound.WhyBlockEnd));
     }
 
-    /// <summary>Kết quả phần ảnh của một khoảng nghỉ: lượt (null = không chạy / không có kết quả) + số ảnh còn chờ (null = không biết).</summary>
-    internal readonly record struct RestImages(SourceImageRound? Round, int? Missing);
+    /// <summary>Kết quả phần ảnh của một khoảng nghỉ: lượt (null = không chạy / không có kết quả) + số SP còn chờ ảnh (null = không biết).</summary>
+    internal readonly record struct RestImages(MediaRound? Round, int? Missing);
 
     /// <summary>Task không còn ai chờ (lối dừng sớm): quan sát lỗi / huỷ muộn để không thành UnobservedTaskException.</summary>
     private static void ObserveLate(Task task) =>
@@ -550,27 +554,18 @@ internal static class HarvestRunnerLoop
 
         public Task DelayAsync(int ms, CancellationToken cancellationToken) => Task.Delay(ms, cancellationToken);
 
-        // GĐ9: chỉ ở luồng "extension tự đẩy Hub" (extension có cấu hình Hub của app) và khi app chưa biết Hub hết chỗ. Khoá số liệu
-        // theo THƯ MỤC profile: mỗi profile Brave một extension, một hàng đợi ảnh riêng, dùng lại qua các lượt. Hạn chót tính NGAY lúc
-        // gọi (= đầu khoảng nghỉ), không đợi start trả lời.
-        public Task<SourceImageRound?> RunSourceImagesAsync(int budgetMs, CancellationToken cancellationToken)
+        // GĐ8: ảnh gốc + video của SP đã cào lưu về ổ máy cào (không đẩy Hub). Ảnh tải qua extension của CHÍNH cửa sổ này (cùng proxy /
+        // IP lúc cào); video do worker nền của HarvestMediaService tải thẳng. Cả hai độc lập với luồng đẩy JSON lên Hub.
+        public void EnqueueMedia(string? json) => options.Media?.Enqueue(json);
+
+        public async Task<MediaRound?> RunMediaAsync(int budgetMs, CancellationToken cancellationToken)
         {
-            var deadline = DateTimeOffset.UtcNow.AddMilliseconds(budgetMs);
-            if (options.ExtensionPush is not { } push || push.HubAccess() is not { } hub || options.SourceImages is not { } progress)
-                return Task.FromResult<SourceImageRound?>(null);
-            return SourceImageRoundDriver.RunAsync(
-                (clear, budget, ct) => RunnerExtensionRpc.StartSourceImagesAsync(cdpPort, profileRoot, hub, budget, clear, ct),
-                ct => RunnerExtensionRpc.GetSourceImagesStatusAsync(cdpPort, profileRoot, ct),
-                Task.Delay, () => DateTimeOffset.UtcNow, deadline, progress, profileRoot.FullName, cancellationToken);
+            if (options.Media is not { } media) return null;
+            return await media.RunImagesAsync(new ExtensionImageFetcher(cdpPort, profileRoot), budgetMs, cancellationToken).ConfigureAwait(false);
         }
 
-        public Task<int?> SourceImagesMissingAsync(CancellationToken cancellationToken)
-        {
-            if (options.ExtensionPush is null || options.SourceImages is not { } progress) return Task.FromResult<int?>(null);
-            return SourceImageRoundDriver.RefreshMissingAsync(
-                ct => RunnerExtensionRpc.GetSourceImagesStatusAsync(cdpPort, profileRoot, ct), progress, profileRoot.FullName,
-                cancellationToken);
-        }
+        public Task<int?> MediaPendingAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<int?>(options.Media?.PendingImageItems);
 
         public int CurrentLinkIndex { get; set; }
 
@@ -617,11 +612,12 @@ internal interface IHarvestLoopIo
     Task<RunnerExtensionRpc.BeforeNextLinkCheckResult> CheckBeforeNextLinkAsync(int tabId, int rowNumber, string sku,
         CancellationToken cancellationToken);
     Task DelayAsync(int ms, CancellationToken cancellationToken);
-    /// <summary>GĐ9: một lượt ảnh gốc trong khoảng nghỉ (ngân sách <paramref name="budgetMs"/>), chờ tới khi xong. null = không chạy /
+    /// <summary>GĐ8: SP vừa lưu xong → xếp việc ảnh gốc + video về ổ máy cào (JSON đã làm sạch). Không ném. Mặc định bỏ qua.</summary>
+    void EnqueueMedia(string? json) { }
+    /// <summary>GĐ8: một lượt ảnh gốc về ổ trong khoảng nghỉ (ngân sách <paramref name="budgetMs"/>), chờ tới khi xong. null = không chạy /
     /// không có kết quả. Không ném trừ huỷ của job. Mặc định không chạy.</summary>
-    Task<SourceImageRound?> RunSourceImagesAsync(int budgetMs, CancellationToken cancellationToken) =>
-        Task.FromResult<SourceImageRound?>(null);
-    /// <summary>GĐ9: hỏi riêng số ảnh còn chờ đẩy (không chạy lượt) — khi nghỉ quá ngắn / hết khối. null = không hỏi được / không
-    /// dùng ảnh gốc. Không ném trừ huỷ của job. Mặc định null.</summary>
-    Task<int?> SourceImagesMissingAsync(CancellationToken cancellationToken) => Task.FromResult<int?>(null);
+    Task<MediaRound?> RunMediaAsync(int budgetMs, CancellationToken cancellationToken) => Task.FromResult<MediaRound?>(null);
+    /// <summary>GĐ8: hỏi riêng số SP còn chờ ảnh (không chạy lượt) — khi nghỉ quá ngắn / hết khối. null = không hỏi được / không dùng
+    /// ảnh về ổ. Không ném trừ huỷ của job. Mặc định null.</summary>
+    Task<int?> MediaPendingAsync(CancellationToken cancellationToken) => Task.FromResult<int?>(null);
 }

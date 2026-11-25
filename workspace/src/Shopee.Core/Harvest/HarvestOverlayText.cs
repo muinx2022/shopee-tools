@@ -1,9 +1,9 @@
 namespace Shopee.Core.Harvest;
 
 /// <summary>
-/// Chữ overlay của vòng Harvest (thuần, test được): dòng kết quả sau mỗi SP lưu xong và bảng tổng kết cuối khối. Harvest
-/// KHÔNG tải video — chỉ lưu link video trong JSON; overlay nói rõ điều đó. "Đã xong" = đã lưu vào kho trên máy (outbox);
-/// Hub nhận sau (worker đẩy nền) — số Hub nằm ở dòng tổng kết.
+/// Chữ overlay của vòng Harvest (thuần, test được): dòng kết quả sau mỗi SP lưu xong và bảng tổng kết cuối khối. "Đã xong" = đã
+/// lưu vào kho trên máy (outbox); Hub nhận sau (worker đẩy nền) — số Hub nằm ở dòng tổng kết. Ảnh gốc + video tải về ổ máy cào
+/// SAU đó (GĐ8, trong khoảng nghỉ / nền) nên dòng của SP chỉ báo có / không có video; số ảnh / video đã lưu nằm ở dòng tổng kết.
 /// </summary>
 public static class HarvestOverlayText
 {
@@ -27,7 +27,7 @@ public static class HarvestOverlayText
         return oneLine[..cut].TrimEnd() + "…";
     }
 
-    /// <summary><c>✓ Đã xong dòng N: tên · 3 biến thể · 9 ảnh · 🎬 Có video (đã lưu link)</c>. Không có tóm tắt → chỉ phần đầu.</summary>
+    /// <summary><c>✓ Đã xong dòng N: tên · 3 biến thể · 9 ảnh · 🎬 Có video</c>. Không có tóm tắt → chỉ phần đầu.</summary>
     public static string RowSaved(int rowNumber, ShopeePdpSummary? s)
     {
         var head = $"✓ Đã xong dòng {rowNumber}";
@@ -37,7 +37,7 @@ public static class HarvestOverlayText
         if (name.Length > 0) parts.Add(name);
         parts.Add(s.TierCount == 0 ? "không biến thể" : $"{s.ModelCount} biến thể");
         parts.Add($"{s.ImageUrls.Length} ảnh");
-        parts.Add(s.VideoUrls.Length > 0 ? "🎬 Có video (đã lưu link)" : "Không có video");
+        parts.Add(s.VideoUrls.Length > 0 ? "🎬 Có video" : "Không có video");
         return $"{head}: {string.Join(" · ", parts)}";
     }
 
