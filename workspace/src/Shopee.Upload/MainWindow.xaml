@@ -53,6 +53,14 @@
                     <Run Text="File cấu hình:" />
                     <Run Text="{Binding StorePath, Mode=OneWay}" />
                 </TextBlock>
+                <!-- GĐ10b: chọn màn. -->
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0"
+                            Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                    <RadioButton GroupName="screen" Content="Đồng bộ Shopee" IsChecked="{Binding IsSyncScreen}" Margin="0,0,16,0"
+                                 FontWeight="Medium" AutomationProperties.Name="Màn Đồng bộ Shopee" />
+                    <RadioButton GroupName="screen" Content="Cấu hình &amp; xuất Excel" IsChecked="{Binding IsConfigScreen}"
+                                 FontWeight="Medium" AutomationProperties.Name="Màn Cấu hình và xuất Excel" />
+                </StackPanel>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="● Có thay đổi chưa lưu" Foreground="{StaticResource WarningBrush}" VerticalAlignment="Center"
@@ -84,8 +92,8 @@
             </Border>
         </ScrollViewer>
 
-        <!-- ══════════ NỘI DUNG ══════════ -->
-        <Grid Grid.Row="2">
+        <!-- ══════════ NỘI DUNG — MÀN "CẤU HÌNH & XUẤT EXCEL" ══════════ -->
+        <Grid Grid.Row="2" Visibility="{Binding IsConfigScreen, Converter={StaticResource BoolToVis}}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="370" />
                 <ColumnDefinition Width="12" />
@@ -266,6 +274,9 @@
                                 </Button>
                                 <Button Command="{Binding RefreshBatchesCommand}" Content="Làm mới" />
                             </StackPanel>
+                            <Button Command="{Binding MarkBatchNotPushedCommand}" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                    Content="Lượt này không đẩy lên Shopee" AutomationProperties.Name="Lượt này không đẩy lên Shopee"
+                                    ToolTip="Gỡ các SKU của lượt đang chọn khỏi sổ SKU đã xuất (sổ chặn xuất lại). Chỉ bấm khi file của lượt KHÔNG được đẩy lên Shopee." />
                         </StackPanel>
                     </Border>
 
@@ -431,6 +442,49 @@
                                 <CheckBox Grid.Column="1" IsChecked="{Binding Enabled}" Content="Bật"
                                           VerticalAlignment="Center" Margin="0,8,0,0" />
                             </Grid>
+
+                            <!-- GĐ10: gắn shop với shop_id Shopee (extension đồng bộ SP lên Hub theo shop_id). -->
+                            <StackPanel Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Style="{StaticResource section}" Text="SHOP SHOPEE (XEM SP + CHỐNG XUẤT TRÙNG)" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="150" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Style="{StaticResource field}">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Chọn trong các shop đã đồng bộ" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox ItemsSource="{Binding DataContext.HubShops, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                      SelectedItem="{Binding DataContext.PickedShopeeShop, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                      DisplayMemberPath="Display" AutomationProperties.Name="Shop Shopee đã đồng bộ" />
+                                            <Button Grid.Column="1" Content="Làm mới" Margin="6,0,0,0" AutomationProperties.Name="Làm mới danh sách shop Shopee"
+                                                    Command="{Binding DataContext.RefreshShopeeShopsCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                        </Grid>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="shop_id" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding ShopeeShopId, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.Name="shop_id Shopee" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,2" TextWrapping="Wrap"
+                                           Text="{Binding DataContext.ShopeeLinkedText, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                <!-- GĐ10b: tóm tắt đồng bộ của shop đang gắn + nút sang màn "Đồng bộ Shopee". -->
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,2"
+                                            Visibility="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}">
+                                    <TextBlock Style="{StaticResource caption}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Text="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                    <Button Content="Xem" Padding="10,1" AutomationProperties.Name="Xem SP của shop trên màn Đồng bộ Shopee"
+                                            ToolTip="Mở màn &quot;Đồng bộ Shopee&quot; và chọn shop này"
+                                            Command="{Binding DataContext.ViewLinkedShopeeShopCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                </StackPanel>
+                                <TextBlock Style="{StaticResource caption}" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Text="{Binding DataContext.ShopeeShopsStatus, RelativeSource={RelativeSource AncestorType=Window}}" />
+                            </StackPanel>
 
                             <StackPanel Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
                             <TextBlock Style="{StaticResource section}" Text="THƯ MỤC PROFILE BRAVE" />
@@ -669,6 +723,134 @@
             </Border>
         </Grid>
 
+        <!-- ══════════ MÀN "ĐỒNG BỘ SHOPEE" (GĐ10b, chỉ xem: dữ liệu extension đẩy lên Hub) ══════════ -->
+        <Grid Grid.Row="2" Grid.RowSpan="2" Margin="0,0,0,10" Visibility="{Binding IsSyncScreen, Converter={StaticResource BoolToVis}}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="330" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- ── Trái: shop đã đồng bộ trên Hub ── -->
+            <Border Style="{StaticResource card}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Style="{StaticResource h2}">
+                        <Run Text="Shop đã đồng bộ" />
+                        <Run Text="{Binding HubShops.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeShopsStatus}" />
+                    <ListBox Grid.Row="2" ItemsSource="{Binding HubShops}" SelectedItem="{Binding SelectedHubShop}"
+                             BorderThickness="0" Background="Transparent" ItemContainerStyle="{StaticResource acctListItem}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Shop đã đồng bộ trên Hub">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type local:HubShopRow}">
+                                <StackPanel>
+                                    <TextBlock FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis">
+                                        <Run Text="{Binding Name, Mode=OneWay}" />
+                                        <Run Text="{Binding ShopId, Mode=OneWay}" Foreground="{StaticResource TextMutedBrush}" FontWeight="Normal" />
+                                    </TextBlock>
+                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap">
+                                        <Run Text="{Binding LastSyncText, Mode=OneWay}" />
+                                        <Run Text="{Binding StaleText, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
+                                    </TextBlock>
+                                    <TextBlock x:Name="counts" Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap" Text="{Binding CountsText}" />
+                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextTrimming="CharacterEllipsis" Text="{Binding LinkedText}" />
+                                </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding HasDuplicates}" Value="True">
+                                        <Setter TargetName="counts" Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Border Grid.Row="3" Background="{StaticResource BrandTintBrush}" BorderBrush="{StaticResource BrandTintBorderBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
+                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Text="{Binding SyncHintText}" />
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- ── Phải: SP của shop đang chọn ── -->
+            <Border Grid.Column="2" Style="{StaticResource card}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Style="{StaticResource h2}" Text="{Binding SelectedHubShop.Display, FallbackValue='Chọn shop bên trái', TargetNullValue='Chọn shop bên trái'}" />
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,6">
+                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabAllText}" IsChecked="{Binding IsShopeeTabAll}" Margin="0,0,10,4" />
+                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabLiveText}" IsChecked="{Binding IsShopeeTabLive}" Margin="0,0,10,4" />
+                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabDraftText}" IsChecked="{Binding IsShopeeTabDraft}" Margin="0,0,10,4" />
+                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabGoneText}" IsChecked="{Binding IsShopeeTabGone}" Margin="0,0,16,4" />
+                    </WrapPanel>
+                    <Grid Grid.Row="2" Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Text="{Binding ShopeeSearch, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Tìm theo tên, SKU, itemId"
+                                 ToolTip="Tìm theo tên / SKU / itemId (mới hoặc gốc)" />
+                        <CheckBox Grid.Column="1" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
+                                  VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
+                        <Button Grid.Column="2" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
+                                AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
+                    </Grid>
+                    <TextBlock Grid.Row="3" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeProductsStatus}" />
+                    <ListView Grid.Row="4" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="{x:Type ListViewItem}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsGone}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding DuplicateSku}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                        <Setter Property="Background" Value="{StaticResource DangerBgBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="itemId mới" Width="105" DisplayMemberBinding="{Binding ItemId}" />
+                                <GridViewColumn Header="Tên" Width="230" DisplayMemberBinding="{Binding Name}" />
+                                <GridViewColumn Header="SKU" Width="80" DisplayMemberBinding="{Binding Sku}" />
+                                <GridViewColumn Header="itemId gốc" Width="105" DisplayMemberBinding="{Binding SourceItemId}" />
+                                <GridViewColumn Header="SKU trùng" Width="70" DisplayMemberBinding="{Binding DuplicateText}" />
+                                <GridViewColumn Header="Trạng thái" Width="110" DisplayMemberBinding="{Binding StatusText}" />
+                                <GridViewColumn Header="Giá" Width="110" DisplayMemberBinding="{Binding Price}" />
+                                <GridViewColumn Header="Tồn" Width="60" DisplayMemberBinding="{Binding Stock}" />
+                                <GridViewColumn Header="Tạo" Width="85" DisplayMemberBinding="{Binding Created}" />
+                                <GridViewColumn Header="Sửa" Width="85" DisplayMemberBinding="{Binding Modified}" />
+                                <GridViewColumn Header="Đồng bộ" Width="85" DisplayMemberBinding="{Binding Synced}" />
+                                <GridViewColumn Header="" Width="70">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="Mở" Padding="8,1" ToolTip="{Binding Url}" AutomationProperties.Name="Mở trên Seller Centre"
+                                                    Command="{Binding DataContext.OpenShopeeProductCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}" />
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                </Grid>
+            </Border>
+        </Grid>
+
         <!-- ══════════ BRAVE THỬ ══════════ -->
         <Border Grid.Row="3" Style="{StaticResource card}" Margin="0,12,0,10" Padding="16,10"
                 Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
@@ -711,9 +893,9 @@
             </Grid>
         </Border>
 
-        <!-- ══════════ XUẤT XLSX (GĐ8) ══════════ -->
+        <!-- ══════════ XUẤT XLSX (GĐ8) — chỉ ở màn cấu hình ══════════ -->
         <Border Grid.Row="3" Style="{StaticResource card}" Margin="0,12,0,10" Padding="16,10"
-                Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                Visibility="{Binding ShowExportPanel, Converter={StaticResource BoolToVis}}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -750,7 +932,10 @@
                             ToolTip="Huỷ lượt xuất (không để lại file dở)" />
                     <Button Command="{Binding OpenExportFolderCommand}" Content="Mở thư mục" Margin="0,0,6,0" AutomationProperties.Name="Mở thư mục xuất" />
                     <Button Command="{Binding RetryFailedImagesCommand}" Content="Làm lại ảnh lỗi" AutomationProperties.Name="Làm lại ảnh lỗi"
-                            ToolTip="Đưa mọi ảnh lỗi của shop đang chọn về chờ làm lại (lần Xuất sau tải lại)" />
+                            ToolTip="Đưa mọi ảnh lỗi của shop đang chọn về chờ làm lại (lần Xuất sau tải lại)" Margin="0,0,10,0" />
+                    <CheckBox IsChecked="{Binding ExportExistingOnShopee}" Content="Xuất cả SP đã có trên Shopee" VerticalAlignment="Center"
+                              AutomationProperties.Name="Xuất cả SP đã có trên Shopee"
+                              ToolTip="Mặc định tắt: SP có SKU trùng SP còn trên shop Shopee (mọi trạng thái, theo lần đồng bộ cuối) bị bỏ, ghi vào báo cáo" />
                 </StackPanel>
                 <TextBox Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" MaxHeight="110" IsReadOnly="True" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="{StaticResource MonoFont}"

@@ -87,6 +87,9 @@ public sealed partial class AccountForm : ObservableObject
     /// <summary>(GĐ9) Khoá ảnh của shop (<see cref="SellerAccount.ImageKey"/>) — không hiện, không sửa trên màn.</summary>
     [ObservableProperty] private string _imageKey = "";
 
+    /// <summary>(GĐ10) shop_id Shopee của shop (<see cref="SellerAccount.ShopeeShopId"/>), dạng chuỗi như các ô số; rỗng = chưa gắn.</summary>
+    [ObservableProperty] private string _shopeeShopId = "";
+
     /// <summary>(GĐ8) File Excel nguồn (link SP, như app Harvest đọc).</summary>
     [ObservableProperty] private string _workbookPath = "";
 

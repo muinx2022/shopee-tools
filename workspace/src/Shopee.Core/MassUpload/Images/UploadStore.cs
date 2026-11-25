@@ -23,6 +23,10 @@ internal sealed record ImagePrepEntry(string ShopKey, string SourceKey, ImagePre
 /// <summary>Một ảnh đang <c>deleting</c> chờ xoá trên Hub.</summary>
 internal sealed record ImageDeleteEntry(string ShopKey, string SourceKey, string? HubPath);
 
+/// <summary>(GĐ10) Một dòng sổ "SKU đã xuất" (<c>exported_sku</c>): SKU nguồn đã ghi vào file của lượt <see cref="BatchId"/> lúc
+/// <see cref="ExportedAt"/>, kèm itemId SP nguồn.</summary>
+public sealed record ExportedSkuEntry(string Sku, long ItemId, string BatchId, DateTimeOffset ExportedAt, long? ShopeeShopId = null);
+
 /// <summary>Trạng thái một lượt xuất file (GĐ8, bảng <c>export_batch</c>).</summary>
 public static class ExportBatchState
 {
@@ -94,8 +98,10 @@ public sealed class UploadStore
     /// <see cref="ClearBatchAsync"/>). DB v1 nâng lên v2 trong MỘT giao dịch, dữ liệu v1 giữ nguyên.</para>
     /// <para>v3 (GĐ8 vòng 3): <c>export_batch.expires_at</c> (hạn thật của lượt) + <c>export_batch.template_shop_id</c>.</para>
     /// <para>v4 (GĐ9): <c>export_batch.size_chart_expires_at</c>, <c>hub_images</c>, <c>cdn_images</c>.</para>
-    /// <para>v5 (GĐ9 vòng 2): <c>export_batch.hub_sources_deleted_at</c>.</para></summary>
-    public const int SchemaVersion = 5;
+    /// <para>v5 (GĐ9 vòng 2): <c>export_batch.hub_sources_deleted_at</c>.</para>
+    /// <para>v6 (GĐ10): bảng <c>exported_sku</c> — sổ SKU đã xuất theo shop (SKU trong sổ LUÔN bị chặn xuất lại, gỡ bằng "Lượt này không đẩy lên Shopee"). Chỉ thêm
+    /// bảng.</para></summary>
+    public const int SchemaVersion = 6;
 
     /// <summary>Ảnh <c>verified</c> còn hạn ít hơn chừng này thì resolver coi như chưa sẵn sàng (đưa về <c>pending</c>).</summary>
     public static readonly TimeSpan DefaultMinRemaining = TimeSpan.FromDays(1);
@@ -501,6 +507,125 @@ public sealed class UploadStore
         return cmd.ExecuteNonQuery();
     }, ct), ct);
 
+    /// <summary>(GĐ10) Ghi sổ SKU đã xuất của lượt <paramref name="batchId"/> — CHỈ gọi sau khi lượt đã chốt <c>done</c> (file đã ghi xong):
+    /// mỗi (SKU, itemId nguồn) một dòng, kèm shop_id Shopee của lượt nếu biết. Gọi lại cùng lượt thì ghi đè (idempotent). Trả số dòng.</summary>
+    public Task<int> RecordExportedSkusAsync(string shopKey, long? shopeeShopId, string batchId, IEnumerable<(string Sku, long ItemId)> rows,
+        DateTimeOffset at, CancellationToken ct = default)
+    {
+        RequireKey(shopKey, nameof(shopKey));
+        RequireKey(batchId, nameof(batchId));
+        var list = rows.Where(r => !string.IsNullOrWhiteSpace(r.Sku)).Select(r => (Sku: r.Sku.Trim(), r.ItemId)).ToList();
+        return Task.Run(() => WithWriteRetry(con =>
+        {
+            using var tx = con.BeginTransaction();
+            using var cmd = con.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO exported_sku (shop_key, shopee_shop_id, sku, item_id_goc, batch_id, exported_at)
+                VALUES ($shop, $sid, $sku, $item, $batch, $at);
+                """;
+            var sku = cmd.Parameters.Add("$sku", SqliteType.Text);
+            var item = cmd.Parameters.Add("$item", SqliteType.Integer);
+            cmd.Parameters.AddWithValue("$shop", shopKey);
+            cmd.Parameters.AddWithValue("$sid", shopeeShopId is { } sid ? sid : DBNull.Value);
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            cmd.Parameters.AddWithValue("$at", at.ToUnixTimeMilliseconds());
+            var n = 0;
+            foreach (var r in list)
+            {
+                sku.Value = r.Sku;
+                item.Value = r.ItemId;
+                n += cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return n;
+        }, ct), ct);
+    }
+
+    /// <summary>(GĐ10) Các dòng sổ khớp: thuộc một trong <paramref name="shopKeys"/> HOẶC có <c>shopee_shop_id</c> = <paramref name="shopeeShopId"/>
+    /// (khi biết), VÀ có SKU thuộc <paramref name="skus"/> (trim, không phân biệt hoa thường) HOẶC itemId nguồn thuộc <paramref name="itemIds"/>.
+    /// Không trùng dòng (cùng lượt + SKU).</summary>
+    public Task<IReadOnlyList<ExportedSkuEntry>> FindExportedAsync(IEnumerable<string> shopKeys, long? shopeeShopId, IEnumerable<string> skus,
+        IEnumerable<long> itemIds, CancellationToken ct = default) => Task.Run<IReadOnlyList<ExportedSkuEntry>>(() =>
+    {
+        EnsureInitialized();
+        var shops = shopKeys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.Ordinal).ToList();
+        var keys = skus.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim().ToUpperInvariant()).Distinct(StringComparer.Ordinal)
+            .Select(k => (object)k).ToList();
+        var ids = itemIds.Distinct().Select(i => (object)i).ToList();
+        var found = new Dictionary<(string, string), ExportedSkuEntry>();
+        if (shops.Count == 0 && shopeeShopId is null) return [];
+        using var con = Open();
+        void Query(string column, List<object> values)
+        {
+            foreach (var lot in values.Chunk(400))
+            {
+                using var cmd = con.CreateCommand();
+                var shopNames = shops.Select((_, i) => "$s" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                var valNames = lot.Select((_, i) => "$v" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                var shopCond = shops.Count == 0 ? "0" : $"shop_key IN ({string.Join(", ", shopNames)})";
+                cmd.CommandText = $"""
+                    SELECT sku, item_id_goc, batch_id, exported_at, shopee_shop_id FROM exported_sku
+                    WHERE ({shopCond} OR ($sid IS NOT NULL AND shopee_shop_id = $sid)) AND {column} IN ({string.Join(", ", valNames)});
+                    """;
+                cmd.Parameters.AddWithValue("$sid", shopeeShopId is { } sid ? sid : DBNull.Value);
+                for (var i = 0; i < shops.Count; i++) cmd.Parameters.AddWithValue(shopNames[i], shops[i]);
+                for (var i = 0; i < lot.Length; i++) cmd.Parameters.AddWithValue(valNames[i], lot[i]);
+                using var rd = cmd.ExecuteReader();
+                while (rd.Read())
+                {
+                    var e = new ExportedSkuEntry(rd.GetString(0), rd.GetInt64(1), rd.GetString(2), DateTimeOffset.FromUnixTimeMilliseconds(rd.GetInt64(3)),
+                        rd.IsDBNull(4) ? null : rd.GetInt64(4));
+                    found.TryAdd((e.BatchId, e.Sku), e);
+                }
+            }
+        }
+        Query("upper(trim(sku))", keys);
+        Query("item_id_goc", ids);
+        return found.Values.OrderBy(e => e.ExportedAt).ToList();
+    }, ct);
+
+    /// <summary>(GĐ10) Các dòng sổ SKU đã xuất của một lượt.</summary>
+    public Task<IReadOnlyList<ExportedSkuEntry>> ListExportedSkusOfBatchAsync(string batchId, CancellationToken ct = default) =>
+        Task.Run<IReadOnlyList<ExportedSkuEntry>>(() =>
+        {
+            EnsureInitialized();
+            using var con = Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "SELECT sku, item_id_goc, batch_id, exported_at, shopee_shop_id FROM exported_sku WHERE batch_id = $batch ORDER BY sku;";
+            cmd.Parameters.AddWithValue("$batch", batchId ?? "");
+            var list = new List<ExportedSkuEntry>();
+            using var rd = cmd.ExecuteReader();
+            while (rd.Read())
+                list.Add(new ExportedSkuEntry(rd.GetString(0), rd.GetInt64(1), rd.GetString(2), DateTimeOffset.FromUnixTimeMilliseconds(rd.GetInt64(3)),
+                    rd.IsDBNull(4) ? null : rd.GetInt64(4)));
+            return list;
+        }, ct);
+
+    /// <summary>(GĐ10) Số dòng sổ SKU đã xuất của một lượt.</summary>
+    public Task<int> CountExportedSkusOfBatchAsync(string batchId, CancellationToken ct = default) => Task.Run(() =>
+    {
+        EnsureInitialized();
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "SELECT count(*) FROM exported_sku WHERE batch_id = $batch;";
+        cmd.Parameters.AddWithValue("$batch", batchId ?? "");
+        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }, ct);
+
+    /// <summary>(GĐ10) Nút "Lượt này không đẩy lên Shopee": xoá các dòng sổ của lượt — các SKU đó lại xuất được. Trả số dòng đã xoá.</summary>
+    public Task<int> DeleteExportedSkusOfBatchAsync(string batchId, CancellationToken ct = default)
+    {
+        RequireKey(batchId, nameof(batchId));
+        return Task.Run(() => WithWriteRetry(con =>
+        {
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "DELETE FROM exported_sku WHERE batch_id = $batch;";
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            return cmd.ExecuteNonQuery();
+        }, ct), ct);
+    }
+
     /// <summary>shop_id của file mẫu lượt XONG gần nhất của shop (để cảnh báo khi đổi sang mẫu của shop khác); null = chưa có.</summary>
     public Task<string?> GetLastTemplateShopIdAsync(string shopKey, CancellationToken ct = default) => Task.Run(() =>
     {
@@ -652,6 +777,65 @@ public sealed class UploadStore
         if (!rd.IsDBNull(1)) throw new InvalidOperationException($"Lượt {batchId} đã xoá ảnh tạm — không thêm ảnh được");
         if (!string.Equals(rd.GetString(0), shopKey, StringComparison.Ordinal))
             throw new InvalidOperationException($"Lượt {batchId} thuộc shop khác");
+    }
+
+    /// <summary>v5 → v6 (GĐ10): sổ SKU đã xuất. Khoá shop = <c>shop_key</c> của lượt (<c>SellerAccount.ImageKey</c>, ổn định) + <c>shopee_shop_id</c>
+    /// (shop_id Shopee của lượt nếu biết — tra chéo giữa các tài khoản cùng gắn một shop). Mỗi lượt xuất XONG ghi một dòng cho mỗi SP đã vào
+    /// file; tra theo <c>upper(trim(sku))</c> (SKU ASCII như <c>B#####</c> / <c>N00xx</c>) hoặc itemId nguồn. SKU có trong sổ thì LUÔN bị chặn
+    /// (tới khi user bấm "Lượt này không đẩy lên Shopee").</summary>
+    private static void MigrateToV6(SqliteConnection con)
+    {
+        using var tx = con.BeginTransaction();
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS exported_sku (
+                shop_key    TEXT    NOT NULL,
+                shopee_shop_id INTEGER,
+                sku         TEXT    NOT NULL,
+                item_id_goc INTEGER NOT NULL,
+                batch_id    TEXT    NOT NULL,
+                exported_at INTEGER NOT NULL,
+                PRIMARY KEY (shop_key, batch_id, sku)
+            );
+            CREATE INDEX IF NOT EXISTS ix_exported_sku_lookup ON exported_sku (shop_key, upper(trim(sku)));
+            CREATE INDEX IF NOT EXISTS ix_exported_sku_shop ON exported_sku (shopee_shop_id, upper(trim(sku)));
+            CREATE INDEX IF NOT EXISTS ix_exported_sku_item ON exported_sku (item_id_goc);
+            CREATE INDEX IF NOT EXISTS ix_exported_sku_batch ON exported_sku (batch_id);
+            -- Dựng sổ từ các lượt XONG trước v6 (app cũ ghi SKU sản phẩm = itemId gốc): sku = itemId dạng chuỗi, shopee_shop_id chưa biết.
+            -- Ảnh theo lượt (batch_image) ⨝ tham chiếu ảnh (image_ref) → itemId. Chỉ chạy khi nâng lên v6, cùng giao dịch với migration.
+            INSERT OR IGNORE INTO exported_sku (shop_key, shopee_shop_id, sku, item_id_goc, batch_id, exported_at)
+            SELECT DISTINCT b.shop_key, NULL, CAST(r.item_id AS TEXT), r.item_id, b.batch_id, b.created_at
+            FROM export_batch b
+            JOIN batch_image bi ON bi.batch_id = b.batch_id
+            JOIN image_ref r ON r.shop_key = bi.shop_key AND r.source_key = bi.source_key
+            WHERE b.state = 'done';
+            PRAGMA user_version = 6;
+            """;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>Bản dev cũ của v6 có thể đã tạo <c>exported_sku</c> thiếu cột <c>shopee_shop_id</c> (user_version đã = 6 nên migration không chạy
+    /// lại): thêm cột + chỉ mục. Idempotent, chạy mỗi lần mở DB.</summary>
+    private static void EnsureExportedSkuColumns(SqliteConnection con)
+    {
+        using (var info = con.CreateCommand())
+        {
+            info.CommandText = "SELECT count(*) FROM pragma_table_info('exported_sku');";
+            if (Convert.ToInt32(info.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 0) return;   // chưa có bảng
+            info.CommandText = "SELECT count(*) FROM pragma_table_info('exported_sku') WHERE name = 'shopee_shop_id';";
+            if (Convert.ToInt32(info.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0) return;
+        }
+        using var tx = con.BeginTransaction();
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            ALTER TABLE exported_sku ADD COLUMN shopee_shop_id INTEGER;
+            CREATE INDEX IF NOT EXISTS ix_exported_sku_shop ON exported_sku (shopee_shop_id, upper(trim(sku)));
+            """;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
     }
 
     /// <summary>v4 → v5 (GĐ9 vòng 2): mốc kho ảnh gốc Hub bị xoá sạch sau khi lượt xuất.</summary>
@@ -1043,6 +1227,8 @@ public sealed class UploadStore
                 if (version < 3) MigrateToV3(con);
                 if (version < 4) MigrateToV4(con);
                 if (version < 5) MigrateToV5(con);
+                if (version < 6) MigrateToV6(con);
+                EnsureExportedSkuColumns(con);
                 return 0;
             }, CancellationToken.None, gate: false);
             _initialized = true;

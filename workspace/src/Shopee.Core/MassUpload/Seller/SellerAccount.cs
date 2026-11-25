@@ -55,6 +55,11 @@ public sealed class SellerAccount
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ImageKey { get; set; }
 
+    /// <summary>(GĐ10) shop_id Shopee của shop (API <c>shop_info</c> của Seller Centre; cũng là ô D2 của file mẫu) — khoá để xem "SP trên
+    /// Shopee" và chống xuất trùng qua Hub. null = chưa gắn (app gợi ý theo tên shop đã đồng bộ).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ShopeeShopId { get; set; }
+
     /// <summary>Khoá ảnh mới (GUID "N", 32 hex).</summary>
     public static string NewImageKey() => Guid.NewGuid().ToString("N");
 

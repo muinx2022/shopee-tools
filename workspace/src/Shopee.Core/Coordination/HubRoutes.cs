@@ -144,6 +144,24 @@ public static class HubRoutes
     /// <see cref="SourceImagesLinks"/>, KHÔNG tự ghép.</summary>
     public const string PublicSourceImage = "/api/v";
 
+    // ── Kho "SP TRÊN SHOPEE" của từng shop (GĐ10): extension shopee-seller-sync đẩy ảnh chụp danh sách SP trên Seller Centre, app
+    //    Upload đọc để xem + chống xuất trùng. Khoá shop = shop_id Shopee. Auth Client. DTO + luật ở SellerShopDtos.cs. ──
+    /// <summary>GET → <see cref="SellerShopListResponse"/>: các shop đã đồng bộ (shop_id, tên, số SP theo trạng thái, lần chốt cuối).
+    /// Con đường dưới gốc này (shopId &gt; 0, sai → 400 <c>shop-id</c>):
+    /// <list type="bullet">
+    /// <item><c>POST {shopId}/sync</c> body <see cref="SellerShopSyncRequest"/> → <see cref="SellerShopSyncResponse"/>. SP gửi lên: upsert
+    /// (SP đã mất mà xuất hiện lại → bỏ mất). Phần cuối (<c>final</c>) mà đã đủ phần 0..part → chốt: SP thuộc <c>completeStatuses</c> không
+    /// được ghi từ lúc lượt bắt đầu → đặt <c>gone_at</c>; thiếu phần → 409 <c>sync-incomplete</c>. Lỗi body → 400 (<c>sync-id</c>,
+    /// <c>part</c>, <c>items-required</c>, <c>too-many-items</c>, <c>complete-statuses</c>, <c>bad-item</c> kèm <c>index</c> +
+    /// <c>reason</c>) — cả phần không ghi gì.</item>
+    /// <item><c>GET {shopId}/products?status=&amp;includeGone=&amp;afterItemId=&amp;limit=</c> → <see cref="SellerShopProductsPage"/>.</item>
+    /// <item><c>POST {shopId}/by-sku</c> body <see cref="SellerShopBySkuRequest"/> → <see cref="SellerShopBySkuResponse"/>: SP khớp SKU
+    /// (trim, không phân biệt hoa thường), KỂ CẢ SP đã mất (quá trần → 400 <c>too-many-skus</c>).</item>
+    /// </list>
+    /// Client: <c>HubClient.SyncSellerShopAsync</c> / <c>GetSellerShopsAsync</c> / <c>GetSellerShopProductsAsync</c> /
+    /// <c>GetSellerShopBySkuAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
+    public const string SellerShops = "/api/seller-shops";
+
     // ── Cấu hình BigSeller (client → hub upsert) ──
     /// <summary>Client đẩy (upsert) acc/shop BigSeller của máy mình lên hub — client giờ là nguồn phát sinh
     /// acc/shop; hub gộp KHÔNG XÓA (kẻo lượt pull mirror-xoá acc client vừa thêm).</summary>

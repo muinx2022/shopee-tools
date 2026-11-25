@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Shopee Seller Sync",
+  "version": "1.0.0",
+  "description": "Đồng bộ danh sách SP của shop đang mở trên Seller Centre lên Hub (app Shopee Upload dùng để xem và chống xuất trùng); có nút xoá tất cả bản nháp (xác nhận bằng cách gõ số lượng)",
+  "permissions": ["storage", "cookies", "tabs"],
+  "host_permissions": [
+    "https://banhang.shopee.vn/*",
+    "https://api.schedra.net/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": ["https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://banhang.shopee.vn/*"],
+      "js": ["sync-core.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false,
+      "world": "ISOLATED"
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

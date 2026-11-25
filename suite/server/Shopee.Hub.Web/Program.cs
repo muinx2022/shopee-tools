@@ -260,6 +260,8 @@ app.MapClientApi(db);
 
 // ── API kho sản phẩm (Postgres) — 503 pg-not-ready nếu chưa cấu hình/chưa migrate ──
 app.MapProductApi();
+// ── "SP trên Shopee" của từng shop (GĐ10, Postgres) — extension shopee-seller-sync ghi, app Upload đọc ──
+app.MapSellerShopApi();
 
 // ── Kho ảnh công khai có hạn: PUT cần token Client, GET KHÔNG auth ──
 // Dựng store NGAY để kiểm Hub:PublicBaseUrl lúc khởi động (sai/thiếu → log cảnh báo 1 lần), không đợi upload đầu tiên.

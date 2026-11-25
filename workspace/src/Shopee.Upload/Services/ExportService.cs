@@ -41,6 +41,19 @@ public interface IExportService : IAsyncDisposable
 
     /// <summary>(GĐ9) Đánh các lượt đó: kho ảnh gốc trên Hub đã xoá lúc <paramref name="at"/>. Trả số lượt.</summary>
     Task<int> MarkHubSourcesDeletedAsync(DateTimeOffset at, CancellationToken ct = default);
+
+    /// <summary>(GĐ10) Đếm trước (không xuất) số SP của lượt sắp xuất bị coi là "đã có trên Shopee" (Hub + sổ SKU đã xuất).</summary>
+    Task<ShopeeExistingPreview> CountExistingOnShopeeAsync(MassUploadExportRequest request, CancellationToken ct = default);
+
+    /// <summary>(GĐ10) Xem trước việc gỡ sổ của một lượt: SKU đã thấy trên Shopee, SKU còn ở lượt khác, số SKU thực sự được mở chặn, shop đã
+    /// đồng bộ sau lượt chưa. Không xoá gì.</summary>
+    Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct = default);
+
+    /// <summary>(GĐ10) Số SKU của lượt đang nằm trong sổ SKU đã xuất.</summary>
+    Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default);
+
+    /// <summary>(GĐ10) "Lượt này không đẩy lên Shopee": xoá các SKU của lượt khỏi sổ SKU đã xuất. Trả số dòng.</summary>
+    Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -73,7 +86,10 @@ public sealed class ExportService : IExportService
         _exporter = new MassUploadExporter(_store, _worker, async (ids, ct) =>
             _hub() is { } client
                 ? await client.GetHarvestedByItemsAsync(ids, ct).ConfigureAwait(false)
-                : throw new InvalidOperationException("Chưa nối Hub."), log: log, hubLinks: HubLinksAsync);
+                : throw new InvalidOperationException("Chưa nối Hub."), log: log, hubLinks: HubLinksAsync,
+            shopeeExisting: async (shopId, skus, ct) => _hub() is { } client
+                ? await client.GetSellerShopBySkuAsync(shopId, skus, ct).ConfigureAwait(false)
+                : throw new InvalidOperationException("Chưa nối Hub."));
     }
 
     /// <summary>Đường dẫn file cấu hình Hub của app Harvest: <c>&lt;SuitePaths.Root&gt;\harvest\hub-client.json</c>.</summary>
@@ -154,6 +170,17 @@ public sealed class ExportService : IExportService
     public Task<int> MarkHubSourcesDeletedAsync(DateTimeOffset at, CancellationToken ct = default) =>
         _store.MarkHubSourcesDeletedAsync(at, ct);
 
+    public Task<ShopeeExistingPreview> CountExistingOnShopeeAsync(MassUploadExportRequest request, CancellationToken ct = default) =>
+        _exporter.CountExistingOnShopeeAsync(request, ct);
+
+    public Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct = default) =>
+        _exporter.PreviewUnblockBatchAsync(batchId, shopeeShopId, shopKeys, ct);
+
+    public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => _store.CountExportedSkusOfBatchAsync(batchId, ct);
+
+    public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default) =>
+        _store.DeleteExportedSkusOfBatchAsync(batchId, ct);
+
     public async ValueTask DisposeAsync()
     {
         await _worker.StopAsync().ConfigureAwait(false);
@@ -194,6 +221,16 @@ public sealed class DisabledExportService : IExportService
     public Task<int> CountBatchesUsingHubSourcesAsync(CancellationToken ct = default) => Task.FromResult(0);
 
     public Task<int> MarkHubSourcesDeletedAsync(DateTimeOffset at, CancellationToken ct = default) => Task.FromResult(0);
+
+    public Task<ShopeeExistingPreview> CountExistingOnShopeeAsync(MassUploadExportRequest request, CancellationToken ct = default) =>
+        Task.FromResult(new ShopeeExistingPreview(0, 0, null));
+
+    public Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct = default) =>
+        Task.FromResult(new UnblockPreview(0, 0, 0, 0, null, true, null, null, null));
+
+    public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
+
+    public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

@@ -102,12 +102,12 @@ public sealed partial class MainViewModel
     [ObservableProperty] private TemplateRow? _selectedTemplate;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ClearBatchCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearBatchCommand), nameof(MarkBatchNotPushedCommand))]
     private BatchRow? _selectedBatch;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ExportCommand), nameof(CancelExportCommand), nameof(ClearBatchCommand),
-        nameof(DeleteAllSourceImagesCommand))]
+        nameof(DeleteAllSourceImagesCommand), nameof(MarkBatchNotPushedCommand))]
     private bool _isExporting;
 
 
@@ -117,6 +117,10 @@ public sealed partial class MainViewModel
     private bool _isClearing;
 
     [ObservableProperty] private string _exportStatus = "Chọn shop, file Excel nguồn, sheet và file mẫu rồi bấm Xuất xlsx.";
+
+    /// <summary>(GĐ10) Ô "Xuất cả SP đã có trên Shopee" — mặc định tắt (bỏ SP đã có trên shop / đã xuất). Không lưu; tự bỏ tick sau mỗi lượt
+    /// xuất và mỗi khi đổi shop; bấm Xuất lúc đang tick thì đếm trước số SP trùng rồi hỏi lại.</summary>
+    [ObservableProperty] private bool _exportExistingOnShopee;
     [ObservableProperty] private string _exportStepText = "";
     [ObservableProperty] private double _exportPercent;
     [ObservableProperty] private string _exportResultText = "";
@@ -158,6 +162,8 @@ public sealed partial class MainViewModel
         }
         RebuildTemplates();
         _ = LoadSheetsAsync();
+        OnShopeeSelectedChanged();
+        ExportExistingOnShopee = false;
         ExportCommand.NotifyCanExecuteChanged();
         PickWorkbookCommand.NotifyCanExecuteChanged();
         AddTemplatesCommand.NotifyCanExecuteChanged();
@@ -166,6 +172,7 @@ public sealed partial class MainViewModel
     private void OnSelectedPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(AccountForm.WorkbookPath)) _ = LoadSheetsAsync();
+        if (e.PropertyName == nameof(AccountForm.ShopeeShopId)) UpdateLinkedText();
     }
 
     private void OnSelectedTemplatesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>
@@ -284,10 +291,43 @@ public sealed partial class MainViewModel
 
         var batchId = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
         // shopKey = khoá ảnh của shop (GĐ9, ngẫu nhiên 128-bit, không đổi) — không dùng Id seller-N (chỉ duy nhất trên một máy).
-        var request = new MassUploadExportRequest(batchId, account.ImageKey ?? account.Id, account.Label, account.Source.WorkbookPath ?? "",
+        var request = new MassUploadExportRequest(batchId, ShopKeyOf(account.ImageKey, account.Id), account.Label, account.Source.WorkbookPath ?? "",
             account.Source.Sheet, account.Source.FromRow, account.Source.ToRow, account.TemplatePaths ?? [],
             settings.SizeChartImagePath ?? "", account.Defaults, settings.ExportDirectory ?? "",
-            MissingHubImages: Settings.SkipMissingHubImages ? MissingHubImagePolicy.SkipProduct : MissingHubImagePolicy.DownloadFromCdn);
+            MissingHubImages: Settings.SkipMissingHubImages ? MissingHubImagePolicy.SkipProduct : MissingHubImagePolicy.DownloadFromCdn,
+            ShopeeShopId: account.ShopeeShopId, ExportExistingOnShopee: ExportExistingOnShopee,
+            ShopKeysOfShopeeShop: account.ShopeeShopId is { } linked
+                ? Accounts.Where(a => LinkedShopId(a) == linked).Select(a => ShopKeyOf(a.ImageKey, a.Id)).ToList()
+                : null);
+
+        // GĐ10: tick "Xuất cả SP đã có trên Shopee" → đếm trước số SP sẽ trùng (Hub + sổ) rồi hỏi lại, mặc định "Không". Ô tự bỏ tick
+        // NGAY tại đây — chỉ áp cho đúng lượt này, dù xuất hay không (lượt sau phải tick lại).
+        if (request.ExportExistingOnShopee)
+        {
+            ExportExistingOnShopee = false;
+            ShopeeExistingPreview preview;
+            try { preview = await _export.CountExistingOnShopeeAsync(request); }
+            catch (Exception ex)
+            {
+                ExportStatus = "Không xuất — không đếm được SP đã có trên Shopee: " + ex.Message;
+                Log(ExportStatus);
+                return;
+            }
+            // Hub lỗi: con số chỉ theo sổ của máy này, số trùng thật CHƯA BIẾT — vẫn phải hỏi dù đếm ra 0.
+            if ((preview.Count > 0 || preview.HubError is not null) && !Prompts.Confirm("Xuất cả SP đã có trên Shopee?",
+                    preview.HubError is { } he
+                        ? $"Đang tick \"Xuất cả SP đã có trên Shopee\" nhưng KHÔNG kiểm được với Hub ({he}) — số SP trùng thật chưa biết " +
+                          $"(sổ của máy này: {preview.Count}/{preview.SourceItems} SP đã xuất trước).\n\nXuất cả thì SP đã có trên Shopee sẽ " +
+                          "ĐĂNG TRÙNG. Vẫn xuất?"
+                        : $"Đang tick \"Xuất cả SP đã có trên Shopee\": {preview.Count}/{preview.SourceItems} SP trong dải dòng ĐÃ CÓ trên Shopee hoặc " +
+                          $"đã xuất ở lượt trước (chưa thấy trên Shopee).\n\nXuất cả {preview.Count} SP này thì đẩy lên Shopee sẽ ĐĂNG TRÙNG. Vẫn xuất?"))
+            {
+                ExportStatus = $"Không xuất — bỏ tick \"Xuất cả SP đã có trên Shopee\" ({preview.Count} SP đã có).";
+                Log(ExportStatus);
+                return;
+            }
+            Log($"Xác nhận xuất cả {preview.Count} SP đã có trên Shopee ({batchId}).");
+        }
 
         IsExporting = true;
         ExportResultText = "";
@@ -301,20 +341,75 @@ public sealed partial class MainViewModel
         try
         {
             MassUploadExportResult result;
-            try { result = await _export.ExportAsync(request, progress, _exportCts.Token); }
-            catch (TemplateShopChangedException changed)
+            var attempt = request;
+            while (true)
             {
-                // Mẫu có shop_id khác lần trước: chưa làm gì — hỏi, đồng ý thì chạy lại (cùng mã lượt, lượt chưa được tạo).
-                if (!Prompts.Confirm("Mẫu của shop khác?", $"{changed.Message}\n\nCó thể đã chọn nhầm file mẫu tải từ shop khác. " +
-                                     "Vẫn xuất bằng mẫu này?"))
+                try
                 {
-                    _exportRun = null;
-                    ExportStatus = $"Không xuất — {changed.Message} Chọn lại file mẫu của đúng shop.";
-                    Log($"Không xuất ({batchId}): {changed.Message}");
-                    return;
+                    result = await _export.ExportAsync(attempt, progress, _exportCts.Token);
+                    break;
                 }
-                Log($"Xác nhận dùng mẫu shop_id {changed.TemplateShopId} (lần trước {changed.PreviousShopId}).");
-                result = await _export.ExportAsync(request with { AllowTemplateShopChange = true }, progress, _exportCts.Token);
+                catch (TemplateShopChangedException changed) when (!attempt.AllowTemplateShopChange)
+                {
+                    // Mẫu có shop_id khác lần trước: chưa làm gì — hỏi, đồng ý thì chạy lại (cùng mã lượt, lượt chưa được tạo).
+                    if (!Prompts.Confirm("Mẫu của shop khác?", $"{changed.Message}\n\nCó thể đã chọn nhầm file mẫu tải từ shop khác. " +
+                                         "Vẫn xuất bằng mẫu này?"))
+                    {
+                        _exportRun = null;
+                        ExportStatus = $"Không xuất — {changed.Message} Chọn lại file mẫu của đúng shop.";
+                        Log($"Không xuất ({batchId}): {changed.Message}");
+                        return;
+                    }
+                    Log($"Xác nhận dùng mẫu shop_id {changed.TemplateShopId} (lần trước {changed.PreviousShopId}).");
+                    attempt = attempt with { AllowTemplateShopChange = true };
+                }
+                catch (TemplateShopeeShopMismatchException mismatch) when (!attempt.AllowTemplateShopeeShopMismatch)
+                {
+                    // GĐ10: ô D2 của mẫu khác shop_id đang gắn — chưa làm gì. Mặc định DỪNG.
+                    if (!Prompts.Confirm("Mẫu khác shop Shopee đang gắn?", $"{mismatch.Message}\n\nCó thể chọn nhầm file mẫu, hoặc gắn nhầm shop_id. " +
+                                         "Vẫn xuất (chống trùng theo shop đang gắn)?"))
+                    {
+                        _exportRun = null;
+                        ExportStatus = $"Không xuất — {mismatch.Message} Kiểm lại file mẫu / shop_id.";
+                        Log($"Không xuất ({batchId}): {mismatch.Message}");
+                        return;
+                    }
+                    Log($"Xác nhận xuất dù mẫu shop_id {mismatch.TemplateShopId} khác shop đang gắn {mismatch.LinkedShopId}.");
+                    attempt = attempt with { AllowTemplateShopeeShopMismatch = true };
+                }
+                catch (ShopeeShopNotReadyException notReady) when (!attempt.AllowUnsyncedShopee)
+                {
+                    // GĐ10: shop chưa gắn / chưa đồng bộ → mặc định DỪNG (không chống trùng được với SP đã có trên shop, vd đăng qua BigSeller).
+                    // Đồng bộ chỉ hơi cũ (quá 24 giờ) → hỏi, mặc định CÓ. Sổ SKU đã xuất vẫn chặn dù chọn Có.
+                    var stale = notReady.Kind == ShopeeShopNotReadyKind.Stale;
+                    var text = stale
+                        ? $"{notReady.Message}\n\nXuất tiếp (chống trùng theo dữ liệu cũ)?"
+                        : $"{notReady.Message}\n\nXuất tiếp KHÔNG chống trùng với SP đã có trên shop thì SP đó có thể bị xuất lại (đăng trùng). Vẫn xuất?";
+                    var yes = stale ? Prompts.ConfirmDefaultYes("Đồng bộ shop hơi cũ", text) : Prompts.Confirm("Chưa chống trùng được", text);
+                    if (!yes)
+                    {
+                        _exportRun = null;
+                        ExportStatus = $"Không xuất — {notReady.Message}";
+                        Log($"Không xuất ({batchId}): {notReady.Message}");
+                        return;
+                    }
+                    Log($"Xác nhận xuất ({batchId}): {notReady.Message}");
+                    attempt = attempt with { AllowUnsyncedShopee = true };
+                }
+                catch (ShopeeDuplicateCheckException dup) when (!attempt.SkipShopeeCheckOnHubError)
+                {
+                    // GĐ10: Hub lỗi khi chống trùng — chưa làm gì. Mặc định DỪNG (hộp hỏi chọn sẵn "Không"); không bao giờ âm thầm bỏ bước này.
+                    if (!Prompts.Confirm("Không chống trùng được", $"{dup.Message}\n\nXuất tiếp KHÔNG chống trùng thì SP đã có trên Shopee " +
+                                         "có thể bị xuất lại (đăng trùng). Vẫn xuất?"))
+                    {
+                        _exportRun = null;
+                        ExportStatus = $"Không xuất — {dup.Message} Kiểm Hub rồi xuất lại.";
+                        Log($"Không xuất ({batchId}): {dup.Message}");
+                        return;
+                    }
+                    Log($"Xác nhận xuất KHÔNG chống trùng ({batchId}): {dup.Message}");
+                    attempt = attempt with { SkipShopeeCheckOnHubError = true };
+                }
             }
             _exportRun = null;
             ExportPercent = 100;
@@ -386,6 +481,9 @@ public sealed partial class MainViewModel
         var summary = $"{f.DisplayName}: xuất {r.ExportedItems} SP vào {r.Files.Count} file · chưa cào {r.NotHarvested.Count} · " +
                       $"thiếu mẫu {r.MissingTemplates.Sum(m => m.Items.Count)} · lỗi ảnh {r.ImageSkipped.Count} SP ({r.FailedImages} ảnh) · " +
                       $"bỏ khác {r.Skipped.Count} · link không có mã SP {r.NoItemId.Count}" +
+                      (r.AlreadyOnShopee is { Count: > 0 } dup ? $" · đã có trên Shopee {dup.Count}" : "") +
+                      (r.MissingSku is { Count: > 0 } noSku ? $" · thiếu SKU {noSku.Count}" : "") +
+                      (r.SkuConflicts is { Count: > 0 } skuDup ? $" · trùng SKU {skuDup.Count} dòng" : "") +
                       (r.DuplicateRows > 0 ? $" · dòng trùng SP {r.DuplicateRows}" : "") +
                       (r.ImagesDroppedPending > 0 ? $" · ảnh chưa xong đã bỏ {r.ImagesDroppedPending}" : "") +
                       $" · cảnh báo cắt {r.Warnings.Count} · thiếu thuộc tính {r.NeedsFix.Count}" +
@@ -422,6 +520,10 @@ public sealed partial class MainViewModel
         foreach (var m in r.MissingTemplates)
             lines.Add($"Thiếu mẫu ngành {m.TopCategoryId} ({m.Items.Count} SP): dòng " +
                       string.Join(", ", m.Items.Select(i => i.ExcelRow.ToString(CultureInfo.InvariantCulture))));
+        foreach (var n in r.AlreadyOnShopee ?? []) lines.Add($"Đã có trên Shopee — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
+        foreach (var n in r.MissingSku ?? []) lines.Add($"Thiếu SKU — dòng {n.ExcelRow}: {n.Link}");
+        foreach (var n in r.SkuConflicts ?? []) lines.Add($"Trùng SKU — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
+        foreach (var n in r.SkuWarnings ?? []) lines.Add($"SKU khác — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
         foreach (var n in r.NotHarvested) lines.Add($"Chưa cào — dòng {n.ExcelRow}: {n.Link}");
         foreach (var n in r.NoItemId) lines.Add($"Không có mã SP — dòng {n.ExcelRow}: {n.Link}");
         foreach (var n in r.ImageSkipped) lines.Add($"Lỗi ảnh — dòng {n.ExcelRow} (SP {n.ItemId}): {n.Text}");
@@ -465,7 +567,7 @@ public sealed partial class MainViewModel
         IsRetryingImages = true;
         try
         {
-            var n = await _export.RetryFailedImagesAsync(string.IsNullOrWhiteSpace(f.ImageKey) ? f.Id : f.ImageKey);
+            var n = await _export.RetryFailedImagesAsync(ShopKeyOf(f.ImageKey, f.Id));
             ExportStatus = n == 0
                 ? $"{f.DisplayName}: không có ảnh lỗi nào."
                 : $"{f.DisplayName}: đưa {n} ảnh lỗi về chờ làm lại — bấm Xuất xlsx để thử lại.";
@@ -498,6 +600,59 @@ public sealed partial class MainViewModel
     }
 
     private bool CanClearBatch() => SelectedBatch is not null && !IsExporting && !IsClearing;
+
+    /// <summary>Khoá shop của lượt xuất / sổ ảnh / sổ SKU: <see cref="Shopee.Core.MassUpload.Seller.SellerAccount.ImageKey"/> (ổn định); thiếu hoặc
+    /// rỗng (chỉ khoảng trắng) thì mã tài khoản. Một hàm cho mọi chỗ — tính hai cách là sổ ghi một khoá, tra một khoá khác.</summary>
+    internal static string ShopKeyOf(string? imageKey, string id) => string.IsNullOrWhiteSpace(imageKey) ? id : imageKey.Trim();
+
+    /// <summary>(GĐ10) "Lượt này không đẩy lên Shopee": sổ SKU đã xuất chặn VĨNH VIỄN các SKU của lượt (chống đăng trùng khi đồng bộ chưa kịp
+    /// thấy). Lượt không đẩy (file bỏ đi) thì gỡ: hỏi lại kèm số SKU, rồi xoá các dòng sổ của lượt — các SP đó lại xuất được.</summary>
+    [RelayCommand(CanExecute = nameof(CanClearBatch))]
+    private async Task MarkBatchNotPushedAsync()
+    {
+        if (SelectedBatch is not { } b || IsExporting || IsClearing) return;
+        try
+        {
+            var n = await _export.CountBatchExportedSkusAsync(b.BatchId);
+            if (n == 0)
+            {
+                ExportStatus = $"Lượt {b.When} — {b.Shop}: không có SKU nào trong sổ SKU đã xuất.";
+                return;
+            }
+            // Xem trước: Hub đã thấy bao nhiêu SKU của lượt, bao nhiêu còn ở lượt khác (vẫn bị chặn), shop đã đồng bộ sau lượt chưa.
+            var account = Accounts.FirstOrDefault(a => ShopKeyOf(a.ImageKey, a.Id) == b.Info.ShopKey);
+            var linked = LinkedShopId(account);
+            var keys = linked is { } l
+                ? Accounts.Where(a => LinkedShopId(a) == l).Select(a => ShopKeyOf(a.ImageKey, a.Id)).Append(b.Info.ShopKey).Distinct().ToList()
+                : [b.Info.ShopKey];
+            UnblockPreview? pv = null;
+            try { pv = await _export.PreviewUnblockBatchAsync(b.BatchId, linked, keys); }
+            catch (Exception ex) { Log($"Không xem trước được việc gỡ sổ của lượt {b.BatchId}: {ex.Message}"); }
+            var message = $"Lượt {b.When} — {b.Shop}: gỡ {n} SKU khỏi sổ SKU đã xuất?\n\n";
+            if (pv is not null)
+            {
+                message += pv.HubError is { } he
+                    ? $"Không hỏi được Hub ({he}) — chưa biết SKU nào đã thấy trên Shopee.\n"
+                    : $"{pv.SeenOnShopee}/{pv.Total} SKU của lượt đã thấy trên Shopee (vẫn bị chặn theo Hub).\n";
+                if (pv.InOtherBatches > 0) message += $"{pv.InOtherBatches} SKU còn nằm ở lượt khác trong sổ — vẫn bị chặn theo lượt đó.\n";
+                message += $"Số SKU THỰC SỰ được mở chặn: {pv.Unblocked}/{pv.Total}.\n";
+                if (pv.NotSyncedSinceExport)
+                    message += "\n!!! CHƯA ĐỒNG BỘ SAU KHI XUẤT LƯỢT NÀY (hoặc chưa gắn / chưa đồng bộ shop) — nếu đã đẩy MỘT PHẦN file thì đồng bộ " +
+                               "trước rồi mới gỡ, kẻo SP đã đẩy bị xuất lại (đăng trùng).\n";
+            }
+            message += "\nChỉ làm khi file của lượt này KHÔNG được đẩy lên Shopee (đã bỏ / đã xoá). Gỡ xong, các SP không còn bị chặn sẽ được xuất lại " +
+                       "— nếu file đã đẩy rồi thì sẽ ĐĂNG TRÙNG.";
+            if (!Prompts.Confirm("Lượt này không đẩy lên Shopee", message)) return;
+            var deleted = await _export.DeleteBatchExportedSkusAsync(b.BatchId);
+            ExportStatus = $"Lượt {b.When} — {b.Shop}: đã gỡ {deleted} SKU khỏi sổ — các SP đó xuất lại được.";
+            Log($"Lượt {b.BatchId} không đẩy lên Shopee: gỡ {deleted} SKU khỏi sổ SKU đã xuất.");
+        }
+        catch (Exception ex)
+        {
+            ExportStatus = "Không gỡ được SKU của lượt khỏi sổ: " + ex.Message;
+            Log(ExportStatus);
+        }
+    }
 
     /// <summary>"Xoá ảnh tạm của lượt": hỏi lại kèm cảnh báo (phải đẩy file lên Shopee trước, trong 7 ngày) rồi xoá trên Hub các ảnh
     /// của lượt mà không lượt nào khác (chưa xoá) còn dùng. Đang xuất thì khoá nút.</summary>

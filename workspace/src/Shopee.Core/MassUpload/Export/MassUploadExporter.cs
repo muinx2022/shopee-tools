@@ -13,6 +13,18 @@ namespace Shopee.Core.MassUpload.Export;
 /// <param name="ToRow">Số dòng Excel; 0 = tới hết sheet.</param>
 /// <param name="AllowTemplateShopChange">true = user đã xác nhận dùng mẫu có shop_id khác lần trước
 /// (<see cref="TemplateShopChangedException"/>).</param>
+/// <param name="ShopeeShopId">(GĐ10) shop_id Shopee gắn với shop này — chống trùng hỏi Hub các SP đã có trên đúng shop đó. null = chưa gắn
+/// (không chống trùng được, báo rõ).</param>
+/// <param name="ExportExistingOnShopee">(GĐ10) true = vẫn xuất cả SP đã có trên Shopee (chỉ ghi chú). Mặc định false = bỏ SP đó.</param>
+/// <param name="SkipShopeeCheckOnHubError">(GĐ10) true = user đã xác nhận xuất tiếp dù Hub lỗi khi chống trùng
+/// (<see cref="ShopeeDuplicateCheckException"/>) — lượt KHÔNG chống trùng với Hub (sổ SKU đã xuất vẫn chặn), ghi rõ vào báo cáo.</param>
+/// <param name="AllowUnsyncedShopee">(GĐ10) true = user đã xác nhận xuất dù chưa chống trùng được với SP trên shop (shop chưa gắn shop_id / chưa
+/// đồng bộ lần nào / lần đồng bộ cuối quá <see cref="MassUploadExporter.StaleSyncAfter"/>) — <see cref="ShopeeShopNotReadyException"/>. Sổ SKU đã
+/// xuất vẫn chặn như cũ.</param>
+/// <param name="ShopKeysOfShopeeShop">(GĐ10) <c>ShopKey</c> (ImageKey) của MỌI tài khoản app đang gắn cùng shop_id Shopee — tra sổ SKU đã xuất
+/// của cả các tài khoản đó. null = chỉ <see cref="ShopKey"/>.</param>
+/// <param name="AllowTemplateShopeeShopMismatch">(GĐ10) true = user đã xác nhận xuất dù ô D2 của file mẫu khác shop_id Shopee đang gắn
+/// (<see cref="TemplateShopeeShopMismatchException"/>).</param>
 public sealed record MassUploadExportRequest(
     string BatchId,
     string ShopKey,
@@ -26,7 +38,13 @@ public sealed record MassUploadExportRequest(
     SellerDefaults Defaults,
     string OutputDirectory,
     bool AllowTemplateShopChange = false,
-    MissingHubImagePolicy MissingHubImages = MissingHubImagePolicy.DownloadFromCdn);
+    MissingHubImagePolicy MissingHubImages = MissingHubImagePolicy.DownloadFromCdn,
+    long? ShopeeShopId = null,
+    bool ExportExistingOnShopee = false,
+    bool SkipShopeeCheckOnHubError = false,
+    IReadOnlyList<string>? ShopKeysOfShopeeShop = null,
+    bool AllowTemplateShopeeShopMismatch = false,
+    bool AllowUnsyncedShopee = false);
 
 /// <summary>(GĐ9) Ảnh SP chưa có trong kho ảnh gốc Hub: tải từ CDN Shopee như cũ (mặc định), hay bỏ hẳn SP đó.</summary>
 public enum MissingHubImagePolicy { DownloadFromCdn, SkipProduct }
@@ -67,6 +85,11 @@ public sealed record ExportMissingTemplate(long TopCategoryId, IReadOnlyList<Exp
 /// <param name="CdnImages">(GĐ9) Số ảnh SP / phân loại phải tải CDN (đường cũ: đổi MD5, kho tạm có hạn).</param>
 /// <param name="CdnItems">(GĐ9) SP có ảnh phải tải CDN, kèm số ảnh.</param>
 /// <param name="SizeChartExpiresAt">Hạn của ảnh bảng size trên kho tạm (luôn đi đường cũ).</param>
+/// <param name="AlreadyOnShopee">(GĐ10) SP nguồn có SKU trùng SP còn trên shop Shopee: đã bỏ (mặc định), hoặc vẫn xuất nếu
+/// <see cref="MassUploadExportRequest.ExportExistingOnShopee"/>.</param>
+/// <param name="MissingSku">(GĐ10) Dòng có link SP mà thiếu SKU — không xuất.</param>
+/// <param name="SkuConflicts">(GĐ10) Dòng có SKU trùng dòng của SP khác — không xuất.</param>
+/// <param name="SkuWarnings">(GĐ10) Cùng SP mà dòng sau khác SKU dòng đầu — dùng dòng đầu.</param>
 public sealed record MassUploadExportResult(
     string BatchId,
     IReadOnlyList<string> Files,
@@ -89,7 +112,11 @@ public sealed record MassUploadExportResult(
     int HubImages = 0,
     int CdnImages = 0,
     IReadOnlyList<ExportItemNote>? CdnItems = null,
-    DateTimeOffset? SizeChartExpiresAt = null);
+    DateTimeOffset? SizeChartExpiresAt = null,
+    IReadOnlyList<ExportItemNote>? AlreadyOnShopee = null,
+    IReadOnlyList<ExportSourceSkuNote>? MissingSku = null,
+    IReadOnlyList<ExportSourceSkuNote>? SkuConflicts = null,
+    IReadOnlyList<ExportSourceSkuNote>? SkuWarnings = null);
 
 /// <summary>Lượt xuất dừng vì cấu hình / dữ liệu vào sai (chưa ghi file nào). Câu lỗi để hiện thẳng cho user.</summary>
 public sealed class MassUploadExportException(string message, Exception? inner = null) : Exception(message, inner);
@@ -102,6 +129,57 @@ public sealed class TemplateShopChangedException(string templateShopId, string p
     public string TemplateShopId { get; } = templateShopId;
     public string PreviousShopId { get; } = previousShopId;
 }
+
+/// <summary>(GĐ10) Hub lỗi khi hỏi SP đã có trên shop Shopee (chống trùng). Chưa làm gì (chưa tạo lượt, chưa ghi file). Mặc định DỪNG; user
+/// xác nhận thì chạy lại với <see cref="MassUploadExportRequest.SkipShopeeCheckOnHubError"/> = true (lượt đó KHÔNG chống trùng).</summary>
+public sealed class ShopeeDuplicateCheckException(string reason, Exception? inner = null)
+    : Exception($"Hub lỗi khi kiểm SP đã có trên Shopee ({reason}) — chưa chống trùng được.", inner)
+{
+    public string Reason { get; } = reason;
+}
+
+/// <summary>(GĐ10) Vì sao chưa chống trùng được / chống trùng theo dữ liệu cũ.</summary>
+public enum ShopeeShopNotReadyKind
+{
+    /// <summary>Shop chưa gắn shop_id Shopee (và mẫu không có D2).</summary>
+    NotLinked,
+    /// <summary>Shop đã gắn nhưng Hub chưa chốt lượt đồng bộ nào.</summary>
+    NeverSynced,
+    /// <summary>Lần đồng bộ cuối quá <see cref="MassUploadExporter.StaleSyncAfter"/>.</summary>
+    Stale,
+}
+
+/// <summary>(GĐ10) Shop chưa gắn / chưa đồng bộ / đồng bộ cũ: chống trùng với SP ĐÃ CÓ trên shop (vd SP đăng qua BigSeller) không đáng tin. Chưa làm
+/// gì (chưa tạo lượt, chưa ghi file). VM hỏi: <see cref="ShopeeShopNotReadyKind.NotLinked"/> / <see cref="ShopeeShopNotReadyKind.NeverSynced"/> mặc
+/// định KHÔNG; <see cref="ShopeeShopNotReadyKind.Stale"/> mặc định CÓ. Đồng ý thì chạy lại với
+/// <see cref="MassUploadExportRequest.AllowUnsyncedShopee"/> = true.</summary>
+public sealed class ShopeeShopNotReadyException(ShopeeShopNotReadyKind kind, string message, TimeSpan? age = null) : Exception(message)
+{
+    public ShopeeShopNotReadyKind Kind { get; } = kind;
+
+    /// <summary>Tuổi của lần đồng bộ cuối (chỉ <see cref="ShopeeShopNotReadyKind.Stale"/>).</summary>
+    public TimeSpan? Age { get; } = age;
+}
+
+/// <summary>(GĐ10) Ô D2 (shop_id) của file mẫu khác shop_id Shopee đang gắn với shop — có thể chọn nhầm mẫu / gắn nhầm shop. Chưa làm gì;
+/// mặc định DỪNG, user xác nhận thì chạy lại với <see cref="MassUploadExportRequest.AllowTemplateShopeeShopMismatch"/> = true.</summary>
+public sealed class TemplateShopeeShopMismatchException(string templateShopId, long linkedShopId)
+    : Exception($"File mẫu của shop_id {templateShopId} (ô D2), khác shop Shopee đang gắn ({linkedShopId}).")
+{
+    public string TemplateShopId { get; } = templateShopId;
+    public long LinkedShopId { get; } = linkedShopId;
+}
+
+/// <summary>(GĐ10) Đếm trước (không xuất) số SP nguồn sẽ bị coi là "đã có trên Shopee" (theo Hub + sổ SKU đã xuất) — để hỏi lại khi user
+/// tick "Xuất cả SP đã có trên Shopee". <see cref="HubError"/> khác null = Hub lỗi, con số chỉ tính theo sổ.</summary>
+public sealed record ShopeeExistingPreview(int Count, int SourceItems, string? HubError);
+
+/// <summary>(GĐ10) Xem trước việc gỡ sổ SKU đã xuất của một lượt ("Lượt này không đẩy lên Shopee"): <see cref="Total"/> SKU trong sổ của lượt;
+/// <see cref="SeenOnShopee"/> trong số đó Hub đã thấy trên shop (vẫn bị chặn theo Hub); <see cref="InOtherBatches"/> còn nằm ở lượt KHÁC trong sổ
+/// (vẫn bị chặn theo lượt đó); <see cref="Unblocked"/> = số SKU thực sự được mở chặn. <see cref="NotSyncedSinceExport"/> = shop chưa đồng bộ, hoặc
+/// lần đồng bộ cuối SỚM hơn giờ tạo lượt (Hub chưa thể thấy phần file đã đẩy). <see cref="HubError"/> khác null = không hỏi được Hub.</summary>
+public sealed record UnblockPreview(int Total, int SeenOnShopee, int InOtherBatches, int Unblocked, DateTimeOffset? LastSyncAt,
+    bool NotSyncedSinceExport, string? HubError, long? ShopId, DateTimeOffset? BatchCreatedAt);
 
 /// <summary>Tham số của <see cref="MassUploadExporter"/> (test thu nhỏ).</summary>
 public sealed class MassUploadExportOptions
@@ -149,6 +227,9 @@ public sealed class MassUploadExportOptions
 /// </summary>
 public sealed class MassUploadExporter
 {
+    /// <summary>Lần đồng bộ cuối cũ hơn chừng này thì hỏi trước khi xuất (<see cref="ShopeeShopNotReadyKind.Stale"/>).</summary>
+    public static readonly TimeSpan StaleSyncAfter = TimeSpan.FromHours(24);
+
     private readonly UploadStore _store;
     private readonly ImagePrepWorker _worker;
     private readonly Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> _fetch;
@@ -157,18 +238,24 @@ public sealed class MassUploadExporter
     private readonly MassUploadExportOptions _opt;
     private readonly Action<string>? _log;
     private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<HubImageLinks>>? _hubLinks;
+    private readonly Func<long, IReadOnlyList<string>, CancellationToken, Task<SellerShopBySkuResponse>>? _shopeeExisting;
 
     /// <param name="hubLinks">(GĐ9) Hỏi link ảnh gốc trên Hub cho (shopKey, các id ảnh) — app thật:
     /// <c>HubClient.GetSourceImageLinksAsync</c>. null = không dùng kho ảnh gốc (mọi ảnh đi đường cũ). Lỗi (mạng, 5xx, Hub trả
     /// sai) → cả lượt đi đường cũ kèm cảnh báo, không bỏ ảnh âm thầm.</param>
     /// <param name="fetch">Lấy dữ liệu Hub theo itemId (app thật: <see cref="HubClient.GetHarvestedByItemsAsync"/>).</param>
     /// <param name="readSource">Đọc nguồn; null = <see cref="ExportSourceReader.ReadAsync"/>.</param>
+    /// <param name="shopeeExisting">(GĐ10) Hỏi Hub các SP của shop Shopee (shop_id, kể cả SP đã mất) có SKU khớp — app thật:
+    /// <c>HubClient.GetSellerShopBySkuAsync</c>. null = không chống trùng (chỗ gọi cũ / test). Lỗi → <see cref="ShopeeDuplicateCheckException"/>
+    /// (trừ khi user đã chọn xuất tiếp), không bao giờ âm thầm bỏ bước này.</param>
     public MassUploadExporter(UploadStore store, ImagePrepWorker worker,
         Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> fetch,
         Func<string, string, int, int, CancellationToken, Task<ExportSource>>? readSource = null,
         Func<DateTimeOffset>? clock = null, MassUploadExportOptions? options = null, Action<string>? log = null,
-        Func<string, IReadOnlyList<string>, CancellationToken, Task<HubImageLinks>>? hubLinks = null)
+        Func<string, IReadOnlyList<string>, CancellationToken, Task<HubImageLinks>>? hubLinks = null,
+        Func<long, IReadOnlyList<string>, CancellationToken, Task<SellerShopBySkuResponse>>? shopeeExisting = null)
     {
+        _shopeeExisting = shopeeExisting;
         _hubLinks = hubLinks;
         _log = log;
         _store = store;
@@ -225,6 +312,7 @@ public sealed class MassUploadExporter
             && await _store.GetLastTemplateShopIdAsync(req.ShopKey, ct).ConfigureAwait(false) is { } previous
             && !string.Equals(previous, templateShopId, StringComparison.Ordinal))
             throw new TemplateShopChangedException(templateShopId, previous);
+        var shopeeShopId = EffectiveShopeeShopId(req, templateShopId);
 
         // 2. Nguồn
         Report(ExportStep.ReadSource, 0, 0, $"Đọc {Path.GetFileName(req.WorkbookPath)} › {req.Sheet}…");
@@ -235,28 +323,39 @@ public sealed class MassUploadExporter
             throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
         }
         Report(ExportStep.ReadSource, source.Items.Count, source.Items.Count,
-            $"Nguồn: {source.Items.Count} SP, {source.NoItemId.Count} link không có mã SP, {source.DuplicateRows} dòng trùng.");
+            $"Nguồn: {source.Items.Count} SP, {source.NoItemId.Count} link không có mã SP, {source.DuplicateRows} dòng trùng" +
+            $", {source.MissingSku?.Count ?? 0} thiếu SKU, {source.SkuConflicts?.Count ?? 0} trùng SKU.");
+        var notices = new List<string>();
+        if (source.SkuColumn is null && source.MissingSku is { Count: > 0 })
+            notices.Add("Sheet nguồn không có cột SKU (sheet không tiêu đề, không có cột D) — mọi dòng thiếu SKU.");
+        if (_shopeeExisting is not null && shopeeShopId.Note is { } shopNote) notices.Add(shopNote);
+
+        // 2b. Chống trùng (GĐ10): SP nguồn trùng SP trên shop Shopee (Hub, kể cả SP đã mất) hoặc đã có trong sổ SKU đã xuất → bỏ, trừ khi
+        // chọn xuất cả.
+        var alreadyOnShopee = new List<ExportItemNote>();
+        var items = await CheckShopeeExistingAsync(req, shopeeShopId.ShopId, source.Items, alreadyOnShopee, notices, Report, ct)
+            .ConfigureAwait(false);
 
         // 3. Hub
         ct.ThrowIfCancellationRequested();
-        Report(ExportStep.FetchHub, 0, source.Items.Count, "Lấy dữ liệu đã cào từ Hub…");
+        Report(ExportStep.FetchHub, 0, items.Count, "Lấy dữ liệu đã cào từ Hub…");
         IReadOnlyList<HarvestedItemData> harvested;
-        try { harvested = await _fetch(source.Items.Select(i => i.ItemId).ToList(), ct).ConfigureAwait(false); }
+        try { harvested = await _fetch(items.Select(i => i.ItemId).ToList(), ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
         {
             throw new MassUploadExportException($"Không lấy được dữ liệu từ Hub: {ex.Message}", ex);
         }
         var byId = new Dictionary<long, HarvestedItemData>();
         foreach (var h in harvested) byId.TryAdd(h.ItemId, h);
-        var notHarvested = source.Items.Where(i => !byId.ContainsKey(i.ItemId))
+        var notHarvested = items.Where(i => !byId.ContainsKey(i.ItemId))
             .Select(i => new ExportSourceLink(i.ExcelRow, i.Link)).ToList();
-        Report(ExportStep.FetchHub, byId.Count, source.Items.Count, $"Hub có {byId.Count}/{source.Items.Count} SP, chưa cào {notHarvested.Count}.");
+        Report(ExportStep.FetchHub, byId.Count, items.Count, $"Hub có {byId.Count}/{items.Count} SP, chưa cào {notHarvested.Count}.");
 
         // 4. Đọc listing + chia theo mẫu
         var skipped = new List<ExportItemNote>();
         var missing = new Dictionary<long, List<ExportSourceRow>>();
         var routed = new List<(ExportSourceRow Row, ShopeeListing Listing, ExportTemplate Template)>();
-        foreach (var row in source.Items)
+        foreach (var row in items)
         {
             if (!byId.TryGetValue(row.ItemId, out var data)) continue;
             ShopeeListing listing;
@@ -274,7 +373,6 @@ public sealed class MassUploadExporter
             }
         }
         var missingTemplates = missing.OrderBy(m => m.Key).Select(m => new ExportMissingTemplate(m.Key, m.Value)).ToList();
-        var notices = new List<string>();
         var basicCount = routed.Count(r => r.Template.Schema.Kind == TemplateKind.Basic);
         if (basicCount > 0)
             notices.Add($"{basicCount} SP vào bản mẫu basic — basic không có cột thuộc tính → SP vào Bản nháp, phải điền thuộc tính trên Shopee.");
@@ -283,7 +381,8 @@ public sealed class MassUploadExporter
         {
             Report(ExportStep.Done, 0, 0, "Không có SP nào để xuất.");
             return new MassUploadExportResult(req.BatchId, [], 0, source.Items.Count, source.DuplicateRows, notHarvested, source.NoItemId,
-                missingTemplates, [], skipped, [], [], 0, notices, false);
+                missingTemplates, [], skipped, [], [], 0, notices, false, AlreadyOnShopee: alreadyOnShopee, MissingSku: source.MissingSku,
+                SkuConflicts: source.SkuConflicts, SkuWarnings: source.SkuWarnings);
         }
 
         // 5. Lượt + ảnh
@@ -292,6 +391,7 @@ public sealed class MassUploadExporter
             .ConfigureAwait(false);
         var staging = StagingDirectory(req.OutputDirectory, req.BatchId);
         var moved = new List<string>();
+        var ledgerWritten = false;
         var exported = 0;
         try
         {
@@ -381,7 +481,7 @@ public sealed class MassUploadExporter
             {
                 if (dropped.Count > 0 && itemKeys[listing.ItemId].Count(dropped.Contains) is var n && n > 0)
                     warnings.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, $"{n} ảnh chưa xong, đã bỏ"));
-                var r = MassUploadMapper.Map(listing, defaults, template.Schema, resolve);
+                var r = MassUploadMapper.Map(listing, defaults, template.Schema, resolve, parentSku: row.Sku);
                 if (r is MassUploadSkip skip)
                 {
                     var note = new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, skip.Reason);
@@ -443,6 +543,26 @@ public sealed class MassUploadExporter
             ct.ThrowIfCancellationRequested();
             foreach (var (_, final) in written)
                 if (File.Exists(final)) throw new MassUploadExportException($"Đã có file {final} — không ghi đè.");
+            // GĐ10: sổ SKU đã xuất ghi TRƯỚC khi file ra khỏi thư mục tạm. Sổ chặn VĨNH VIỄN nên không được có file mà sổ không có dòng nào
+            // (đẩy file lên Shopee rồi xuất lại = đăng trùng). Ghi sổ lỗi → cả lượt lỗi (file chưa ra, xoá thư mục tạm). Các bước sau (move,
+            // chốt done, huỷ…) lỗi → nhánh catch xoá file VÀ các dòng sổ của lượt.
+            if (_shopeeExisting is not null)
+            {
+                var skuOf = routed.ToDictionary(r => r.Listing.ItemId, r => r.Row);
+                var rowsInFile = groups.Values.SelectMany(g => g).Where(pr => skuOf.ContainsKey(pr.ItemId))
+                    .Select(pr => (skuOf[pr.ItemId].Sku, skuOf[pr.ItemId].ItemId)).ToList();
+                ledgerWritten = true;   // đặt TRƯỚC: ghi dở (giao dịch lỗi giữa chừng) cũng được dọn ở catch
+                try
+                {
+                    await _store.RecordExportedSkusAsync(req.ShopKey, shopeeShopId.ShopId, req.BatchId, rowsInFile, _clock(), CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
+                {
+                    throw new MassUploadExportException(
+                        $"Không ghi được sổ SKU đã xuất (upload.db): {ex.Message} — không xuất file (sổ chặn xuất lại, không được thiếu dòng).", ex);
+                }
+            }
             foreach (var (staged, final) in written)
             {
                 File.Move(staged, final, overwrite: false);
@@ -457,7 +577,8 @@ public sealed class MassUploadExporter
             Report(ExportStep.Done, total, total, $"Xong: {exported} SP, {moved.Count} file.");
             return new MassUploadExportResult(req.BatchId, moved.ToList(), exported, source.Items.Count, source.DuplicateRows, notHarvested,
                 source.NoItemId, missingTemplates, imageSkipped, skipped, warnings, needsFix, failedImages, notices, true, expiresAt,
-                dropped.Count, itemNotes, usedHub, usedCdn, cdnItems, sizeChartExpiresAt);
+                dropped.Count, itemNotes, usedHub, usedCdn, cdnItems, sizeChartExpiresAt, alreadyOnShopee, source.MissingSku, source.SkuConflicts,
+                source.SkuWarnings);
         }
         catch (Exception ex)
         {
@@ -467,6 +588,16 @@ public sealed class MassUploadExporter
             var leftoverNote = leftovers.Count == 0 ? ""
                 : " Không xoá được: " + string.Join(", ", leftovers) + " — hãy xoá tay (file này trỏ ảnh không còn được giữ).";
             if (leftovers.Count > 0) _log?.Invoke($"[xuất] lượt {req.BatchId}:{leftoverNote}");
+            // Sổ SKU đã xuất của lượt: file đã bị xoá thì sổ không được còn dòng nào (sổ chặn vĩnh viễn). Xoá không được → báo rõ.
+            if (ledgerWritten)
+            {
+                try { await _store.DeleteExportedSkusOfBatchAsync(req.BatchId, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception delEx)
+                {
+                    leftoverNote += $" Không xoá được sổ SKU đã xuất của lượt ({delEx.Message}) — bấm \"Lượt này không đẩy lên Shopee\" ở lượt {req.BatchId}.";
+                    _log?.Invoke($"[xuất] lượt {req.BatchId}: không xoá được sổ SKU đã xuất: {delEx.Message}");
+                }
+            }
             var cancelled = ex is OperationCanceledException && ct.IsCancellationRequested;
             try
             {
@@ -474,11 +605,257 @@ public sealed class MassUploadExporter
                     (cancelled ? "đã huỷ" : ex.Message) + leftoverNote, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception) { /* sổ lỗi không được che lỗi gốc */ }
-            if (ex is MassUploadExportException && leftovers.Count > 0) throw new MassUploadExportException(ex.Message + leftoverNote, ex);
+            if (ex is MassUploadExportException && leftoverNote.Length > 0) throw new MassUploadExportException(ex.Message + leftoverNote, ex);
             if (ex is IOException or UnauthorizedAccessException or InvalidOperationException && ex is not MassUploadExportException)
                 throw new MassUploadExportException($"Ghi file lỗi: {ex.Message}{leftoverNote}", ex);
             throw;
         }
+    }
+
+    /// <summary>(GĐ10) shop_id Shopee dùng để chống trùng: shop đang gắn; chưa gắn thì ô D2 của file mẫu (kèm ghi chú). D2 khác shop đang gắn
+    /// → <see cref="TemplateShopeeShopMismatchException"/> (trừ khi user đã xác nhận).</summary>
+    private static (long? ShopId, string? Note) EffectiveShopeeShopId(MassUploadExportRequest req, string? templateShopId)
+    {
+        long? d2 = long.TryParse(templateShopId, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+        if (req.ShopeeShopId is { } linked && linked > 0)
+        {
+            if (d2 is { } t && t != linked && !req.AllowTemplateShopeeShopMismatch)
+                throw new TemplateShopeeShopMismatchException(templateShopId!, linked);
+            return (linked, d2 is { } t2 && t2 != linked
+                ? $"File mẫu của shop_id {t2} (ô D2), khác shop Shopee đang gắn ({linked}) — bạn đã xác nhận xuất; chống trùng theo shop đang gắn."
+                : null);
+        }
+        return d2 is { } id
+            ? (id, $"Shop chưa gắn shop Shopee — chống trùng theo shop_id {id} ở ô D2 của file mẫu. Gắn shop_id ở phần cấu hình shop cho chắc.")
+            : (null, null);
+    }
+
+    /// <summary>Một SP nguồn bị coi là "đã có" và câu giải thích.</summary>
+    private sealed record ExistingHit(ExportSourceRow Row, string Text, bool Gone, bool FromLedger);
+
+    /// <summary>
+    /// (GĐ10) Tìm các SP nguồn đã có — so SKU trim + không phân biệt hoa thường, trong phạm vi MỘT shop:
+    /// <list type="number">
+    /// <item>Hub (<c>by-sku</c> theo <paramref name="shopId"/>): hỏi bằng CẢ SKU nguồn LẪN itemId nguồn (bản app cũ ghi SKU sản phẩm = itemId
+    /// gốc), khớp một trong hai là "đã có" — KỂ CẢ SP đã mất khỏi các tab đã quét (có thể đang Vi phạm / Đã ẩn) và kể cả khi shop chưa chốt
+    /// lượt đồng bộ nào (lượt đầu đứt giữa chừng: SP Hub đã có vẫn là thật).</item>
+    /// <item>Sổ SKU đã xuất của máy (<c>exported_sku</c>): SKU / itemId đã ở trong sổ của shop (theo shop_id, hoặc ShopKey của các tài khoản
+    /// cùng gắn shop đó) → LUÔN "đã có", không so với lần đồng bộ cuối (file có thể được đẩy SAU lần đồng bộ). Gỡ bằng nút "Lượt này không
+    /// đẩy lên Shopee".</item>
+    /// </list>
+    /// Hub lỗi: <paramref name="throwOnHubError"/> và chưa được phép bỏ qua → <see cref="ShopeeDuplicateCheckException"/>; còn lại trả
+    /// <c>HubError</c> và chỉ chặn theo sổ.
+    /// </summary>
+    private async Task<(List<ExistingHit> Hits, string? HubError, bool HubSynced, DateTimeOffset? LastSync)> FindExistingAsync(
+        MassUploadExportRequest req, long? shopId, IReadOnlyList<ExportSourceRow> rows, bool throwOnHubError, CancellationToken ct)
+    {
+        static string Key(string sku) => sku.Trim().ToUpperInvariant();
+        static string Short(DateTimeOffset at) => at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+        static string Id(long id) => id.ToString(CultureInfo.InvariantCulture);
+
+        SellerShopBySkuResponse? existing = null;
+        string? hubError = null;
+        if (shopId is { } sid)
+        {
+            try
+            {
+                existing = await _shopeeExisting!(sid, rows.Select(r => r.Sku).Concat(rows.Select(r => Id(r.ItemId))).ToList(), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException
+                                           || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                hubError = ex is OperationCanceledException ? "quá thời gian chờ" : ex.Message;
+                _log?.Invoke($"[xuất] lượt {req.BatchId}: Hub lỗi khi chống trùng shop {sid} ({hubError})");
+                if (throwOnHubError && !req.ExportExistingOnShopee && !req.SkipShopeeCheckOnHubError)
+                    throw new ShopeeDuplicateCheckException(hubError, ex);
+            }
+        }
+        var onHub = new Dictionary<string, List<SellerShopProduct>>(StringComparer.Ordinal);
+        foreach (var p in existing?.Items ?? [])
+            if (!string.IsNullOrWhiteSpace(p.ParentSku))
+            {
+                if (!onHub.TryGetValue(Key(p.ParentSku), out var list)) onHub[Key(p.ParentSku)] = list = [];
+                list.Add(p);
+            }
+
+        IReadOnlyList<ExportedSkuEntry> ledgerRows;
+        try
+        {
+            var shopKeys = (req.ShopKeysOfShopeeShop ?? []).Append(req.ShopKey).Distinct(StringComparer.Ordinal).ToList();
+            ledgerRows = await _store.FindExportedAsync(shopKeys, shopId, rows.Select(r => r.Sku), rows.Select(r => r.ItemId), ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
+        {
+            throw new MassUploadExportException($"Không đọc được sổ SKU đã xuất (upload.db): {ex.Message}", ex);
+        }
+        var ledgerBySku = new Dictionary<string, ExportedSkuEntry>(StringComparer.Ordinal);
+        var ledgerById = new Dictionary<long, ExportedSkuEntry>();
+        foreach (var e in ledgerRows)
+        {
+            ledgerBySku.TryAdd(Key(e.Sku), e);
+            ledgerById.TryAdd(e.ItemId, e);
+        }
+
+        var hits = new List<ExistingHit>();
+        foreach (var row in rows)
+        {
+            var bySku = onHub.TryGetValue(Key(row.Sku), out var a) ? a : [];
+            var byOldId = onHub.TryGetValue(Key(Id(row.ItemId)), out var b) ? b : [];
+            var products = bySku.Concat(byOldId).DistinctBy(p => p.ItemId).ToList();
+            if (products.Count > 0)
+            {
+                var active = products.Where(p => p.GoneAt is null).ToList();
+                var more = products.Count > 1 ? $" ({products.Count} SP cùng SKU trên shop)" : "";
+                var how = bySku.Count == 0 ? $" — khớp theo itemId gốc {row.ItemId} (SP xuất bằng bản app cũ)" : "";
+                if (active.Count > 0)
+                {
+                    var p = active[0];
+                    hits.Add(new ExistingHit(row,
+                        $"đã có trên Shopee: SKU {row.Sku}, id {p.ItemId}, trạng thái {p.Status}, đồng bộ lúc {Short(p.SyncedAt)}{more}{how}", false, false));
+                }
+                else
+                {
+                    var p = products[0];
+                    hits.Add(new ExistingHit(row,
+                        $"đã có trên Shopee nhưng không còn ở các tab đã quét (có thể đang Vi phạm/Đã ẩn hoặc đã xoá): SKU {row.Sku}, id {p.ItemId}, " +
+                        $"mất từ {Short(p.GoneAt!.Value)}{more}{how} — nếu chắc SP đã bị xoá: kiểm trên Seller Centre rồi đồng bộ lại; hoặc tick " +
+                        "\"Xuất cả SP đã có trên Shopee\" (CẢNH BÁO: sẽ xuất cả mọi SP đã có khác trong dải dòng)", true, false));
+                }
+                continue;
+            }
+            if (ledgerBySku.TryGetValue(Key(row.Sku), out var e) || ledgerById.TryGetValue(row.ItemId, out e))
+                hits.Add(new ExistingHit(row,
+                    $"đã xuất ở lượt {e.BatchId} lúc {Short(e.ExportedAt)}, chưa thấy trên Shopee (SKU {row.Sku}) — đồng bộ lại nếu đã đẩy; " +
+                    "nếu lượt đó KHÔNG đẩy lên Shopee, bấm \"Lượt này không đẩy lên Shopee\" ở danh sách lượt", false, true));
+        }
+        return (hits, hubError, existing?.Synced == true, existing?.LastSyncAt);
+    }
+
+    /// <summary>(GĐ10) Chống trùng của lượt xuất (xem <see cref="FindExistingAsync"/>): bỏ SP đã có (ghi chú từng SP), trừ khi tick "Xuất cả SP
+    /// đã có trên Shopee" (vẫn ghi chú). Không có hàm hỏi Hub (chỗ gọi cũ) → không chống trùng gì.</summary>
+    private async Task<IReadOnlyList<ExportSourceRow>> CheckShopeeExistingAsync(MassUploadExportRequest req, long? shopId,
+        IReadOnlyList<ExportSourceRow> rows, List<ExportItemNote> found, List<string> notices, Action<ExportStep, int, int, string> report,
+        CancellationToken ct)
+    {
+        if (_shopeeExisting is null || rows.Count == 0) return rows;
+        // Không dừng hỏi khi đã tick "Xuất cả SP đã có" (user đã nhận rủi ro đăng trùng) hoặc đã xác nhận lượt này.
+        var ask = !req.ExportExistingOnShopee && !req.AllowUnsyncedShopee;
+        if (shopId is null)
+        {
+            if (ask)
+                throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.NotLinked,
+                    "Shop chưa gắn shop Shopee (shop_id) và file mẫu không có shop_id — không chống trùng được với SP đã có trên shop (vd SP đăng qua " +
+                    "BigSeller). Chỉ chặn được theo sổ SKU đã xuất của máy này.");
+            notices.Add("Shop chưa gắn shop Shopee (shop_id) và file mẫu không có shop_id — KHÔNG chống trùng được với SP trên Shopee (chỉ theo sổ " +
+                        "SKU đã xuất của máy này); bạn đã chọn xuất tiếp.");
+        }
+        else report(ExportStep.FetchHub, 0, rows.Count, $"Kiểm SP đã có trên shop Shopee {shopId}…");
+        var (hits, hubError, synced, lastSync) = await FindExistingAsync(req, shopId, rows, throwOnHubError: true, ct).ConfigureAwait(false);
+        if (hubError is not null)
+            notices.Add(req.ExportExistingOnShopee
+                ? $"Hub lỗi khi kiểm SP đã có trên Shopee ({hubError}) — đang chọn xuất cả SP đã có nên vẫn xuất."
+                : $"KHÔNG chống trùng với Hub: Hub lỗi khi kiểm SP đã có trên Shopee ({hubError}), bạn đã chọn xuất tiếp (vẫn bỏ SKU có trong sổ " +
+                  "đã xuất của máy này).");
+        else if (shopId is { } sid && !synced)
+        {
+            if (ask)
+                throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.NeverSynced,
+                    $"Shop Shopee {sid} chưa đồng bộ lần nào (Hub chưa chốt lượt đồng bộ đủ) — không chống trùng được với SP đã có trên shop (vd SP " +
+                    "đăng qua BigSeller). Mở Seller Centre của shop, bấm Đồng bộ trong extension rồi xuất lại.");
+            notices.Add($"Shop Shopee {sid} chưa chốt lượt đồng bộ đủ nào — chống trùng chỉ theo SP Hub đang có + sổ SKU đã xuất; bạn đã chọn xuất " +
+                        "tiếp. Mở Seller Centre, bấm Đồng bộ trong extension.");
+        }
+        else if (shopId is { } sid2 && lastSync is { } syncAt && _clock() - syncAt > StaleSyncAfter)
+        {
+            var age = _clock() - syncAt;
+            var ageText = age.TotalHours >= 48 ? $"{(int)age.TotalDays} ngày" : $"{(int)age.TotalHours} giờ";
+            if (ask)
+                throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.Stale,
+                    $"Lần đồng bộ cuối của shop Shopee {sid2} cách đây {ageText} (lúc {syncAt.ToLocalTime():dd/MM HH:mm}) — SP đăng thêm sau đó " +
+                    "(vd qua BigSeller) chưa được thấy, có thể bị xuất trùng.", age);
+            notices.Add($"Lần đồng bộ cuối của shop Shopee {sid2} cách đây {ageText} — chống trùng theo dữ liệu cũ; bạn đã chọn xuất tiếp.");
+        }
+        var hitRows = new HashSet<ExportSourceRow>(hits.Select(h => h.Row));
+        foreach (var h in hits)
+            found.Add(new ExportItemNote(h.Row.ExcelRow, h.Row.ItemId, h.Row.Link,
+                h.Text + (req.ExportExistingOnShopee ? " — vẫn xuất (đã chọn xuất cả)" : "")));
+        var keep = req.ExportExistingOnShopee ? rows : rows.Where(r => !hitRows.Contains(r)).ToList();
+        var last = lastSync is { } at ? at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) : "chưa có";
+        var hubCount = hits.Count(h => !h.FromLedger);
+        var goneCount = hits.Count(h => h.Gone);
+        var ledgerCount = hits.Count(h => h.FromLedger);
+        notices.Add($"Chống trùng (shop Shopee {(shopId is { } x ? x.ToString(CultureInfo.InvariantCulture) : "chưa gắn")}, đồng bộ lần cuối {last}): " +
+                    $"{hubCount} SP đã có trên Shopee" + (goneCount > 0 ? $" ({goneCount} không còn ở các tab đã quét)" : "") +
+                    (ledgerCount > 0 ? $", {ledgerCount} SP đã xuất trước đó chưa thấy trên Shopee" : "") +
+                    (req.ExportExistingOnShopee ? " — vẫn xuất (đã chọn xuất cả)." : " — đã bỏ."));
+        return keep;
+    }
+
+    /// <summary>(GĐ10) Xem trước việc gỡ sổ của lượt <paramref name="batchId"/> (không xoá gì): hỏi Hub các SKU / itemId gốc của lượt xem cái nào đã có trên
+    /// shop, đếm SKU còn nằm ở lượt khác, và cho biết shop đã đồng bộ SAU khi xuất lượt chưa. <paramref name="shopeeShopId"/> null → lấy shop_id ghi
+    /// trong sổ của lượt (nếu có). <paramref name="shopKeys"/> = ShopKey của mọi tài khoản cùng shop (tra sổ lượt khác). Hub lỗi → <c>HubError</c>.</summary>
+    public async Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct)
+    {
+        static string Key(string sku) => sku.Trim().ToUpperInvariant();
+        var rows = await _store.ListExportedSkusOfBatchAsync(batchId, ct).ConfigureAwait(false);
+        var batch = (await _store.ListBatchesAsync(int.MaxValue, ct).ConfigureAwait(false)).FirstOrDefault(b => b.BatchId == batchId);
+        var created = batch?.CreatedAt;
+        var shopId = shopeeShopId ?? rows.Select(r => r.ShopeeShopId).FirstOrDefault(x => x is not null);
+        var keys = shopKeys.Append(batch?.ShopKey ?? "").Where(k => k.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+
+        // Còn nằm ở lượt khác?
+        var others = await _store.FindExportedAsync(keys, shopId, rows.Select(r => r.Sku), rows.Select(r => r.ItemId), ct).ConfigureAwait(false);
+        var otherSkus = others.Where(o => o.BatchId != batchId).Select(o => Key(o.Sku)).ToHashSet(StringComparer.Ordinal);
+        var otherIds = others.Where(o => o.BatchId != batchId).Select(o => o.ItemId).ToHashSet();
+
+        // Hub đã thấy?
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? hubError = null;
+        DateTimeOffset? lastSync = null;
+        var synced = false;
+        if (shopId is { } sid && _shopeeExisting is not null && rows.Count > 0)
+        {
+            try
+            {
+                var resp = await _shopeeExisting(sid, rows.Select(r => r.Sku).Concat(rows.Select(r => r.ItemId.ToString(CultureInfo.InvariantCulture))).ToList(), ct)
+                    .ConfigureAwait(false);
+                synced = resp.Synced;
+                lastSync = resp.LastSyncAt;
+                var onHub = (resp.Items ?? []).Where(p => !string.IsNullOrWhiteSpace(p.ParentSku)).Select(p => Key(p.ParentSku!)).ToHashSet(StringComparer.Ordinal);
+                foreach (var r in rows)
+                    if (onHub.Contains(Key(r.Sku)) || onHub.Contains(r.ItemId.ToString(CultureInfo.InvariantCulture))) seen.Add(Key(r.Sku));
+            }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException
+                                           || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                hubError = ex is OperationCanceledException ? "quá thời gian chờ" : ex.Message;
+            }
+        }
+        var inOthers = rows.Count(r => otherSkus.Contains(Key(r.Sku)) || otherIds.Contains(r.ItemId));
+        var unblocked = rows.Count(r => !seen.Contains(Key(r.Sku)) && !otherSkus.Contains(Key(r.Sku)) && !otherIds.Contains(r.ItemId));
+        var notSynced = shopId is null || (hubError is null && (!synced || created is { } c && (lastSync is not { } l || l < c)));
+        return new UnblockPreview(rows.Count, seen.Count, inOthers, unblocked, lastSync, notSynced, hubError, shopId, created);
+    }
+
+    /// <summary>(GĐ10) Đếm trước số SP nguồn sẽ bị coi là "đã có" (Hub + sổ) mà KHÔNG xuất gì — để hỏi lại khi user tick "Xuất cả SP đã có
+    /// trên Shopee". Đọc mẫu (lấy D2), đọc nguồn; Hub lỗi → con số chỉ theo sổ, kèm lỗi. Cấu hình sai → <see cref="MassUploadExportException"/>.</summary>
+    public async Task<ShopeeExistingPreview> CountExistingOnShopeeAsync(MassUploadExportRequest req, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(req);
+        if (_shopeeExisting is null) return new ShopeeExistingPreview(0, 0, null);
+        var (templates, _) = ExportTemplates.Load(req.TemplatePaths);
+        var templateShopId = templates.Select(t => t.Schema.ShopId).FirstOrDefault(id => id.Length > 0);
+        var shop = EffectiveShopeeShopId(req with { AllowTemplateShopeeShopMismatch = true }, templateShopId);
+        ExportSource source;
+        try { source = await _readSource(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
+        }
+        var (hits, hubError, _, _) = await FindExistingAsync(req, shop.ShopId, source.Items, throwOnHubError: false, ct).ConfigureAwait(false);
+        return new ShopeeExistingPreview(hits.Count, source.Items.Count, hubError);
     }
 
     /// <summary>Hỏi link một lô, thử lại theo <see cref="MassUploadExportOptions.HubLinksRetryDelays"/>. Hết lượt thử vẫn lỗi → (null,

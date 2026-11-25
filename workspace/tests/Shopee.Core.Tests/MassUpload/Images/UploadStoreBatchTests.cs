@@ -277,6 +277,76 @@ public sealed class UploadStoreBatchTests : IDisposable
         var reopened = new UploadStore(DbPath, () => _clock.Now);
         Assert.Single(await reopened.ListBatchesAsync());
         Assert.Equal((long)UploadStore.SchemaVersion, Scalar("PRAGMA user_version;"));
-        Assert.Equal(5, UploadStore.SchemaVersion);
+        Assert.Equal(6, UploadStore.SchemaVersion);
+    }
+
+    // ── GĐ10 v6: sổ SKU đã xuất ────────────────────────────────────────────────────────────────────────────────────────
+
+    private void Exec(string sql)
+    {
+        using var con = Raw();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Hạ một DB đã khởi tạo về v5 (bỏ sổ SKU đã xuất) rồi dựng tay các lượt cũ.</summary>
+    private void MakeV5(string extraSql)
+    {
+        _ = _store.ListBatchesAsync().Result;                       // khởi tạo schema (v6)
+        Exec("DROP TABLE IF EXISTS exported_sku; PRAGMA user_version = 5;");
+        Exec(extraSql);
+    }
+
+    [Fact]
+    public async Task NangLenV6_DungSoTuCacLuotDoneCu_MotLan_ShopeeShopIdNull_BoLuotLoi()
+    {
+        MakeV5("""
+            INSERT INTO export_batch (batch_id, shop_key, shop_label, created_at, state) VALUES
+                ('A', 'S', 'Shop', 1000, 'done'), ('B', 'S', 'Shop', 2000, 'failed'), ('C', 'S', 'Shop', 3000, 'done'), ('D', 'T', 'Shop 2', 4000, 'done');
+            INSERT INTO batch_image (batch_id, shop_key, source_key) VALUES
+                ('A', 'S', 'img1'), ('A', 'S', 'img2'), ('B', 'S', 'img3'), ('C', 'S', 'img1'), ('C', 'S', 'img4'), ('D', 'T', 'img9');
+            INSERT INTO image_ref (shop_key, source_key, item_id) VALUES
+                ('S', 'img1', 111), ('S', 'img1', 222), ('S', 'img2', 111), ('S', 'img3', 333), ('S', 'img4', 444), ('T', 'img9', 555);
+            """);
+
+        var reopened = new UploadStore(DbPath, () => _clock.Now);
+        Assert.Equal(1, await reopened.CountExportedSkusOfBatchAsync("D"));       // khởi tạo + migrate
+        Assert.Equal((long)UploadStore.SchemaVersion, Scalar("PRAGMA user_version;"));
+
+        var a = await reopened.ListExportedSkusOfBatchAsync("A");
+        Assert.Equal([("111", 111L), ("222", 222L)], a.Select(e => (e.Sku, e.ItemId)));
+        Assert.All(a, e => Assert.Null(e.ShopeeShopId));
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1000), a[0].ExportedAt);
+        Assert.Equal(new[] { "111", "222", "444" }.Order(), (await reopened.FindExportedAsync(["S"], null, ["111", "222", "444", "333"], [])).Select(e => e.Sku).Distinct().Order());
+        Assert.Equal(0, await reopened.CountExportedSkusOfBatchAsync("B"));       // lượt lỗi không vào sổ
+        Assert.Single(await reopened.FindExportedAsync(["T"], null, [], [555]));  // tra theo itemId, shop khác tách riêng
+        Assert.Empty(await reopened.FindExportedAsync(["S"], null, [], [555]));
+
+        // Mở lại lần nữa: không dựng lại, không nhân đôi.
+        var again = new UploadStore(DbPath, () => _clock.Now);
+        Assert.Equal(2, await again.CountExportedSkusOfBatchAsync("A"));
+        Assert.Equal(6, Scalar("SELECT count(*) FROM exported_sku;"));   // A: 2, C: 3, D: 1
+    }
+
+    [Fact]
+    public async Task BanDevCuCuaV6_ThieuCotShopeeShopId_ThemCot_GiuDong()
+    {
+        _ = await _store.ListBatchesAsync();
+        Exec("""
+            DROP TABLE exported_sku;
+            CREATE TABLE exported_sku (shop_key TEXT NOT NULL, sku TEXT NOT NULL, item_id_goc INTEGER NOT NULL, batch_id TEXT NOT NULL,
+                exported_at INTEGER NOT NULL, PRIMARY KEY (shop_key, batch_id, sku));
+            INSERT INTO exported_sku VALUES ('S', 'B00001', 5, 'cu', 1000);
+            PRAGMA user_version = 6;
+            """);
+
+        var reopened = new UploadStore(DbPath, () => _clock.Now);
+        var old = Assert.Single(await reopened.FindExportedAsync(["S"], null, ["b00001"], []));
+        Assert.Equal(("cu", (long?)null), (old.BatchId, old.ShopeeShopId));
+        await reopened.RecordExportedSkusAsync("S", 214522044, "moi", [("B00002", 6)], T0);
+        Assert.Single(await reopened.FindExportedAsync(["khac"], 214522044, ["B00002"], []));   // tra theo shopee_shop_id chạy được
+        Assert.Equal(1, Scalar("SELECT count(*) FROM pragma_table_info('exported_sku') WHERE name = 'shopee_shop_id';"));
     }
 }
+

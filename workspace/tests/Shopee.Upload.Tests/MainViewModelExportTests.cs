@@ -101,6 +101,35 @@ public sealed class MainViewModelExportTests : IDisposable
             return Task.FromResult(BatchesUsingHub);
         }
 
+        public ShopeeExistingPreview Preview = new(0, 0, null);
+        public List<MassUploadExportRequest> Previewed { get; } = [];
+        public Dictionary<string, int> LedgerByBatch { get; } = [];
+        public List<string> LedgerDeleted { get; } = [];
+
+        public Task<ShopeeExistingPreview> CountExistingOnShopeeAsync(MassUploadExportRequest request, CancellationToken ct = default)
+        {
+            Previewed.Add(request);
+            return Task.FromResult(Preview);
+        }
+
+        public UnblockPreview? Unblock;
+        public List<(string BatchId, long? ShopId, IReadOnlyList<string> Keys)> UnblockCalls { get; } = [];
+
+        public Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct = default)
+        {
+            UnblockCalls.Add((batchId, shopeeShopId, shopKeys));
+            return Task.FromResult(Unblock ?? new UnblockPreview(0, 0, 0, 0, null, false, null, shopeeShopId, null));
+        }
+
+        public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) =>
+            Task.FromResult(LedgerByBatch.TryGetValue(batchId, out var n) ? n : 0);
+
+        public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default)
+        {
+            LedgerDeleted.Add(batchId);
+            return Task.FromResult(LedgerByBatch.Remove(batchId, out var n) ? n : 0);
+        }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -110,6 +139,14 @@ public sealed class MainViewModelExportTests : IDisposable
         public List<string> TemplatesToPick = [];
         public bool ConfirmResult = true;
         public List<string> Confirms = [];
+        public List<string> ConfirmsDefaultYes = [];
+        public bool DefaultYesResult = true;
+
+        public bool ConfirmDefaultYes(string title, string message)
+        {
+            ConfirmsDefaultYes.Add(message);
+            return DefaultYesResult;
+        }
         public List<string> Opened = [];
 
         public string? PickWorkbook(string? current) => Workbook;
@@ -145,11 +182,45 @@ public sealed class MainViewModelExportTests : IDisposable
 
     private static MassUploadExportResult Result(string batchId, IReadOnlyList<string> files) =>
         new(batchId, files, 2, 3, 0, [new ExportSourceLink(5, "https://shopee.vn/x-i.1.5")], [],
-            [new ExportMissingTemplate(100011, [new ExportSourceRow(7, "https://shopee.vn/y-i.1.7", 7)])], [], [], [], [], 0, [], true);
+            [new ExportMissingTemplate(100011, [new ExportSourceRow(7, "https://shopee.vn/y-i.1.7", 7, "B00007")])], [], [], [], [], 0, [], true);
 
-    private MainViewModel NewVm(FakeExport export, FakePrompts prompts, Func<IReadOnlyList<BigSellerShopInfo>>? bs = null) =>
+    private MainViewModel NewVm(FakeExport export, FakePrompts prompts, Func<IReadOnlyList<BigSellerShopInfo>>? bs = null,
+        FakeShopee? shopee = null, UploadUiState? ui = null) =>
         new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, new NoImportPrompts(), bs,
-            export, prompts, showBrowserFeatures: false);
+            export, prompts, showBrowserFeatures: false, shopeeShops: shopee, uiState: ui, now: () => At.AddHours(1));
+
+    /// <summary>GĐ10: Hub giả của màn "SP trên Shopee".</summary>
+    private sealed class FakeShopee : IShopeeShopsService
+    {
+        public string? HubProblem => null;
+        public List<SellerShopInfo> Shops { get; } = [];
+        public Dictionary<long, List<SellerShopProduct>> Products { get; } = [];
+        public Dictionary<string, long> SourceSkus { get; } = new(StringComparer.Ordinal);
+        public List<string> Opened { get; } = [];
+        public List<long> ProductCalls { get; } = [];
+
+        public Task<IReadOnlyList<SellerShopInfo>> ListShopsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SellerShopInfo>>(Shops.ToList());
+
+        public Task<IReadOnlyList<SellerShopProduct>> ListProductsAsync(long shopId, CancellationToken ct = default)
+        {
+            ProductCalls.Add(shopId);
+            return Task.FromResult<IReadOnlyList<SellerShopProduct>>(Products.TryGetValue(shopId, out var l) ? l : []);
+        }
+
+        public Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, long>>(SourceSkus);
+
+        public void OpenUrl(string url) => Opened.Add(url);
+    }
+
+    private static readonly DateTimeOffset At = new(2026, 11, 20, 3, 0, 0, TimeSpan.Zero);
+
+    private static SellerShopInfo Shop(long id, string name, DateTimeOffset? lastSync = null, long dup = 0) =>
+        new(id, name, null, lastSync ?? At, ["live", "draft"], new() { ["live"] = 2, ["draft"] = 1 }, 1, dup);
+
+    private static SellerShopProduct Product(long id, string? sku, string status, bool gone = false) =>
+        new(id, "SP " + id, sku, status, 100000, 120000, 5, null, null, At, gone ? At : null);
 
     /// <summary>File cấu hình có đủ thứ phần ẩn sẽ báo nếu còn kiểm: proxy tĩnh sai, mật khẩu thiếu tài khoản, nhịp chạy sai.</summary>
     private void WriteConfig()
@@ -465,7 +536,8 @@ public sealed class MainViewModelExportTests : IDisposable
     [Fact]
     public void BaoCao_CoDongPhanLoaiChuanTheoSp()
     {
-        var r = Result("lot", [@"D:a_1.xlsx"]) with
+        var r = Result("lot", [@"D:
+a_1.xlsx"]) with
         {
             ItemNotes = [new ExportItemNote(4, 44, "l4", "phân loại chuẩn: 7/11 giá trị đổi sang mã")],
         };
@@ -699,7 +771,7 @@ public sealed class MainViewModelExportTests : IDisposable
     {
         var r = new MassUploadExportResult("lot", [@"D:\ra\a_1.xlsx"], 1, 4, 1,
             [new ExportSourceLink(5, "https://shopee.vn/x-i.1.5")], [new ExportSourceLink(6, "https://shopee.vn/shop")],
-            [new ExportMissingTemplate(100011, [new ExportSourceRow(7, "l7", 7), new ExportSourceRow(9, "l9", 9)])],
+            [new ExportMissingTemplate(100011, [new ExportSourceRow(7, "l7", 7, "B00007"), new ExportSourceRow(9, "l9", 9, "B00009")])],
             [new ExportItemNote(8, 8, "l8", "SP không còn ảnh dùng được")], [new ExportItemNote(10, 10, "l10", "tên SP dưới 10 ký tự")],
             [new ExportItemNote(3, 3, "l3", "tên dài 130 ký tự → cắt còn 118"), new ExportItemNote(3, 3, "l3", "ảnh SP 12 → 9")],
             [new ExportItemNote(3, 3, "l3", "thiếu Giới tính")], 2, ["basic"], true);
@@ -718,5 +790,426 @@ public sealed class MainViewModelExportTests : IDisposable
             "Thiếu thuộc tính — dòng 3 (SP 3): thiếu Giới tính",
             "Cắt — dòng 3 (SP 3): tên dài 130 ký tự → cắt còn 118; ảnh SP 12 → 9",
         ], lines);
+    }
+
+    // ── GĐ10: shop Shopee + chống trùng + màn "SP trên Shopee" ──────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Xuat_GuiShopIdShopee_VaShopKeyCuaMoiTaiKhoanCungShop_OXuatCaTuBoTickSauMoiLuot()
+    {
+        WriteConfig();
+        var export = new FakeExport { Preview = new ShopeeExistingPreview(0, 3, null) };
+        var vm = NewVm(export, new FakePrompts());
+        vm.Selected!.ShopeeShopId = "214522044";
+        vm.AddCommand.Execute(null);                                  // tài khoản thứ hai gắn cùng shop
+        vm.Selected!.ShopeeShopId = "214522044";
+        var second = vm.Selected;
+        vm.Selected = vm.Accounts[0];
+
+        await vm.ExportCommand.ExecuteAsync(null);
+        vm.ExportExistingOnShopee = true;
+        await vm.ExportCommand.ExecuteAsync(null);                    // 0 SP trùng: không hỏi, xuất
+
+        Assert.Equal([(214522044L, false), (214522044L, true)],
+            export.Requests.Select(r => (r.ShopeeShopId!.Value, r.ExportExistingOnShopee)));
+        Assert.All(export.Requests, r => Assert.False(r.SkipShopeeCheckOnHubError));
+        Assert.Equal(new[] { vm.Selected.ImageKey, second.ImageKey }.Order(), export.Requests[0].ShopKeysOfShopeeShop!.Order());
+        Assert.False(vm.ExportExistingOnShopee);                      // tự bỏ tick sau lượt
+
+        vm.ExportExistingOnShopee = true;
+        vm.Selected = second;                                         // đổi shop → tự bỏ tick
+        Assert.False(vm.ExportExistingOnShopee);
+    }
+
+    [Fact]
+    public async Task XuatCaSpDaCo_DemTruoc_HoiKemConSo_MacDinhKhong()
+    {
+        WriteConfig();
+        var export = new FakeExport { Preview = new ShopeeExistingPreview(7, 30, null) };
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+
+        vm.ExportExistingOnShopee = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Empty(export.Requests);                               // "Không" → không xuất
+        var ask = Assert.Single(prompts.Confirms);
+        Assert.Contains("7/30 SP", ask);
+        Assert.Contains("ĐĂNG TRÙNG", ask);
+        Assert.StartsWith("Không xuất", vm.ExportStatus);
+        Assert.False(vm.ExportExistingOnShopee);
+
+        prompts.ConfirmResult = true;
+        vm.ExportExistingOnShopee = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.True(Assert.Single(export.Requests).ExportExistingOnShopee);
+        Assert.False(vm.ExportExistingOnShopee);
+    }
+
+    [Fact]
+    public async Task XuatCaSpDaCo_HubLoi_SoTrong_VanHoi_SoTrungChuaBiet()
+    {
+        WriteConfig();
+        var export = new FakeExport { Preview = new ShopeeExistingPreview(0, 30, "HTTP 503") };
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+
+        vm.ExportExistingOnShopee = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+
+        Assert.Empty(export.Requests);
+        var ask = Assert.Single(prompts.Confirms);
+        Assert.Contains("KHÔNG kiểm được với Hub (HTTP 503)", ask);
+        Assert.Contains("số SP trùng thật chưa biết", ask);
+    }
+
+    [Fact]
+    public void KhoaShop_ImageKeyRongThiDungMaTaiKhoan()
+    {
+        Assert.Equal("seller-1", MainViewModel.ShopKeyOf(null, "seller-1"));
+        Assert.Equal("seller-1", MainViewModel.ShopKeyOf("", "seller-1"));
+        Assert.Equal("seller-1", MainViewModel.ShopKeyOf("   ", "seller-1"));
+        Assert.Equal("abc", MainViewModel.ShopKeyOf(" abc ", "seller-1"));
+    }
+
+    [Fact]
+    public async Task Xuat_MauKhacShopShopeeDangGan_HoiLai_MacDinhDung_DongYThiChayLai()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => req.AllowTemplateShopeeShopMismatch
+                ? Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "b_1.xlsx")]))
+                : throw new TemplateShopeeShopMismatchException("999", 214522044),
+        };
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+        vm.Selected!.ShopeeShopId = "214522044";
+
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Single(export.Requests);
+        Assert.Contains("shop_id 999 (ô D2)", Assert.Single(prompts.Confirms));
+        Assert.StartsWith("Không xuất", vm.ExportStatus);
+
+        prompts.ConfirmResult = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Equal(3, export.Requests.Count);
+        Assert.True(export.Requests[2].AllowTemplateShopeeShopMismatch);
+    }
+
+    [Fact]
+    public void UiState_FileHong_GocKhongPhaiObject_CoiNhuChuaLuu()
+    {
+        var path = Path.Combine(_dir, "ui-state.json");
+        foreach (var bad in new[] { "[1,2]", "42", "\"ShopeeSync\"", "{\"screen\":5}", "không phải json" })
+        {
+            File.WriteAllText(path, bad);
+            Assert.Null(new UploadUiState(path).LoadScreen());
+        }
+        File.WriteAllText(path, "[1]");
+        Assert.Equal(AppScreen.Config, NewVm(new FakeExport(), new FakePrompts(), ui: new UploadUiState(path)).Screen);
+    }
+
+    [Fact]
+    public async Task ShopChuaDongBo_HoiMacDinhKhong_DongYThiChayLaiVoiCoXacNhan()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => req.AllowUnsyncedShopee
+                ? Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "b_1.xlsx")]))
+                : throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.NeverSynced, "Shop Shopee 1 chưa đồng bộ lần nào — không chống trùng được."),
+        };
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Single(export.Requests);
+        Assert.Contains("chưa đồng bộ lần nào", Assert.Single(prompts.Confirms));      // hộp mặc định KHÔNG (Confirm)
+        Assert.Empty(prompts.ConfirmsDefaultYes);
+        Assert.StartsWith("Không xuất", vm.ExportStatus);
+
+        prompts.ConfirmResult = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Equal(3, export.Requests.Count);
+        Assert.True(export.Requests[2].AllowUnsyncedShopee);
+        Assert.Contains("xuất 2 SP", vm.ExportStatus);
+    }
+
+    [Fact]
+    public async Task DongBoHoiCu_HoiMacDinhCo_TuChoiThiDung()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => req.AllowUnsyncedShopee
+                ? Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "b_1.xlsx")]))
+                : throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.Stale, "Lần đồng bộ cuối cách đây 30 giờ.", TimeSpan.FromHours(30)),
+        };
+        var prompts = new FakePrompts { DefaultYesResult = false };
+        var vm = NewVm(export, prompts);
+
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Contains("30 giờ", Assert.Single(prompts.ConfirmsDefaultYes));           // hộp mặc định CÓ (ConfirmDefaultYes)
+        Assert.Empty(prompts.Confirms);
+        Assert.Single(export.Requests);
+
+        prompts.DefaultYesResult = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.True(export.Requests[^1].AllowUnsyncedShopee);
+    }
+
+    [Fact]
+    public async Task GoSoCuaLuot_HopXacNhanNoiRoSkuDaThay_LuotKhac_SoThucSuDuocMo_CanhBaoChuaDongBo()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            Unblock = new UnblockPreview(12, 3, 2, 7, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), true, null, 214522044, null),
+        };
+        export.LedgerByBatch["lot-9"] = 12;
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+        vm.Selected!.ShopeeShopId = "214522044";
+        export.Batches.Add(new ExportBatchInfo("lot-9", vm.Selected.ImageKey, "Shop Một", DateTimeOffset.Now, ExportBatchState.Done, 2, 1, null, null, null, 4));
+        await vm.RefreshBatchesAsync();
+        vm.SelectedBatch = vm.Batches.Single();
+
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
+
+        var ask = Assert.Single(prompts.Confirms);
+        Assert.Contains("3/12 SKU của lượt đã thấy trên Shopee (vẫn bị chặn theo Hub)", ask);
+        Assert.Contains("2 SKU còn nằm ở lượt khác trong sổ — vẫn bị chặn theo lượt đó", ask);
+        Assert.Contains("Số SKU THỰC SỰ được mở chặn: 7/12", ask);
+        Assert.Contains("CHƯA ĐỒNG BỘ SAU KHI XUẤT LƯỢT NÀY", ask);
+        Assert.Contains("đồng bộ trước rồi mới gỡ", ask);
+        Assert.Equal(214522044, Assert.Single(export.UnblockCalls).ShopId);
+        Assert.Empty(export.LedgerDeleted);
+
+        // Không cảnh báo chưa đồng bộ khi đã đồng bộ sau lượt.
+        export.Unblock = new UnblockPreview(12, 0, 0, 12, null, false, null, 214522044, null);
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
+        Assert.DoesNotContain("CHƯA ĐỒNG BỘ", prompts.Confirms[1]);
+        // Hub lỗi: nói rõ chưa biết SKU nào đã thấy.
+        export.Unblock = new UnblockPreview(12, 0, 0, 12, null, false, "HTTP 503", 214522044, null);
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
+        Assert.Contains("Không hỏi được Hub (HTTP 503)", prompts.Confirms[2]);
+    }
+
+    [Fact]
+    public async Task LuotKhongDayLenShopee_HoiKemSoSku_XoaDongSoCuaLuot()
+    {
+        WriteConfig();
+        var export = new FakeExport();
+        export.Batches.Add(new ExportBatchInfo("lot-9", "shop-1", "Shop Một", DateTimeOffset.Now, ExportBatchState.Done, 2, 1, null, null, null, 4));
+        export.LedgerByBatch["lot-9"] = 12;
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+        await vm.RefreshBatchesAsync();
+        vm.SelectedBatch = vm.Batches.Single();
+
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
+        Assert.Contains("gỡ 12 SKU", Assert.Single(prompts.Confirms));
+        Assert.Empty(export.LedgerDeleted);                          // "Không": không gỡ
+
+        prompts.ConfirmResult = true;
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
+        Assert.Equal(["lot-9"], export.LedgerDeleted);
+        Assert.Contains("đã gỡ 12 SKU", vm.ExportStatus);
+
+        await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);      // sổ đã trống: không hỏi nữa
+        Assert.Equal(2, prompts.Confirms.Count);
+        Assert.Contains("không có SKU nào", vm.ExportStatus);
+    }
+
+    [Fact]
+    public async Task Xuat_HubLoiKhiChongTrung_HoiLai_MacDinhDung_DongYThiChayLaiKhongChongTrung()
+    {
+        WriteConfig();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => req.SkipShopeeCheckOnHubError
+                ? Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "b_1.xlsx")]))
+                : throw new ShopeeDuplicateCheckException("HTTP 503"),
+        };
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+        vm.Selected!.ShopeeShopId = "1";
+
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Single(export.Requests);
+        Assert.Contains("HTTP 503", Assert.Single(prompts.Confirms));
+        Assert.StartsWith("Không xuất", vm.ExportStatus);
+        Assert.Contains("chưa chống trùng được", vm.ExportStatus);
+
+        prompts.ConfirmResult = true;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.Equal(3, export.Requests.Count);
+        Assert.True(export.Requests[2].SkipShopeeCheckOnHubError);
+        Assert.Equal(export.Requests[1].BatchId, export.Requests[2].BatchId);
+        Assert.Contains("xuất 2 SP", vm.ExportStatus);
+    }
+
+    [Fact]
+    public void ShopIdShopee_LuuDoc_GiuTruongLa_OSaiThiBaoLoi()
+    {
+        WriteConfig();
+        var vm = NewVm(new FakeExport(), new FakePrompts());
+        vm.Selected!.ShopeeShopId = " 214522044 ";
+        Assert.True(vm.TrySave());
+        var a = new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")).Load().Accounts.Single();
+        Assert.Equal(214522044, a.ShopeeShopId);
+        Assert.Equal("MatKhau#1", a.ShopeePassword);   // trường cũ giữ nguyên
+        Assert.Equal("214522044", NewVm(new FakeExport(), new FakePrompts()).Selected!.ShopeeShopId);
+
+        vm.Selected.ShopeeShopId = "abc";
+        Assert.False(vm.TrySave());
+        Assert.Contains(vm.Errors, e => e.Contains("shop_id", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GoiYGanShop_KhopDungMotTenThiTuDien_ChiMotLanMoiPhien_NhieuShopCungTenThiDeUserChon()
+    {
+        WriteConfig();
+        var shopee = new FakeShopee();
+        shopee.Shops.Add(Shop(214522044, "shop một"));
+        shopee.Shops.Add(Shop(999, "khác"));
+        var vm = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee);   // mở app: tự đọc danh sách shop + gợi ý
+
+        Assert.Equal("214522044", vm.Selected!.ShopeeShopId);     // nhãn "Shop Một" khớp tên "shop một"
+        Assert.Contains("Tự gắn theo tên", vm.ShopeeShopsStatus);
+        Assert.Contains("214522044", vm.ShopeeLinkedText);
+        Assert.Equal(214522044, vm.PickedShopeeShop!.ShopId);
+        Assert.Equal("gắn: Shop Một", vm.HubShops.Single(h => h.ShopId == 214522044).LinkedText);
+        Assert.Equal("chưa gắn", vm.HubShops.Single(h => h.ShopId == 999).LinkedText);
+
+        // User xoá trắng: làm mới KHÔNG tự điền lại (mỗi shop chỉ tự gắn một lần trong phiên).
+        vm.Selected.ShopeeShopId = "";
+        await vm.RefreshShopeeShopsAsync();
+        Assert.Equal("", vm.Selected.ShopeeShopId);
+        Assert.DoesNotContain("Tự gắn theo tên", vm.ShopeeShopsStatus);
+
+        // Phiên mới, hai shop cùng tên: không đoán.
+        shopee.Shops.Add(Shop(555, "Shop Một"));
+        var vm2 = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee);
+        Assert.Equal("", vm2.Selected!.ShopeeShopId);
+        Assert.Contains("Chưa gắn shop Shopee", vm2.ShopeeLinkedText);
+
+        // User chọn trong danh sách → gắn.
+        vm2.PickedShopeeShop = vm2.HubShops.Single(s => s.ShopId == 555);
+        Assert.Equal("555", vm2.Selected.ShopeeShopId);
+    }
+
+    [Fact]
+    public async Task ManDongBo_ChonShop_TaiDungSp_TabTrangThai_SkuTrungKhongPhanBietHoaThuong_Tim_ItemIdGoc_Link()
+    {
+        WriteConfig();
+        var shopee = new FakeShopee();
+        shopee.Shops.Add(Shop(7, "x"));
+        shopee.Shops.Add(Shop(8, "y", At.AddDays(-3), dup: 1));
+        shopee.Products[7] =
+        [
+            Product(101, "N0027", "live"), Product(102, "n0027 ", "draft"), Product(103, "B00002", "live"),
+            Product(104, "B00003", "draft") with { CreatedAt = At.AddDays(-9), ModifiedAt = At.AddDays(-1) },
+            Product(105, "N0027", "live", gone: true), Product(106, "N0027", "live"),
+        ];
+        shopee.Products[8] = [Product(201, "Z1", "live")];
+        shopee.SourceSkus["b00002"] = 47908509202;            // file nguồn ghi chữ thường — vẫn tra được
+        var vm = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee);
+        vm.Selected!.ShopeeShopId = "7";                      // shop app gắn shop 7 → dùng file nguồn của shop đó
+
+        // Shop hiện cảnh báo quá 24 giờ, số SKU trùng.
+        var y = vm.HubShops.Single(h => h.ShopId == 8);
+        Assert.True(y.IsStale);
+        Assert.Contains("quá 24 giờ", y.StaleText);
+        Assert.Contains("SKU trùng 1", y.CountsText);
+        Assert.False(vm.HubShops.Single(h => h.ShopId == 7).IsStale);
+
+        vm.SelectedHubShop = vm.HubShops.Single(h => h.ShopId == 7);
+        await vm.RefreshShopeeProductsAsync();
+        Assert.Equal(7, shopee.ProductCalls.Last());
+        Assert.Equal([101L, 102, 103, 104, 106], vm.ShopeeProducts.Select(r => r.ItemId));      // Tất cả = SP còn
+        Assert.Equal("Tất cả (5)", vm.ShopeeTabAllText);
+        Assert.Equal("Không còn (1)", vm.ShopeeTabGoneText);
+        Assert.Equal([true, true, false, false, true], vm.ShopeeProducts.Select(r => r.DuplicateSku));   // N0027 ×3, khác hoa thường
+        Assert.Equal("47908509202", vm.ShopeeProducts.Single(r => r.ItemId == 103).SourceItemId);
+        var r104 = vm.ShopeeProducts.Single(r => r.ItemId == 104);
+        Assert.Equal((BatchRow.Short(At.AddDays(-9)), BatchRow.Short(At.AddDays(-1))), (r104.Created, r104.Modified));
+        Assert.Contains("Lần đồng bộ cuối", vm.ShopeeProductsStatus);
+
+        vm.ShopeeSearch = "4790850";                           // tìm theo itemId gốc
+        Assert.Equal([103L], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.ShopeeSearch = "n0027";                             // theo SKU, không phân biệt hoa thường
+        Assert.Equal([101L, 102, 106], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.ShopeeSearch = "";
+
+        vm.IsShopeeTabDraft = true;
+        Assert.Equal([102L, 104], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.ShopeeDuplicatesOnly = true;
+        Assert.Equal([102L], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.ShopeeDuplicatesOnly = false;
+        vm.IsShopeeTabGone = true;
+        var gone = Assert.Single(vm.ShopeeProducts);
+        Assert.Equal(105, gone.ItemId);
+        Assert.False(gone.DuplicateSku);                    // SP đã mất không tính trùng
+        Assert.StartsWith("không còn", gone.StatusText);
+
+        vm.IsShopeeTabAll = true;
+        vm.OpenShopeeProductCommand.Execute(vm.ShopeeProducts.Single(r => r.ItemId == 102));
+        vm.OpenShopeeProductCommand.Execute(vm.ShopeeProducts.Single(r => r.ItemId == 101));
+        Assert.Equal(["https://banhang.shopee.vn/portal/product/unpublished/102", "https://banhang.shopee.vn/portal/product/101"],
+            shopee.Opened);
+
+        // Chọn shop khác → tải đúng SP shop đó.
+        vm.SelectedHubShop = y;
+        await vm.RefreshShopeeProductsAsync();
+        Assert.Equal([201L], vm.ShopeeProducts.Select(r => r.ItemId));
+    }
+
+    [Fact]
+    public void HaiMan_LanDauMoManCauHinh_NhoManDangMo_NutXemChuyenManVaChonDungShop()
+    {
+        WriteConfig();
+        var shopee = new FakeShopee();
+        shopee.Shops.Add(Shop(7, "x"));
+        shopee.Shops.Add(Shop(214522044, "khác tên"));
+        shopee.Products[214522044] = [Product(9, "B1", "live")];
+        var ui = new UploadUiState(Path.Combine(_dir, "ui-state.json"));
+        var vm = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: ui);
+
+        Assert.Equal(AppScreen.Config, vm.Screen);             // lần đầu: màn cấu hình
+        Assert.True(vm.ShowExportPanel);
+        Assert.False(vm.ViewLinkedShopeeShopCommand.CanExecute(null));   // chưa gắn shop
+
+        vm.Selected!.ShopeeShopId = "214522044";
+        Assert.StartsWith("Đã đồng bộ lúc", vm.LinkedSyncSummary);
+        Assert.Contains("3 SP", vm.LinkedSyncSummary);
+        Assert.True(vm.ViewLinkedShopeeShopCommand.CanExecute(null));
+        vm.SelectedHubShop = vm.HubShops.Single(h => h.ShopId == 7);   // màn 1 đang xem shop KHÁC
+        vm.ViewLinkedShopeeShopCommand.Execute(null);
+
+        Assert.Equal(AppScreen.ShopeeSync, vm.Screen);
+        Assert.False(vm.ShowExportPanel);
+        Assert.Equal(214522044, vm.SelectedHubShop!.ShopId);
+        Assert.Equal([9L], vm.ShopeeProducts.Select(r => r.ItemId));
+
+        // Mở lại app: nhớ màn đang mở.
+        Assert.Equal(AppScreen.ShopeeSync, NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: new UploadUiState(Path.Combine(_dir, "ui-state.json"))).Screen);
+        vm.IsConfigScreen = true;
+        Assert.Equal(AppScreen.Config, NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: new UploadUiState(Path.Combine(_dir, "ui-state.json"))).Screen);
+    }
+
+    [Fact]
+    public void BaoCao_DaCoTrenShopee_ThieuSku_TrungSku()
+    {
+        var r = new MassUploadExportResult("lot", [], 0, 3, 0, [], [], [], [], [], [], [], 0, [], false,
+            AlreadyOnShopee: [new ExportItemNote(2, 100, "l2", "đã có trên Shopee: SKU B00001, id 9, trạng thái live, đồng bộ lúc 20/11 10:00")],
+            MissingSku: [new ExportSourceSkuNote(3, "l3", 200, "", "thiếu SKU — dòng 3")],
+            SkuConflicts: [new ExportSourceSkuNote(4, "l4", 300, "B00004", "SKU B00004 trùng ở dòng 4, 5 (SP khác nhau) — không xuất")]);
+
+        var lines = MainViewModel.DescribeResult(r);
+
+        Assert.Contains("Đã có trên Shopee — dòng 2 (SP 100): đã có trên Shopee: SKU B00001, id 9, trạng thái live, đồng bộ lúc 20/11 10:00", lines);
+        Assert.Contains("Thiếu SKU — dòng 3: l3", lines);
+        Assert.Contains("Trùng SKU — dòng 4 (SP 300): SKU B00004 trùng ở dòng 4, 5 (SP khác nhau) — không xuất", lines);
     }
 }

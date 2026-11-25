@@ -134,6 +134,61 @@ WHERE a.account_id = b.account_id AND a.sheet = b.sheet AND a.item_id = b.item_i
 ALTER TABLE harvested_product_sources DROP CONSTRAINT IF EXISTS harvested_product_sources_account_id_sheet_row_no_key;
 ALTER TABLE harvested_product_sources ADD CONSTRAINT ux_hps_acct_sheet_item UNIQUE (account_id, sheet, item_id);
 CREATE INDEX ix_hps_acct_sheet_row ON harvested_product_sources(account_id, sheet, row_no);"),
+        // GĐ10: "SP trên Shopee" của từng shop — extension shopee-seller-sync đẩy ảnh chụp danh sách SP trên Seller Centre (xem
+        // ProductDb.SellerShops.cs). Khoá shop = shop_id Shopee. seller_shops = thông tin shop + lần CHỐT gần nhất; seller_shop_products
+        // = từng SP (gone_at khác null = lượt chốt sau không thấy); seller_shop_sync_runs = lượt đang gửi theo phần (mốc bắt đầu +
+        // các phần đã nhận) để chốt đúng khi đủ phần. Index SKU theo upper(btrim) trên CẢ SP đã mất — đường chống trùng (by-sku) so không phân biệt hoa thường và trả cả SP
+        // đã mất (có thể đang ở tab chưa quét: Vi phạm / Đã ẩn). shopee_created_at / shopee_modified_at = mốc tạo / sửa trên Shopee nếu
+        // extension đọc được (tên trường của Shopee là đoán), null nếu không.
+        (6, @"
+CREATE TABLE IF NOT EXISTS seller_shops (
+  shop_id                bigint PRIMARY KEY,
+  shop_name              text,
+  shop_user_id           bigint,
+  last_sync_at           timestamptz,
+  last_sync_id           text,
+  last_complete_statuses jsonb,
+  updated_at             timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS seller_shop_products (
+  shop_id      bigint NOT NULL,
+  item_id      bigint NOT NULL,
+  shop_name    text,
+  shop_user_id bigint,
+  name         text,
+  parent_sku   text,
+  status       text   NOT NULL,
+  price_min    bigint,
+  price_max    bigint,
+  stock        bigint,
+  cover_image  text,
+  variations   jsonb,
+  shopee_created_at  timestamptz,
+  shopee_modified_at timestamptz,
+  synced_at    timestamptz NOT NULL,
+  gone_at      timestamptz,
+  last_sync_id text,
+  PRIMARY KEY (shop_id, item_id)
+);
+-- Bản dev cũ của migration này đã tạo bảng thiếu các cột thêm muộn (cột mới nằm trong CREATE TABLE trên, ALTER ở đây cho bảng đã có).
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_created_at  timestamptz;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_modified_at timestamptz;
+CREATE INDEX IF NOT EXISTS ix_ssp_shop_sku ON seller_shop_products(shop_id, upper(btrim(parent_sku)));
+CREATE TABLE IF NOT EXISTS seller_shop_sync_runs (
+  shop_id      bigint NOT NULL,
+  sync_id      text   NOT NULL,
+  started_at   timestamptz NOT NULL,
+  parts        int[]  NOT NULL DEFAULT '{}',
+  finalized_at timestamptz,
+  PRIMARY KEY (shop_id, sync_id)
+);"),
+        // GĐ10 (vòng 5): máy dev đã áp bản CŨ của migration 6 (user_version đã = 6 nên 6 không chạy lại): thêm các cột muộn + dựng lại chỉ mục SKU
+        // theo upper(btrim) trên cả SP đã mất. Idempotent — máy mới (6 vừa chạy) cũng qua bước này vô hại.
+        (7, @"
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_created_at  timestamptz;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS shopee_modified_at timestamptz;
+DROP INDEX IF EXISTS ix_ssp_shop_sku;
+CREATE INDEX ix_ssp_shop_sku ON seller_shop_products(shop_id, upper(btrim(parent_sku)));"),
     };
 
     public ProductDb(string connString)

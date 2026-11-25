@@ -30,7 +30,9 @@ public partial class App : Application
                 confirm: message => MessageBox.Show(message, "Shopee Upload", MessageBoxButton.YesNo, MessageBoxImage.Question)
                                     == MessageBoxResult.Yes,
                 export: export,
-                showBrowserFeatures: UploadFeatures.ShowBrowserFeatures);
+                showBrowserFeatures: UploadFeatures.ShowBrowserFeatures,
+                shopeeShops: new ShopeeShopsService(),
+                uiState: new UploadUiState(UploadUiState.DefaultPath()));
             if (ExportService.HubInitError is { } hubError) _vm.Log($"Không nối được Hub lúc mở app: {hubError}");
             var window = new MainWindow(_vm);
             MainWindow = window;

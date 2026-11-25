@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Shopee Seller Sync</title>
+  <style>
+    body { margin: 0; width: 340px; background: #fff; color: #2c2724; font: 13px/1.45 "Segoe UI", Arial, sans-serif; }
+    .wrap { padding: 14px; }
+    h1 { margin: 0 0 4px; font-size: 16px; color: #c93b1d; }
+    p { margin: 0 0 10px; color: #675f5a; }
+    button { font: 600 13px "Segoe UI", Arial, sans-serif; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+    #syncBtn { background: #ee4d2d; color: #fff; width: 100%; }
+    #syncBtn:disabled { opacity: .6; cursor: default; }
+    #optBtn { background: #f2efec; color: #2c2724; margin-top: 8px; width: 100%; }
+    #status { margin-top: 10px; white-space: pre-line; }
+    #last { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ebe7e3; color: #675f5a; white-space: pre-line; }
+    .ok { color: #1f8a4c; } .bad { color: #c22b1e; }
+    .danger-zone { margin-top: 26px; padding: 10px; border: 1px solid #fca5a5; background: #fef2f2; border-radius: 8px; }
+    .dz-title { font-weight: 700; color: #991b1b; margin-bottom: 6px; }
+    #delBtn, #delGo, #stopBtn { background: #b91c1c; color: #fff; width: 100%; }
+    #delGo { width: auto; } #stopBtn { margin-top: 8px; }
+    #delBtn:disabled, #delGo:disabled, #stopBtn:disabled { opacity: .6; cursor: default; }
+    #delPanel { margin-top: 8px; } #delSummary, #delStatus { white-space: pre-line; margin-bottom: 6px; } #delStatus { margin-top: 8px; }
+    #delTyped { width: 110px; padding: 6px; margin-right: 6px; }
+    .grey { background: #e5e1dd; color: #2c2724; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Shopee Seller Sync</h1>
+    <p>Mở Seller Centre của shop cần đồng bộ (banhang.shopee.vn), rồi bấm nút dưới. Đồng bộ chỉ ĐỌC danh sách SP (Đang hoạt động + Bản nháp)
+      và gửi lên Hub. Riêng nút đỏ "Xoá tất cả bản nháp" bên dưới là thao tác XOÁ thật trên Shopee.</p>
+    <button id="syncBtn" type="button">Đồng bộ SP</button>
+    <button id="optBtn" type="button">Cài đặt Hub</button>
+    <div id="status"></div>
+    <div id="last"></div>
+    <div class="danger-zone">
+      <div class="dz-title">Vùng nguy hiểm</div>
+      <button id="delBtn" type="button">Xoá tất cả bản nháp</button>
+      <div id="delPanel" hidden>
+        <div id="delSummary"></div>
+        <input id="delTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng">
+        <button id="delGo" type="button">Xoá</button>
+        <button id="delCancel" type="button" class="grey">Huỷ</button>
+      </div>
+      <div id="delStatus"></div>
+      <button id="stopBtn" type="button" hidden>Dừng xoá</button>
+    </div>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -58,6 +58,7 @@ public static class SellerFormMapper
             ProductsPerFile = Num(d.ProductsPerFile),
             DailyProductCap = Num(a.DailyProductCap),
             ImageKey = a.ImageKey ?? "",
+            ShopeeShopId = a.ShopeeShopId is { } shopId ? shopId.ToString(CultureInfo.InvariantCulture) : "",
             BigSellerAccount = src.BigSellerAccount ?? "",
             WorkbookPath = src.WorkbookPath ?? "",
             Sheet = src.Sheet ?? "",
@@ -122,6 +123,7 @@ public static class SellerFormMapper
         a.ImageKey = NullIfBlank(f.ImageKey) ?? a.ImageKey;
         a.Enabled = f.Enabled;
         a.ProfileDir = NullIfBlank(f.ProfileDir);
+        a.ShopeeShopId = ShopId(f.ShopeeShopId, pre + "shop Shopee (shop_id)", errors);
 
         if (f.Proxy == ProxyChoice.Shared)
         {
@@ -279,6 +281,16 @@ public static class SellerFormMapper
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     private static string? NullIfEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;
+
+    /// <summary>shop_id Shopee: rỗng → null; số nguyên dương → giá trị; khác đi → lỗi kèm tên ô (không đoán).</summary>
+    private static long? ShopId(string? text, string field, List<string> errors)
+    {
+        var t = text?.Trim() ?? "";
+        if (t.Length == 0) return null;
+        if (long.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v > 0) return v;
+        errors.Add($"{field}: '{t}' không phải số shop_id.");
+        return null;
+    }
 
     private static int Int(string? text, string field, List<string> errors, int? blankAs = null)
     {

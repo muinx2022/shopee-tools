@@ -721,6 +721,73 @@ public sealed class HubClient : IDisposable
                ?? throw new InvalidOperationException("Hub trả body rỗng cho DELETE source-images.");
     }
 
+    // ── "SP trên Shopee" của từng shop (GĐ10): extension shopee-seller-sync ghi, app Upload đọc để xem + chống xuất trùng ──
+
+    /// <summary>Gửi MỘT phần ảnh chụp của lượt đồng bộ (<see cref="HubRoutes.SellerShops"/>/{shopId}/sync). Extension là bên gửi chính;
+    /// hàm này cho công cụ / test. Lỗi: non-2xx (400 body hỏng, 409 <c>sync-incomplete</c>…) → HttpRequestException. Dùng _bulkHttp.</summary>
+    public async Task<SellerShopSyncResponse> SyncSellerShopAsync(long shopId, SellerShopSyncRequest request, CancellationToken ct = default)
+    {
+        using var r = await _bulkHttp.PostAsJsonAsync(SellerShopUrl(shopId, "/sync"), request, ct);
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopSyncResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops sync.");
+    }
+
+    /// <summary>Các shop đã đồng bộ (GET <see cref="HubRoutes.SellerShops"/>). Lỗi: non-2xx → HttpRequestException. Dùng _http.</summary>
+    public async Task<List<SellerShopInfo>> GetSellerShopsAsync(CancellationToken ct = default) =>
+        (await _http.GetFromJsonAsync<SellerShopListResponse>(HubRoutes.SellerShops, ct)
+         ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops.")).Shops ?? [];
+
+    /// <summary>HẾT SP của shop (lặp các trang <c>products</c>, mỗi trang ≤ <see cref="SellerShopLimits.MaxProductsPage"/>), xếp itemId tăng.
+    /// <paramref name="status"/> null/rỗng = mọi trạng thái; <paramref name="includeGone"/> = kèm SP đã mất. Hub trả con trỏ không tiến →
+    /// InvalidOperationException. Dùng _bulkHttp.</summary>
+    public async Task<List<SellerShopProduct>> GetSellerShopProductsAsync(long shopId, string? status = null, bool includeGone = false,
+        CancellationToken ct = default)
+    {
+        var all = new List<SellerShopProduct>();
+        long after = 0;
+        while (true)
+        {
+            var url = SellerShopUrl(shopId, "/products") + $"?includeGone={(includeGone ? "true" : "false")}"
+                      + $"&afterItemId={after.ToString(CultureInfo.InvariantCulture)}"
+                      + (string.IsNullOrWhiteSpace(status) ? "" : "&status=" + Uri.EscapeDataString(status.Trim()));
+            var page = await _bulkHttp.GetFromJsonAsync<SellerShopProductsPage>(url, ct)
+                       ?? throw new InvalidOperationException("Hub trả trang rỗng (null) cho seller-shops products.");
+            all.AddRange(page.Items ?? []);
+            if (page.NextAfterItemId is not { } next) return all;
+            if (next <= after) throw new InvalidOperationException("Hub trả con trỏ trang không tiến.");
+            after = next;
+        }
+    }
+
+    /// <summary>SP của shop (mọi trạng thái, KỂ CẢ SP đã mất) có SKU sản phẩm khớp một trong <paramref name="skus"/> (<c>by-sku</c>, không
+    /// phân biệt hoa thường): trim + khử trùng (không phân biệt hoa thường),
+    /// chia lô <see cref="SellerShopLimits.MaxSkusPerCall"/>, gộp kết quả (khử trùng theo itemId). <c>Synced</c> / <c>LastSyncAt</c> lấy từ
+    /// lần gọi đầu (hoặc một lần gọi rỗng khi không có SKU). Một lô lỗi là ném cả lời gọi — KHÔNG trả kết quả thiếu (chống trùng thiếu là
+    /// xuất trùng âm thầm): non-2xx → HttpRequestException; body không đọc được → InvalidOperationException. Dùng _http.</summary>
+    public async Task<SellerShopBySkuResponse> GetSellerShopBySkuAsync(long shopId, IEnumerable<string> skus, CancellationToken ct = default)
+    {
+        var list = skus.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var items = new List<SellerShopProduct>();
+        var seen = new HashSet<long>();
+        SellerShopBySkuResponse? first = null;
+        var lots = list.Count == 0 ? [Array.Empty<string>()] : list.Chunk(SellerShopLimits.MaxSkusPerCall).ToArray();
+        foreach (var lo in lots)
+        {
+            using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/by-sku"), new SellerShopBySkuRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<SellerShopBySkuResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops by-sku.");
+            first ??= body;
+            foreach (var p in body.Items ?? []) if (seen.Add(p.ItemId)) items.Add(p);
+        }
+        return new SellerShopBySkuResponse(first!.Synced, first.LastSyncAt, items);
+    }
+
+    private static string SellerShopUrl(long shopId, string tail) =>
+        shopId > 0 ? $"{HubRoutes.SellerShops}/{shopId.ToString(CultureInfo.InvariantCulture)}{tail}"
+            : throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");
+
     /// <summary>Khử trùng (giữ thứ tự) + kiểm luật id; id sai → ArgumentException.</summary>
     private static List<string> DistinctValidSourceIds(IEnumerable<string> ids)
     {

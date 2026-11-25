@@ -51,10 +51,12 @@ public static class MassUploadMapper
     /// </list>
     /// <para>Phân loại (GĐ8b): SP thuộc ngành cấp 1 có danh sách chuẩn (<paramref name="variationStandard"/>, mặc định
     /// <see cref="VariationStandard.Default"/>) thì tên nhóm / lựa chọn khớp chuẩn được ghi bằng MÃ; ghi chú "phân loại chuẩn: x/y" vào
-    /// <see cref="MassUploadProduct.Notes"/>. Chỉ đổi chuỗi, không đổi thứ tự — dòng và ảnh theo lựa chọn giữ nguyên.</para></summary>
+    /// <see cref="MassUploadProduct.Notes"/>. Chỉ đổi chuỗi, không đổi thứ tự — dòng và ảnh theo lựa chọn giữ nguyên.</para>
+    /// <para>SKU sản phẩm (<see cref="ColParentSku"/>) và mã gom dòng phân loại (<see cref="ColVariationGroup"/>) = <paramref name="parentSku"/>
+    /// (GĐ10: SKU <c>B#####</c> của file nguồn — khoá nối với SP trên shop); null / rỗng = itemId (cách cũ, cho chỗ gọi chưa có SKU).</para></summary>
     public static MassUploadMapResult Map(ShopeeListing listing, MassUploadDefaults defaults, TemplateSchema schema,
         Func<string, ImageResolution> resolveImage, AttributeDictionary? dictionary = null, MassUploadLimits? limits = null,
-        VariationStandard? variationStandard = null)
+        VariationStandard? variationStandard = null, string? parentSku = null)
     {
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(defaults);
@@ -64,6 +66,7 @@ public static class MassUploadMapper
         dictionary ??= AttributeDictionary.Default;
         var lim = limits ?? MassUploadLimits.Default;
         var id = listing.ItemId;
+        var sku = string.IsNullOrWhiteSpace(parentSku) ? id.ToString(CultureInfo.InvariantCulture) : parentSku.Trim();
         var warnings = new List<string>();
 
         var leaf = listing.LeafCategoryId;
@@ -155,7 +158,7 @@ public static class MassUploadMapper
             [ColCategory] = MassUploadCell.Of(leaf),
             [ColName] = MassUploadCell.Of(name),
             [ColDescription] = MassUploadCell.Of(description),
-            [ColParentSku] = MassUploadCell.Of(id.ToString(CultureInfo.InvariantCulture)),
+            [ColParentSku] = MassUploadCell.Of(sku),
             [ColStock] = MassUploadCell.Of(defaults.StockPerVariation),
             [ColSizeChartImage] = MassUploadCell.Of(sizeChart.Url!),
             [ColCoverImage] = MassUploadCell.Of(imageUrls[0]),
@@ -176,7 +179,7 @@ public static class MassUploadMapper
             };
             if (variation.TierNames.Count > 0)
             {
-                row[ColVariationGroup] = MassUploadCell.Of(id.ToString(CultureInfo.InvariantCulture));
+                row[ColVariationGroup] = MassUploadCell.Of(sku);
                 row[ColTier1Name] = MassUploadCell.Of(variation.TierNames[0]);
                 row[ColTier1Option] = MassUploadCell.Of(variation.OptionNames[0][r.Options[0]]);
                 if (tier1Urls is { } ti) row[ColTier1Image] = MassUploadCell.Of(ti[r.Options[0]]);

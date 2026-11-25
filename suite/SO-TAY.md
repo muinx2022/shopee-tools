@@ -953,3 +953,75 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `suite/server/Shopee.Hub.Web/Auth/LoginRateLimit.cs:52-58`
 - **Bằng chứng**: hàm không kiểm `RemoteIpAddress` là loopback trước khi tin header. Đã kiểm VPS: `ASPNETCORE_URLS=http://127.0.0.1:8088`, cổng chỉ nghe loopback ⇒ chỉ cloudflared gọi được, rủi ro thực tế thấp.
 - **Vì sao không sửa ngay**: ngoài phạm vi; route `/api/v/…` mới đã dùng luật chặt (chỉ tin từ loopback).
+
+### P-20261120-1 · [MỞ] · VỪA — Extension đồng bộ SP Seller Centre không có trong thư mục cài app
+- **Thấy lúc**: GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Upload/Shopee.Upload.csproj` (không có `Content`/`None` cho `extensions\shopee-seller-sync`)
+- **Bằng chứng**: Harvest có copy extension vào thư mục publish, `shopee-seller-sync` thì không ⇒ user phải nạp extension từ thư mục repo.
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ10 (đóng gói cài đặt).
+
+### P-20261120-2 · [MỞ] · NHẸ — Smoke test XAML của Upload phải set `Application.ResourceAssembly` bằng reflection
+- **Thấy lúc**: GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Upload/MainWindow.xaml:11` (icon pack URI)
+- **Bằng chứng**: dưới xUnit `ResourceAssembly` là testhost ⇒ `Cannot locate resource 'assets/app-icon.ico'` khi dựng `MainWindow` trong test.
+- **Vì sao không sửa ngay**: chỉ ảnh hưởng việc viết test giao diện.
+
+### P-20261120-3 · [MỞ] · VỪA — `Shopee.Upload.Tests` không có trong `ShopeeWorkspace.sln`
+- **Thấy lúc**: GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/ShopeeWorkspace.sln`
+- **Bằng chứng**: `grep -c Shopee.Upload.Tests` ra 0; build sln xong chạy `dotnet test --no-build` cho Upload báo 2 lỗi giả do DLL cũ, build lại riêng project thì 168/168.
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ10 (cấu trúc solution).
+
+### P-20261120-4 · [MỞ] · VỪA — Sổ SKU đã xuất (`exported_sku`) chỉ nằm trên từng máy
+- **Thấy lúc**: phản biện GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Images/UploadStore.cs` (bảng trong `upload.db` cục bộ)
+- **Bằng chứng**: hai máy cùng xuất cho một shop thì không thấy lượt của nhau ⇒ chống trùng chỉ dựa vào Hub cho phần đã đồng bộ. Giới hạn thiết kế, không phải lỗi code.
+- **Vì sao không sửa ngay**: hiện chỉ một máy xuất; muốn chung thì phải đẩy sổ lên Hub.
+
+### P-20261120-5 · [MỞ] · NHẸ — **Nghi ngờ**: service worker MV3 của extension đồng bộ có thể bị dừng giữa lúc gửi các phần lâu
+- **Thấy lúc**: phản biện GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/background.js:28`
+- **Bằng chứng**: mỗi phần chờ tối đa 60 giây; chưa dựng được. Nếu xảy ra Hub chỉ không chốt lượt (409), không hỏng dữ liệu.
+- **Vì sao không sửa ngay**: chưa dựng được ca.
+
+### P-20261120-6 · [MỞ] · NHẸ — Bản ShopeeUpload đang cài không mở được `upload.db` sau khi bản mới nâng lên v6
+- **Thấy lúc**: phản biện vòng 2 GĐ10 app đăng SP (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Images/UploadStore.cs` (luật nâng schema một chiều, báo "chỉ hiểu tới v5")
+- **Bằng chứng**: bản cài ở `%LOCALAPPDATA%\Programs\ShopeeUpload` dùng chung `upload.db`; chạy bản mới một lần là DB lên v6, bản cũ từ chối mở. Có từ trước GĐ10.
+- **Vì sao không sửa ngay**: chỉ cần cài đè bản mới; ngoài phạm vi.
+
+### P-20261120-7 · [MỞ] · NHẸ — Hộp "Lượt này không đẩy lên Shopee" khi Hub lỗi vẫn ghi "Số SKU THỰC SỰ được mở chặn"
+- **Thấy lúc**: nghiệm thu vòng 5 GĐ10 (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Upload/MainViewModel.Export.cs` (`MarkBatchNotPushedAsync`), `MassUploadExporter.cs` (`PreviewUnblockBatchAsync`)
+- **Bằng chứng**: khi `HubError != null` số này là cận trên (coi Hub chưa thấy SKU nào); câu "Không hỏi được Hub" nằm riêng phía trên. Nên ghi "tối đa".
+- **Vì sao không sửa ngay**: chỉ là câu chữ, hướng sai là chặn thừa.
+
+### P-20261120-8 · [MỞ] · NHẸ — **Nghi ngờ**: lượt lỗi mà không xoá được file thì sổ vẫn bị xoá dòng
+- **Thấy lúc**: nghiệm thu vòng 5 GĐ10 (2026-11-20)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Export/MassUploadExporter.cs` (nhánh catch: `TryDeleteFile` rồi `DeleteExportedSkusOfBatchAsync`)
+- **Bằng chứng**: suy từ thứ tự trong catch; thông điệp có dặn xoá tay. Nếu user bỏ sót file rồi đẩy lên thì sổ không chặn. Chưa dựng ca.
+- **Vì sao không sửa ngay**: chưa dựng được; cần quyết giữ dòng sổ khi xoá file lỗi.
+
+### P-20261120-9 · [MỞ] · NHẸ — README extension đồng bộ còn tả giao diện cũ
+- **Thấy lúc**: tổng hợp GĐ10 (2026-11-20)
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/README.md` (mục "Dùng" bước 4, luật "quá 5%")
+- **Bằng chứng**: còn ghi tab "SP trên Shopee" (đã chuyển sang màn "Đồng bộ Shopee") và "quá 5% SP không đọc được SKU" (nay là max(5, 5%) và chỉ tính SP thiếu khoá SKU).
+- **Vì sao không sửa ngay**: tài liệu; sửa cùng lượt commit GĐ10.
+
+### P-20261120-10 · [MỞ] · NHẸ — Đọc bản nháp thiếu `page_info.total` thì không có chốt "đọc đủ"
+- **Thấy lúc**: phản biện GĐ14 (2026-11-20)
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/sync-core.js:266-274` (`collectDrafts` / `checkComplete`)
+- **Bằng chứng**: `total === null` thì cả hai nhánh kiểm bị bỏ qua; chỉ còn luật "đọc tới trang ngắn". Có từ GĐ10, dùng chung cho đồng bộ và xoá.
+- **Vì sao không sửa ngay**: Shopee hiện có trả `total`; cần dữ liệu thật để quyết luật thay thế.
+
+### P-20261120-11 · [MỞ] · VỪA — Chốt "đọc đủ" danh sách live trong luồng xoá bản nháp chưa có test
+- **Thấy lúc**: nghiệm thu lại GĐ14 (2026-11-20)
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/sync-core.js:506-507` (`checkComplete("live_all")`, `checkReadableIds(live)`)
+- **Bằng chứng**: bỏ hai dòng này thì 95 test vẫn xanh (đột biến N6/M18/N7). Code hiện đúng; nếu sau này bị sửa hỏng thì live đọc thiếu có thể để lọt bản nháp trùng id live vào kế hoạch xoá.
+- **Vì sao không sửa ngay**: chỉ thiếu test, hành vi đã đúng; gộp vào lượt sửa extension kế tiếp.
+
+### P-20261120-12 · [MỞ] · NHẸ — F5 giữa lúc xoá bản nháp thì khoá chung giữ tới 120 giây
+- **Thấy lúc**: nghiệm thu lại GĐ14 (2026-11-20)
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/background.js:17`, `lock.js:27`
+- **Bằng chứng**: chỉ `tabs.onRemoved` nhả khoá ngay; F5 thì phải chờ hết TTL, trong lúc đó bấm Xoá/Đồng bộ báo "đang chạy ở tab khác". README chưa nhắc. Cùng đợt: `prepareDelete` bỏ kiểm `busy` không test nào bắt; `popup.js` chưa có test; `clearInterval` heartbeat chưa có test.
+- **Vì sao không sửa ngay**: không gây xoá sai; ghi lại để sửa cùng lượt sau.

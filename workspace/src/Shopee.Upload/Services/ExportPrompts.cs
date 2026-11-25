@@ -19,8 +19,11 @@ public interface IExportPrompts
     /// <summary>Chọn thư mục ghi file xuất. null = huỷ.</summary>
     string? PickFolder(string? current);
 
-    /// <summary>Hỏi Có/Không, kèm cảnh báo.</summary>
+    /// <summary>Hỏi Có/Không, kèm cảnh báo. Nút mặc định là KHÔNG.</summary>
     bool Confirm(string title, string message);
+
+    /// <summary>Như <see cref="Confirm"/> nhưng nút mặc định là CÓ (việc ít rủi ro, vd đồng bộ hơi cũ).</summary>
+    bool ConfirmDefaultYes(string title, string message);
 
     /// <summary>Xác nhận việc không hoàn tác được: chỉ đồng ý khi người dùng gõ đúng <paramref name="requiredText"/>.</summary>
     bool ConfirmTyped(string title, string message, string requiredText);
@@ -81,6 +84,12 @@ public sealed class WpfExportPrompts : IExportPrompts
         (Owner is { } o
             ? MessageBox.Show(o, message, $"{Title} — {title}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
             : MessageBox.Show(message, $"{Title} — {title}", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No))
+        == MessageBoxResult.Yes;
+
+    public bool ConfirmDefaultYes(string title, string message) =>
+        (Owner is { } o
+            ? MessageBox.Show(o, message, $"{Title} — {title}", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes)
+            : MessageBox.Show(message, $"{Title} — {title}", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes))
         == MessageBoxResult.Yes;
 
     public bool ConfirmTyped(string title, string message, string requiredText)

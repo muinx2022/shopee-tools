@@ -1308,6 +1308,425 @@ giữ sổ `km_paused`, quá hạn thì tự gửi lệnh Chạy lại cho check
 **Dung lượng:** khoảng 1–1,5 MB/SP ⇒ 5.000 SP ≈ 5–7 GB. VPS còn trống 36 GB. Trần mặc định cho kho gốc 15 GB, chỉnh qua
 `Hub:SourceImages:MaxTotalMb`.
 
+### GĐ10: Extension đồng bộ SP từ Seller Centre về app, qua Hub (user yêu cầu 2026-11-20). CHỜ dữ liệu mạng
+
+**Mục đích:**
+- Biết SP nào trong shop ứng với SP nguồn nào: SKU sản phẩm = SKU `B#####` của file Excel nguồn (đổi 2026-11-20, xem "Khoá nối SP"
+  bên dưới); itemId mới là mã Shopee cấp trong shop, ví dụ
+  `…/portal/product/unpublished/1119166713`.
+- Biết trạng thái từng SP.
+- Dùng để **chống xuất trùng**, và để xem trong app như các tab của Shopee. Chỉ xem, không sửa.
+
+**User chốt:**
+- extension cài ở **Brave/Chrome user đang dùng**;
+- dữ liệu **đẩy lên Hub**, app đọc từ Hub.
+
+**Luồng:**
+1. User đang ở `banhang.shopee.vn` của một shop, bấm nút **"Đồng bộ"** (popup extension hoặc nút chèn vào trang).
+2. Extension mở "Tất Cả Sản Phẩm" (`/portal/product/list/live/all`) và đi qua các tab trạng thái: Đang hoạt động / Vi phạm /
+   Chưa đăng (Bản nháp) / Đã ẩn…
+   - Ưu tiên đọc dữ liệu từ **API mà chính trang gọi** (bắt response như `pdp-hook` của Harvest, hoặc gọi lại cùng API
+     bằng cookie của trang, có phân trang). Không cào DOM nếu tránh được.
+   - Lấy **shop_id + tên shop** của shop đang mở.
+3. Mỗi SP gửi lên Hub: `shop_id`, tên shop, itemId mới, tên SP, **SKU sản phẩm (parent_sku)**, trạng thái, số phân loại,
+   giá thấp–cao, ảnh bìa, thời gian tạo/sửa. Đồng bộ kiểu **ảnh chụp đầy đủ theo shop**: lần sau thay toàn bộ, SP không
+   còn thì đánh dấu đã mất.
+4. **Hub:** bảng `seller_shop_products` (shop_id, item_id, …) + route đẩy (có token) / đọc theo shop / danh sách shop
+   đã đồng bộ, kèm thời điểm.
+5. **App Upload:**
+   - Mỗi shop gắn `shop_id`, tự khớp lần đầu theo tên shop.
+   - Màn **"SP trên Shopee"** có các tab trạng thái như Shopee, cột itemId gốc (SKU) ↔ itemId mới ↔ trạng thái ↔ link mở
+     trang sửa.
+   - **Chống trùng:** lúc xuất, SP có itemId gốc trùng SKU của SP đã có trên shop (mọi trạng thái, kể cả Bản nháp) thì bỏ
+     qua, báo "đã có trên Shopee (id …, trạng thái …)". Có ô "xuất cả SP đã có".
+   - Kết hợp với sổ "đã đẩy" của app cho phần chưa đồng bộ kịp.
+   - **Chốt vòng sửa 2026-11-20** (sau nghiệm thu vòng 1):
+     - **Sổ `exported_sku`** trong `upload.db` v6, gồm (shop_key = `ImageKey`, sku, itemId gốc, lượt, giờ xuất). Chỉ ghi khi lượt
+       xuất xong hẳn.
+     - **Luật chống trùng dựa vào sổ:**
+       - SKU không có trên Hub nhưng đã xuất **sau** lần đồng bộ cuối thì coi là đã có.
+       - Đã xuất **trước** lần đồng bộ cuối thì cho xuất lại.
+       - Không biết lần đồng bộ cuối thì mọi SKU trong sổ đều coi là đã có.
+       - Tick "xuất cả SP đã có" thì bỏ qua luật này.
+     - **SP gone** (không còn ở tab đã quét, có thể đang Vi phạm / Đã ẩn) vẫn coi là đã có. Lúc đó báo user tick "xuất cả" nếu
+       chắc SP đã bị xoá.
+     - **SKU** so sánh bỏ qua hoa thường và khoảng trắng đầu/cuối ở mọi chỗ, vì shop thật có SKU dạng `N00xx`, không chỉ
+       `B#####`.
+     - **Thời gian tạo/sửa** đọc theo tên trường đoán, không có thì null.
+     - Tự gắn `shop_id` tối đa 1 lần cho mỗi shop trong mỗi phiên chạy app.
+   - **Chốt vòng sửa 3 (2026-11-20, sau phản biện). Mục này thay luật sổ ở trên:**
+     - **Sổ luôn chặn.** Không còn so với lần đồng bộ cuối; `last_sync_at` không dùng cho luật chặn nào nữa. Muốn gỡ chặn
+       một lượt thì bấm nút "Lượt này không đẩy lên Shopee": app hỏi xác nhận kèm số SKU, rồi xoá dòng sổ của lượt đó. Sổ chỉ
+       ghi sau khi lượt đã được chốt xong.
+     - **Tra sổ và tra Hub đều dùng cả SKU lẫn itemId gốc**, để bắt SP do bản app cũ xuất (bản cũ ghi `parent_sku` =
+       itemId gốc). Sổ có thêm cột `shopee_shop_id`. Khi tra, lấy theo shop_id hoặc theo khoá của mọi tài khoản đang gắn cùng
+       shop đó.
+     - **Shop chưa gắn shop_id** thì dùng shop_id ở ô D2 của file mẫu. D2 khác shop_id đang gắn thì dừng lại và hỏi xác
+       nhận, mặc định là dừng.
+     - **Lượt đồng bộ chưa chốt** (`Synced:false`): SP Hub đã có vẫn tính là đã có.
+     - **Ô "Xuất cả SP đã có":** tự bỏ tick sau mỗi lần bấm Xuất và khi đổi shop. Trước khi xuất, app đếm số SP sẽ bị trùng
+       và hỏi xác nhận kèm con số, mặc định là Không.
+     - **File Excel nguồn:** có dòng tiêu đề mà không có cột "SKU" thì dừng lượt. Chỉ lấy cột D khi sheet không có dòng tiêu
+       đề.
+     - **Extension chỉ chốt lượt khi đọc đủ:**
+       - so `total` với số SP khác nhau;
+       - bản nháp đọc tới khi gặp trang ngắn;
+       - live trả trang rỗng mà vẫn còn cursor / total thì báo lỗi;
+       - hơn 5% SP không có SKU thì không chốt;
+       - đọc thiếu thì tự thử lại 1 lần;
+       - gọi lại `shop_info` ở cuối lượt, shop_id khác lúc đầu thì huỷ lượt.
+   - **Chốt vòng sửa 4–5 (2026-11-20, sau nghiệm thu vòng 3 và phản biện vòng 2):**
+     - **Chưa chống trùng được thì hỏi trước khi xuất:**
+       - shop chưa gắn shop_id và file mẫu không có D2, hoặc Hub báo shop chưa chốt lượt đồng bộ nào: hỏi, mặc định Không;
+       - lần đồng bộ cuối đã quá 24 giờ: hỏi, mặc định Có, có ghi tuổi của lần đồng bộ;
+       - tick "xuất cả" thì bỏ qua câu hỏi này.
+     - **Gỡ chặn một lượt:** xem trước số SKU đã thấy trên Shopee, số SKU còn nằm ở lượt khác và số SKU THỰC SỰ được mở chặn.
+       Shop chưa đồng bộ lại kể từ khi xuất lượt đó thì cảnh báo đậm.
+     - **Sổ ghi trước khi move file.** Lỗi ở bất kỳ bước nào thì xoá cả file lẫn dòng sổ của lượt.
+     - **Nâng lên v6 dựng sổ từ các lượt `done` cũ:** sku = itemId gốc, shop_id để trống. Máy user dựng được 6 dòng từ
+       2 lượt.
+     - **Extension:**
+       - ngưỡng tính theo max(5 SP, 5%);
+       - chỉ SP thiếu hẳn khoá SKU mới tính là dấu hiệu Shopee đổi tên trường; SKU rỗng vẫn gửi lên;
+       - mọi dòng mất id thì không chốt lượt;
+       - bản nháp tự lấy cỡ trang theo số SP thật của trang đầu.
+     - **Hub:**
+       - upsert giữ SKU đã biết (`COALESCE`);
+       - thêm migration 7 (bổ sung cột, dựng lại index) để chịu được DB dev cũ.
+   - **Deploy Hub GĐ10: 2026-11-20 11:25.**
+     - Chỉ thay `Shopee.Hub.Web.dll`, mọi DLL khác khớp với VPS. Backup ở `/opt/shopee-hub-backups/`:
+       - DLL cũ: `Shopee.Hub.Web.dll.20261120-112459`;
+       - Postgres: `shopee-pg.20261120-112459.dump` (`pg_dump -Fc`).
+     - Kiểm sau khi deploy:
+       - schema lên 7, có đủ 3 bảng `seller_shop*`, index `upper(btrim(parent_sku))`;
+       - `GET /api/seller-shops` trả 200 khi có token, 401 khi không có token;
+       - `by-sku` trả 200 `synced:false`;
+       - `/health` gọi qua Cloudflare trả 200.
+   - **Cài app 2026-11-20 11:26.**
+     - Backup thư mục cài cũ: `%LOCALAPPDATA%\Programs\ShopeeUpload.bak-20261120-112652`.
+     - Backup `upload.db` v5: `%APPDATA%\ShopeeBackend\Workspace\upload\upload.db.v5-20261120-112652`.
+     - App mở được, `upload.db` lên v6, sổ có 6 dòng.
+     - **Chưa thử extension trên Seller Centre thật.**
+6. Extension không sửa gì trên Shopee, chỉ đọc. Không lưu cookie hay token Shopee lên Hub.
+
+**Dữ liệu user gửi 2026-11-20:**
+- **Đang hoạt động:**
+  - `GET /api/v3/opt/mpsku/list/v2/search_product_list?SPC_CDS=<cookie SPC_CDS>&SPC_CDS_VER=2&page_size=12&list_type=live_all&request_attribute=&operation_sort_by=recommend_v2&need_ads=true`
+  - phân trang bằng `data.page_info.cursor` (rỗng = hết) và `total`;
+  - shop thử chưa có SP nào nên **chưa biết dạng `products`**. Giả định giống bản nháp, phải đọc phòng thủ và log khi
+    thiếu trường.
+- **Bản nháp:**
+  - `GET /api/v3/mpsku/list/v2/get_draft_product_list?SPC_CDS=…&SPC_CDS_VER=2&page_number=1&page_size=20&qc_status=all`
+  - phân trang theo `page_number` + `data.page_info.total`;
+  - `data.products[]` có:
+    - `id` (itemId mới), `name`, `cover_image`, `parent_sku` (= itemId gốc);
+    - `price_detail.price_min/max`, `stock_detail.total_seller_stock`;
+    - `std_tier_variation_list[]`: nhóm `id` (101054 / 101056 / 0 = tự đặt), `custom_value`, `value_list[]{id, custom_value, image_id}`;
+    - `qc_score`, `validation_flag`.
+- Header của request: `caller-source: local_pc`, `locale: vi`, `sc-fe-ver`, `sc-fe-session` (trang tự sinh). Extension gọi
+  **cùng origin** từ content script / page world để có cookie của trang, kèm các header trang đang gửi nếu lấy được.
+- **Định danh shop (đổi 2026-11-20, user gửi API `shop_info`):**
+  - `GET /api/selleraccount/shop_info/?SPC_CDS=…&SPC_CDS_VER=2` → `{"code":0,"data":{"shop_id":214522044,"name":"ngxuanmui",…}}`;
+  - ⇒ **khoá shop = `shop_id`** (bigint; cũng là ô D2 của file mẫu). Extension gọi `shop_info` ĐẦU TIÊN; lỗi / thiếu `shop_id` thì
+    dừng, không đồng bộ. Gửi lên Hub cả `shop_id` lẫn `name`; cookie `SPC_U` (user id, khác shop_id) gửi kèm nếu có, chỉ để tham khảo;
+  - App: mỗi shop lưu `ShopeeShopId` (có thể null). Chưa có thì gợi ý theo `name` trên Hub khớp `ShopeeLogin` / nhãn (không phân biệt
+    hoa thường): khớp đúng 1 shop thì tự điền + báo; nhiều / không khớp thì user chọn trong danh sách shop đã đồng bộ. Mẫu có D2 khác
+    `ShopeeShopId` → cảnh báo, không chặn.
+- **Khoá nối SP (đổi 2026-11-20):** SKU `B#####` của **file Excel nguồn** (cột tiêu đề "SKU", không có thì cột D), không còn là itemId
+  gốc. Cùng một SP thì SKU giống nhau ở mọi shop ⇒ chống trùng luôn so **trong một shop**: khoá nghiệp vụ `(shop_id, parent_sku)`.
+  - File xuất: cột SKU sản phẩm (`ps_sku_parent_short`) và mã gom phân loại (`et_title_variation_integration_no`) = SKU Excel.
+  - Nguồn: dòng có link mà thiếu SKU → không xuất, báo dòng; hai dòng cùng SKU khác itemId → không xuất cả hai; cùng itemId khác SKU →
+    giữ dòng đầu + cảnh báo.
+  - Hub giữ khoá bảng `(shop_id, item_id)`: shop có ≥ 2 SP cùng `parent_sku` (đẩy trùng từ trước) vẫn lưu đủ; `products` / `by-sku`
+    trả đủ; app tô đỏ + lọc "Chỉ SKU trùng"; chống trùng coi SKU đó là "đã có".
+- **Phát hiện:** Shopee tự gắn chữ phân loại khớp danh sách chuẩn vào mã (`std_tier_variation_list`). Chữ ngoài danh sách
+  thì `id = 0`.
+- **Chưa có:** `list_type` của các tab Vi phạm / Chờ duyệt / Đã ẩn. Bản đầu đồng bộ `live_all` + bản nháp, các tab kia làm
+  sau khi có URL.
+- **Bảo mật:** user lỡ dán cookie phiên vào chat ⇒ đã khuyên đăng xuất / đăng nhập lại. Extension **không bao giờ** gửi
+  cookie hay header phiên lên Hub.
+
+### GĐ8d: Xuất kèm "dữ liệu đã sửa" từ Excel, ra luôn file cuối (user chốt 2026-11-20)
+
+File Excel nguồn (kiểu "Sản phẩm shopee resell", trước dùng cho BigSeller) có sẵn các cột:
+`link sp | giá gốc | giá bán (giá gốc +150k) | SKU | ID sản phẩm gốc | Tên sp | Tên sp đã sửa | Mô tả sản phẩm`.
+
+Khi xuất, app dùng các cột này để ghi đè dữ liệu cào, nên file ra là bản cuối, không phải sửa tay thêm.
+
+1. **Nguồn dữ liệu đã sửa:** mặc định là **chính file Excel nguồn**, cùng sheet và cùng dòng. Có ô "File dữ liệu đã sửa" để chọn
+   file khác nếu cần; khi đó khớp theo **SKU**, không có SKU thì theo ID SP gốc.
+2. **Tìm cột theo tên tiêu đề**, không phân biệt hoa thường, dấu, khoảng trắng:
+   - "Tên sp đã sửa": ghi đè **tên**;
+   - "Mô tả sản phẩm": ghi đè **mô tả**;
+   - "giá bán…" và "giá gốc": dùng cho **giá**.
+
+   Thiếu cột nào thì phần đó dùng dữ liệu cào, kèm cảnh báo một lần cho cả lượt.
+3. **Giá:**
+   - Có cả giá bán và giá gốc: **chênh = giá bán − giá gốc**, cộng vào giá gốc của **từng phân loại** (lấy từ dữ liệu cào),
+     để giữ đúng chênh lệch giữa các phân loại của shop gốc (user chốt).
+   - Chỉ có giá bán: mọi phân loại lấy giá bán.
+   - Ô giá rỗng hoặc sai: dùng giá cào, kèm cảnh báo.
+   - Kẹp vào giới hạn của mẫu (1.000–120.000.000), có cảnh báo.
+4. **Tên / mô tả:**
+   - Ô rỗng thì dùng dữ liệu cào.
+   - Áp luật làm sạch và cắt giới hạn như hiện tại (tên 10–120, mô tả 100–3000; mô tả ngắn thì ghép thêm như cũ). Có cảnh báo
+     cắt.
+5. **Báo cáo:** mỗi lượt ghi số SP đã dùng tên / mô tả / giá từ Excel, và số SP rơi về dữ liệu cào.
+6. **Làm sau GĐ10**, vì cùng đụng `ExportSourceReader` / exporter.
+
+### GĐ10b: Tách app Upload thành 2 màn (user yêu cầu 2026-11-20)
+
+Đầu cửa sổ có thanh chọn màn, hai mục: **"Đồng bộ Shopee"** | **"Cấu hình & xuất Excel"**. App nhớ màn đang mở (lưu cục bộ),
+lần đầu mở màn 2.
+
+1. **Màn "Đồng bộ Shopee"** (chỉ xem, dữ liệu từ Hub):
+   - Cột trái: các shop đã đồng bộ trên Hub (`GET /api/seller-shops`), mỗi dòng gồm:
+     - tên shop, shop_id;
+     - lần đồng bộ cuối, kèm cảnh báo khi đã quá 24 giờ;
+     - số SP theo trạng thái, số SKU trùng;
+     - tài khoản trong app đang gắn shop đó, hoặc "chưa gắn".
+   - Phần phải là SP của shop đang chọn:
+     - tab trạng thái (Đang hoạt động / Bản nháp / Không còn);
+     - ô tìm theo tên / SKU / itemId, lọc "Chỉ SKU trùng";
+     - lưới như tab "SP trên Shopee" hiện có (thêm thời gian tạo/sửa), nút mở trang sửa trên Seller Centre;
+     - nút "Làm mới".
+   - Khung hướng dẫn ngắn cách đồng bộ: mở Seller Centre của shop trong Brave có extension → bấm nút "Đồng bộ" → quay lại
+     bấm "Làm mới".
+   - Gắn shop Hub ↔ tài khoản app làm ở màn 2 (ô shop_id trong cấu hình shop). Màn 1 chỉ hiện trạng thái gắn.
+2. **Màn "Cấu hình & xuất Excel":** giữ bố cục hiện tại, gồm:
+   - cấu hình chung (proxy, nhịp chạy, cấu hình xuất, ảnh tạm theo lượt, dung lượng Hub);
+   - danh sách shop của app;
+   - cấu hình từng shop;
+   - thanh xuất xlsx.
+
+   Bỏ tab "SP trên Shopee" khỏi phần phải (đã chuyển sang màn 1). Thay bằng một dòng tóm tắt dưới ô shop_id: "Đã đồng bộ
+   lúc …, N SP" kèm nút "Xem" để chuyển sang màn 1 và chọn đúng shop đó.
+3. Không đổi hành vi xuất, chống trùng, lưu cấu hình. Chỉ dời giao diện. Các nút "Mở Brave qua proxy" vẫn ẩn theo
+   `ShowBrowserFeatures=false`.
+4. **Nghiệm thu:**
+   - dựng cửa sổ trong test STA, chuyển qua lại 2 màn không lỗi binding (bắt lỗi binding bằng `PresentationTraceSources`);
+   - test VM: chọn shop ở màn 1 thì tải đúng SP; nút "Xem" ở màn 2 chuyển màn và chọn đúng shop.
+
+### GĐ11: Gắn video cho SP đã lên Shopee, chạy qua extension (đề xuất 2026-11-20, user hỏi lại 2026-11-24). CHỜ dữ liệu
+
+- **Vì sao phải làm từng SP:** cả 4 file "Cập nhật hàng loạt" (basic / sales / media / dts) đều **không có cột video**, nên
+  không làm theo lô được. Phải gắn video ở trang sửa của từng SP. Mục này thay cách làm của GĐ6 cũ (app tự lái Brave qua CDP).
+- **Nguồn video (phiên Harvest trả lời 2026-11-24):**
+  - Cột đánh dấu là **`harvested_products.has_video`** (boolean) trên Hub, **không nằm trong Excel**. Hub tự tính khi upsert,
+    true khi `data.product_images.video` có `vid` / `video_id` / `default_format` / `formats` hoặc `duration > 0`. Khoảng
+    730/1271 SP là true.
+  - DTO đọc SP harvest (rows, by-items) có thêm `HasVideo`; endpoint rows có tham số lọc tuỳ chọn `hasVideo`.
+  - Link video Shopee gốc nằm ở `harvested_products.video_urls` (jsonb), dạng `https://mms.vod.susercontent.com/api/v4/…`. Có SP
+    `has_video = true` mà `video_urls` rỗng (mã video kiểu cũ).
+  - Thời lượng lấy từ `raw->data->product_images->video->duration` (giây). **Chưa lọc giới hạn Shopee, chưa đổi MD5.**
+    Harvest không tải file video.
+  - `videos/<SKU>.mp4` là kho của luồng Scrape/BigSeller, một hệ khác. Không dùng cho GĐ11.
+  - Phần `has_video` đang làm ở GĐ7.3 của plan harvest, **chưa commit, chưa deploy** (migration 8, nằm sau migration 6, 7
+    của GĐ10).
+  - ⇒ **GĐ11 tự tải video:**
+    1. Lọc SP nguồn có `has_video = true` và có `video_urls`.
+    2. Tải video từ link (qua Hub, hoặc ngay trong extension).
+    3. Kiểm 10–60 giây và ≤ 30 MB.
+    4. Gắn vào SP đã có trên shop (GĐ10: shop_id + SKU ↔ itemId gốc).
+  - Còn phải chốt: tải ở đâu (Hub tải về kho rồi phát link, hoặc extension tải thẳng), và có đổi MD5 theo shop không.
+  - **Cập nhật 2026-11-24 (phiên Harvest báo, user muốn):** file nặng **không lên Hub** mà lưu ở ổ máy cào.
+    - Video: Harvest tải về `D:\shopee-videos\<itemId gốc>.mp4` kèm file `.json` (thời lượng, dung lượng, link, có đạt giới hạn
+      Shopee không).
+    - Ảnh: đề xuất (chờ user chốt) chuyển GĐ9 sang `D:\shopee-images\<itemId>\` (`p01..p12`, `v1-NN`, `manifest.json` ghi cuối).
+      Lý do: `source-images` trên VPS đã chiếm 2,9 GB cho 1.271 SP; 25 nghìn SP sẽ cần khoảng 57 GB, trong khi ổ còn trống 29 GB.
+    - **Ràng buộc:** Shopee kéo ảnh qua URL công khai.
+      - ⇒ Lúc xuất, app đọc ảnh trên ổ, đổi MD5 theo shop rồi `PUT /api/media` vào kho tạm theo lượt, như `ImagePrepWorker` đang
+        làm với ảnh CDN; xoá sau khi Shopee đã kéo xong.
+      - Bỏ link động `/api/v/<token>`.
+      - App Upload phải chạy trên máy cào, hoặc đọc được thư mục đó.
+    - GĐ11: extension không đọc được file trên ổ ⇒ app Upload mở cổng localhost phát video theo itemId cho extension.
+    - **User yêu cầu 2026-11-24: "Cần phải có cơ chế tự xóa ảnh tạm".** Không được phụ thuộc vào việc user nhớ bấm nút. Đề xuất:
+      1. **Xoá khi chắc Shopee đã kéo xong:** sau mỗi lần đồng bộ (GĐ10), lượt nào có mọi SKU đã xuất xuất hiện trên shop (mọi
+         trạng thái) thì app tự xoá ảnh tạm của lượt đó. SP đã lên shop nghĩa là Shopee đã chép ảnh về `cf.shopee.vn`.
+      2. **Hạn dự phòng ngắn:** ảnh tạm có hạn riêng theo lượt, mặc định 72 giờ, chỉnh được.
+         - Hub tự xoá khi hết hạn, kể cả khi app tắt: lưu `expires_at` theo từng file media, `MaintenanceService` quét.
+         - App cảnh báo những lượt sắp hết hạn mà chưa thấy trên shop. Lượt đã hết hạn mà vẫn chưa đẩy thì phải xuất lại.
+      3. Xem lại `MediaMaxTotalBytes` cho hợp ổ VPS (còn khoảng 29 GB), và kiểm thật việc quét hết hạn sau khi deploy.
+    - **CHỐT 2026-11-24.** User nói, qua phiên Harvest: "Chuyển hết về máy cào dữ liệu". Cả ảnh lẫn video đều lưu ở ổ máy cào.
+      - Hợp đồng thống nhất với phiên Harvest:
+        - **Ảnh:** `D:\shopee-images\<itemId>\`, gồm `p01..p12.<ext>`, `v1-01..<ext>` và `manifest.json` ghi cuối cùng (atomic).
+          Manifest có `kind` / `index` / `file` / `shopeeHash` / `md5` / `bytes` / `contentType` / `width` / `height` và `skipped`.
+        - **Video:** `D:\shopee-videos\<itemId>.mp4` cùng `<itemId>.json` ghi cuối cùng, có `md5` và `shopeeVideoId`.
+        - **Thư mục gốc:** `%AppData%\ShopeeBackend\Workspace\shared\local-media.json`, dạng
+          `{ "imagesDir": "...", "videosDir": "..." }`. Thiếu file thì dùng mặc định như trên.
+      - Harvest làm phía cào và bỏ đẩy `/api/source-images`. Bên Harvest không xoá kho và không đụng endpoint GĐ9 trên Hub.
+      - **Chốt thêm 2026-11-25 (Harvest GĐ8 code xong):**
+        - `itemId` trong `manifest.json` và `<itemId>.json` là số JSON. App đọc được cả số lẫn chuỗi, nhưng tên thư mục/tên file mới là khoá chính.
+        - `withinShopeeLimits`: 30 MB = 30·1024² byte, thời lượng 10–60 giây (60 vẫn hợp lệ). App dùng cờ này, không tự tính lại.
+        - `skipped[].reason` là chữ tiếng Việt cho người đọc. Không so chuỗi; chỉ hiển thị.
+        - Video lỗi vĩnh viễn thì không có file nào. Chỉ coi video là xong khi có `<itemId>.json`; `.mp4` không có `.json` thì bỏ qua (đang ghi dở).
+        - Khoảng 1.271 SP cào trước GĐ8 chưa có ảnh/video trên ổ. Việc "bù" do Harvest hỏi user riêng.
+        - `durationSec` trong `<itemId>.json` có thể là số thập phân (vd `9.5`). App đọc bằng double, không ép int.
+        - Cào lại ra video mới: `.json` cũ bị gỡ trước, sau đó `.mp4` mới thay vào, `.json` mới ghi cuối cùng.
+          Đổi bộ ảnh: `manifest.json` bị xoá trước, sau đó mới xoá/ghi `pNN`.
+          → App phải coi "không có manifest/.json" là đang ghi dở. Khi đọc, nếu file ảnh/video lệch `md5` hoặc `bytes` so với
+          manifest/.json thì bỏ qua SP đó lượt này, không xuất ảnh/video lẫn giữa bộ cũ và bộ mới.
+        - Harvest GĐ8.2: khi cào lại, Harvest có thể gỡ cặp `.json` + `.mp4` đã có (gỡ `.json` trước). Việc này xảy ra khi SP không còn video,
+          hoặc khi video mới (khác `shopeeVideoId`) không tải được. Vì vậy "không có `.json`" có thể có nghĩa là chưa tải xong hoặc không có video,
+          kể cả khi Hub còn `has_video = true`.
+          → Video không bao giờ chặn việc xuất SP: xuất file Excel không cần video. Khi gắn video (GĐ11), SP không có `.json` thì bỏ qua lượt
+          này, ghi lý do "chưa có video trên ổ", lượt sau thử lại. Đã nhờ Harvest ghi file đánh dấu `<itemId>.none.json` cho trường hợp bỏ hẳn,
+          để báo cáo phân biệt được. Harvest đã nhận làm ở lượt sửa sau GĐ8.2; có cả `.none.json` và `.json` thì app tin `.json`.
+        - `.none.json` (Harvest code xong 2026-11-25, chưa commit): mọi SP chắc chắn không có video đều có file này, kể cả SP chưa từng có video.
+          Nếu dữ liệu cào thiếu khối thì không ghi, và ổ còn dưới 5 GB thì hoãn ghi. Hai trường hợp đó app thấy là "đang chờ".
+        - Rủi ro đã nêu với Harvest: mã video cũ và mới khác loại (`vid`, đường dẫn `video_id`, hex cũ) thì Harvest đang KHÔNG gỡ cặp cũ.
+          Cặp cũ tự khớp md5/bytes của chính nó nên kiểm md5 không bắt được, và app có thể gắn video cũ.
+          Đã đề nghị Harvest coi khác loại là khác video. Phía app (GĐ11) thêm một lớp nữa: trước khi gắn, so `shopeeVideoId` trong `.json`
+          với dữ liệu video hiện tại của SP trên Hub (`video_urls`); không khớp thì bỏ qua và ghi lý do.
+        - **Luật khoá video** (chốt với Harvest 2026-11-25; Harvest sẽ so theo khoá này và coi khoá khác là video khác).
+          Áp cho `shopeeVideoId` và cho từng link trong `video_urls`:
+          1. bỏ query và fragment;
+          2. lấy đoạn sau dấu `/` cuối cùng;
+          3. cắt từ dấu `.` đầu tiên;
+          4. so không phân biệt hoa thường.
+
+          Ví dụ: `vid`, `video_id` dạng `api/v4/…/mms/vn-…-mhh2y0micrgn8c.1600….mp4`, và link `…/vn-…-mhh2y0micrgn8c.1600….mp4`
+          đều ra cùng khoá `vn-…-mhh2y0micrgn8c`.
+          Với dữ liệu kiểu mới, khoá của `shopeeVideoId` luôn khớp ít nhất một link. Mã hex 32 ký tự kiểu cũ có `video_urls = []`:
+          app coi là "không xác minh được" và mặc định bỏ qua, không gắn.
+          Harvest đã quét Hub thật (2026-11-25, chỉ đọc) trên 730 SP có khối video:
+          - 726 SP khớp khoá;
+          - 0 SP có link mà lệch khoá;
+          - 3 SP chưa có link, migration 8 sẽ điền khi deploy;
+          - 1 SP không có `vid`/`video_id` dùng được, nên "không xác minh được".
+          Sau deploy dự kiến 729/730 SP khớp. Khi làm GĐ11 vẫn quét lại một lần trước khi chạy thật.
+        - Harvest GĐ8.4 (đang code): `.none.json` thêm 2 trường, giữ nguyên các trường cũ.
+          - `reasonCode`: một trong `noLink`, `hostDenied`, `cdnGone`, `tooLarge`, `attempts`, `noVideo`.
+          - Danh sách các link đã thử.
+
+          `.none.json` KHÔNG vĩnh viễn: ở lần cào sau có thể bị gỡ và thay bằng cặp `.json` + `.mp4`.
+          → App đọc lại file mỗi lượt và không lưu trạng thái "bỏ hẳn" riêng. Báo cáo hiện `reasonCode` (gặp mã lạ thì hiện nguyên văn),
+          bỏ qua mọi trường lạ. Harvest giờ so video bằng luật khoá đã chốt, đã bỏ luật "khác loại".
+      - **Phía app Upload (GĐ15, việc của mình):**
+        - nguồn ảnh của `ImagePrepWorker` đọc từ manifest trên ổ. SP chưa có manifest thì tạm lấy `source-images` trên Hub như hiện nay, có ghi chú nguồn;
+          không có cả hai thì báo, không xuất;
+        - bỏ link động `/api/v/<token>`;
+        - tự xoá ảnh tạm theo 2 cơ chế ở trên;
+        - chỉ dọn 2,9 GB `source-images` trên Hub sau khi đã "bù" xong SP cũ xuống ổ (vì đó là nguồn dự phòng).
+      - Làm sau khi commit GĐ10/10b/14 và sau khi Harvest commit phần lưu ổ.
+- **Cách làm dự kiến:**
+  1. Extension hỏi Hub danh sách SP cần gắn video của shop đang mở, kèm itemId và link video.
+  2. Với mỗi SP:
+     - mở trang sửa (`/portal/product/{id}` hoặc `/portal/product/unpublished/{id}`);
+     - tải video từ Hub thành `File`, gán vào ô "Video sản phẩm" (dùng DataTransfer rồi bắn sự kiện change);
+     - chờ Shopee xử lý xong, bấm Lưu, đọc thông báo kết quả.
+
+     Nếu bắt được API thì gọi API thay cho thao tác trên giao diện.
+  3. Kết quả từng SP ghi lên Hub: đã gắn / lỗi / bỏ qua kèm lý do. Lần chạy sau bỏ qua SP đã gắn. SP đã có video trên shop
+     thì không gắn đè.
+  4. Có nhịp nghỉ giữa các SP, có nút Dừng, khoá chung giữa các tab (dùng lại phần của GĐ14).
+- **Giới hạn của Shopee:** MP4, 10–60 giây, tối đa 30 MB. Video không đạt thì bỏ qua và ghi lý do.
+- **Đổi MD5 video theo shop:** cần user chốt (xem mục 6 phía trên: remux, không mã hoá lại hình).
+- **Cần user gửi:**
+  1. Cột video bên Scrape: tên cột và giá trị (vd `có` / `x` / `1`). Nằm ở file Excel nguồn hay ở chỗ khác.
+  2. Trên trang sửa SP của Seller Centre, gắn tay 1 video rồi Lưu, F12 → Network, lấy:
+     - các request lúc tải video lên (thường có bước xin token, tải lên, hỏi trạng thái xử lý);
+     - request lúc bấm Lưu (Copy as cURL, **bỏ cookie**, kèm response);
+     - HTML của khung "Video sản phẩm" và nút Lưu, để dự phòng cách làm trên giao diện.
+  3. Trong danh sách SP (`search_product_list` / `get_draft_product_list`) có trường nào cho biết SP đã có video không.
+
+### GĐ14: Nút "Xoá tất cả bản nháp" trong extension (user yêu cầu 2026-11-20). XONG (nghiệm thu + phản biện), chờ thử thật
+
+- **User chốt:**
+  - xoá **tất cả** bản nháp của shop đang mở;
+  - nút nằm **trong extension** (popup và nút nổi), không đặt trong app.
+- **Đây là thao tác GHI đầu tiên của extension**, không hoàn tác được. Vì vậy:
+  - Trước khi xoá, đọc lại danh sách bản nháp (cùng API của GĐ10), rồi hiện **số lượng + tên shop + shop_id**.
+  - User phải **gõ số lượng** để xác nhận. Một cú click thôi chưa đủ.
+  - Gọi lại `shop_info` ngay trước khi xoá. Nếu shop đã đổi thì huỷ.
+  - Xoá theo lô, có nghỉ ngẫu nhiên giữa các lô. Lô nào lỗi thì dừng và báo đã xoá được bao nhiêu.
+  - Chỉ gửi id lấy từ danh sách bản nháp vừa đọc. Không bao giờ gửi id SP đang hoạt động.
+  - Xong thì tự đồng bộ lại lên Hub để app thấy ngay.
+- **Request xoá (user gửi 2026-11-20):**
+  - `POST /api/tool/mass_product/delete_product/?SPC_CDS=<cookie SPC_CDS>&SPC_CDS_VER=2`.
+  - Header gồm `content-type: application/json;charset=UTF-8`, `caller-source: local_pc`, `locale: vi`, cùng
+    `sc-fe-session` / `sc-fe-ver`.
+  - Body `{"unpublished_ids":[1119166713]}` là mảng, nên xoá được theo lô.
+  - Chưa có response. Vì vậy chỉ coi là thành công khi `code === 0` (hoặc `error === 0`). Xoá xong phải **đọc lại danh
+    sách bản nháp để xác nhận**: báo số đã mất thật và số còn lại. Đọc lại thấy còn id đã gửi xoá thì báo lỗi, không im lặng.
+  - Lô 20 id, nghỉ ngẫu nhiên 1–2 giây giữa các lô.
+  - Đọc hết mọi trang bản nháp rồi mới xoá theo danh sách id; trong lúc xoá không lật trang. Có hiện tiến độ "lô x/y".
+  - **Nút "Dừng xoá"** (user yêu cầu 2026-11-20):
+    - lô đang gửi thì chạy cho xong, từ lô sau không gửi nữa;
+    - đang nghỉ giữa hai lô mà bấm Dừng thì dừng ngay;
+    - dừng xong vẫn đọc lại danh sách, báo đã xoá / còn lại, rồi tự đồng bộ lên Hub.
+- (cũ) **Cần user gửi:** request khi xoá tay 1 bản nháp trên Seller Centre.
+  - Cách lấy: F12 → Network → xoá → chuột phải request → Copy as cURL.
+  - Bỏ cookie trước khi gửi.
+  - Gửi kèm response.
+  - Nếu Seller Centre có xoá nhiều cùng lúc (tick nhiều → Xoá) thì lấy request đó, vì nó cho biết API có nhận nhiều id không.
+
+### GĐ13: Tự động "Hiển thị" bản nháp, có chống trùng (đề xuất 2026-11-20). CHỜ request của nút Hiển thị
+
+- Chạy trong extension đồng bộ, sau khi đồng bộ xong (cần cả danh sách live lẫn draft của GĐ10).
+- Với mỗi bản nháp:
+  - SKU đã có SP **đang hiển thị** trong shop → không hiển thị, đánh dấu "trùng, nên xoá";
+  - nhiều bản nháp cùng SKU → chỉ hiển thị 1;
+  - chưa đủ điều kiện (theo `validation_flag` / `qc_score`, hoặc nút mờ) → bỏ qua, ghi lý do;
+  - còn lại → hiển thị, có nghỉ ngẫu nhiên giữa các SP.
+- Xong thì đồng bộ lại để xác nhận.
+- Kết quả từng SP ghi lên Hub.
+- **Cần:** request / response khi bấm "Hiển thị" một bản nháp; nghĩa của `validation_flag` (ví dụ 15 hay 31), dựng bằng cách so
+  bản nháp bấm được với bản nháp bị mờ.
+
+### GĐ12: Cập nhật lại SP đã đăng qua "Cập nhật hàng loạt" (đề xuất 2026-11-20). CHỜ file mẫu có dữ liệu
+
+- **Ý tưởng:** sau khi đồng bộ (GĐ10), app biết itemId mới ↔ SKU.
+  1. User tải các file "Cập nhật hàng loạt" (thông tin cơ bản / thông tin bán hàng / hình ảnh) từ Shopee.
+  2. App điền giá trị mới, khớp theo `product_id` / SKU:
+     - tên, mô tả lấy từ Excel đã sửa;
+     - giá theo luật GĐ8d;
+     - ảnh lấy link Hub.
+  3. User đẩy file lại lên Shopee.
+- **Giới hạn đã biết:**
+  - file chỉ gồm SP **đang hiển thị**, không gồm Bản nháp;
+  - không có cột video.
+- **Shop thử (chỉ có bản nháp) tải về ra file rỗng.** Cần một file có dữ liệu (bấm Hiển thị 1–2 SP, hoặc lấy từ shop thật) để xem
+  cột của cả 3 loại, nhất là "thông tin bán hàng".
+- **2026-11-20: đã có file "thông tin cơ bản" của shop thật** (`mass_update_basic_info_1831528746_20261120095553.xlsx`):
+  - 1 sheet `Sheet1`, 3.006 dòng; dòng 1 mã cột, dòng 3 tiêu đề, dữ liệu từ **dòng 7** (khoảng 3.000 SP đang hiển thị).
+  - Cột: A `et_title_product_id` (itemId, vd 58171173046) · B `et_title_parent_sku` (vd `B78981`) ·
+    C `et_title_product_name` · D `et_title_product_description` · E `et_title_reason` (Shopee ghi lý do thất bại).
+  - Dòng 2: `basic_info | <hash> | 0 | <shop_id 1831528746> | {"search_condition":{}}` → giữ nguyên khi ghi lại.
+  - SKU shop thật đúng dạng `B#####` ⇒ khớp thẳng với SKU Excel nguồn; itemId có sẵn ở cột A, không cần đồng bộ trước
+    mới làm được phần tên / mô tả.
+  - ⇒ Phần **tên / mô tả** của GĐ12 làm được: app đọc file này, tra SKU trong Excel đã sửa, ghi C/D, giữ A/B và dòng 1–6.
+    SKU không có trong Excel thì để nguyên dòng. Nên chỉ giữ lại dòng có thay đổi (file nhỏ, Shopee xử lý nhanh) —
+    **cần thử** Shopee có nhận file bớt dòng không.
+  - ~~Còn chờ file "thông tin bán hàng" và "hình ảnh"~~ → đã có, xem dưới.
+- **2026-11-20: đủ 4 loại file của shop 1831528746.** Cả 4 có chung khuôn: dòng 1 mã cột, dòng 2
+  `<loại> | <hash riêng từng loại> | 0 | <shop_id> | {"search_condition":{}}`, dòng 3 tiêu đề, dòng 4–6 ghi chú, dữ liệu từ dòng 7.
+  - **`sales_info` (thông tin bán hàng):** tải về là **file zip 5 phần** (1.xlsx…5.xlsx, 650/700/650/750/250 SP). Cùng mã cột, cùng
+    hash. Một SP không bao giờ bị cắt sang 2 phần.
+    - Mỗi **phân loại một dòng** (23.561 dòng / 3.000 SP; 34 SP không phân loại; SP nhiều nhất 100 phân loại).
+    - Cột: `et_title_product_id`, `et_title_product_name`, `et_title_variation_id` (mã phân loại Shopee),
+      `et_title_variation_name` ("Đen Chấm Bi,S dưới 49kg" — 2 nhóm nối bằng dấu phẩy), `et_title_parent_sku` (chỉ ở dòng đầu
+      của SP), `et_title_variation_sku`, `et_title_variation_price` (bắt buộc, 1.000–120.000.000), `ps_gtin_code`,
+      `et_title_variation_stock` (bắt buộc), `et_title_reason`.
+    - Giá hiện tại: 2.999/3.000 SP cùng một giá cho mọi phân loại. So với Excel nguồn: 2.880 SP = "giá bán", 15 SP = "giá gốc",
+      20 SP khác, 63 SKU không có trong Excel.
+    - ⇒ Cập nhật giá theo luật GĐ8d làm được: đọc từng dòng, cộng chênh (giá bán − giá gốc) theo SKU. Ghi lại vẫn tách 5 file.
+  - **`media_info` (hình ảnh):** 1 sheet, 99 cột.
+    - `ps_item_cover_image` (bắt buộc), `ps_item_image.1..8`, `ps_new_size_chart` (mã mẫu bảng size, shop này để trống hết),
+      `et_title_size_chart` (ảnh bảng size, 3.000/3.000 SP có, 1.437 ảnh khác nhau).
+    - `et_title_variation_1` + `et_title_option_N_for_variation_1` (**Không thể chỉnh sửa**) +
+      `et_title_option_image_N_for_variation_1` (tuỳ chọn), N tới 41. **Không có nhóm 2.**
+    - Link hiện tại là `https://cf.shopee.vn/file/sg-11134201-…`.
+    - ⇒ Đổi ảnh sang link Hub `/api/v/<token>` (ảnh động đổi MD5 theo shop) làm được. Phân loại chỉ thay được ảnh, không đổi
+      tên.
+  - **`dts_info` (thời gian chuẩn bị hàng):** cột `et_title_product_dts` cùng 2 cột chỉ đọc; shop này 3.000/3.000 SP = 2 ngày.
+    Không cần làm.
+  - **SKU của shop:** 3.000 SP, 2.978 SKU khác nhau. **19 SKU trùng trong shop** (vd `B24527` ×4, `N0027` ×3), và có SKU
+    dạng `N00xx` không theo `B#####`. 2.915/2.978 SKU có trong Excel nguồn.
+    - ⇒ GĐ10 không được giả định SKU luôn là `B\d{5}`.
+    - ⇒ Khi cập nhật, khớp theo **`product_id`** (cột A, duy nhất), dùng SKU để tra Excel. SKU trùng thì mỗi SP cùng nhận
+      dữ liệu của SKU đó, có cảnh báo.
+
 ### GĐ0b: ĐẠT (2026-11-19)
 
 Shopee kéo được ảnh bảng size từ `api.schedra.net`.

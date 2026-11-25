@@ -1,0 +1,325 @@
+using Npgsql;
+using NpgsqlTypes;
+using Shopee.Core.Coordination;
+
+namespace Shopee.Hub;
+
+/// <summary>Lỗi body của một phần <c>sync</c> (400): <see cref="Error"/> ổn định; <see cref="Index"/> + <see cref="Reason"/> khi lỗi ở một SP.</summary>
+public sealed record SellerShopSyncError(string Error, int? Index = null, string? Reason = null);
+
+/// <summary>
+/// Phần ProductDb: "SP trên Shopee" của từng shop (GĐ10, migration 6). Extension gửi ẢNH CHỤP ĐẦY ĐỦ một lượt đồng bộ, có thể chia
+/// nhiều phần cùng <c>syncId</c>:
+/// <list type="bullet">
+/// <item>Mỗi phần (1 transaction): ghi lượt (mốc bắt đầu = lúc nhận phần đầu tiên của lượt) + thêm số phần, upsert SP của phần (đặt
+/// <c>synced_at = now()</c>, bỏ <c>gone_at</c>), cập nhật tên shop.</item>
+/// <item>Phần cuối: đủ các phần 0..part thì CHỐT — SP còn (chưa mất) có trạng thái thuộc <c>completeStatuses</c> mà <c>synced_at</c> trước
+/// mốc bắt đầu lượt (tức lượt này không thấy) → <c>gone_at = now()</c>. So theo mốc bắt đầu chứ không theo syncId: lượt khác chạy chen giữa
+/// ghi SP sau mốc đó cũng không bị đánh nhầm là mất. Thiếu phần → không chốt (trả <c>Incomplete</c>), không đánh dấu gì.</item>
+/// <item>SP trạng thái không thuộc <c>completeStatuses</c> không bao giờ bị đánh dấu mất ở lượt đó.</item>
+/// </list>
+/// SQL viết TAY như các phần khác.
+/// </summary>
+public sealed partial class ProductDb
+{
+    /// <summary>Kiểm body một phần <c>sync</c> (hàm thuần, test được không cần Postgres). null = hợp lệ.</summary>
+    internal static SellerShopSyncError? ValidateSellerShopSync(SellerShopSyncRequest? r)
+    {
+        if (r is null) return new("body-required");
+        if (!SellerShopLimits.IsValidSyncId(r.SyncId)) return new("sync-id");
+        if (r.Part is < 0 or >= SellerShopLimits.MaxParts) return new("part");
+        if (r.Items is null) return new("items-required");
+        if (r.Items.Count > SellerShopLimits.MaxItemsPerPart) return new("too-many-items");
+        if (r.Final)
+        {
+            // Phần cuối bắt buộc nói rõ đã quét đủ những trạng thái nào — thiếu mà coi là "không trạng thái nào" thì vô hại nhưng che lỗi
+            // client; coi là "mọi trạng thái" thì đánh mất nhầm cả shop. Bắt buộc có, đúng luật.
+            if (r.CompleteStatuses is not { Count: > 0 } cs || cs.Any(s => !SellerShopLimits.IsValidStatus(s))) return new("complete-statuses");
+        }
+        for (var i = 0; i < r.Items.Count; i++)
+        {
+            var it = r.Items[i];
+            string? reason = it switch
+            {
+                null => "item-null",
+                { ItemId: <= 0 } => "item-id",
+                _ when !SellerShopLimits.IsValidStatus(it.Status) => "status",
+                { ParentSku.Length: > SellerShopLimits.MaxSkuLength } => "sku-too-long",
+                _ when it.Variations is { } v && v.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null) => "variations",
+                _ when it.Variations is { ValueKind: JsonValueKind.Array } v2 && v2.GetRawText().Length > SellerShopLimits.MaxVariationsJson
+                    => "variations-too-large",
+                _ => null,
+            };
+            if (reason is not null) return new("bad-item", i, reason);
+        }
+        return null;
+    }
+
+    /// <summary>Kết quả ghi một phần: <see cref="Incomplete"/> = phần cuối tới mà còn thiếu phần (danh sách phần thiếu) — đã ghi SP của
+    /// phần, KHÔNG chốt.</summary>
+    public sealed record SellerShopSyncOutcome(SellerShopSyncResponse? Response, List<int>? Incomplete);
+
+    /// <summary>Ghi một phần đã qua <see cref="ValidateSellerShopSync"/>. Xem mô tả lớp.</summary>
+    public async Task<SellerShopSyncOutcome> SyncSellerShopAsync(long shopId, SellerShopSyncRequest r, CancellationToken ct)
+    {
+        const string sqlRun = @"
+INSERT INTO seller_shop_sync_runs (shop_id, sync_id, started_at) VALUES ($1, $2, now())
+ON CONFLICT (shop_id, sync_id) DO NOTHING;";
+        // UPDATE khoá dòng lượt tới hết transaction: hai phần cùng lượt tới cùng lúc thì nối số phần lần lượt, không mất phần nào.
+        const string sqlPart = @"
+UPDATE seller_shop_sync_runs
+SET parts = CASE WHEN $3 = ANY(parts) THEN parts ELSE array_append(parts, $3) END
+WHERE shop_id = $1 AND sync_id = $2
+RETURNING started_at, parts, finalized_at;";
+        const string sqlShop = @"
+INSERT INTO seller_shops (shop_id, shop_name, shop_user_id) VALUES ($1, $2, $3)
+ON CONFLICT (shop_id) DO UPDATE SET
+  shop_name = COALESCE(EXCLUDED.shop_name, seller_shops.shop_name),
+  shop_user_id = COALESCE(EXCLUDED.shop_user_id, seller_shops.shop_user_id),
+  updated_at = now();";
+        const string sqlUpsert = @"
+INSERT INTO seller_shop_products (shop_id, item_id, shop_name, shop_user_id, name, parent_sku, status, price_min, price_max, stock,
+  cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id)
+SELECT $1, u.item_id, $2, $3, u.name, u.parent_sku, u.status, u.price_min, u.price_max, u.stock, u.cover_image, u.variations::jsonb,
+  u.created_at, u.modified_at, now(), NULL, $4
+FROM unnest($5::bigint[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::bigint[], $11::bigint[], $12::text[], $13::text[],
+  $14::timestamptz[], $15::timestamptz[])
+  AS u(item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations, created_at, modified_at)
+ON CONFLICT (shop_id, item_id) DO UPDATE SET
+  shop_name = COALESCE(EXCLUDED.shop_name, seller_shop_products.shop_name),
+  shop_user_id = COALESCE(EXCLUDED.shop_user_id, seller_shop_products.shop_user_id),
+  name = EXCLUDED.name,
+  -- Lượt đọc thiếu (SKU rỗng) không được xoá SKU đã biết của SP.
+  parent_sku = COALESCE(NULLIF(btrim(EXCLUDED.parent_sku), ''), seller_shop_products.parent_sku),
+  status = EXCLUDED.status, price_min = EXCLUDED.price_min,
+  price_max = EXCLUDED.price_max, stock = EXCLUDED.stock, cover_image = EXCLUDED.cover_image, variations = EXCLUDED.variations,
+  shopee_created_at = EXCLUDED.shopee_created_at, shopee_modified_at = EXCLUDED.shopee_modified_at, synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id;";
+        const string sqlGone = @"
+UPDATE seller_shop_products SET gone_at = now()
+WHERE shop_id = $1 AND gone_at IS NULL AND status = ANY($2) AND synced_at < $3;";
+        // Tham số vị trí ($1…) không dùng được cho lệnh nhiều câu → mỗi câu một lệnh.
+        const string sqlRunDone = "UPDATE seller_shop_sync_runs SET finalized_at = now() WHERE shop_id = $1 AND sync_id = $2;";
+        const string sqlShopDone = @"
+UPDATE seller_shops SET last_sync_at = now(), last_sync_id = $2, last_complete_statuses = $3, updated_at = now() WHERE shop_id = $1;";
+        // Lượt cũ bỏ dở (không bao giờ tới phần cuối) chỉ là rác nhỏ — dọn khi có lượt khác chốt.
+        const string sqlRunsCleanup = @"
+DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND started_at < now() - interval '2 days';";
+
+        // Khử trùng itemId trong phần (ON CONFLICT không cho một lệnh chạm cùng dòng hai lần): bản ĐẦU giữ — extension gửi live trước
+        // draft, cùng id ở cả hai thì coi là đang hoạt động.
+        var items = new List<SellerShopProductItem>();
+        var seen = new HashSet<long>();
+        foreach (var it in r.Items!)
+            if (it is not null && seen.Add(it.ItemId)) items.Add(it);
+        var shopName = Cut(r.ShopName);
+
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using (var cmd = new NpgsqlCommand(sqlRun, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.AddWithValue(r.SyncId!);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        DateTimeOffset startedAt;
+        int[] parts;
+        bool alreadyFinal;
+        await using (var cmd = new NpgsqlCommand(sqlPart, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.AddWithValue(r.SyncId!);
+            cmd.Parameters.AddWithValue(r.Part);
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            await rd.ReadAsync(ct);
+            startedAt = rd.GetFieldValue<DateTimeOffset>(0);
+            parts = rd.GetFieldValue<int[]>(1);
+            alreadyFinal = !rd.IsDBNull(2);
+        }
+        await using (var cmd = new NpgsqlCommand(sqlShop, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(Param(shopName));
+            cmd.Parameters.Add(Param(r.ShopUserId));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        if (items.Count > 0)
+        {
+            await using var cmd = new NpgsqlCommand(sqlUpsert, conn, tx);
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(Param(shopName));
+            cmd.Parameters.Add(Param(r.ShopUserId));
+            cmd.Parameters.AddWithValue(r.SyncId!);
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, items.Select(i => (long?)i.ItemId).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => Cut(i.Name)).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => string.IsNullOrWhiteSpace(i.ParentSku) ? null : i.ParentSku.Trim()).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => i.Status).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, items.Select(i => i.PriceMin).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, items.Select(i => i.PriceMax).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, items.Select(i => i.Stock).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => Cut(i.CoverImage)).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i =>
+                i.Variations is { ValueKind: JsonValueKind.Array } v ? v.GetRawText() : null).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, items.Select(i => i.CreatedAt?.UtcDateTime).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, items.Select(i => i.ModifiedAt?.UtcDateTime).ToArray()));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        var finalized = false;
+        var gone = 0;
+        Dictionary<string, long>? counts = null;
+        if (r.Final)
+        {
+            var missing = Enumerable.Range(0, r.Part + 1).Where(p => !parts.Contains(p)).ToList();
+            if (missing.Count > 0)
+            {
+                await tx.CommitAsync(ct);
+                return new SellerShopSyncOutcome(null, missing);
+            }
+            if (!alreadyFinal)
+            {
+                // Lượt đã chốt rồi (client gửi lại phần cuối vì mất phản hồi) thì không chốt lại.
+                await using (var cmd = new NpgsqlCommand(sqlGone, conn, tx))
+                {
+                    cmd.Parameters.AddWithValue(shopId);
+                    cmd.Parameters.Add(Arr(NpgsqlDbType.Text, r.CompleteStatuses!.Distinct(StringComparer.Ordinal).ToArray()));
+                    cmd.Parameters.Add(ParamTs(startedAt));
+                    gone = await cmd.ExecuteNonQueryAsync(ct);
+                }
+                foreach (var sql in new[] { sqlRunDone, sqlShopDone, sqlRunsCleanup })
+                {
+                    await using var cmd = new NpgsqlCommand(sql, conn, tx);
+                    cmd.Parameters.AddWithValue(shopId);
+                    cmd.Parameters.AddWithValue(r.SyncId!);
+                    if (ReferenceEquals(sql, sqlShopDone))
+                        cmd.Parameters.Add(JsonbOf(r.CompleteStatuses!.Distinct(StringComparer.Ordinal).ToArray()));
+                    await cmd.ExecuteNonQueryAsync(ct);
+                }
+            }
+            finalized = true;
+            counts = await CountActiveAsync(conn, tx, shopId, ct);
+        }
+        await tx.CommitAsync(ct);
+        return new SellerShopSyncOutcome(new SellerShopSyncResponse(r.SyncId!, r.Part, items.Count, finalized, gone, counts), null);
+    }
+
+    private static async Task<Dictionary<string, long>> CountActiveAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, long shopId,
+        CancellationToken ct)
+    {
+        const string sql = @"
+SELECT status, count(*) FROM seller_shop_products WHERE shop_id = $1 AND gone_at IS NULL GROUP BY status ORDER BY status;";
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
+        cmd.Parameters.AddWithValue(shopId);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) counts[rd.GetString(0)] = rd.GetInt64(1);
+        return counts;
+    }
+
+    // ── Đọc: các shop đã đồng bộ (kể cả shop mới gửi phần mà chưa chốt lượt nào: LastSyncAt null) ──
+    public async Task<List<SellerShopInfo>> GetSellerShopsAsync(CancellationToken ct)
+    {
+        const string sql = @"
+SELECT s.shop_id, s.shop_name, s.shop_user_id, s.last_sync_at, s.last_complete_statuses::text,
+  COALESCE((SELECT jsonb_object_agg(c.status, c.n)::text FROM
+     (SELECT status, count(*) AS n FROM seller_shop_products p WHERE p.shop_id = s.shop_id AND p.gone_at IS NULL GROUP BY status) c), '{}'),
+  (SELECT count(*) FROM seller_shop_products p WHERE p.shop_id = s.shop_id AND p.gone_at IS NOT NULL),
+  (SELECT count(*) FROM (SELECT 1 FROM seller_shop_products p
+     WHERE p.shop_id = s.shop_id AND p.gone_at IS NULL AND NULLIF(btrim(p.parent_sku), '') IS NOT NULL
+     GROUP BY upper(btrim(p.parent_sku)) HAVING count(*) > 1) d)
+FROM seller_shops s ORDER BY s.shop_id;";
+        var list = new List<SellerShopInfo>();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct))
+        {
+            var statuses = rd.IsDBNull(4) ? null : JsonSerializer.Deserialize<List<string>>(rd.GetString(4));
+            var counts = JsonSerializer.Deserialize<Dictionary<string, long>>(rd.GetString(5)) ?? [];
+            list.Add(new SellerShopInfo(rd.GetInt64(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetInt64(2),
+                rd.IsDBNull(3) ? null : rd.GetFieldValue<DateTimeOffset>(3), statuses, counts, rd.GetInt64(6), rd.GetInt64(7)));
+        }
+        return list;
+    }
+
+    /// <summary>Lần chốt gần nhất của shop; null = shop chưa có / chưa chốt lượt nào.</summary>
+    private static async Task<DateTimeOffset?> LastSyncAtAsync(NpgsqlConnection conn, long shopId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT last_sync_at FROM seller_shops WHERE shop_id = $1;", conn);
+        cmd.Parameters.AddWithValue(shopId);
+        return await cmd.ExecuteScalarAsync(ct) is DateTime dt ? Utc(dt) : null;
+    }
+
+    private const string SellerShopProductCols =
+        "item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations::text, synced_at, gone_at, " +
+        "shopee_created_at, shopee_modified_at";
+
+    private static SellerShopProduct ReadSellerShopProduct(NpgsqlDataReader rd)
+    {
+        JsonElement? variations = null;
+        if (!rd.IsDBNull(8))
+        {
+            using var doc = JsonDocument.Parse(rd.GetString(8));
+            variations = doc.RootElement.Clone();
+        }
+        return new SellerShopProduct(rd.GetInt64(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetString(2),
+            rd.GetString(3), rd.IsDBNull(4) ? null : rd.GetInt64(4), rd.IsDBNull(5) ? null : rd.GetInt64(5),
+            rd.IsDBNull(6) ? null : rd.GetInt64(6), rd.IsDBNull(7) ? null : rd.GetString(7), variations,
+            rd.GetFieldValue<DateTimeOffset>(9), rd.IsDBNull(10) ? null : rd.GetFieldValue<DateTimeOffset>(10),
+            rd.IsDBNull(11) ? null : rd.GetFieldValue<DateTimeOffset>(11), rd.IsDBNull(12) ? null : rd.GetFieldValue<DateTimeOffset>(12));
+    }
+
+    // ── Đọc: một trang SP của shop, xếp itemId tăng. status rỗng = mọi trạng thái; includeGone=false = chỉ SP còn. ──
+    public async Task<SellerShopProductsPage> GetSellerShopProductsAsync(long shopId, string status, bool includeGone, long afterItemId,
+        int limit, CancellationToken ct)
+    {
+        var sql = $@"
+SELECT {SellerShopProductCols} FROM seller_shop_products
+WHERE shop_id = $1 AND ($2 = '' OR status = $2) AND ($3 OR gone_at IS NULL) AND item_id > $4
+ORDER BY item_id LIMIT $5;";
+        var items = new List<SellerShopProduct>();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(shopId);
+        cmd.Parameters.AddWithValue(status);
+        cmd.Parameters.AddWithValue(includeGone);
+        cmd.Parameters.AddWithValue(afterItemId);
+        cmd.Parameters.AddWithValue(limit + 1);   // dư một dòng: biết còn trang sau không
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) items.Add(ReadSellerShopProduct(rd));
+        long? next = null;
+        if (items.Count > limit)
+        {
+            items.RemoveAt(items.Count - 1);
+            next = items[^1].ItemId;
+        }
+        return new SellerShopProductsPage(items, next);
+    }
+
+    // ── Đọc: MỌI SP (mọi trạng thái, KỂ CẢ đã mất) có parent_sku khớp — đường chống trùng của app Upload. So upper(btrim) hai bên
+    //    (không phân biệt hoa thường, dùng index ix_ssp_shop_sku); Hub lưu SKU nguyên văn. SP đã mất vẫn trả: có thể chỉ đang ở tab
+    //    chưa quét (Vi phạm / Đã ẩn) — bỏ đi thì app xuất lại = đăng trùng. skus đã trim + khử trùng. ──
+    public async Task<SellerShopBySkuResponse> GetSellerShopBySkuAsync(long shopId, IReadOnlyList<string> skus, CancellationToken ct)
+    {
+        var sql = $@"
+SELECT {SellerShopProductCols} FROM seller_shop_products
+WHERE shop_id = $1 AND upper(btrim(parent_sku)) = ANY($2) ORDER BY item_id;";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        var last = await LastSyncAtAsync(conn, shopId, ct);
+        var items = new List<SellerShopProduct>();
+        if (skus.Count > 0)
+        {
+            await using var cmd = new NpgsqlCommand(sql, conn);
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, skus.Select(x => x.Trim().ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToArray()));
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            while (await rd.ReadAsync(ct)) items.Add(ReadSellerShopProduct(rd));
+        }
+        return new SellerShopBySkuResponse(last is not null, last, items);
+    }
+
+    private static string? Cut(string? s) =>
+        string.IsNullOrWhiteSpace(s) ? null : s.Length > SellerShopLimits.MaxTextLength ? s[..SellerShopLimits.MaxTextLength] : s;
+
+    private static NpgsqlParameter Arr<T>(NpgsqlDbType type, T[] values) =>
+        new() { NpgsqlDbType = NpgsqlDbType.Array | type, Value = values };
+}
