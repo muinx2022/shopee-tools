@@ -25,6 +25,8 @@ namespace Shopee.Core.MassUpload.Export;
 /// của cả các tài khoản đó. null = chỉ <see cref="ShopKey"/>.</param>
 /// <param name="AllowTemplateShopeeShopMismatch">(GĐ10) true = user đã xác nhận xuất dù ô D2 của file mẫu khác shop_id Shopee đang gắn
 /// (<see cref="TemplateShopeeShopMismatchException"/>).</param>
+/// <param name="DropOutOfStock">true = bỏ SP / phân loại hết hàng theo <c>has_stock</c> lúc cào (luật ở <see cref="MassUploadMapper.Map(ShopeeListing, MassUploadDefaults, TemplateSchema, Func{string, ImageResolution}, AttributeDictionary?, MassUploadLimits?, VariationStandard?, string?, bool)"/>);
+/// SP bỏ vì hết hàng nằm trong <see cref="MassUploadExportResult.Skipped"/>. Mặc định false = như cũ.</param>
 public sealed record MassUploadExportRequest(
     string BatchId,
     string ShopKey,
@@ -44,7 +46,8 @@ public sealed record MassUploadExportRequest(
     bool SkipShopeeCheckOnHubError = false,
     IReadOnlyList<string>? ShopKeysOfShopeeShop = null,
     bool AllowTemplateShopeeShopMismatch = false,
-    bool AllowUnsyncedShopee = false);
+    bool AllowUnsyncedShopee = false,
+    bool DropOutOfStock = false);
 
 /// <summary>(GĐ9) Ảnh SP chưa có trong kho ảnh gốc Hub: tải từ CDN Shopee như cũ (mặc định), hay bỏ hẳn SP đó.</summary>
 public enum MissingHubImagePolicy { DownloadFromCdn, SkipProduct }
@@ -494,7 +497,8 @@ public sealed class MassUploadExporter
                 var mapListing = row.Edit is { } edit
                     ? ExportEdits.Apply(listing, edit, MassUploadLimits.Default, editWarnings, out editUse)
                     : listing;
-                var r = MassUploadMapper.Map(mapListing, defaults, template.Schema, resolve, parentSku: row.Sku);
+                var r = MassUploadMapper.Map(mapListing, defaults, template.Schema, resolve, parentSku: row.Sku,
+                    dropOutOfStock: req.DropOutOfStock);
                 if (r is MassUploadSkip skip)
                 {
                     // Tên / mô tả đã bị thay bằng chữ từ Excel mà quá ngắn: nói rõ sửa ở cột nào, dòng nào.

@@ -60,7 +60,10 @@ public static class ShopeeListingReader
                 var tierIndex = TryObj(m, "extinfo", out var ext) && TryArr(ext, "tier_index", out var ti)
                     ? ti.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number && x.TryGetInt32(out var v) ? v : -1).ToArray()
                     : [];
-                models.Add(new ListingModel(Long(m, "model_id") ?? 0, tierIndex, Vnd(raw)));
+                var hasStock = m.TryGetProperty("has_stock", out var hs) && hs.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? hs.GetBoolean()
+                    : (bool?)null;
+                models.Add(new ListingModel(Long(m, "model_id") ?? 0, tierIndex, Vnd(raw), hasStock));
             }
 
         var images = new List<string>();

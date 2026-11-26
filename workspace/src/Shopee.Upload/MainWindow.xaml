@@ -936,6 +936,9 @@
                     <CheckBox IsChecked="{Binding ExportExistingOnShopee}" Content="Xuất cả SP đã có trên Shopee" VerticalAlignment="Center"
                               AutomationProperties.Name="Xuất cả SP đã có trên Shopee"
                               ToolTip="Mặc định tắt: SP có SKU trùng SP còn trên shop Shopee (mọi trạng thái, theo lần đồng bộ cuối) bị bỏ, ghi vào báo cáo" />
+                    <CheckBox IsChecked="{Binding DropOutOfStock}" Content="Bỏ SP / phân loại hết hàng" VerticalAlignment="Center" Margin="10,0,0,0"
+                              AutomationProperties.Name="Bỏ SP / phân loại hết hàng"
+                              ToolTip="Theo tình trạng lúc cào: SP hết hàng bị bỏ, phân loại hết hàng bị bỏ. SP 2 nhóm phân loại: tổ hợp hết lẻ vẫn giữ dòng nhưng ghi tồn kho 0" />
                 </StackPanel>
                 <TextBox Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0" MaxHeight="110" IsReadOnly="True" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="{StaticResource MonoFont}"

@@ -64,13 +64,16 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
 
     /// <summary>Thêm một dòng nguồn (dòng Excel = 2 + thứ tự) từ fixture; <paramref name="harvested"/> = Hub có dữ liệu. Mọi ảnh của
     /// SP có trên CDN giả.</summary>
-    private long AddSource(string fixture, bool harvested = true, string? title = null, string[]? images = null, string? sku = null)
+    private long AddSource(string fixture, bool harvested = true, string? title = null, string[]? images = null, string? sku = null,
+        bool outOfStock = false)
     {
         var json = HarvestTestData.Fixture(fixture);
-        if (title is not null || images is not null)
+        if (title is not null || images is not null || outOfStock)
         {
             var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
             var data = node["data"] ?? node;
+            if (outOfStock)
+                foreach (var m in data["item"]!["models"]!.AsArray()) m!["has_stock"] = false;
             if (title is not null) data["item"]!["title"] = title;
             if (images is not null) data["product_images"]!["images"] = new System.Text.Json.Nodes.JsonArray(
                 images.Select(i => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(i)).ToArray());
@@ -240,6 +243,28 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
         Assert.False(r.BatchCreated);
         Assert.Empty(await _store.ListBatchesAsync());
         Assert.False(Directory.Exists(OutDir) && Directory.EnumerateFileSystemEntries(OutDir).Any());
+    }
+
+    [Fact]
+    public async Task BoHetHang_SpHetHangVaoNhomBoKhac_KhongXuat_TatThiXuatNhuCu()
+    {
+        var het = AddSource(Vong2Tang, outOfStock: true);
+        var con = AddSource(VongMotaAnh);
+
+        var on = await Run(Request(Advanced) with { DropOutOfStock = true });
+
+        Assert.Equal(1, on.ExportedItems);
+        var skip = Assert.Single(on.Skipped);
+        Assert.Equal(het, skip.ItemId);
+        Assert.Equal(_rows[0].ExcelRow, skip.ExcelRow);
+        Assert.StartsWith(MassUploadMapper.OutOfStockReason, skip.Text);
+        Assert.Empty(on.ImageSkipped);
+        Assert.Equal([SkuOf(con)], Skus(Assert.Single(on.Files)));
+
+        // Mặc định (Core) = tắt: cả hai SP xuất như cũ.
+        var off = await Run(Request(Advanced) with { BatchId = "lot-2", OutputDirectory = Path.Combine(_dir, "ra2") });
+        Assert.Equal(2, off.ExportedItems);
+        Assert.Empty(off.Skipped);
     }
 
     // ── Huỷ giữa chừng ──────────────────────────────────────────────────────────────────────────────────────────────

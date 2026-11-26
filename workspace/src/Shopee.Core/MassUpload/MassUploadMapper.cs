@@ -31,6 +31,10 @@ public static class MassUploadMapper
     public const string ColWidth = "ps_width";
     public const string ColHeight = "ps_height";
 
+    /// <summary>Lý do bỏ SP khi bật <c>dropOutOfStock</c> mà SP hết hàng (mọi model <c>has_stock=false</c>, hoặc sau mọi bước lọc
+    /// không còn dòng nào còn hàng). Không chứa chữ "ảnh" để lượt xuất xếp vào nhóm SP bỏ vì lý do khác.</summary>
+    public const string OutOfStockReason = "SP hết hàng (lúc cào)";
+
     /// <summary>Map với resolver kiểu cũ (URL hoặc null): null = ảnh chưa sẵn sàng (<see cref="ImageReadiness.Pending"/>).</summary>
     public static MassUploadMapResult Map(ShopeeListing listing, MassUploadDefaults defaults, TemplateSchema schema,
         Func<string, string?> resolveImageUrl, AttributeDictionary? dictionary = null, MassUploadLimits? limits = null)
@@ -53,10 +57,14 @@ public static class MassUploadMapper
     /// <see cref="VariationStandard.Default"/>) thì tên nhóm / lựa chọn khớp chuẩn được ghi bằng MÃ; ghi chú "phân loại chuẩn: x/y" vào
     /// <see cref="MassUploadProduct.Notes"/>. Chỉ đổi chuỗi, không đổi thứ tự — dòng và ảnh theo lựa chọn giữ nguyên.</para>
     /// <para>SKU sản phẩm (<see cref="ColParentSku"/>) và mã gom dòng phân loại (<see cref="ColVariationGroup"/>) = <paramref name="parentSku"/>
-    /// (GĐ10: SKU <c>B#####</c> của file nguồn — khoá nối với SP trên shop); null / rỗng = itemId (cách cũ, cho chỗ gọi chưa có SKU).</para></summary>
+    /// (GĐ10: SKU <c>B#####</c> của file nguồn — khoá nối với SP trên shop); null / rỗng = itemId (cách cũ, cho chỗ gọi chưa có SKU).</para>
+    /// <para><paramref name="dropOutOfStock"/> (mặc định false = y như cũ) dựa trên <see cref="ListingModel.HasStock"/> (thiếu = còn hàng):
+    /// SP mà mọi model hết → bỏ SP; SP không phân loại hết → bỏ SP; 1 nhóm → bỏ model hết hàng; 2 nhóm → bỏ lựa chọn mà mọi model của nó
+    /// hết, tổ hợp hết lẻ còn lại GIỮ dòng nhưng ghi tồn kho 0 (để ma trận đủ tổ hợp). Sau mọi bước lọc mà không còn dòng nào còn hàng →
+    /// bỏ SP (<see cref="OutOfStockReason"/>).</para></summary>
     public static MassUploadMapResult Map(ShopeeListing listing, MassUploadDefaults defaults, TemplateSchema schema,
         Func<string, ImageResolution> resolveImage, AttributeDictionary? dictionary = null, MassUploadLimits? limits = null,
-        VariationStandard? variationStandard = null, string? parentSku = null)
+        VariationStandard? variationStandard = null, string? parentSku = null, bool dropOutOfStock = false)
     {
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(defaults);
@@ -90,9 +98,12 @@ public static class MassUploadMapper
 
         // Phân loại + giá
         var variation = listing.HasVariations
-            ? BuildVariations(listing, lim, warnings, out var skipReason)
-            : BuildSingle(listing, lim, out skipReason);
+            ? BuildVariations(listing, lim, warnings, dropOutOfStock, out var skipReason)
+            : BuildSingle(listing, lim, dropOutOfStock, out skipReason);
         if (variation is null) return new MassUploadSkip(id, skipReason!);
+        // Không bao giờ xuất SP mà mọi dòng tồn 0 (kể cả khi lọc cắt hết dòng còn hàng).
+        if (dropOutOfStock && variation.Rows.All(r => r.OutOfStock))
+            return new MassUploadSkip(id, OutOfStockReason + ": sau khi lọc không còn dòng nào còn hàng");
 
         // Phân loại khớp danh sách chuẩn của ngành → ghi mã (GĐ8b). Đổi tại chỗ, sau luật cắt / chống trùng.
         var notes = new List<string>();
@@ -177,6 +188,7 @@ public static class MassUploadMapper
             {
                 [ColPrice] = MassUploadCell.Of(r.Price),
             };
+            if (r.OutOfStock) row[ColStock] = MassUploadCell.Of(0);
             if (variation.TierNames.Count > 0)
             {
                 row[ColVariationGroup] = MassUploadCell.Of(sku);
@@ -268,29 +280,37 @@ public static class MassUploadMapper
 
     // ── Phân loại ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>Kế hoạch phân loại đã cắt. <see cref="Rows"/>: chỉ số lựa chọn (đã đánh lại) theo từng nhóm + giá.
+    /// <summary>Kế hoạch phân loại đã cắt. <see cref="Rows"/>: chỉ số lựa chọn (đã đánh lại) theo từng nhóm + giá + cờ hết hàng
+    /// (true = ghi tồn kho 0 thay vì tồn mặc định; chỉ có khi bật bỏ hết hàng và tổ hợp lẻ hết ở SP 2 nhóm).
     /// <see cref="Tier1Images"/>: id ảnh gốc theo lựa chọn nhóm 1, null = không ghi cột ảnh phân loại.</summary>
     private sealed record VariationPlan(
         List<string> TierNames, List<List<string>> OptionNames, List<string>? Tier1Images,
-        List<(int[] Options, long Price)> Rows);
+        List<(int[] Options, long Price, bool OutOfStock)> Rows);
 
-    private static VariationPlan? BuildSingle(ShopeeListing listing, MassUploadLimits lim, out string? skipReason)
+    private static VariationPlan? BuildSingle(ShopeeListing listing, MassUploadLimits lim, bool dropOutOfStock,
+        out string? skipReason)
     {
         skipReason = null;
         if (listing.Models.Count == 0) { skipReason = "SP không có model"; return null; }
+        if (dropOutOfStock && listing.Models[0].HasStock == false) { skipReason = OutOfStockReason; return null; }
         var price = listing.Models[0].Price;
         if (price < lim.MinPrice || price > lim.MaxPrice)
         {
             skipReason = $"giá {price} ngoài khoảng {lim.MinPrice}–{lim.MaxPrice}";
             return null;
         }
-        return new VariationPlan([], [], null, [([], price)]);
+        return new VariationPlan([], [], null, [([], price, false)]);
     }
 
     private static VariationPlan? BuildVariations(ShopeeListing listing, MassUploadLimits lim, List<string> warnings,
-        out string? skipReason)
+        bool dropOutOfStock, out string? skipReason)
     {
         skipReason = null;
+        if (dropOutOfStock && listing.Models.Count > 0 && listing.Models.All(m => m.HasStock == false))
+        {
+            skipReason = OutOfStockReason;
+            return null;
+        }
         var tiers = listing.Tiers;
         if (tiers.Count > 2)
         {
@@ -319,15 +339,23 @@ public static class MassUploadMapper
 
         // 2. Model: bỏ model trỏ lựa chọn đã bỏ / chỉ số hỏng / trùng tổ hợp; bỏ giá ngoài khoảng.
         var keepSets = keep.Select(k => k.ToHashSet()).ToList();
-        var selected = new List<(int[] Tier, long Price)>();
+        var selected = new List<(int[] Tier, long Price, bool OutOfStock)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        int droppedByCut = 0, droppedByPrice = 0, droppedDuplicate = 0;
+        int droppedByCut = 0, droppedByPrice = 0, droppedDuplicate = 0, droppedOutOfStock = 0;
         foreach (var m in listing.Models)
         {
             var ti = m.TierIndex.ToArray();
             if (ti.Length != tiers.Count || ti.Where((x, k) => !keepSets[k].Contains(x)).Any())
             {
                 droppedByCut++;
+                continue;
+            }
+            // Hết hàng lúc cào: 1 nhóm → bỏ model (lựa chọn không còn model do bước 4 bỏ). 2 nhóm → giữ dòng, ghi tồn 0
+            // (ma trận phải đủ tổ hợp); lựa chọn hết cả hàng / cột bỏ ở bước 3b.
+            var outOfStock = dropOutOfStock && m.HasStock == false;
+            if (outOfStock && tiers.Count == 1)
+            {
+                droppedOutOfStock++;
                 continue;
             }
             if (!seen.Add(string.Join(",", ti)))
@@ -340,9 +368,10 @@ public static class MassUploadMapper
                 droppedByPrice++;
                 continue;
             }
-            selected.Add((ti, m.Price));
+            selected.Add((ti, m.Price, outOfStock));
         }
         if (droppedByCut > 0) warnings.Add($"bỏ {droppedByCut} model thuộc lựa chọn đã cắt");
+        if (droppedOutOfStock > 0) warnings.Add($"bỏ {droppedOutOfStock} phân loại hết hàng (lúc cào)");
         if (droppedDuplicate > 0) warnings.Add($"bỏ {droppedDuplicate} model trùng tổ hợp phân loại (giữ model đầu)");
         if (droppedByPrice > 0) warnings.Add($"bỏ {droppedByPrice} model giá ngoài khoảng {lim.MinPrice}–{lim.MaxPrice}");
 
@@ -368,6 +397,32 @@ public static class MassUploadMapper
         {
             skipReason = "không còn model hợp lệ sau khi lọc phân loại / giá";
             return null;
+        }
+
+        // 3b. 2 nhóm + bỏ hết hàng: lựa chọn mà MỌI model còn lại của nó đều hết hàng (vd màu Đen hết cả các size) → bỏ hẳn lựa
+        // chọn đó. Tính cùng lúc cho cả 2 nhóm trên tập model hiện tại. Tổ hợp hết lẻ khác giữ dòng, ghi tồn 0.
+        if (dropOutOfStock && keep.Count == 2)
+        {
+            var dead = new List<(int Tier, int Option)>();
+            for (var k = 0; k < 2; k++)
+                foreach (var x in keep[k])
+                {
+                    var own = selected.Where(s => s.Tier[k] == x).ToList();
+                    if (own.Count > 0 && own.All(s => s.OutOfStock)) dead.Add((k, x));
+                }
+            if (dead.Count > 0)
+            {
+                foreach (var (k, x) in dead) keep[k].Remove(x);
+                selected = selected.Where(s => !dead.Any(d => s.Tier[d.Tier] == d.Option)).ToList();
+                warnings.Add($"bỏ {dead.Count} lựa chọn hết hàng ("
+                             + string.Join("; ", dead.GroupBy(d => d.Tier).Select(g =>
+                                 $"nhóm {g.Key + 1}: " + string.Join(", ", g.Select(d => tiers[g.Key].Options[d.Option])))) + ")");
+                if (selected.Count == 0)
+                {
+                    skipReason = OutOfStockReason + ": sau khi lọc không còn dòng nào còn hàng";
+                    return null;
+                }
+            }
         }
 
         // 4. Lựa chọn không còn model thì bỏ.
@@ -411,9 +466,11 @@ public static class MassUploadMapper
         else warnings.Add($"ảnh lựa chọn thiếu {images.Count(string.IsNullOrWhiteSpace)}/{images.Count} → bỏ cột ảnh phân loại");
 
         var rows = selected
-            .Select(s => (Options: s.Tier.Select((x, k) => remap[k][x]).ToArray(), s.Price))
+            .Select(s => (Options: s.Tier.Select((x, k) => remap[k][x]).ToArray(), s.Price, s.OutOfStock))
             .OrderBy(r => r.Options.Length > 0 ? r.Options[0] : 0).ThenBy(r => r.Options.Length > 1 ? r.Options[1] : 0)
             .ToList();
+        var zeroStock = rows.Count(r => r.OutOfStock);
+        if (zeroStock > 0) warnings.Add($"{zeroStock} tổ hợp hết hàng → ghi tồn kho 0");
         return new VariationPlan(tierNames, optionNames, tier1Images, rows);
     }
 
@@ -423,7 +480,7 @@ public static class MassUploadMapper
     /// <paramref name="keep"/> tại chỗ; false = không còn ma trận nào (SP bị bỏ).
     /// </summary>
     private static bool CompleteMatrix(IReadOnlyList<ListingTier> tiers, List<List<int>> keep,
-        List<(int[] Tier, long Price)> selected, List<string> warnings)
+        List<(int[] Tier, long Price, bool OutOfStock)> selected, List<string> warnings)
     {
         var present = selected.Select(s => (s.Tier[0], s.Tier[1])).ToHashSet();
         foreach (var drop in new[] { 1, 0 })

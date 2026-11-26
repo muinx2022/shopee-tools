@@ -121,6 +121,10 @@ public sealed partial class MainViewModel
     /// <summary>(GĐ10) Ô "Xuất cả SP đã có trên Shopee" — mặc định tắt (bỏ SP đã có trên shop / đã xuất). Không lưu; tự bỏ tick sau mỗi lượt
     /// xuất và mỗi khi đổi shop; bấm Xuất lúc đang tick thì đếm trước số SP trùng rồi hỏi lại.</summary>
     [ObservableProperty] private bool _exportExistingOnShopee;
+
+    /// <summary>Ô "Bỏ SP / phân loại hết hàng" — mặc định BẬT (theo <c>has_stock</c> lúc cào). Không lưu; KHÔNG tự đổi sau mỗi lượt
+    /// xuất hay khi đổi shop (khác <see cref="ExportExistingOnShopee"/>).</summary>
+    [ObservableProperty] private bool _dropOutOfStock = true;
     [ObservableProperty] private string _exportStepText = "";
     [ObservableProperty] private double _exportPercent;
     [ObservableProperty] private string _exportResultText = "";
@@ -295,7 +299,7 @@ public sealed partial class MainViewModel
             account.Source.Sheet, account.Source.FromRow, account.Source.ToRow, account.TemplatePaths ?? [],
             settings.SizeChartImagePath ?? "", account.Defaults, settings.ExportDirectory ?? "",
             MissingHubImages: Settings.SkipMissingHubImages ? MissingHubImagePolicy.SkipProduct : MissingHubImagePolicy.DownloadFromCdn,
-            ShopeeShopId: account.ShopeeShopId, ExportExistingOnShopee: ExportExistingOnShopee,
+            ShopeeShopId: account.ShopeeShopId, ExportExistingOnShopee: ExportExistingOnShopee, DropOutOfStock: DropOutOfStock,
             ShopKeysOfShopeeShop: account.ShopeeShopId is { } linked
                 ? Accounts.Where(a => LinkedShopId(a) == linked).Select(a => ShopKeyOf(a.ImageKey, a.Id)).ToList()
                 : null);

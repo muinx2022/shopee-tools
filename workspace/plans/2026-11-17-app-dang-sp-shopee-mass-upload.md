@@ -1492,8 +1492,9 @@ Khi xuất, app dùng các cột này để ghi đè dữ liệu cào, nên file
    - Chạy thật `ReadAsync` trên file "Linh QA – 18 shops" (19 sheet × 3.703 SP): 100% có giá Excel hợp lệ, 0 sheet trùng cột.
      Chênh 170k / 265k / 264k.
    - Test: Core MassUpload 681 pass, Upload 180 pass.
-   - Còn mở: giá gốc gõ thiếu số nhưng vẫn ≥ 1.000 (vd 12.900 thay 129.000) thì chênh phình mà không có cảnh báo. Cần user chốt trần
-     chênh, nếu muốn.
+   - Giá gốc gõ thiếu số nhưng vẫn ≥ 1.000 (vd 12.900 thay 129.000) thì chênh phình mà không có cảnh báo. **User chốt 2026-11-25:
+     không cần trần chênh.**
+   - Commit `038e72e`.
 
 ### GĐ10b: Tách app Upload thành 2 màn (user yêu cầu 2026-11-20)
 

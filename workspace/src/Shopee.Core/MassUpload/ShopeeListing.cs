@@ -5,8 +5,9 @@ namespace Shopee.Core.MassUpload;
 public sealed record ListingTier(string Name, IReadOnlyList<string> Options, IReadOnlyList<string?> Images);
 
 /// <summary>Một model (tổ hợp phân loại). <see cref="Price"/> là VND đã chia 100000: <c>price_before_discount</c> nếu &gt; 0,
-/// không thì <c>price</c>.</summary>
-public sealed record ListingModel(long ModelId, IReadOnlyList<int> TierIndex, long Price);
+/// không thì <c>price</c>. <see cref="HasStock"/> = <c>has_stock</c> của model lúc cào (JSON không có số tồn); null = thiếu /
+/// không phải bool → coi là CÒN hàng.</summary>
+public sealed record ListingModel(long ModelId, IReadOnlyList<int> TierIndex, long Price, bool? HasStock = null);
 
 /// <summary>Một thuộc tính của SP trong <c>item.attributes[]</c> (giá trị tiếng Anh, có thể nhiều phần ngăn ", ").</summary>
 public sealed record ListingAttribute(long Id, string Name, string Value, long ValId);
