@@ -58,10 +58,12 @@ public static class MassUploadMapper
     /// <see cref="MassUploadProduct.Notes"/>. Chỉ đổi chuỗi, không đổi thứ tự — dòng và ảnh theo lựa chọn giữ nguyên.</para>
     /// <para>SKU sản phẩm (<see cref="ColParentSku"/>) và mã gom dòng phân loại (<see cref="ColVariationGroup"/>) = <paramref name="parentSku"/>
     /// (GĐ10: SKU <c>B#####</c> của file nguồn — khoá nối với SP trên shop); null / rỗng = itemId (cách cũ, cho chỗ gọi chưa có SKU).</para>
-    /// <para><paramref name="dropOutOfStock"/> (mặc định false = y như cũ) dựa trên <see cref="ListingModel.HasStock"/> (thiếu = còn hàng):
-    /// SP mà mọi model hết → bỏ SP; SP không phân loại hết → bỏ SP; 1 nhóm → bỏ model hết hàng; 2 nhóm → bỏ lựa chọn mà mọi model của nó
-    /// hết, tổ hợp hết lẻ còn lại GIỮ dòng nhưng ghi tồn kho 0 (để ma trận đủ tổ hợp). Sau mọi bước lọc mà không còn dòng nào còn hàng →
-    /// bỏ SP (<see cref="OutOfStockReason"/>).</para></summary>
+    /// <para><paramref name="dropOutOfStock"/> (mặc định false = y như cũ) dựa trên <see cref="ListingModel.HasStock"/> (thiếu = còn hàng).
+    /// Chỉ áp cho SP có ÍT NHẤT MỘT model <c>HasStock == false</c>; SP không có model nào hết hàng (kể cả mọi <c>HasStock</c> thiếu) đi
+    /// đúng đường tắt, xuất y hệt từng byte như khi tắt. Với SP có model hết: SP mà mọi model hết → bỏ SP; SP không phân loại hết → bỏ SP; có phân loại (1 hoặc 2 nhóm) → bỏ lựa chọn mà mọi model của nó
+    /// hết: lựa chọn bị loại được tính trước cắt trần rồi cả pipeline chạy lại từ đầu cho tới khi không còn lựa chọn nào toàn tồn 0
+    /// (xem <c>SolveOutOfStock</c>); tổ hợp hết lẻ ở SP 2 nhóm GIỮ dòng nhưng ghi tồn kho 0 (để ma trận đủ tổ hợp); trùng tổ hợp thì
+    /// giữ model còn hàng (giá trong khoảng). Sau mọi bước lọc mà không còn dòng nào còn hàng → bỏ SP (<see cref="OutOfStockReason"/>).</para></summary>
     public static MassUploadMapResult Map(ShopeeListing listing, MassUploadDefaults defaults, TemplateSchema schema,
         Func<string, ImageResolution> resolveImage, AttributeDictionary? dictionary = null, MassUploadLimits? limits = null,
         VariationStandard? variationStandard = null, string? parentSku = null, bool dropOutOfStock = false)
@@ -96,13 +98,17 @@ public static class MassUploadMapper
         // Ảnh SP
         if (listing.Images.Count == 0) return new MassUploadSkip(id, "SP không có ảnh");
 
+        // Cổng bỏ hết hàng: cách tính mới (SolveOutOfStock…) CHỈ áp cho SP có ít nhất một model has_stock=false. SP không có model nào hết
+        // (kể cả mọi has_stock thiếu) đi đường tắt = y như khi tắt; từ đây mọi chỗ đọc cờ dùng `drop`, không dùng cờ gốc.
+        var drop = dropOutOfStock && listing.Models.Any(m => m.HasStock == false);
+
         // Phân loại + giá
         var variation = listing.HasVariations
-            ? BuildVariations(listing, lim, warnings, dropOutOfStock, out var skipReason)
-            : BuildSingle(listing, lim, dropOutOfStock, out skipReason);
+            ? BuildVariations(listing, lim, warnings, drop, out var skipReason)
+            : BuildSingle(listing, lim, drop, out skipReason);
         if (variation is null) return new MassUploadSkip(id, skipReason!);
         // Không bao giờ xuất SP mà mọi dòng tồn 0 (kể cả khi lọc cắt hết dòng còn hàng).
-        if (dropOutOfStock && variation.Rows.All(r => r.OutOfStock))
+        if (drop && variation.Rows.All(r => r.OutOfStock))
             return new MassUploadSkip(id, OutOfStockReason + ": sau khi lọc không còn dòng nào còn hàng");
 
         // Phân loại khớp danh sách chuẩn của ngành → ghi mã (GĐ8b). Đổi tại chỗ, sau luật cắt / chống trùng.
@@ -302,6 +308,14 @@ public static class MassUploadMapper
         return new VariationPlan([], [], null, [([], price, false)]);
     }
 
+    private const string NoValidModelReason = "không còn model hợp lệ sau khi lọc phân loại / giá";
+    private const string AllZeroStockReason = OutOfStockReason + ": sau khi lọc không còn dòng nào còn hàng";
+
+    /// <summary>Một lượt dựng kế hoạch (bước 1–4b): <see cref="Keep"/> = lựa chọn còn lại theo nhóm, <see cref="Selected"/> = model còn
+    /// lại (ma trận đủ), <see cref="Warnings"/> của riêng lượt này; <see cref="SkipReason"/> khác null = lượt không dựng được.</summary>
+    private sealed record PlanRun(List<List<int>> Keep, List<(int[] Tier, long Price, bool OutOfStock)> Selected,
+        List<string> Warnings, string? SkipReason);
+
     private static VariationPlan? BuildVariations(ShopeeListing listing, MassUploadLimits lim, List<string> warnings,
         bool dropOutOfStock, out string? skipReason)
     {
@@ -318,137 +332,24 @@ public static class MassUploadMapper
             return null;
         }
 
-        // 1. Số lựa chọn: mỗi nhóm ≤ MaxOptionsPerTier; 2 nhóm: bớt cuối nhóm 2 rồi nhóm 1 tới khi tích ≤ trần.
-        var keep = tiers.Select(t => Enumerable.Range(0, t.Options.Count).ToList()).ToList();
-        for (var k = 0; k < keep.Count; k++)
-            if (keep[k].Count > lim.MaxOptionsPerTier)
-            {
-                warnings.Add($"nhóm {k + 1} \"{tiers[k].Name}\": {keep[k].Count} lựa chọn → {lim.MaxOptionsPerTier}");
-                keep[k] = keep[k].Take(lim.MaxOptionsPerTier).ToList();
-            }
-        if (keep.Count == 2 && keep[0].Count * keep[1].Count > lim.MaxCombinationsTwoTiers)
+        // Bước 1–4b. Tắt: một lượt, y như cũ. Bật: tìm điểm bất động (xem SolveOutOfStock).
+        PlanRun run;
+        if (!dropOutOfStock)
         {
-            var (a, b) = (keep[0].Count, keep[1].Count);
-            while (keep[0].Count * keep[1].Count > lim.MaxCombinationsTwoTiers)
-            {
-                var k = keep[1].Count > 1 ? 1 : 0;
-                keep[k].RemoveAt(keep[k].Count - 1);
-            }
-            warnings.Add($"2 nhóm {a}×{b} = {a * b} tổ hợp → {keep[0].Count}×{keep[1].Count}");
+            run = RunPlan(listing, lim, false, []);
+            if (run.SkipReason is not null) { skipReason = run.SkipReason; return null; }
+            warnings.AddRange(run.Warnings);
         }
-
-        // 2. Model: bỏ model trỏ lựa chọn đã bỏ / chỉ số hỏng / trùng tổ hợp; bỏ giá ngoài khoảng.
-        var keepSets = keep.Select(k => k.ToHashSet()).ToList();
-        var selected = new List<(int[] Tier, long Price, bool OutOfStock)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        int droppedByCut = 0, droppedByPrice = 0, droppedDuplicate = 0, droppedOutOfStock = 0;
-        foreach (var m in listing.Models)
+        else
         {
-            var ti = m.TierIndex.ToArray();
-            if (ti.Length != tiers.Count || ti.Where((x, k) => !keepSets[k].Contains(x)).Any())
-            {
-                droppedByCut++;
-                continue;
-            }
-            // Hết hàng lúc cào: 1 nhóm → bỏ model (lựa chọn không còn model do bước 4 bỏ). 2 nhóm → giữ dòng, ghi tồn 0
-            // (ma trận phải đủ tổ hợp); lựa chọn hết cả hàng / cột bỏ ở bước 3b.
-            var outOfStock = dropOutOfStock && m.HasStock == false;
-            if (outOfStock && tiers.Count == 1)
-            {
-                droppedOutOfStock++;
-                continue;
-            }
-            if (!seen.Add(string.Join(",", ti)))
-            {
-                droppedDuplicate++;
-                continue;
-            }
-            if (m.Price < lim.MinPrice || m.Price > lim.MaxPrice)
-            {
-                droppedByPrice++;
-                continue;
-            }
-            selected.Add((ti, m.Price, outOfStock));
+            var solved = SolveOutOfStock(listing, lim, out skipReason);
+            if (solved is null) return null;
+            run = solved.Value.Run;
+            warnings.AddRange(run.Warnings);
+            warnings.AddRange(solved.Value.Notes);
         }
-        if (droppedByCut > 0) warnings.Add($"bỏ {droppedByCut} model thuộc lựa chọn đã cắt");
-        if (droppedOutOfStock > 0) warnings.Add($"bỏ {droppedOutOfStock} phân loại hết hàng (lúc cào)");
-        if (droppedDuplicate > 0) warnings.Add($"bỏ {droppedDuplicate} model trùng tổ hợp phân loại (giữ model đầu)");
-        if (droppedByPrice > 0) warnings.Add($"bỏ {droppedByPrice} model giá ngoài khoảng {lim.MinPrice}–{lim.MaxPrice}");
-
-        // 3. Tỉ lệ đắt / rẻ: giữ cụm lớn nhất [p, p × trần] (hoà thì cụm rẻ hơn).
-        if (selected.Count > 0)
-        {
-            var prices = selected.Select(s => s.Price).OrderBy(p => p).ToList();
-            if (prices[^1] > prices[0] * lim.MaxPriceRatio)
-            {
-                long bestLo = prices[0];
-                var bestCount = 0;
-                foreach (var lo in prices.Distinct())
-                {
-                    var n = prices.Count(p => p >= lo && p <= lo * lim.MaxPriceRatio);
-                    if (n > bestCount) (bestCount, bestLo) = (n, lo);
-                }
-                var before = selected.Count;
-                selected = selected.Where(s => s.Price >= bestLo && s.Price <= bestLo * lim.MaxPriceRatio).ToList();
-                warnings.Add($"giá đắt/rẻ {prices[^1]}/{prices[0]} > {lim.MaxPriceRatio}: giữ cụm {bestLo}–{bestLo * lim.MaxPriceRatio}, bỏ {before - selected.Count} model");
-            }
-        }
-        if (selected.Count == 0)
-        {
-            skipReason = "không còn model hợp lệ sau khi lọc phân loại / giá";
-            return null;
-        }
-
-        // 3b. 2 nhóm + bỏ hết hàng: lựa chọn mà MỌI model còn lại của nó đều hết hàng (vd màu Đen hết cả các size) → bỏ hẳn lựa
-        // chọn đó. Tính cùng lúc cho cả 2 nhóm trên tập model hiện tại. Tổ hợp hết lẻ khác giữ dòng, ghi tồn 0.
-        if (dropOutOfStock && keep.Count == 2)
-        {
-            var dead = new List<(int Tier, int Option)>();
-            for (var k = 0; k < 2; k++)
-                foreach (var x in keep[k])
-                {
-                    var own = selected.Where(s => s.Tier[k] == x).ToList();
-                    if (own.Count > 0 && own.All(s => s.OutOfStock)) dead.Add((k, x));
-                }
-            if (dead.Count > 0)
-            {
-                foreach (var (k, x) in dead) keep[k].Remove(x);
-                selected = selected.Where(s => !dead.Any(d => s.Tier[d.Tier] == d.Option)).ToList();
-                warnings.Add($"bỏ {dead.Count} lựa chọn hết hàng ("
-                             + string.Join("; ", dead.GroupBy(d => d.Tier).Select(g =>
-                                 $"nhóm {g.Key + 1}: " + string.Join(", ", g.Select(d => tiers[g.Key].Options[d.Option])))) + ")");
-                if (selected.Count == 0)
-                {
-                    skipReason = OutOfStockReason + ": sau khi lọc không còn dòng nào còn hàng";
-                    return null;
-                }
-            }
-        }
-
-        // 4. Lựa chọn không còn model thì bỏ.
-        for (var k = 0; k < keep.Count; k++)
-        {
-            var used = selected.Select(s => s.Tier[k]).ToHashSet();
-            var removed = keep[k].Where(x => !used.Contains(x)).ToList();
-            if (removed.Count > 0)
-            {
-                warnings.Add($"nhóm {k + 1}: bỏ {removed.Count} lựa chọn không còn model ("
-                             + string.Join(", ", removed.Select(x => tiers[k].Options[x])) + ")");
-                keep[k] = keep[k].Where(used.Contains).ToList();
-            }
-        }
-
-        // 4b. 2 nhóm: ma trận phải ĐỦ — mỗi tổ hợp còn lại đều có model (Shopee không nhận tổ hợp trống).
-        if (keep.Count == 2 && !CompleteMatrix(tiers, keep, selected, warnings))
-        {
-            skipReason = "không dựng được ma trận 2 nhóm phân loại đủ tổ hợp";
-            return null;
-        }
-        if (keep.Count == 2)
-        {
-            var sets = keep.Select(k => k.ToHashSet()).ToList();
-            selected = selected.Where(s => sets[0].Contains(s.Tier[0]) && sets[1].Contains(s.Tier[1])).ToList();
-        }
+        var keep = run.Keep;
+        var selected = run.Selected;
 
         // Đánh lại chỉ số theo lựa chọn còn lại (giữ thứ tự gốc → giá / ảnh / tên đi đúng chỉ số).
         var remap = keep.Select(k => k.Select((orig, idx) => (orig, idx)).ToDictionary(x => x.orig, x => x.idx)).ToList();
@@ -475,14 +376,322 @@ public static class MassUploadMapper
     }
 
     /// <summary>
-    /// Bỏ lựa chọn cho tới khi mọi tổ hợp (nhóm 1 × nhóm 2) còn lại đều có model. Thử bỏ ở nhóm 2 trước: mỗi lần bỏ lựa
-    /// chọn thiếu nhiều ô nhất (hoà thì cái cuối). Bỏ nhóm 2 về 0 thì quay lại, làm tương tự với nhóm 1. Sửa
-    /// <paramref name="keep"/> tại chỗ; false = không còn ma trận nào (SP bị bỏ).
+    /// Khi bật bỏ hết hàng: coi bước 1–4b (<see cref="RunPlan"/>) là hàm "dựng kế hoạch từ tập lựa chọn bị loại E" rồi lặp tới điểm bất
+    /// động. E₀ = lựa chọn hết sạch trên dữ liệu gốc sau khi bỏ model giá ngoài khoảng (model giá ngoài khoảng không tính là còn hàng).
+    /// Mỗi vòng chạy cả pipeline (cắt trần → chống trùng → lọc giá → cụm tỉ lệ → bước 4 → ma trận) trên dữ liệu đã bỏ E; kết quả còn lựa
+    /// chọn mà mọi dòng tồn 0 thì thêm vào E rồi chạy lại TỪ ĐẦU (để cắt trần / cụm giá tính lại). E chỉ tăng nên dừng, vẫn có trần số
+    /// vòng. Khi bật, cụm tỉ lệ giá (<see cref="RunPlan"/>) và ma trận 2 nhóm (<see cref="CompleteMatrix"/>) đều chọn theo số dòng CÒN
+    /// hàng của kết quả cuối. Null = bỏ SP (<paramref name="skipReason"/>).
+    /// </summary>
+    private static (PlanRun Run, List<string> Notes)? SolveOutOfStock(ShopeeListing listing, MassUploadLimits lim, out string? skipReason)
+    {
+        skipReason = null;
+        var tiers = listing.Tiers;
+        var valid = ValidModels(listing);
+        var alive = valid.Where(m => m.Price >= lim.MinPrice && m.Price <= lim.MaxPrice).ToList();
+        var excluded = DropDeadOptions(tiers.Count, ref alive);
+        var maxRounds = tiers.Sum(t => t.Options.Count) + 1;
+
+        PlanRun? best = null;
+        for (var round = 0; best is null; round++)
+        {
+            if (round > maxRounds)
+            {
+                skipReason = $"không chốt được lựa chọn hết hàng sau {maxRounds} vòng";
+                return null;
+            }
+            var run = RunPlan(listing, lim, true, excluded.ToHashSet());
+            if (run.SkipReason is not null)
+            {
+                skipReason = excluded.Count > 0 && run.SkipReason == NoValidModelReason ? AllZeroStockReason : run.SkipReason;
+                return null;
+            }
+            if (FindDeadOptions(tiers.Count, run.Selected) is { Count: > 0 } dead) excluded.AddRange(dead);
+            else best = run;
+        }
+
+        // Lựa chọn bỏ vì hết hàng: ghi riêng "hết hàng thật" (mọi model hết) và "còn hàng nhưng model còn hàng bị lọc".
+        var notes = new List<string>();
+        var soldOut = excluded.Where(d => valid.Where(m => m.Tier[d.Tier] == d.Option).All(m => m.OutOfStock)).ToList();
+        var filtered = excluded.Except(soldOut).ToList();
+        if (soldOut.Count > 0)
+            notes.Add(tiers.Count == 1
+                ? $"bỏ {soldOut.Count} phân loại hết hàng (lúc cào)"
+                : $"bỏ {soldOut.Count} lựa chọn hết hàng ({DescribeOptions(tiers, soldOut)})");
+        if (filtered.Count > 0)
+            notes.Add($"bỏ {filtered.Count} lựa chọn còn hàng nhưng model còn hàng bị lọc (giá ngoài khoảng / tỉ lệ giá / cắt trần / ma trận), "
+                      + $"chỉ còn model hết hàng ({DescribeOptions(tiers, filtered)})");
+        return (best, notes);
+    }
+
+    private static string DescribeOptions(IReadOnlyList<ListingTier> tiers, List<(int Tier, int Option)> options) =>
+        tiers.Count == 1
+            ? string.Join(", ", options.OrderBy(d => d.Option).Select(d => tiers[0].Options[d.Option]))
+            : string.Join("; ", options.GroupBy(d => d.Tier).OrderBy(g => g.Key).Select(g =>
+                $"nhóm {g.Key + 1}: " + string.Join(", ", g.OrderBy(d => d.Option).Select(d => tiers[g.Key].Options[d.Option]))));
+
+    /// <summary>Model có đúng số nhóm và chỉ số lựa chọn hợp lệ; <c>OutOfStock</c> = <c>has_stock == false</c>.</summary>
+    private static List<(int[] Tier, long Price, bool OutOfStock)> ValidModels(ShopeeListing listing) =>
+        listing.Models
+            .Where(m => m.TierIndex.Count == listing.Tiers.Count
+                        && m.TierIndex.Select((x, k) => x >= 0 && x < listing.Tiers[k].Options.Count).All(ok => ok))
+            .Select(m => (Tier: m.TierIndex.ToArray(), m.Price, OutOfStock: m.HasStock == false))
+            .ToList();
+
+    /// <summary>Bước 1–4b dựng kế hoạch phân loại, bỏ sẵn các lựa chọn trong <paramref name="excluded"/> (nhóm, chỉ số lựa chọn gốc; rỗng
+    /// khi tắt bỏ hết hàng = đúng quy trình cũ). Model của lựa chọn đã loại bị bỏ im lặng (đã tính trong ghi chú "hết hàng" của
+    /// <see cref="SolveOutOfStock"/>), không đếm vào "lựa chọn đã cắt".</summary>
+    private static PlanRun RunPlan(ShopeeListing listing, MassUploadLimits lim, bool dropOutOfStock,
+        HashSet<(int Tier, int Option)> excluded)
+    {
+        var tiers = listing.Tiers;
+        var warnings = new List<string>();
+        PlanRun Fail(string reason) => new([], [], warnings, reason);
+
+        // 1. Số lựa chọn: mỗi nhóm ≤ MaxOptionsPerTier; 2 nhóm: bớt cuối nhóm 2 rồi nhóm 1 tới khi tích ≤ trần.
+        var keep = tiers.Select((t, k) => Enumerable.Range(0, t.Options.Count).Where(x => !excluded.Contains((k, x))).ToList()).ToList();
+        for (var k = 0; k < keep.Count; k++)
+            if (keep[k].Count > lim.MaxOptionsPerTier)
+            {
+                warnings.Add($"nhóm {k + 1} \"{tiers[k].Name}\": {keep[k].Count} lựa chọn → {lim.MaxOptionsPerTier}");
+                keep[k] = keep[k].Take(lim.MaxOptionsPerTier).ToList();
+            }
+        if (keep.Count == 2 && keep[0].Count * keep[1].Count > lim.MaxCombinationsTwoTiers)
+        {
+            var (a, b) = (keep[0].Count, keep[1].Count);
+            while (keep[0].Count * keep[1].Count > lim.MaxCombinationsTwoTiers)
+            {
+                var k = keep[1].Count > 1 ? 1 : 0;
+                keep[k].RemoveAt(keep[k].Count - 1);
+            }
+            warnings.Add($"2 nhóm {a}×{b} = {a * b} tổ hợp → {keep[0].Count}×{keep[1].Count}");
+        }
+
+        // 2. Model: bỏ model trỏ lựa chọn đã bỏ / chỉ số hỏng / trùng tổ hợp; bỏ giá ngoài khoảng.
+        var keepSets = keep.Select(k => k.ToHashSet()).ToList();
+        var pending = new List<(int[] Tier, long Price, bool OutOfStock)>();
+        var pendingAt = new Dictionary<string, int>(StringComparer.Ordinal);
+        int droppedByCut = 0, droppedByPrice = 0, droppedDuplicate = 0;
+        foreach (var m in listing.Models)
+        {
+            var ti = m.TierIndex.ToArray();
+            if (ti.Length != tiers.Count || ti.Where((x, k) => !keepSets[k].Contains(x)).Any())
+            {
+                if (ti.Length == tiers.Count && ti.Where((x, k) => excluded.Contains((k, x))).Any()) continue;
+                droppedByCut++;
+                continue;
+            }
+            // Hết hàng lúc cào (khi bật): giữ dòng, ghi tồn 0 — ma trận 2 nhóm phải đủ tổ hợp. Lựa chọn hết cả hàng / cột bị loại ở SolveOutOfStock.
+            var outOfStock = dropOutOfStock && m.HasStock == false;
+            if (pendingAt.TryGetValue(string.Join(",", ti), out var at))
+            {
+                droppedDuplicate++;
+                // Trùng tổ hợp: giữ model đầu; riêng khi bật bỏ hết hàng thì model còn hàng (giá trong khoảng) thay model hết đã giữ.
+                if (pending[at].OutOfStock && !outOfStock && m.Price >= lim.MinPrice && m.Price <= lim.MaxPrice)
+                    pending[at] = (ti, m.Price, false);
+                continue;
+            }
+            pendingAt[string.Join(",", ti)] = pending.Count;
+            pending.Add((ti, m.Price, outOfStock));
+        }
+        var selected = new List<(int[] Tier, long Price, bool OutOfStock)>();
+        foreach (var s in pending)
+        {
+            if (s.Price < lim.MinPrice || s.Price > lim.MaxPrice) droppedByPrice++;
+            else selected.Add(s);
+        }
+        if (droppedByCut > 0) warnings.Add($"bỏ {droppedByCut} model thuộc lựa chọn đã cắt");
+        if (droppedDuplicate > 0)
+            warnings.Add($"bỏ {droppedDuplicate} model trùng tổ hợp phân loại ("
+                         + (dropOutOfStock ? "giữ model còn hàng, rồi model đầu)" : "giữ model đầu)"));
+        if (droppedByPrice > 0) warnings.Add($"bỏ {droppedByPrice} model giá ngoài khoảng {lim.MinPrice}–{lim.MaxPrice}");
+
+        // 3. Tỉ lệ đắt / rẻ: giữ cụm lớn nhất [p, p × trần] (hoà thì cụm rẻ hơn).
+        if (selected.Count > 0)
+        {
+            var prices = selected.Select(s => s.Price).OrderBy(p => p).ToList();
+            if (prices[^1] > prices[0] * lim.MaxPriceRatio)
+            {
+                if (dropOutOfStock)
+                {
+                    // Bật bỏ hết hàng: thử MỌI mốc dưới (mọi giá), dựng nốt bước 4 / 4b cho từng cụm rồi giữ cụm cho nhiều dòng CÒN hàng
+                    // nhất (hoà → nhiều dòng hơn → mốc rẻ hơn). Chấm theo kết quả cuối vì ma trận đủ tổ hợp có thể làm cụm "nhiều model
+                    // còn hàng" ra ít dòng hơn cụm khác.
+                    (string[] Warnings, List<List<int>> Keep, List<(int[] Tier, long Price, bool OutOfStock)> Selected)? bestCluster = null;
+                    (int, int) bestScore = (0, 0);
+                    string? lastFail = null;
+                    foreach (var lo in prices.Distinct())
+                    {
+                        var inCluster = selected.Where(s => s.Price >= lo && s.Price <= lo * lim.MaxPriceRatio).ToList();
+                        var candidateWarnings = new List<string>
+                        {
+                            $"giá đắt/rẻ {prices[^1]}/{prices[0]} > {lim.MaxPriceRatio}: giữ cụm {lo}–{lo * lim.MaxPriceRatio}, bỏ {selected.Count - inCluster.Count} model",
+                        };
+                        var done = CompleteSelection(tiers, keep, inCluster, candidateWarnings, true, out var failReason);
+                        if (done is null) { lastFail = failReason; continue; }
+                        var score = (done.Value.Selected.Count(s => !s.OutOfStock), done.Value.Selected.Count);
+                        if (score.Item1 > 0 && score.CompareTo(bestScore) > 0)
+                            (bestScore, bestCluster) = (score, (candidateWarnings.ToArray(), done.Value.Keep, done.Value.Selected));
+                    }
+                    if (bestCluster is null) return Fail(lastFail ?? AllZeroStockReason);
+                    warnings.AddRange(bestCluster.Value.Warnings);
+                    return new PlanRun(bestCluster.Value.Keep, bestCluster.Value.Selected, warnings, null);
+                }
+                long bestLo = prices[0];
+                var bestCount = 0;
+                foreach (var lo in prices.Distinct())
+                {
+                    var n = prices.Count(p => p >= lo && p <= lo * lim.MaxPriceRatio);
+                    if (n > bestCount) (bestCount, bestLo) = (n, lo);
+                }
+                var before = selected.Count;
+                selected = selected.Where(s => s.Price >= bestLo && s.Price <= bestLo * lim.MaxPriceRatio).ToList();
+                warnings.Add($"giá đắt/rẻ {prices[^1]}/{prices[0]} > {lim.MaxPriceRatio}: giữ cụm {bestLo}–{bestLo * lim.MaxPriceRatio}, bỏ {before - selected.Count} model");
+            }
+        }
+        if (selected.Count == 0) return Fail(NoValidModelReason);
+
+        var finished = CompleteSelection(tiers, keep, selected, warnings, dropOutOfStock, out var matrixFail);
+        return finished is null ? Fail(matrixFail!) : new PlanRun(finished.Value.Keep, finished.Value.Selected, warnings, null);
+    }
+
+    /// <summary>Bước 4 + 4b trên một tập model đã lọc giá: bỏ lựa chọn không còn model, rồi (2 nhóm) dựng ma trận đủ tổ hợp.
+    /// <paramref name="keepIn"/> không bị sửa. Null = không dựng được ma trận (<paramref name="failReason"/>).</summary>
+    private static (List<List<int>> Keep, List<(int[] Tier, long Price, bool OutOfStock)> Selected)? CompleteSelection(
+        IReadOnlyList<ListingTier> tiers, List<List<int>> keepIn, List<(int[] Tier, long Price, bool OutOfStock)> selected,
+        List<string> warnings, bool maximizeSellable, out string? failReason)
+    {
+        failReason = null;
+        var keep = keepIn.Select(k => k.ToList()).ToList();
+
+        // 4. Lựa chọn không còn model thì bỏ.
+        for (var k = 0; k < keep.Count; k++)
+        {
+            var used = selected.Select(s => s.Tier[k]).ToHashSet();
+            var removed = keep[k].Where(x => !used.Contains(x)).ToList();
+            if (removed.Count > 0)
+            {
+                warnings.Add($"nhóm {k + 1}: bỏ {removed.Count} lựa chọn không còn model ("
+                             + string.Join(", ", removed.Select(x => tiers[k].Options[x])) + ")");
+                keep[k] = keep[k].Where(used.Contains).ToList();
+            }
+        }
+
+        // 4b. 2 nhóm: ma trận phải ĐỦ — mỗi tổ hợp còn lại đều có model (Shopee không nhận tổ hợp trống).
+        if (keep.Count == 2 && !CompleteMatrix(tiers, keep, selected, warnings, maximizeSellable))
+        {
+            failReason = "không dựng được ma trận 2 nhóm phân loại đủ tổ hợp";
+            return null;
+        }
+        if (keep.Count == 2)
+        {
+            var sets = keep.Select(k => k.ToHashSet()).ToList();
+            selected = selected.Where(s => sets[0].Contains(s.Tier[0]) && sets[1].Contains(s.Tier[1])).ToList();
+        }
+        return (keep, selected);
+    }
+
+    /// <summary>Lựa chọn hết hàng: mọi model của nó (còn lại sau khi bỏ lựa chọn hết hàng khác) đều <c>OutOfStock</c>. Bỏ lựa chọn
+    /// + model của nó khỏi <paramref name="models"/>, lặp tới ổn định (bỏ một lựa chọn có thể làm lựa chọn nhóm kia hết sạch). Trả
+    /// các lựa chọn đã bỏ (nhóm, chỉ số lựa chọn gốc).</summary>
+    private static List<(int Tier, int Option)> DropDeadOptions(int tierCount,
+        ref List<(int[] Tier, long Price, bool OutOfStock)> models)
+    {
+        var dead = new List<(int Tier, int Option)>();
+        while (true)
+        {
+            var round = FindDeadOptions(tierCount, models);
+            if (round.Count == 0) return dead;
+            dead.AddRange(round);
+            var snapshot = round;
+            models = models.Where(s => !snapshot.Any(d => s.Tier[d.Tier] == d.Option)).ToList();
+        }
+    }
+
+    private static List<(int Tier, int Option)> FindDeadOptions(int tierCount,
+        List<(int[] Tier, long Price, bool OutOfStock)> models)
+    {
+        var dead = new List<(int Tier, int Option)>();
+        for (var k = 0; k < tierCount; k++)
+            foreach (var g in models.GroupBy(s => s.Tier[k]).OrderBy(g => g.Key))
+                if (g.All(s => s.OutOfStock)) dead.Add((k, g.Key));
+        return dead;
+    }
+
+    /// <summary>
+    /// Ma trận 2 nhóm đủ tổ hợp. Sửa <paramref name="keep"/> tại chỗ; false = không còn ma trận nào (SP bị bỏ). Tắt (mặc định):
+    /// <see cref="GreedyMatrix"/> y như cũ. Bật (<paramref name="maximizeSellable"/>, bỏ hết hàng): vẫn chạy cách cũ làm mốc, rồi tìm
+    /// ma trận đủ tổ hợp có NHIỀU Ô CÒN HÀNG nhất (hoà → nhiều dòng hơn sau khi bỏ lựa chọn toàn hết); chỉ đổi khi tốt hơn hẳn mốc.
+    /// Duyệt mọi tập con của nhóm nhỏ, nhóm lớn lấy các lựa chọn có đủ ô với cả tập con đó — tối ưu thật, không tham lam. Với trần mặc
+    /// định (tích hai nhóm ≤ 50) nhóm nhỏ chỉ ≤ 7 lựa chọn (≤ 128 tập); trần duyệt là 12 lựa chọn (4.096 tập) để vẫn đúng nếu giới hạn
+    /// đổi — nhóm nhỏ quá 12 thì giữ kết quả cách cũ.
     /// </summary>
     private static bool CompleteMatrix(IReadOnlyList<ListingTier> tiers, List<List<int>> keep,
-        List<(int[] Tier, long Price, bool OutOfStock)> selected, List<string> warnings)
+        List<(int[] Tier, long Price, bool OutOfStock)> selected, List<string> warnings, bool maximizeSellable)
     {
         var present = selected.Select(s => (s.Tier[0], s.Tier[1])).ToHashSet();
+        if (!maximizeSellable) return GreedyMatrix(tiers, keep, present, warnings);
+
+        var cells = selected.ToDictionary(s => (s.Tier[0], s.Tier[1]), s => s.OutOfStock);
+        var greedyKeep = keep.Select(k => k.ToList()).ToList();
+        var greedyWarnings = new List<string>();
+        var greedyOk = GreedyMatrix(tiers, greedyKeep, present, greedyWarnings);
+        var greedyScore = greedyOk ? ScoreMatrix(greedyKeep[0], greedyKeep[1], cells) : (-1, -1);
+
+        var small = keep[0].Count <= keep[1].Count ? 0 : 1;
+        var bestScore = greedyScore;
+        List<int>? bestSmall = null, bestLarge = null;
+        if (keep[small].Count <= 12)
+            for (var mask = 1; mask < 1 << keep[small].Count; mask++)
+            {
+                var chosen = keep[small].Where((_, i) => (mask >> i & 1) == 1).ToList();
+                var large = keep[1 - small].Where(y => chosen.All(x => present.Contains(small == 0 ? (x, y) : (y, x)))).ToList();
+                if (large.Count == 0) continue;
+                var score = small == 0 ? ScoreMatrix(chosen, large, cells) : ScoreMatrix(large, chosen, cells);
+                if (score.CompareTo(bestScore) > 0) (bestScore, bestSmall, bestLarge) = (score, chosen, large);
+            }
+
+        if (bestSmall is null)
+        {
+            if (!greedyOk) return false;
+            (keep[0], keep[1]) = (greedyKeep[0], greedyKeep[1]);
+            warnings.AddRange(greedyWarnings);
+            return true;
+        }
+        var newKeep = new List<List<int>> { small == 0 ? bestSmall : bestLarge!, small == 0 ? bestLarge! : bestSmall };
+        for (var k = 0; k < 2; k++)
+        {
+            foreach (var x in keep[k].Where(x => !newKeep[k].Contains(x)))
+                warnings.Add($"nhóm {k + 1}: bỏ lựa chọn \"{tiers[k].Options[x]}\" để ma trận đủ tổ hợp mà còn nhiều dòng còn hàng nhất");
+            keep[k] = newKeep[k];
+        }
+        return true;
+    }
+
+    /// <summary>Điểm một ma trận chữ nhật <paramref name="rows"/> × <paramref name="cols"/> (đã đủ ô): (số ô còn hàng, số dòng còn lại sau
+    /// khi bỏ hàng / cột toàn hết hàng).</summary>
+    private static (int Sellable, int Rows) ScoreMatrix(List<int> rows, List<int> cols, Dictionary<(int, int), bool> cells)
+    {
+        int sellable = 0;
+        HashSet<int> aliveRows = [], aliveCols = [];
+        foreach (var r in rows)
+            foreach (var c in cols)
+                if (cells.TryGetValue((r, c), out var outOfStock) && !outOfStock)
+                {
+                    sellable++;
+                    aliveRows.Add(r);
+                    aliveCols.Add(c);
+                }
+        return (sellable, aliveRows.Count * aliveCols.Count);
+    }
+
+    /// <summary>
+    /// Cách cũ: bỏ lựa chọn cho tới khi mọi tổ hợp (nhóm 1 × nhóm 2) còn lại đều có model. Thử bỏ ở nhóm 2 trước: mỗi lần bỏ lựa
+    /// chọn thiếu nhiều ô nhất (hoà thì cái cuối). Bỏ nhóm 2 về 0 thì quay lại, làm tương tự với nhóm 1.
+    /// </summary>
+    private static bool GreedyMatrix(IReadOnlyList<ListingTier> tiers, List<List<int>> keep, HashSet<(int, int)> present,
+        List<string> warnings)
+    {
         foreach (var drop in new[] { 1, 0 })
         {
             var other = 1 - drop;

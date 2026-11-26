@@ -1145,3 +1145,69 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `ImportShopMatcher`, `ImportPostClickClassifier`, `ProductLimitToastClassifier` (`workspace/src/Shopee.Core/BigSeller/`), `workspace/src/Shopee.Core/MassUpload/Export/ExportSourceEdits.cs`
 - **Bằng chứng**: cùng việc bỏ dấu + `đ→d`, viết lại 4 lần; sửa luật một chỗ dễ lệch chỗ khác.
 - **Vì sao không sửa ngay**: dọn mã, không đổi hành vi.
+
+### P-20261126-1 · [MỞ] · VỪA — Cách tính mới của ô "Bỏ SP / phân loại hết hàng" (cụm giá chấm theo dòng còn hàng, ma trận duyệt tập con) mới CHỈ áp cho SP có ít nhất 1 phân loại hết — user muốn test kỹ hơn rồi chọn lại có áp cho mọi SP không
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (`SolveOutOfStock`, `CompleteMatrix`, cụm tỉ lệ giá)
+- **Bằng chứng**: phản biện vòng 3 — SP không có phân loại hết, bật cách mới khác cách cũ ở 5.256–10.941/20.000 ca ngẫu nhiên; không ca nào ra ít dòng hơn; 2.351/20.000 ca cách cũ bỏ cả SP ("không dựng được ma trận") mà cách mới xuất được; có ca cùng số dòng nhưng giữ nhóm giá khác (10k thay vì 100k).
+- **Vì sao không sửa ngay**: user chốt 2026-11-26: tạm chỉ áp cho SP có hết hàng, note lại để test kỹ và chọn lại.
+
+### P-20261126-2 · [MỞ] · VỪA — Model trùng tổ hợp (`tier_index` trùng): model còn hàng thay model hết mà không xét cụm tỉ lệ giá → bị cụm loại, ô thủng, ma trận bỏ cả lựa chọn còn hàng
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (~485, chống trùng trong `RunPlan`)
+- **Bằng chứng**: phản biện vòng 3 — ca 2×2 giá 100k, ô Q0/R0 model hết 100k + model còn 900k: tắt 4 dòng (3 còn), bật 2 dòng; quét ngẫu nhiên 7/60.000 ca vi phạm "bật ≥ tắt", đều có trùng. Hub: 1/1.271 SP đã cào có tổ hợp trùng.
+- **Vì sao không sửa ngay**: dữ liệu thật rất hiếm; hướng sửa: giữ mọi ứng viên của ô sang bước cụm giá.
+
+### P-20261126-3 · [MỞ] · VỪA — SP bị bỏ vì hết hàng vẫn đi hết đường ảnh (hỏi Hub, tải/chờ ảnh CDN) trước khi mapper bỏ
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Export/MassUploadExporter.cs` (bước ảnh ~448–500, trước "6. Map")
+- **Bằng chứng**: dev / nghiệm thu / phản biện vòng 1 — đọc luồng gọi; số đếm không sai, chỉ tốn thời gian và hạn mức CDN.
+- **Vì sao không sửa ngay**: tối ưu riêng: lọc sớm SP mọi model `has_stock=false` trước bước ảnh.
+
+### P-20261126-4 · [MỞ] · NHẸ — **Nghi ngờ**: chưa kiểm Shopee Seller Centre có nhận file mass upload có dòng `ps_stock = 0` lẫn dòng khác không
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (ghi tồn 0 cho tổ hợp hết lẻ của SP 2 nhóm)
+- **Bằng chứng**: mẫu `basic.xlsx` ghi `ps_stock|0|1` (số, không bắt buộc), plan cột L 0–999.999, validate nội bộ nhận 0 — chưa có lần upload thật.
+- **Vì sao không sửa ngay**: cần một lần upload thật để xác nhận.
+
+### P-20261126-5 · [MỞ] · NHẸ — Kiểm giá sửa từ Excel nguồn (`tooLow`) đếm cả model sắp bị bỏ vì hết hàng → cả SP quay về giá cào
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Export/ExportSourceEdits.cs:220-223`
+- **Bằng chứng**: phản biện vòng 1 — đọc code: model hết 50k + model 200k, chênh −50k → model hết ra 0 < MinPrice; có cảnh báo trong báo cáo. Chưa chạy ca.
+- **Vì sao không sửa ngay**: nằm ở phần GĐ8d, ngoài phạm vi.
+
+### P-20261126-6 · [MỞ] · NHẸ — Cắt trần số lựa chọn chạy trước lọc giá: lựa chọn chỉ có model giá ngoài khoảng (vd giá 0) vẫn chiếm chỗ trong trần 20/50, lựa chọn hợp lệ phía sau mất oan (có từ trước, cả bật lẫn tắt)
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (~447–463)
+- **Bằng chứng**: phản biện vòng 3 — suy từ code: 1 nhóm 25 lựa chọn, 3 đầu giá 0 → 17 dòng thay vì 20.
+- **Vì sao không sửa ngay**: hành vi cũ của mapper, ngoài phạm vi tính năng hết hàng.
+
+### P-20261126-7 · [MỞ] · NHẸ — `GreedyMatrix` (đường cũ) ưu tiên bỏ cả cột nhóm 2 và có khi bỏ SP "không dựng được ma trận" dù vẫn có ma trận đủ tổ hợp
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (~686–713)
+- **Bằng chứng**: phản biện vòng 2–3 — 2.351/20.000 ca ngẫu nhiên đường cũ bỏ SP mà cách mới xuất được.
+- **Vì sao không sửa ngay**: gắn với P-20261126-1 — chờ user chọn lại sau khi test kỹ.
+
+### P-20261126-8 · [MỞ] · NHẸ — Tồn kho mặc định của tài khoản cho phép = 0 → mọi SP xuất ra toàn tồn 0
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs:217`, `workspace/src/Shopee.Core/MassUpload/Seller/SellerAccount.cs:126`
+- **Bằng chứng**: phản biện vòng 1 — điều kiện chỉ chặn `< 0 or > 999_999`.
+- **Vì sao không sửa ngay**: ngoài phạm vi; cần user quyết có chặn 0 không.
+
+### P-20261126-9 · [MỞ] · NHẸ — `workspace/ShopeeWorkspace.sln` không chứa `Shopee.Upload` và `Shopee.Upload.Tests` → build solution không bắt lỗi app đăng SP
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/ShopeeWorkspace.sln`
+- **Bằng chứng**: `grep -c "Shopee.Upload" ShopeeWorkspace.sln` = 0; mọi vòng phải build/test Upload riêng.
+- **Vì sao không sửa ngay**: dọn hạ tầng build là việc riêng.
+
+### P-20261126-10 · [MỞ] · NHẸ — Fake `FakeExport` / `FakePrompts` / `NoImportPrompts` bị chép ở hai file test Upload — thêm member vào interface phải sửa hai chỗ
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/tests/Shopee.Upload.Tests/MainViewModelExportTests.cs`, `workspace/tests/Shopee.Upload.Tests/MainViewModelDropOutOfStockTests.cs`
+- **Bằng chứng**: dev vòng 2 — file test mới không được sửa file cũ (phiên khác đang sửa) nên phải chép fake.
+- **Vì sao không sửa ngay**: dọn khi không còn phiên khác sửa file test Export.
+
+### P-20261126-11 · [MỞ] · NHẸ — Cổng "chỉ áp cách tính mới cho SP có hết hàng" đếm cả model hỏng (chỉ số tier ngoài tầm) có `has_stock=false`
+- **Thấy lúc**: tính năng "Bỏ SP / phân loại hết hàng" khi xuất mass upload (2026-11-26)
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs:103`
+- **Bằng chứng**: dev — lưới 3×2 mọi `has_stock` null + model `[99,0]` giá 100k `false`: bật ra Màu 0/Size 0-1, tắt ra Màu 1-2/Size 0.
+- **Vì sao không sửa ngay**: model hỏng vốn không ra dòng, dữ liệu thật gần như không có; nếu cần thì lọc cổng qua cùng điều kiện `ValidModels`.
