@@ -157,10 +157,23 @@ public static class HubRoutes
     /// <item><c>GET {shopId}/products?status=&amp;includeGone=&amp;afterItemId=&amp;limit=</c> → <see cref="SellerShopProductsPage"/>.</item>
     /// <item><c>POST {shopId}/by-sku</c> body <see cref="SellerShopBySkuRequest"/> → <see cref="SellerShopBySkuResponse"/>: SP khớp SKU
     /// (trim, không phân biệt hoa thường), KỂ CẢ SP đã mất (quá trần → 400 <c>too-many-skus</c>).</item>
+    /// <item>GĐ15 — <c>PUT {shopId}/orders-shop</c> body <see cref="SellerShopOrdersShopRequest"/> → <see cref="SellerShopOrdersShopResponse"/>:
+    /// ghép shop này với shop bên app check đơn (bảng <c>shops</c> của Hub); <c>ordersShopId</c> null = bỏ ghép; id không có trong
+    /// <c>shops</c> → 400 <c>orders-shop-not-found</c>; shop chưa từng đồng bộ → 404 <c>shop-not-found</c>.</item>
+    /// <item>GĐ15 — <c>GET {shopId}/sales?days=N</c> → <see cref="SellerShopSalesResponse"/>: "bán gần nhất" + số đơn của từng SP CHƯA MẤT, tính
+    /// từ đơn (không huỷ) của shop check đơn đã ghép, khớp theo SKU; kèm mốc đơn đầu / cuối, lần gần nhất Hub nhận đơn, khoảng trống đơn dài
+    /// nhất và tỉ lệ khớp đơn ↔ SP trong cửa sổ N ngày (<c>days</c> 1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>, sai → 400 <c>days</c>;
+    /// bỏ qua thì không tính khoảng trống / tỉ lệ khớp); kèm username shop check đơn + các shop bán khác cùng ghép với nó. Chưa ghép → 409 <c>orders-shop-not-linked</c>; shop không có → 404.</item>
     /// </list>
     /// Client: <c>HubClient.SyncSellerShopAsync</c> / <c>GetSellerShopsAsync</c> / <c>GetSellerShopProductsAsync</c> /
-    /// <c>GetSellerShopBySkuAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
+    /// <c>GetSellerShopBySkuAsync</c> / <c>SetSellerShopOrdersShopAsync</c> / <c>GetSellerShopSalesAsync</c> /
+    /// <c>GetSellerShopOrdersShopsAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
     public const string SellerShops = "/api/seller-shops";
+
+    /// <summary>GET → <see cref="SellerShopOrdersShopListResponse"/>: các shop bên app check đơn (id, tên, username của bảng <c>shops</c> trên
+    /// Hub) để app Product Man cho user ghép (<see cref="SellerShops"/>/{shopId}/orders-shop). Route mới thay vì dùng <see cref="Shops"/>
+    /// (đã đánh dấu legacy, đang soak để gỡ). Auth Client.</summary>
+    public const string SellerShopOrdersShops = "/api/seller-shops/orders-shops";
 
     // ── Cấu hình BigSeller (client → hub upsert) ──
     /// <summary>Client đẩy (upsert) acc/shop BigSeller của máy mình lên hub — client giờ là nguồn phát sinh

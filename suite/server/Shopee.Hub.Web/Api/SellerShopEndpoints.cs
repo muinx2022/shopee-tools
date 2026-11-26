@@ -55,6 +55,50 @@ public static class SellerShopEndpoints
                 var skus = r.Skus.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 return Results.Json(await pdb.GetSellerShopBySkuAsync(id, skus, ct));
             }));
+
+        // ── GĐ15 "Shopee Product Man" ──
+        // Danh sách shop bên app check đơn (bảng shops SQLite) để user ghép. Chỉ id / tên / username — KHÔNG mật khẩu / cookie / proxy.
+        // Không cần Postgres. Route riêng thay vì /api/shops (legacy, đang soak để gỡ).
+        api.MapGet("orders-shops", (HubDatabase db) =>
+            Results.Json(new SellerShopOrdersShopListResponse(
+                db.ListShops().Select(x => new SellerShopOrdersShop(x.Id, x.Name, x.Username)).ToList())));
+
+        // Ghép / bỏ ghép shop bán ↔ shop check đơn. ordersShopId phải có trong shops (Hub tự kiểm: hai CSDL khác nhau, không có khoá ngoại).
+        api.MapPut("{shopId}/orders-shop", (string shopId, SellerShopOrdersShopRequest? r, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                if (r is null) return Results.BadRequest(new { error = "body-required" });
+                if (r.OrdersShopId is { } os && (os <= 0 || !db.ShopExists(os)))
+                    return Results.BadRequest(new { error = "orders-shop-not-found" });
+                if (!await pdb.SetSellerShopOrdersShopAsync(id, r.OrdersShopId, ct))
+                    return Results.Json(new { error = "shop-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                return Results.Json(new SellerShopOrdersShopResponse(id, r.OrdersShopId));
+            }));
+
+        // "Bán gần nhất" + số đơn của từng SP chưa mất. Chưa ghép (hoặc shop check đơn đã bị xoá khỏi Hub) → 409 orders-shop-not-linked.
+        // days (tuỳ chọn, 1..MaxSalesWindowDays): cửa sổ N ngày để tính khoảng trống đơn dài nhất + tỉ lệ khớp đơn ↔ SP; sai → 400 days.
+        api.MapGet("{shopId}/sales", (string shopId, string? days, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                int? soNgay = null;
+                if (days is not null)
+                {
+                    if (!int.TryParse(days.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+                        || n is < 1 or > SellerShopLimits.MaxSalesWindowDays)
+                        return Results.BadRequest(new { error = "days", max = SellerShopLimits.MaxSalesWindowDays });
+                    soNgay = n;
+                }
+                var (exists, ordersShop) = await pdb.GetSellerShopOrdersShopAsync(id, ct);
+                if (!exists) return Results.Json(new { error = "shop-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                if (ordersShop is not { } os || !db.ShopExists(os))
+                    return Results.Json(new { error = "orders-shop-not-linked" }, statusCode: StatusCodes.Status409Conflict);
+                var candidates = await pdb.GetSellerShopSaleCandidatesAsync(id, ct);
+                var khac = await pdb.GetOtherSellerShopsLinkedAsync(os, id, ct);
+                return Results.Json(SellerShopSalesCalc.Tinh(os, db.DocDonDeTinhBan(os, ct), candidates, DateTimeOffset.UtcNow, soNgay)
+                    with { OrdersShopUsername = db.ShopUsername(os), OtherLinkedShops = khac });
+            }));
     }
 
     /// <summary>shopId trên đường dẫn: số nguyên dương thuần chữ số; khác đi → null (400).</summary>

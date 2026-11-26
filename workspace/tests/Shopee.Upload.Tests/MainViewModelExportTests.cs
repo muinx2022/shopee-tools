@@ -211,6 +211,31 @@ public sealed class MainViewModelExportTests : IDisposable
         public Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyDictionary<string, long>>(SourceSkus);
 
+        // GĐ15: ghép shop check đơn + số liệu bán giả.
+        public List<SellerShopOrdersShop> OrdersShops { get; } = [];
+        public Dictionary<long, SellerShopSalesResponse> Sales { get; } = [];
+        public List<(long Shop, long? OrdersShop)> SetCalls { get; } = [];
+        public List<long> SalesCalls { get; } = [];
+        public Exception? SetFails { get; set; }
+        public Exception? SalesFails { get; set; }
+
+        public Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SellerShopOrdersShop>>(OrdersShops.ToList());
+
+        public Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default)
+        {
+            if (SetFails is not null) throw SetFails;
+            SetCalls.Add((shopId, ordersShopId));
+            return Task.CompletedTask;
+        }
+
+        public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default)
+        {
+            SalesCalls.Add(shopId);
+            if (SalesFails is not null) throw SalesFails;
+            return Task.FromResult(Sales.TryGetValue(shopId, out var r) ? r with { WindowDays = days } : null);
+        }
+
         public void OpenUrl(string url) => Opened.Add(url);
     }
 

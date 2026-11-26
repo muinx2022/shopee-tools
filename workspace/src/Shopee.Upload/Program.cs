@@ -15,8 +15,8 @@ public static class Program
         _instance = UploadSingleInstance.TryAcquire(UploadSingleInstance.DefaultMutexName());
         if (_instance is null)
         {
-            MessageBox.Show("Shopee Upload đang chạy trên máy này. Dùng cửa sổ đang mở (xem thanh tác vụ).",
-                "Shopee Upload", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Shopee Product Man đang chạy trên máy này. Dùng cửa sổ đang mở (xem thanh tác vụ).",
+                "Shopee Product Man", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 

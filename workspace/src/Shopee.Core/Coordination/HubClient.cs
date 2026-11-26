@@ -784,6 +784,38 @@ public sealed class HubClient : IDisposable
         return new SellerShopBySkuResponse(first!.Synced, first.LastSyncAt, items);
     }
 
+    // ── GĐ15 "Shopee Product Man": ghép shop bán ↔ shop check đơn, "bán gần nhất" của SP ──
+
+    /// <summary>Các shop bên app check đơn (bảng <c>shops</c> của Hub; chỉ id / tên / username) để ghép với shop bán
+    /// (<see cref="HubRoutes.SellerShopOrdersShops"/>). Lỗi: non-2xx → HttpRequestException. Dùng _http.</summary>
+    public async Task<List<SellerShopOrdersShop>> GetSellerShopOrdersShopsAsync(CancellationToken ct = default) =>
+        (await _http.GetFromJsonAsync<SellerShopOrdersShopListResponse>(HubRoutes.SellerShopOrdersShops, ct)
+         ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shops.")).Shops ?? [];
+
+    /// <summary>Ghép shop bán <paramref name="shopId"/> với shop check đơn <paramref name="ordersShopId"/> (null = bỏ ghép) —
+    /// <c>PUT {shopId}/orders-shop</c>. Lỗi: 400 <c>orders-shop-not-found</c> / 404 <c>shop-not-found</c> → HttpRequestException kèm mã
+    /// lỗi của Hub trong message. Dùng _http.</summary>
+    public async Task<SellerShopOrdersShopResponse> SetSellerShopOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default)
+    {
+        using var r = await _http.PutAsJsonAsync(SellerShopUrl(shopId, "/orders-shop"), new SellerShopOrdersShopRequest(ordersShopId), ct);
+        if (!r.IsSuccessStatusCode)
+            throw new HttpRequestException($"Hub từ chối ghép shop ({(int)r.StatusCode} {await ReadErrorCodeAsync(r, ct) ?? r.ReasonPhrase}).", null, r.StatusCode);
+        return await r.Content.ReadFromJsonAsync<SellerShopOrdersShopResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shop.");
+    }
+
+    /// <summary>"Bán gần nhất" + số đơn của từng SP chưa mất của shop (<c>GET {shopId}/sales</c>). <b>null</b> = shop CHƯA ghép shop check
+    /// đơn (409 <c>orders-shop-not-linked</c>). <paramref name="days"/> (1..3650) = cửa sổ N ngày để Hub tính khoảng trống đơn + tỉ lệ khớp. Lỗi khác (404, 5xx) → HttpRequestException. Dùng _bulkHttp (quét hết đơn của shop).</summary>
+    public async Task<SellerShopSalesResponse?> GetSellerShopSalesAsync(long shopId, int? days = null, CancellationToken ct = default)
+    {
+        var url = SellerShopUrl(shopId, "/sales") + (days is { } n ? "?days=" + n.ToString(CultureInfo.InvariantCulture) : "");
+        using var r = await _bulkHttp.GetAsync(url, ct);
+        if (r.StatusCode == HttpStatusCode.Conflict && await ReadErrorCodeAsync(r, ct) == "orders-shop-not-linked") return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopSalesResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops sales.");
+    }
+
     private static string SellerShopUrl(long shopId, string tail) =>
         shopId > 0 ? $"{HubRoutes.SellerShops}/{shopId.ToString(CultureInfo.InvariantCulture)}{tail}"
             : throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");

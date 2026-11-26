@@ -8,7 +8,7 @@ namespace Shopee.Upload.Import;
 /// <summary>Hộp thoại WPF thật của hai nút nhập (GĐ5c). Dựng bằng code — chỉ là bảng + vài nút, theo theme của app.</summary>
 public sealed class WpfImportPrompts : IImportPrompts
 {
-    private const string Title = "Shopee Upload";
+    private const string Title = "Shopee Product Man";
 
     private static Window? Owner => Application.Current?.MainWindow is { IsVisible: true } w ? w : null;
 

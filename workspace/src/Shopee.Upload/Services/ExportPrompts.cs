@@ -35,7 +35,7 @@ public interface IExportPrompts
 /// <summary>Hộp thoại WPF thật của panel xuất.</summary>
 public sealed class WpfExportPrompts : IExportPrompts
 {
-    private const string Title = "Shopee Upload";
+    private const string Title = "Shopee Product Man";
 
     private static Window? Owner => Application.Current?.MainWindow is { IsVisible: true } w ? w : null;
 

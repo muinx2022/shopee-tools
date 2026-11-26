@@ -13,11 +13,13 @@ public sealed class HubClientSellerShopTests
     private sealed class FakeHub(Func<HttpRequestMessage, string?, int, HttpResponseMessage> respond) : HttpMessageHandler
     {
         public List<(string Url, string? Body)> Calls { get; } = [];
+        public List<HttpMethod> Methods { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             var body = req.Content is null ? null : await req.Content.ReadAsStringAsync(ct);
             Calls.Add((req.RequestUri!.PathAndQuery, body));
+            Methods.Add(req.Method);
             return respond(req, body, Calls.Count);
         }
     }
@@ -83,5 +85,122 @@ public sealed class HubClientSellerShopTests
         Assert.Equal([1L, 2, 3], all.Select(p => p.ItemId));
         Assert.Equal(["/api/seller-shops/9/products?includeGone=true&afterItemId=0", "/api/seller-shops/9/products?includeGone=true&afterItemId=2"],
             hub.Calls.Select(x => x.Url));
+    }
+
+    // ─────────────── GĐ15: ghép shop check đơn + sales ───────────────
+
+    private static HttpResponseMessage Err(HttpStatusCode code, string body) =>
+        new(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    [Fact]
+    public async Task OrdersShops_GetDungDuongDan_DocDanhSach()
+    {
+        var hub = new FakeHub((req, _, _) => Json(new SellerShopOrdersShopListResponse([new(1, "A", "a1"), new(2, "B", null)])));
+        using var c = Client(hub);
+
+        var list = await c.GetSellerShopOrdersShopsAsync();
+
+        Assert.Equal(("/api/seller-shops/orders-shops", HttpMethod.Get), (hub.Calls.Single().Url, hub.Methods.Single()));
+        Assert.Equal([(1L, "A", (string?)"a1"), (2L, "B", null)], list.Select(s => (s.Id, s.Name, s.Username)));
+    }
+
+    [Fact]
+    public async Task OrdersShops_HubLoi_Nem() =>
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            Client(new FakeHub((_, _, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))).GetSellerShopOrdersShopsAsync());
+
+    [Fact]
+    public async Task SetOrdersShop_PutDungDuongDanVaBody_GhepVaBoGhep()
+    {
+        var hub = new FakeHub((_, body, _) =>
+            Json(new SellerShopOrdersShopResponse(7, System.Text.Json.JsonDocument.Parse(body!).RootElement.GetProperty("ordersShopId") is { ValueKind: System.Text.Json.JsonValueKind.Number } n ? n.GetInt64() : null)));
+        using var c = Client(hub);
+
+        var ghep = await c.SetSellerShopOrdersShopAsync(7, 5);
+        var bo = await c.SetSellerShopOrdersShopAsync(7, null);
+
+        Assert.Equal([HttpMethod.Put, HttpMethod.Put], hub.Methods);
+        Assert.Equal(["/api/seller-shops/7/orders-shop", "/api/seller-shops/7/orders-shop"], hub.Calls.Select(x => x.Url));
+        Assert.Equal(["{\"ordersShopId\":5}", "{\"ordersShopId\":null}"], hub.Calls.Select(x => x.Body));
+        Assert.Equal((7L, 5L), (ghep.ShopId, ghep.OrdersShopId!.Value));
+        Assert.Null(bo.OrdersShopId);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"orders-shop-not-found\"}", "orders-shop-not-found")]
+    [InlineData(HttpStatusCode.NotFound, "{\"error\":\"shop-not-found\"}", "shop-not-found")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"pg-unavailable\"}", "pg-unavailable")]
+    public async Task SetOrdersShop_HubTuChoi_NemKemMaLoiVaStatus(HttpStatusCode code, string body, string maLoi)
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.SetSellerShopOrdersShopAsync(7, 5));
+
+        Assert.Contains(maLoi, ex.Message);
+        Assert.Equal(code, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task SetOrdersShop_BodyLoiKhongPhaiJson_VanNemCoStatus()
+    {
+        using var c = Client(new FakeHub((_, _, _) => new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("<html>cf</html>") }));
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.SetSellerShopOrdersShopAsync(7, 5));
+        Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task SetOrdersShop_ShopIdSai_NemTruocKhiGoi()
+    {
+        var hub = new FakeHub((_, _, _) => Json(new SellerShopOrdersShopResponse(1, null)));
+        using var c = Client(hub);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.SetSellerShopOrdersShopAsync(0, 5));
+        Assert.Empty(hub.Calls);
+    }
+
+    [Fact]
+    public async Task Sales_200_DocDayDuCacTruong_KemDays()
+    {
+        var gio = new DateTimeOffset(2026, 11, 20, 3, 0, 0, TimeSpan.Zero);
+        var hub = new FakeHub((_, _, _) => Json(new SellerShopSalesResponse(3, gio.AddDays(-50), [new(10, gio, 2), new(11, null, 0, true)],
+            gio, gio.AddHours(-2), new SellerShopOrderGap(gio.AddDays(-9), gio), new SellerShopOrderMatch(30, 28, 10), 60)));
+        using var c = Client(hub);
+
+        var r = (await c.GetSellerShopSalesAsync(7, 60))!;
+
+        Assert.Equal("/api/seller-shops/7/sales?days=60", hub.Calls.Single().Url);
+        Assert.Equal(3, r.OrdersShopId);
+        Assert.Equal([(10L, 2, false), (11L, 0, true)], r.Items.Select(i => (i.ItemId, i.OrderCount, i.NoSku)));
+        Assert.Equal((gio, gio.AddHours(-2), 60), (r.OrdersTo!.Value, r.LastPushAt!.Value, r.WindowDays!.Value));
+        Assert.Equal(new SellerShopOrderGap(gio.AddDays(-9), gio), r.LongestGap);
+        Assert.Equal(new SellerShopOrderMatch(30, 28, 10), r.Match);
+    }
+
+    [Fact]
+    public async Task Sales_KhongTruyenDays_KhongCoQuery()
+    {
+        var hub = new FakeHub((_, _, _) => Json(new SellerShopSalesResponse(3, null, [])));
+        using var c = Client(hub);
+        await c.GetSellerShopSalesAsync(7);
+        Assert.Equal("/api/seller-shops/7/sales", hub.Calls.Single().Url);
+    }
+
+    [Fact]
+    public async Task Sales_409ChuaGhep_TraNull()
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(HttpStatusCode.Conflict, "{\"error\":\"orders-shop-not-linked\"}")));
+        Assert.Null(await c.GetSellerShopSalesAsync(7, 30));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "{\"error\":\"khac\"}")]            // 409 mã khác: không được nuốt thành "chưa ghép"
+    [InlineData(HttpStatusCode.Conflict, "<html>proxy</html>")]
+    [InlineData(HttpStatusCode.NotFound, "{\"error\":\"shop-not-found\"}")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"days\"}")]
+    [InlineData(HttpStatusCode.InternalServerError, "{}")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"pg-unavailable\"}")]
+    public async Task Sales_LoiKhac_Nem(HttpStatusCode code, string body)
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
+        await Assert.ThrowsAsync<HttpRequestException>(() => c.GetSellerShopSalesAsync(7, 30));
     }
 }

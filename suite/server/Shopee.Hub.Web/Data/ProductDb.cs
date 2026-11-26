@@ -233,6 +233,15 @@ WHERE p.item_id = x.item_id
   AND (p.video_urls IS NULL OR jsonb_typeof(p.video_urls) <> 'array' OR jsonb_array_length(p.video_urls) = 0)
   AND ltrim(x.id, '/') <> ''
   AND (x.id LIKE '%/%' OR lower(x.id) LIKE '%.mp4');"),
+        // GĐ15 "Shopee Product Man": (1) seller_shops.orders_shop_id = id shop bên app check đơn (bảng shops SQLite của Hub, KHÔNG phải
+        // shop_id Shopee) đã ghép với shop bán này — dùng chung mọi máy; không có khoá ngoại vì hai CSDL khác nhau (Hub tự kiểm tồn tại
+        // lúc PUT). (2) seller_shop_products.first_seen_at = mốc bắt đầu đợt ĐANG HOẠT ĐỘNG hiện tại của SP (upsert: giữ qua các lượt, đặt lại khi SP mất rồi hiện lại hoặc chuyển sang live — xem ProductDb.SellerShops.cs), backfill bằng
+        // synced_at hiện có (làm SP cũ trông "mới" hơn thật → lọc ra ít hơn, phía an toàn). Idempotent: ADD COLUMN IF NOT EXISTS + backfill
+        // chỉ chạm dòng còn NULL.
+        (9, @"
+ALTER TABLE seller_shops ADD COLUMN IF NOT EXISTS orders_shop_id bigint;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS first_seen_at timestamptz;
+UPDATE seller_shop_products SET first_seen_at = synced_at WHERE first_seen_at IS NULL;"),
     };
 
     public ProductDb(string connString)

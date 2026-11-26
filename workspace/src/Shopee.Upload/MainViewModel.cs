@@ -66,11 +66,13 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="shopeeShops">Màn "Đồng bộ Shopee" + gắn shop_id (GĐ10). null = <see cref="DisabledShopeeShopsService"/>.</param>
     /// <param name="uiState">Nhớ màn đang mở (GĐ10b). null = chỉ nhớ trong bộ nhớ.</param>
     /// <param name="now">Đồng hồ (cảnh báo đồng bộ quá 24 giờ); null = giờ máy.</param>
+    /// <param name="delay">Độ trễ có huỷ được (debounce ô "Tự nhập" của bộ lọc không bán được); null = <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</param>
     public MainViewModel(SellerAccountStore store, Action<Action> ui, Func<string, bool> confirm,
         Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener>? openerFactory = null,
         IImportPrompts? prompts = null, Func<IReadOnlyList<BigSellerShopInfo>>? bigSellerShops = null,
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
-        IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null)
+        IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         ShowBrowserFeatures = showBrowserFeatures;
         _store = store;
@@ -82,7 +84,7 @@ public sealed partial class MainViewModel : ObservableObject
         Settings = new SettingsForm();
         InitExport(export, exportPrompts);
         Load();
-        InitShopee(shopeeShops, uiState, now);
+        InitShopee(shopeeShops, uiState, now, delay);
     }
 
     /// <summary>Hiện phần proxy / Brave / đăng nhập Shopee / nhập mật khẩu / nhịp chạy (GĐ5a–5d). App GĐ8: false

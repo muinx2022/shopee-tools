@@ -38,12 +38,12 @@ public partial class MainWindow : Window
 
         if (_vm.IsDirty)
         {
-            var answer = MessageBox.Show(this, "Có thay đổi chưa lưu. Lưu trước khi thoát?", "Shopee Upload",
+            var answer = MessageBox.Show(this, "Có thay đổi chưa lưu. Lưu trước khi thoát?", "Shopee Product Man",
                 MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (answer == MessageBoxResult.Cancel) { e.Cancel = true; return; }
             if (answer == MessageBoxResult.Yes && !_vm.TrySave())
             {
-                MessageBox.Show(this, "Chưa lưu được — còn lỗi (xem khung đỏ). Sửa rồi thoát lại.", "Shopee Upload",
+                MessageBox.Show(this, "Chưa lưu được — còn lỗi (xem khung đỏ). Sửa rồi thoát lại.", "Shopee Product Man",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 e.Cancel = true;
                 return;

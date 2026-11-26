@@ -3,6 +3,7 @@ using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Shopee.Core.Coordination;
+using Shopee.Core.MassUpload;
 using Shopee.Upload.Forms;
 using Shopee.Upload.Services;
 
@@ -44,6 +45,9 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
     /// <summary>Shop trong app đang gắn shop này, hoặc "chưa gắn".</summary>
     [ObservableProperty] private string _linkedText = "chưa gắn";
 
+    /// <summary>GĐ15: id shop bên app check đơn (bảng <c>shops</c> của Hub) đã ghép với shop này; null = chưa ghép. Đổi khi user ghép / bỏ ghép.</summary>
+    [ObservableProperty] private long? _ordersShopId = info.OrdersShopId;
+
     private long Count(string status) => Info.Counts.TryGetValue(status, out var n) ? n : 0;
 }
 
@@ -51,7 +55,7 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
 public enum ShopeeProductTab { All, Live, Draft, Gone }
 
 /// <summary>Một dòng của lưới SP trên Shopee.</summary>
-public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bool duplicateSku)
+public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bool duplicateSku, SellerShopSaleItem? sale = null)
 {
     public SellerShopProduct Product { get; } = p;
 
@@ -84,8 +88,42 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
 
     public string Synced => BatchRow.Short(Product.SyncedAt);
 
+    /// <summary>GĐ15 — "Về app" (dd/MM/yyyy): mốc bắt đầu đợt ĐANG HOẠT ĐỘNG hiện tại của SP trên app (Hub thấy lần đầu; đặt lại khi SP mất rồi hiện lại
+    /// hoặc từ trạng thái khác lên "Đang hoạt động"). Không dùng ngày tạo trên Shopee.</summary>
+    public string VeApp => LocSpKhongBanDuoc.NgayVeApp(Product) is { } at ? MainViewModel.DayText(at) : "";
+
+    /// <summary>GĐ15 — "Bán gần nhất": ngày đơn mới nhất (không huỷ); "chưa có đơn"; "không rõ giờ" (có đơn nhưng Hub thiếu giờ đơn);
+    /// "không có SKU"; "tên không chứa SKU" (tên SP không kết thúc bằng đúng <c>parent_sku</c> nên đơn không khớp được); rỗng = chưa có số liệu bán
+    /// (shop chưa ghép / SP đã mất).</summary>
+    public string LastSold => sale is null ? ""
+        : sale.NoSku ? "không có SKU"
+        : sale.NameSkuMismatch ? "tên không chứa SKU"
+        : sale.LastSoldAt is { } at ? MainViewModel.DayText(at)
+        : LocSpKhongBanDuoc.CoDonKhongRoGio(sale) ? "không rõ giờ" : "chưa có đơn";
+
+    /// <summary>GĐ15 — "Số đơn" (không huỷ, mọi thời gian Hub có); rỗng khi không có số liệu / không SKU.</summary>
+    public string OrderCount => sale is null || sale.NoSku ? "" : sale.OrderCount.ToString("N0", CultureInfo.InvariantCulture);
+
     /// <summary>Trang sửa SP trên Seller Centre (bản nháp có đường riêng).</summary>
     public string Url => MainViewModel.SellerCentreUrl(Product);
+}
+
+/// <summary>Một shop bên app check đơn (bảng <c>shops</c> của Hub) trong ô ghép của màn "Đồng bộ Shopee" (GĐ15).</summary>
+public sealed class OrdersShopRow(SellerShopOrdersShop shop)
+{
+    public SellerShopOrdersShop Shop { get; } = shop;
+
+    public long Id => Shop.Id;
+
+    /// <summary>Tên + username (khi khác tên).</summary>
+    public string Display => string.IsNullOrWhiteSpace(Shop.Username) || string.Equals(Shop.Username, Shop.Name, StringComparison.OrdinalIgnoreCase)
+        ? Shop.Name : $"{Shop.Name} ({Shop.Username})";
+}
+
+/// <summary>Một mốc của ô "Không bán được trong": <see cref="Days"/> null = "Tự nhập" số ngày.</summary>
+public sealed record UnsoldPeriodOption(string Label, int? Days)
+{
+    public override string ToString() => Label;
 }
 
 /// <summary>
@@ -110,6 +148,29 @@ public sealed partial class MainViewModel
 
     /// <summary>Đang đặt ô chọn theo shop đã gắn (không phải user chọn) — không gắn lại.</summary>
     private bool _syncingPick;
+
+    // GĐ15: số liệu bán (Hub tính từ đơn của shop check đơn đã ghép) của shop đang xem. null = chưa ghép / chưa đọc được / đang đọc lại.
+    private SellerShopSalesResponse? _salesInfo;
+    private IReadOnlyDictionary<long, SellerShopSaleItem> _sales = new Dictionary<long, SellerShopSaleItem>();
+    private string _salesError = "";
+
+    /// <summary>MỘT bộ đếm chung cho MỌI lượt đọc số liệu bán (mở shop, đổi mốc ngày, vừa ghép xong…): kết quả của lượt cũ bị bỏ.</summary>
+    private int _salesLoad;
+
+    /// <summary>Độ trễ trước khi đọc sales sau khi sửa ô "Tự nhập" (gõ liền nhiều chữ số chỉ đọc một lần). Mili giây.</summary>
+    internal const int DebounceDocSoLieuBanMs = 400;
+
+    private Func<TimeSpan, CancellationToken, Task> _delay = Task.Delay;
+
+    /// <summary>Huỷ lượt đọc sales đang chạy (và đang đợi debounce) khi bắt đầu lượt mới / đổi shop / ghép lại — lượt cũ dừng thật, không chỉ bị bỏ kết quả.</summary>
+    private CancellationTokenSource? _salesCts;
+
+    /// <summary>Đang có lượt đọc số liệu bán chạy (lọc chưa dùng được) và mốc ngày lượt đó đang đọc cho.</summary>
+    private bool _salesLoading;
+    private int? _salesLoadingDays;
+
+    /// <summary>Lần tải danh sách shop check đơn gần nhất thất bại (không phải "shop không còn trong danh sách").</summary>
+    private bool _ordersShopsLoadFailed;
 
     // ─────────────── chọn màn ───────────────
 
@@ -170,6 +231,131 @@ public sealed partial class MainViewModel
 
     public string SyncHintText => SyncHint;
 
+    // ─────────────── GĐ15: ghép shop check đơn + lọc "Không bán được trong" ───────────────
+
+    /// <summary>Các shop bên app check đơn trên Hub (ứng viên của ô ghép).</summary>
+    public ObservableCollection<OrdersShopRow> OrdersShops { get; } = [];
+
+    /// <summary>Ô "Shop bên check đơn" của shop đang xem. Đổi ô chỉ là CHỌN TẠM — phải bấm "Ghép" và xác nhận mới lưu lên Hub.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(LinkOrdersShopCommand))]
+    private OrdersShopRow? _pickedOrdersShop;
+
+    /// <summary>Shop check đơn trùng tên với shop đang xem (chỉ khi shop chưa ghép và đúng MỘT shop trùng); bấm "Dùng gợi ý" và xác nhận mới lưu.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UseSuggestedOrdersShopCommand))]
+    private OrdersShopRow? _suggestedOrdersShop;
+
+    /// <summary>Đang lưu ghép lên Hub: các nút Ghép / Dùng gợi ý / Bỏ ghép mờ — mỗi lúc chỉ một PUT.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(LinkOrdersShopCommand), nameof(UseSuggestedOrdersShopCommand), nameof(ClearOrdersShopCommand))]
+    private bool _isSavingOrdersShop;
+
+    /// <summary>Dòng trạng thái của phần ghép: đang ghép với ai / gợi ý / nhắc ghép.</summary>
+    [ObservableProperty] private string _ordersLinkText = "";
+
+    /// <summary>Lỗi đọc danh sách shop check đơn / lỗi lưu ghép.</summary>
+    [ObservableProperty] private string _ordersShopError = "";
+
+    /// <summary>Các mốc của ô "Không bán được trong": 1 / 2 / 3 / 6 tháng (1 tháng = 30 ngày) hoặc "Tự nhập" số ngày.</summary>
+    public IReadOnlyList<UnsoldPeriodOption> UnsoldPeriods => UnsoldPeriodList;
+
+    private static readonly UnsoldPeriodOption[] UnsoldPeriodList =
+    [
+        new("1 tháng", LocSpKhongBanDuoc.NgayTuThang(1)), new("2 tháng", LocSpKhongBanDuoc.NgayTuThang(2)),
+        new("3 tháng", LocSpKhongBanDuoc.NgayTuThang(3)), new("6 tháng", LocSpKhongBanDuoc.NgayTuThang(6)),
+        new("Tự nhập (ngày)", null),
+    ];
+
+    /// <summary>Bật lọc "SP đang hoạt động không bán được trong N ngày". Tắt thì màn như cũ.</summary>
+    [ObservableProperty] private bool _unsoldFilterOn;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsUnsoldCustom))]
+    private UnsoldPeriodOption _unsoldPeriod = UnsoldPeriodList[0];
+
+    /// <summary>Ô "Tự nhập": số ngày, 1–3650.</summary>
+    [ObservableProperty] private string _unsoldCustomDays = "90";
+
+    /// <summary>Dòng tổng: "X / Y SP đang hoạt động không bán được trong N ngày" (+ số SP không xét); khi lọc bật mà không áp được thì nêu lý do.</summary>
+    [ObservableProperty] private string _unsoldSummary = "";
+
+    /// <summary>MỌI cảnh báo về độ tin cậy của dữ liệu đơn (mỗi cảnh báo một dòng): độ phủ, shop check đơn lâu không đẩy đơn, khoảng trống đơn,
+    /// tỉ lệ khớp đơn ↔ SP thấp (<see cref="LocSpKhongBanDuoc.CanhBaoDuLieu"/>).</summary>
+    [ObservableProperty] private string _unsoldWarning = "";
+
+    private bool _coCanhBaoDuLieu;
+
+    /// <summary>Cờ cho đợt 2 (xoá SP) chặn xoá: lọc đang bật VÀ (có ít nhất một cảnh báo dữ liệu HOẶC lọc không áp được vì thiếu số liệu bán).
+    /// Đợt 1 chỉ hiện, không chặn gì.</summary>
+    public bool CoCanhBaoDuLieu => _coCanhBaoDuLieu;
+
+    public bool IsUnsoldCustom => UnsoldPeriod?.Days is null;
+
+    /// <summary>Gợi ý (ToolTip) của ô "Tự nhập": khoảng hợp lệ lấy từ hằng của luật lọc, không ghi cứng số.</summary>
+    public string UnsoldCustomDaysHint => $"Số ngày, từ {LocSpKhongBanDuoc.NgayToiThieu} đến {LocSpKhongBanDuoc.NgayToiDa}";
+
+    /// <summary>Số ngày đang chọn; ô "Tự nhập" sai → null.</summary>
+    internal int? UnsoldDays => UnsoldPeriod.Days ?? LocSpKhongBanDuoc.DocSoNgay(UnsoldCustomDays);
+
+    /// <summary>Lý do thiếu số liệu bán (chưa chọn / chưa ghép / đang đọc / lỗi / Hub báo chưa ghép); null = đã có số liệu.</summary>
+    private string? UnsoldDataReason
+    {
+        get
+        {
+            if (SelectedHubShop is not { } shop) return "chưa chọn shop.";
+            if (shop.OrdersShopId is null) return "chưa ghép shop bên check đơn.";
+            if (_salesLoading) return "đang đọc số liệu bán từ Hub…";
+            if (_salesError.Length > 0) return _salesError;
+            if (_salesInfo is null) return "Hub báo shop chưa ghép shop check đơn (hoặc shop đó đã bị xoá) — ghép lại.";
+            return null;
+        }
+    }
+
+    /// <summary>Lý do lọc KHÔNG áp được lúc này; null = áp được. Bật lọc mà có lý do thì lưới RỖNG kèm lý do (không quay về hiện toàn bộ SP).</summary>
+    internal string? UnsoldBlockReason
+    {
+        get
+        {
+            if (UnsoldDataReason is { } r) return r;
+            if (UnsoldDays is not { } days) return $"số ngày không hợp lệ (nhập số nguyên từ {LocSpKhongBanDuoc.NgayToiThieu} đến {LocSpKhongBanDuoc.NgayToiDa}).";
+            if (_salesInfo!.WindowDays == days) return null;
+            return _salesInfo.WindowDays is null
+                ? "Hub chưa trả khoảng trống đơn / tỉ lệ khớp cho cửa sổ ngày này (Hub cũ?) — cập nhật Hub rồi bấm \"Làm mới\"."
+                : "đang đọc số liệu bán cho khoảng ngày mới…";
+        }
+    }
+
+    /// <summary>Lọc dùng được ngay lúc này (shop đã ghép, đã có số liệu bán đúng khoảng ngày đang chọn).</summary>
+    public bool CanUseUnsoldFilter => UnsoldBlockReason is null;
+
+    /// <summary>Ô lọc bật được: shop đang xem đã ghép shop check đơn, hoặc lọc đang bật (để còn tắt được). Chưa ghép → mờ.</summary>
+    public bool UnsoldControlsEnabled => UnsoldFilterOn || SelectedHubShop?.OrdersShopId is not null;
+
+    /// <summary>Nhắc dưới ô lọc khi lọc đang TẮT và chưa dùng được (lọc bật thì lý do nằm ở dòng tổng).</summary>
+    public string UnsoldDisabledHint => UnsoldFilterOn || SelectedHubShop is null || UnsoldDataReason is not { } r ? ""
+        : SelectedHubShop.OrdersShopId is null ? "Chưa ghép shop bên check đơn — chọn ở ô \"Shop bên check đơn\" rồi bấm \"Ghép\" để lọc SP không bán được."
+        : "Chưa lọc được: " + r;
+
+    partial void OnUnsoldFilterOnChanged(bool value)
+    {
+        OnPropertyChanged(nameof(UnsoldControlsEnabled));
+        EnsureSalesForDays();
+        ApplyShopeeFilter();
+    }
+
+    partial void OnUnsoldPeriodChanged(UnsoldPeriodOption value)
+    {
+        EnsureSalesForDays();
+        ApplyShopeeFilter();
+    }
+
+    partial void OnUnsoldCustomDaysChanged(string value)
+    {
+        EnsureSalesForDays(debounce: true);            // gõ ô "Tự nhập": đợi gõ xong rồi mới đọc
+        ApplyShopeeFilter();
+    }
+
     public bool IsShopeeTabAll { get => ShopeeTab == ShopeeProductTab.All; set { if (value) ShopeeTab = ShopeeProductTab.All; } }
     public bool IsShopeeTabLive { get => ShopeeTab == ShopeeProductTab.Live; set { if (value) ShopeeTab = ShopeeProductTab.Live; } }
     public bool IsShopeeTabDraft { get => ShopeeTab == ShopeeProductTab.Draft; set { if (value) ShopeeTab = ShopeeProductTab.Draft; } }
@@ -184,12 +370,18 @@ public sealed partial class MainViewModel
     partial void OnSelectedHubShopChanged(HubShopRow? value)
     {
         _shopeeAll = [];
+        _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
+        _salesCts?.Cancel();
+        SetSales(null, "", loading: value?.OrdersShopId is not null, loadingDays: UnsoldDays);
+        SyncOrdersPick();
+        OnPropertyChanged(nameof(UnsoldControlsEnabled));
         ApplyShopeeFilter();
         _ = RefreshShopeeProductsAsync();
     }
 
-    private void InitShopee(IShopeeShopsService? shopee, UploadUiState? uiState, Func<DateTimeOffset>? now)
+    private void InitShopee(IShopeeShopsService? shopee, UploadUiState? uiState, Func<DateTimeOffset>? now, Func<TimeSpan, CancellationToken, Task>? delay)
     {
+        if (delay is not null) _delay = delay;
         _shopee = shopee ?? DisabledShopeeShopsService.Instance;
         _uiState = uiState ?? new UploadUiState(null);
         if (now is not null) _now = now;
@@ -289,6 +481,7 @@ public sealed partial class MainViewModel
             ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
             return;
         }
+        await LoadOrdersShopsAsync();
         var keep = SelectedHubShop?.ShopId;
         var now = _now();
         HubShops.Clear();
@@ -339,7 +532,11 @@ public sealed partial class MainViewModel
         try { products = await _shopee.ListProductsAsync(shop.ShopId); }
         catch (Exception ex)
         {
-            if (mine == _shopeeLoad) ShopeeProductsStatus = "Không đọc được SP trên Shopee từ Hub: " + ex.Message;
+            if (mine == _shopeeLoad)
+            {
+                ShopeeProductsStatus = "Không đọc được SP trên Shopee từ Hub: " + ex.Message;
+                if (_salesLoading) { SetSales(null, "chưa đọc được SP của shop nên chưa có số liệu bán."); ApplyShopeeFilter(); }
+            }
             return;
         }
         var skus = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -358,7 +555,201 @@ public sealed partial class MainViewModel
         ApplyShopeeFilter();
         var last = shop.Info.LastSyncAt is { } at ? BatchRow.Short(at) : "chưa có";
         ShopeeProductsStatus = $"Lần đồng bộ cuối: {last}" + (shop.IsStale ? " — quá 24 giờ hoặc chưa đồng bộ, nên đồng bộ lại" : "") + "." + sourceNote;
+        // Số liệu bán đọc SAU lưới SP (lọc đang bật thì lưới rỗng kèm "đang đọc…" tới khi có số liệu).
+        await LoadSalesForAsync(shop);
     }
+
+    // ─────────────── GĐ15: ghép shop check đơn + số liệu bán ───────────────
+
+    /// <summary>Đọc danh sách shop check đơn trên Hub. Không ném: lỗi → <see cref="OrdersShopError"/> + giữ danh sách cũ + đặt cờ "không tải được".</summary>
+    private async Task LoadOrdersShopsAsync()
+    {
+        try
+        {
+            var list = await _shopee.ListOrdersShopsAsync();
+            OrdersShops.Clear();
+            foreach (var o in list.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)) OrdersShops.Add(new OrdersShopRow(o));
+            OrdersShopError = "";
+            _ordersShopsLoadFailed = false;
+        }
+        catch (Exception ex)
+        {
+            OrdersShopError = "Không đọc được danh sách shop bên check đơn trên Hub: " + ex.Message;
+            _ordersShopsLoadFailed = true;
+        }
+    }
+
+    /// <summary>Đặt ô chọn + dòng gợi ý / nhắc theo shop đang xem (không lưu gì lên Hub).</summary>
+    private void SyncOrdersPick()
+    {
+        var shop = SelectedHubShop;
+        var picked = shop?.OrdersShopId is { } id ? OrdersShops.FirstOrDefault(o => o.Id == id) : null;
+        PickedOrdersShop = picked;
+        SuggestedOrdersShop = null;
+        ClearOrdersShopCommand.NotifyCanExecuteChanged();
+        if (shop is null) { OrdersLinkText = ""; return; }
+        if (shop.OrdersShopId is { } linked)
+        {
+            OrdersLinkText = picked is not null ? $"Đang ghép với shop check đơn: {picked.Display}."
+                : _ordersShopsLoadFailed ? $"Đang ghép với shop check đơn id {linked} — chưa tải được danh sách shop check đơn nên chưa hiện được tên."
+                : $"Đang ghép với shop check đơn id {linked} (không còn trong danh sách của Hub).";
+            return;
+        }
+        if (_ordersShopsLoadFailed)
+        {
+            OrdersLinkText = "Chưa ghép shop bên check đơn — chưa tải được danh sách shop check đơn nên chưa chọn / gợi ý được.";
+            return;
+        }
+        var hits = GoiYShopCheckDon.GoiY(shop.Info.Name, OrdersShops.Select(o => o.Shop));
+        if (hits.Count == 1)
+        {
+            SuggestedOrdersShop = OrdersShops.First(o => o.Id == hits[0].Id);
+            OrdersLinkText = $"Chưa ghép. Gợi ý: shop check đơn \"{SuggestedOrdersShop.Display}\" trùng tên — bấm \"Dùng gợi ý\" để ghép (có hỏi xác nhận).";
+        }
+        else
+        {
+            OrdersLinkText = "Chưa ghép shop bên check đơn — chọn trong ô bên cạnh rồi bấm \"Ghép\" để biết SP nào bán được, SP nào không.";
+        }
+    }
+
+    private bool CanLinkOrdersShop() =>
+        !IsSavingOrdersShop && PickedOrdersShop is { } p && SelectedHubShop is { } s && p.Id != s.OrdersShopId;
+
+    private bool CanUseSuggestedOrdersShop() => !IsSavingOrdersShop && SuggestedOrdersShop is not null;
+
+    private bool CanClearOrdersShop() => !IsSavingOrdersShop && SelectedHubShop?.OrdersShopId is not null;
+
+    /// <summary>Nút "Ghép": ghép shop đang xem với shop đang chọn trong ô — hỏi xác nhận (áp dụng cho mọi máy) rồi mới lưu lên Hub.</summary>
+    [RelayCommand(CanExecute = nameof(CanLinkOrdersShop))]
+    private Task LinkOrdersShopAsync() => RequestOrdersShopAsync(PickedOrdersShop);
+
+    /// <summary>Nút "Dùng gợi ý": như "Ghép" nhưng với shop được gợi ý — cũng phải qua hộp xác nhận.</summary>
+    [RelayCommand(CanExecute = nameof(CanUseSuggestedOrdersShop))]
+    private Task UseSuggestedOrdersShopAsync() => RequestOrdersShopAsync(SuggestedOrdersShop);
+
+    /// <summary>Nút "Bỏ ghép": cũng hỏi xác nhận (áp dụng cho mọi máy).</summary>
+    [RelayCommand(CanExecute = nameof(CanClearOrdersShop))]
+    private Task ClearOrdersShopAsync() => RequestOrdersShopAsync(null);
+
+    /// <summary>Hỏi xác nhận rồi lưu ghép. Không xác nhận → không làm gì (ô chọn tạm giữ nguyên).</summary>
+    private async Task RequestOrdersShopAsync(OrdersShopRow? target)
+    {
+        if (IsSavingOrdersShop || SelectedHubShop is not { } shop) return;
+        var question = target is null
+            ? $"Bỏ ghép \"{shop.Name}\" khỏi shop check đơn? Áp dụng cho mọi máy."
+            : $"Ghép \"{shop.Name}\" với \"{target.Display}\"? Áp dụng cho mọi máy.";
+        // Shop check đơn đã ghép với shop bán khác: báo trước (không chặn) — nhiều shop bán chung một shop check đơn thường là ghép nhầm.
+        if (target is not null && HubShops.Where(h => h.OrdersShopId == target.Id && h.ShopId != shop.ShopId).Select(h => h.Name).ToList() is { Count: > 0 } khac)
+            question += $"\n\nLưu ý: shop check đơn này đang ghép với {khac.Count} shop bán khác: {string.Join(", ", khac)}. " +
+                        "Ghép nhiều shop bán vào một shop check đơn thường là ghép nhầm.";
+        if (!_confirm(question)) return;
+        await SaveOrdersShopAsync(shop, target);
+    }
+
+    /// <summary>Lưu ghép lên Hub (mỗi lúc một PUT); xong thì đọc lại số liệu bán. Hub từ chối → báo lỗi, ô chọn quay về giá trị đã lưu.</summary>
+    internal async Task SaveOrdersShopAsync(HubShopRow shop, OrdersShopRow? target)
+    {
+        if (IsSavingOrdersShop) return;
+        IsSavingOrdersShop = true;
+        try
+        {
+            await _shopee.SetOrdersShopAsync(shop.ShopId, target?.Id);
+        }
+        catch (Exception ex)
+        {
+            OrdersShopError = $"Không lưu được ghép shop: {ex.Message}";
+            if (ReferenceEquals(shop, SelectedHubShop)) SyncOrdersPick();
+            return;
+        }
+        finally { IsSavingOrdersShop = false; }
+        OrdersShopError = "";
+        shop.OrdersShopId = target?.Id;
+        Log(target is null ? $"{shop.Name}: bỏ ghép shop check đơn." : $"{shop.Name}: ghép với shop check đơn {target.Display}.");
+        if (!ReferenceEquals(shop, SelectedHubShop)) return;
+        _salesLoad++;                                        // số liệu của lần ghép cũ không còn dùng được
+        _salesCts?.Cancel();
+        SetSales(null, "", loading: target is not null, loadingDays: UnsoldDays);
+        SyncOrdersPick();
+        OnPropertyChanged(nameof(UnsoldControlsEnabled));
+        ApplyShopeeFilter();
+        await LoadSalesForAsync(shop);
+    }
+
+    /// <summary>Đọc lại số liệu bán khi mốc ngày của bộ lọc đổi (Hub tính khoảng trống đơn + tỉ lệ khớp theo cửa sổ N ngày) hoặc khi vừa bật lọc.</summary>
+    private void EnsureSalesForDays(bool debounce = false)
+    {
+        if (!UnsoldFilterOn || SelectedHubShop is not { OrdersShopId: not null } shop || UnsoldDays is not { } days) return;
+        if (_salesLoading && _salesLoadingDays == days) return;            // đang đọc (hoặc đợi debounce) ĐÚNG mốc này: để nó chạy
+        if (!_salesLoading && _salesInfo?.WindowDays == days) return;      // đã có số liệu đúng mốc, không có lượt nào chạy: xong
+        if (_salesLoading && _salesInfo?.WindowDays == days)
+        {
+            // Đang đọc (hoặc đợi debounce) cho mốc KHÁC mà user quay lại mốc của số liệu đang có: huỷ lượt đó, dùng lại số liệu có sẵn —
+            // không để lượt kia về sau đè lên bằng số liệu của mốc khác (lưới rỗng mãi).
+            _salesLoad++;
+            _salesCts?.Cancel();
+            SetSales(_salesInfo, _salesError);
+            ApplyShopeeFilter();
+            return;
+        }
+        _ = LoadSalesForAsync(shop, debounce);                             // mốc khác hẳn: lượt mới tự huỷ lượt trước (tăng bộ đếm + huỷ token)
+    }
+
+    /// <summary>Đọc số liệu bán của shop cho mốc ngày đang chọn. Kết quả chỉ được nhận khi lượt này là lượt MỚI NHẤT, shop vẫn đang xem,
+    /// và <c>OrdersShopId</c> của phản hồi trùng shop check đơn đang ghép — không thì bỏ.</summary>
+    private async Task LoadSalesForAsync(HubShopRow shop, bool debounce = false)
+    {
+        var ticket = ++_salesLoad;
+        _salesCts?.Cancel();                                 // dừng thật lượt trước (Hub dừng quét đơn khi nhận huỷ)
+        var cts = _salesCts = new CancellationTokenSource();
+        var ct = cts.Token;
+        if (shop.OrdersShopId is not { } linked)
+        {
+            if (ReferenceEquals(shop, SelectedHubShop)) { SetSales(null, ""); ApplyShopeeFilter(); }
+            return;
+        }
+        var days = UnsoldDays;
+        SetSales(_salesInfo, _salesError, loading: true, loadingDays: days);
+        if (ReferenceEquals(shop, SelectedHubShop)) ApplyShopeeFilter();
+        if (debounce)
+        {
+            try { await _delay(TimeSpan.FromMilliseconds(DebounceDocSoLieuBanMs), ct); }
+            catch (OperationCanceledException) { return; }           // có lượt mới hơn: lượt này dừng, không đọc Hub
+            if (ticket != _salesLoad) return;
+        }
+        SellerShopSalesResponse? info = null;
+        var error = "";
+        try { info = await _shopee.GetSalesAsync(shop.ShopId, days, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception ex) { error = "không đọc được số liệu bán từ Hub: " + ex.Message; }
+        if (ticket != _salesLoad || !ReferenceEquals(shop, SelectedHubShop)) return;
+        if (info is not null && info.OrdersShopId != shop.OrdersShopId)
+        {
+            error = $"Hub trả số liệu của shop check đơn {info.OrdersShopId} nhưng app đang ghép {linked} — bấm \"Làm mới\".";
+            info = null;
+        }
+        SetSales(info, error);
+        ApplyShopeeFilter();
+        // Chốt: số liệu vừa nhận không phải của mốc ngày user đang chọn (mốc đã đổi mà lượt này không bị thay) → không dùng cho lọc (khối chặn
+        // đã giữ lưới rỗng vì WindowDays lệch), đọc lại theo mốc hiện tại. Chỉ khi mốc ĐÃ ĐỔI so với lúc gửi — Hub cũ không trả WindowDays không gây vòng lặp.
+        if (info?.WindowDays is not null && UnsoldDays != days && info.WindowDays != UnsoldDays) EnsureSalesForDays();
+    }
+
+    private void SetSales(SellerShopSalesResponse? info, string error, bool loading = false, int? loadingDays = null)
+    {
+        _salesInfo = info;
+        _salesError = error;
+        _salesLoading = loading;
+        _salesLoadingDays = loading ? loadingDays : null;
+        var map = new Dictionary<long, SellerShopSaleItem>();
+        if (info?.Items is { } items) foreach (var i in items) map.TryAdd(i.ItemId, i);
+        _sales = map;
+        OnPropertyChanged(nameof(CanUseUnsoldFilter));
+        OnPropertyChanged(nameof(UnsoldDisabledHint));
+        OnPropertyChanged(nameof(UnsoldControlsEnabled));
+    }
+
+    /// <summary>dd/MM/yyyy giờ địa phương.</summary>
+    internal static string DayText(DateTimeOffset at) => at.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 
     /// <summary>Dựng lại lưới theo tab + ô tìm + lọc SKU trùng; cập nhật số trên các tab.</summary>
     private void ApplyShopeeFilter()
@@ -383,12 +774,57 @@ public sealed partial class MainViewModel
                                    || (p.ParentSku ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
                                    || p.ItemId.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal)
                                    || (Source(p)?.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ?? false));
+        // GĐ15: lọc "không bán được trong N ngày" chồng lên tab / ô tìm (kết quả luôn là SP đang hoạt động). Bật lọc mà KHÔNG áp được
+        // (chưa ghép, đang đọc, lỗi, ngày sai…) thì lưới RỖNG kèm lý do — không quay về hiện toàn bộ SP.
+        KetQuaLocKhongBan? unsold = null;
+        var block = UnsoldFilterOn ? UnsoldBlockReason : null;
+        if (UnsoldFilterOn)
+        {
+            if (block is null)
+            {
+                unsold = LocSpKhongBanDuoc.Loc(_shopeeAll, _sales, UnsoldDays!.Value, _now());
+                var ids = unsold.KhongBanDuoc.Select(p => p.ItemId).ToHashSet();
+                rows = rows.Where(p => ids.Contains(p.ItemId));
+            }
+            else rows = [];
+        }
+        UpdateUnsoldTexts(unsold, block);
         ShopeeProducts.Clear();
-        foreach (var p in rows) ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p)));
+        foreach (var p in rows) ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId)));
         ShopeeTabAllText = $"Tất cả ({active.Count})";
         ShopeeTabLiveText = $"Đang hoạt động ({active.Count(p => p.Status == SellerShopStatuses.Live)})";
         ShopeeTabDraftText = $"Bản nháp ({active.Count(p => p.Status == SellerShopStatuses.Draft)})";
         ShopeeTabGoneText = $"Không còn ({_shopeeAll.Count - active.Count})";
+    }
+
+    /// <summary>Dòng tổng + các cảnh báo dữ liệu của bộ lọc "Không bán được trong" + cờ <see cref="CoCanhBaoDuLieu"/>.</summary>
+    private void UpdateUnsoldTexts(KetQuaLocKhongBan? r, string? block)
+    {
+        string summary = "", warning = "";
+        var co = false;
+        if (UnsoldFilterOn && block is not null)
+        {
+            summary = "Chưa có số liệu bán — không lọc được: " + block;
+            co = true;
+        }
+        else if (r is not null)
+        {
+            var n = UnsoldDays!.Value;
+            summary = $"{r.KhongBanDuoc.Count:N0} / {r.DangHoatDong:N0} SP đang hoạt động không bán được trong {n} ngày" +
+                      (r.KhongCoSku > 0 ? $" · {r.KhongCoSku:N0} SP không có SKU — không xét" : "") +
+                      (r.CoDonKhongRoGio > 0 ? $" · {r.CoDonKhongRoGio:N0} SP có đơn nhưng không rõ giờ — không xét" : "") +
+                      (r.TenKhongChuaDungSku > 0 ? $" · {r.TenKhongChuaDungSku:N0} SP tên không chứa đúng SKU — không xét" : "");
+            var ds = LocSpKhongBanDuoc.CanhBaoDuLieu(_salesInfo!, n, _now(), SelectedHubShop?.Name);
+            warning = string.Join("\n", ds);
+            co = ds.Count > 0;
+        }
+        UnsoldSummary = summary;
+        UnsoldWarning = warning;
+        if (_coCanhBaoDuLieu != co)
+        {
+            _coCanhBaoDuLieu = co;
+            OnPropertyChanged(nameof(CoCanhBaoDuLieu));
+        }
     }
 
     [RelayCommand]

@@ -1211,3 +1211,51 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs:103`
 - **Bằng chứng**: dev — lưới 3×2 mọi `has_stock` null + model `[99,0]` giá 100k `false`: bật ra Màu 0/Size 0-1, tắt ra Màu 1-2/Size 0.
 - **Vì sao không sửa ngay**: model hỏng vốn không ra dòng, dữ liệu thật gần như không có; nếu cần thì lọc cổng qua cùng điều kiện `ValidModels`.
+
+### P-20261126-12 · [MỞ] · VỪA — Bộ đủ `Shopee.Core.Tests` treo/lỗi ở test Harvest/IO khác nhau mỗi lần khi máy có tiến trình chạy song song
+- **Thấy lúc**: nghiệm thu GĐ15 đợt 1 (`workspace/plans/2026-11-17-app-dang-sp-shopee-mass-upload.md`), 2026-11-26
+- **Ở đâu**: `workspace/tests/Shopee.Core.Tests/JsonAtomicFileTests.cs` (`Save_HaiLuongCungGhiMotFile_CaHaiThanhCong_KhongMatFile`), `HarvestMediaServiceTests.cs:143`, `LocalMediaSettingsTests.cs:222`, `HarvestOutboxTests.Busy_TuThuLaiTrongNganSach_QuaThiNem`, `CdpTargetsTests.TryListTargetsAsync_KhongCoBrave_TraRong_KhongNem`
+- **Bằng chứng**: 5 lần chạy đủ bộ (lúc đó `ShopeeHarvest` và một testhost khác đang chạy): lần thì Failed 3, lần thì "Test host process crashed", lần thì kẹt 8 phút rồi bị blame giết. Test lỗi khác nhau mỗi lần, chạy riêng thì xanh. Có một lần chạy đủ xanh (2223 pass). **Nghi ngờ**: test nhạy với khoá file / thời gian khi CPU bị chiếm. Hang dump: scratchpad phiên GĐ15 (`blame\…hangdump.dmp`). Bản HEAD sạch `f6482f0` (chưa có GĐ15, chạy bằng `git archive`) chạy hết bộ, không sập, nhưng mất 1 giờ 1 phút và ra `Failed 2, Passed 2148`: một test đỏ là `LocalMediaSettingsTests.FileBiKhoaTam_ThuLaiNganRoiDocDuoc_KhongBaoLoi` (mong `G:\moi`, nhận `D:\shopee-images`; có thể do máy không có ổ G), test còn lại không đọc được tên. Vậy test đỏ đã có từ trước GĐ15. Việc host sập trên cây làm việc thì chưa tách được: do chạy song song hay do thay đổi trong cây. Khi máy yên (tắt `ShopeeHarvest`, không phiên nào chạy test) thì chạy lại đủ bộ một lần.
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ15
+
+### P-20261126-13 · [MỞ] · VỪA — Quét đơn chỉ lật tối đa 10 trang → app check đơn ngừng lâu thì đơn vượt trần không bao giờ lên Hub
+- **Thấy lúc**: phản biện GĐ15 đợt 1 (nguồn "bán được" = đơn trên Hub), 2026-11-26
+- **Ở đâu**: `suite/extensions/shopee-orders/constants.js:11` (`MAX_ORDER_PAGES = 10`), `suite/extensions/shopee-orders/flow-orders.js:65`
+- **Bằng chứng**: vòng `while (pageNo < MAX_ORDER_PAGES)`. Có hơn 10 trang đơn tồn khi app chạy lại thì phần dư bị bỏ, không có cảnh báo. Đơn đọc được đều có `first_seen_at` ≈ lúc chạy lại, nên cảnh báo khoảng trống của GĐ15 cũng không bắt được. Chưa đếm trên Hub thật xem đã có lượt nào chạm trần chưa (đã ghi vào danh sách chặn của GĐ15 đợt 2).
+- **Vì sao không sửa ngay**: thuộc app check đơn, GĐ15 không đụng `suite/orders`
+
+### P-20261126-14 · [MỞ] · VỪA — Một shop thật có thể có từ 2 dòng `shops` trên Hub (username là email subaccount và là `shop_login`), phép gộp không gộp được
+- **Thấy lúc**: phản biện GĐ15 đợt 1, 2026-11-26
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Data/HubDatabase.Shops.cs:43-70` (`MergeDuplicateShopsOnce`), `suite/suite/Shopee.Suite/Infrastructure/OrdersModuleHost.HubPush.cs:43-44` (`ResolveShopUsername` khi `ShopLogin` rỗng)
+- **Bằng chứng**: comment của hàm gộp mô tả đúng nguyên nhân (fallback lấy tạm email), nhưng SQL chỉ `GROUP BY LOWER(TRIM(username))`. **Nghi ngờ**, chưa đếm trên DB thật. Ảnh hưởng GĐ15: ghép một dòng sẽ thiếu đơn của dòng kia.
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ15
+
+### P-20261126-15 · [MỞ] · NHỎ — Hub đặt `shops.name` bằng username, nên tên "shop check đơn" hiện ra là tên đăng nhập
+- **Thấy lúc**: phản biện GĐ15 đợt 1 (gợi ý ghép theo tên hay trượt), 2026-11-26
+- **Ở đâu**: `suite/suite/Shopee.Suite/Infrastructure/OrdersModuleHost.HubPush.cs:49-50`
+- **Bằng chứng**: `ShopName = shopUsername`
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ15
+
+### P-20261126-16 · [MỞ] · NHỎ — Chữ "Shopee Upload" vẫn hiện ngoài cửa sổ app sau khi đổi tên thành "Shopee Product Man"
+- **Thấy lúc**: GĐ15 đợt 1 (đổi tên app), 2026-11-26
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Seller/ProxyAuthExtension.cs:43,58` (tên extension proxy, thấy trong trang extension của Brave), `workspace/extensions/shopee-seller-sync/manifest.json:5`, `workspace/extensions/shopee-seller-sync/README.md` (dòng 3, 32)
+- **Bằng chứng**: `grep -rn "Shopee Upload"`
+- **Vì sao không sửa ngay**: user chỉ yêu cầu thanh tiêu đề; đợt 1 không đụng extension
+
+### P-20261126-17 · [MỞ] · NHỎ — `dotnet` trong PATH của máy dev không có SDK
+- **Thấy lúc**: build GĐ15 đợt 1, 2026-11-26
+- **Ở đâu**: máy dev — `C:\Program Files\dotnet\dotnet.exe` (đứng trước trong PATH) không có SDK; SDK 8.0.423/424 nằm ở `%LOCALAPPDATA%\Microsoft\dotnet` (`DOTNET_ROOT`)
+- **Bằng chứng**: `dotnet build` báo "No .NET SDKs were found"; gọi bằng đường dẫn đầy đủ thì chạy
+- **Vì sao không sửa ngay**: cấu hình máy, không phải code
+
+### P-20261126-18 · [MỞ] · NHỎ — Route legacy `GET /api/shops` không còn consumer
+- **Thấy lúc**: GĐ15 đợt 1 (thêm route mới `GET /api/seller-shops/orders-shops`), 2026-11-26
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Api/ClientApiEndpoints.cs:282`
+- **Bằng chứng**: mỗi lần gọi ghi `LogWarning` "legacy endpoint hit"; comment ghi "HẾT consumer, đang soak trước khi gỡ"
+- **Vì sao không sửa ngay**: ngoài phạm vi GĐ15
+
+### P-20261126-19 · [MỞ] · NHỎ — Tính "bán gần nhất" bỏ qua khoá `sku` thật của từng SP trong `items_json`
+- **Thấy lúc**: phản biện vòng 3 của GĐ15 đợt 1, 2026-11-26
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/SellerShopSalesCalc.cs` (`SkuCuaDon`, comment dòng ~91); `SanPhamDonParser.cs:10,38-39`
+- **Bằng chứng**: SKU của đơn chỉ lấy từ `ExtractSku(tên)`. SP có tên không chứa SKU đã bị gắn `NameSkuMismatch` và không bị lọc ra, nên bộ lọc vẫn an toàn nhưng bỏ sót. Phải kiểm `sku` đó là SKU cha hay SKU phân loại rồi mới dùng.
+- **Vì sao không sửa ngay**: cải thiện độ phủ, không phải lỗi an toàn; để cân nhắc ở đợt 2

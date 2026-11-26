@@ -4,7 +4,7 @@ using Shopee.Core.MassUpload.Export;
 
 namespace Shopee.Upload.Services;
 
-/// <summary>Phần chạy thật của màn "SP trên Shopee" (GĐ10): đọc từ Hub danh sách shop đã đồng bộ + SP của một shop (extension
+/// <summary>Phần chạy thật của màn "Đồng bộ Shopee" (GĐ10, GĐ15): đọc từ Hub danh sách shop đã đồng bộ + SP của một shop (extension
 /// shopee-seller-sync đẩy lên), tra SKU → itemId gốc trong file Excel nguồn, mở trang SP trên Seller Centre. Chỉ xem, không sửa gì.
 /// App thật: <see cref="ShopeeShopsService"/>; test tiêm bản giả.</summary>
 public interface IShopeeShopsService
@@ -19,6 +19,18 @@ public interface IShopeeShopsService
 
     /// <summary>SKU → itemId gốc của các dòng file Excel nguồn (cả sheet, luật như lượt xuất). Ném khi không đọc được.</summary>
     Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default);
+
+    // ── GĐ15 "Shopee Product Man": ghép shop bán ↔ shop bên app check đơn, "bán gần nhất" của SP ──
+
+    /// <summary>Các shop bên app check đơn trên Hub (để ghép).</summary>
+    Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default);
+
+    /// <summary>Lưu ghép shop bán <paramref name="shopId"/> ↔ shop check đơn (null = bỏ ghép) lên Hub. Ném khi Hub từ chối.</summary>
+    Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default);
+
+    /// <summary>"Bán gần nhất" + số đơn từng SP, kèm dữ liệu độ tin cậy (khoảng trống đơn, tỉ lệ khớp) theo cửa sổ <paramref name="days"/> ngày;
+    /// <b>null</b> = shop chưa ghép shop check đơn (Hub 409).</summary>
+    Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default);
 
     /// <summary>Mở link trong trình duyệt mặc định.</summary>
     void OpenUrl(string url);
@@ -49,6 +61,15 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeSh
         return map;
     }
 
+    public async Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default) =>
+        await Client.GetSellerShopOrdersShopsAsync(ct).ConfigureAwait(false);
+
+    public async Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default) =>
+        await Client.SetSellerShopOrdersShopAsync(shopId, ordersShopId, ct).ConfigureAwait(false);
+
+    public async Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
+        await Client.GetSellerShopSalesAsync(shopId, days, ct).ConfigureAwait(false);
+
     public void OpenUrl(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
@@ -71,6 +92,15 @@ public sealed class DisabledShopeeShopsService : IShopeeShopsService
 
     public Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
+
+    public Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
 
     public void OpenUrl(string url) { }
 }

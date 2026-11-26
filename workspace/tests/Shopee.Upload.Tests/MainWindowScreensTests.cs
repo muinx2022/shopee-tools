@@ -39,6 +39,14 @@ public sealed class MainWindowScreensTests
         public Task<IReadOnlyDictionary<string, long>> ReadSourceSkusAsync(string workbookPath, string sheet, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
 
+        public Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<SellerShopOrdersShop>>([new(1, "ngxuanmui", "ngxuanmui"), new(2, "Shop kiểm đơn", "kd")]);
+
+        public Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
+            Task.FromResult<SellerShopSalesResponse?>(null);
+
         public void OpenUrl(string url) { }
     }
 

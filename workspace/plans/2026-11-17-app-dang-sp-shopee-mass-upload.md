@@ -1683,6 +1683,104 @@ lần đầu mở màn 2.
   - Gửi kèm response.
   - Nếu Seller Centre có xoá nhiều cùng lúc (tick nhiều → Xoá) thì lấy request đó, vì nó cho biết API có nhận nhiều id không.
 
+### GĐ15: "Shopee Product Man" — lọc SP không bán được, xoá SP qua extension (user yêu cầu 2026-11-26)
+
+**User chốt 2026-11-26:**
+- Nguồn "bán được" = **đơn của app check đơn trên Hub** (bảng `orders` SQLite của Hub), khớp SP theo SKU `B#####`. Không dùng số
+  "đã bán" của Shopee.
+- Xoá SP khỏi Shopee xong thì **gỡ hẳn SP đó khỏi danh sách shop trên Hub/app** → SKU đó xuất Excel đăng lại được.
+- Đổi tên app Upload (thanh tiêu đề) thành **"Shopee Product Man"**.
+- Chia 2 đợt. **Đợt 1** (đổi tên + ghép shop + lọc) làm ngay. **Đợt 2** (xoá) CHỜ request xoá SP đang hoạt động.
+- (sau phản biện vòng 1) Tuổi SP **chỉ tính từ ngày đồng bộ về app lần đầu** (`first_seen_at`), không dùng ngày tạo của Shopee
+  (user: "Cần gì ngày tạo. Chỉ cần tính từ ngày sync về app"). Cột "Ngày đăng" đổi thành "Về app". Bước 4 bên dưới đổi theo.
+- (phản biện vòng 1, phiên chính chốt) Thêm cảnh báo: shop check đơn lâu không đẩy đơn (> 3 ngày), khoảng trống không có đơn
+  trong cửa sổ (> 7 ngày), tỉ lệ đơn khớp SP < 50% (nghi ghép nhầm shop). Gom thành cờ `CoCanhBaoDuLieu` — đợt 2 dùng cờ này
+  để chặn xoá. Ghép shop phải bấm "Ghép" + xác nhận, không lưu theo ô chọn. Lọc bật mà chưa có số liệu → lưới rỗng kèm lý do.
+
+**Hiện trạng (khảo sát 2026-11-26):**
+- Hub build từ `suite/suite/Shopee.Core`, app Upload build từ `workspace/src/Shopee.Core`: **hai bản `Shopee.Core` riêng**. Route
+  (`HubRoutes.cs`) và DTO (`SellerShopDtos.cs`) thêm mới phải thêm **giống hệt ở cả hai bản**.
+- Đơn trên Hub: `orders(shop_id, order_sn, items_json, sku, status, status_description, cancel_reason, first_seen_at, synced_at…)`
+  trong SQLite (`HubDatabase.Orders.cs`). `shop_id` là id **nội bộ của Hub** (bảng `shops`, khoá `username` = tên đăng nhập shop
+  bên check đơn), KHÔNG phải shop_id Shopee. `items_json` = mảng `{name, variation, amount, image}`, không có item_id. Cột `sku` chỉ
+  lấy từ SP đầu (`ShopeeShippingNav.ExtractSku(tên)`). Đơn huỷ: `ShopeeShippingNav.LaDonHuy(status, statusDesc, cancelReason)`.
+- SP trên shop: `seller_shops` / `seller_shop_products` trong **Postgres** (`ProductDb.cs`, `ProductDb.SellerShops.cs`), khoá
+  `(shop_id Shopee, item_id)`, có `parent_sku`, `name`, `status`, `shopee_created_at` (tên trường Shopee là đoán, có thể null),
+  `synced_at`, `gone_at`. Migration mới nhất hiện là 8.
+- Hai CSDL khác nhau → ghép đơn ↔ SP làm bằng C# trên Hub, không JOIN SQL.
+
+#### Đợt 1
+
+1. **Đổi tên** app `workspace/src/Shopee.Upload` thành "Shopee Product Man": `Title` của `MainWindow.xaml`, dòng `h1` trên đầu
+   cửa sổ, tiêu đề các `MessageBox` (`App.xaml.cs`, `MainWindow.xaml.cs`, `Program.cs`, `Import/WpfImportPrompts.cs`…) và câu
+   "Shopee Upload đang chạy trên máy này". **Giữ nguyên** tên project, namespace, tên exe, thư mục dữ liệu, mutex single-instance.
+2. **Ghép shop bán (seller shop) ↔ shop bên check đơn** (lưu trên Hub, dùng chung mọi máy):
+   - Postgres migration 9: `seller_shops.orders_shop_id bigint NULL` (id bảng `shops` SQLite của Hub).
+   - Route `PUT /api/seller-shops/{shopId}/orders-shop` body `{ ordersShopId: long? }` (null = bỏ ghép). `ordersShopId` phải tồn tại
+     trong `shops` → không thì 400. `GET /api/seller-shops` trả thêm `ordersShopId`.
+   - App, màn "Đồng bộ Shopee": ô chọn "Shop bên check đơn" cho shop đang xem (danh sách lấy từ `GET /api/shops` sẵn có — dev
+     kiểm route này trả gì và quyền gì). Chưa ghép thì **gợi ý** shop có tên trùng (so không phân biệt hoa thường, bỏ khoảng trắng
+     thừa) nhưng **không tự lưu**; user bấm chọn mới lưu.
+3. **Hub tính "bán gần nhất"**: route `GET /api/seller-shops/{shopId}/sales` →
+   `{ ordersShopId, ordersFrom (first_seen_at nhỏ nhất của shop check đơn, null nếu chưa có đơn), items: [{ itemId, lastSoldAt?, orderCount }] }`.
+   - Chưa ghép → 409 `orders-shop-not-linked`.
+   - Luật (hàm thuần, tên tiếng Việt không dấu, test ma trận ca):
+     - SKU của một đơn = `ExtractSku(name)` của **từng** item trong `items_json` ∪ cột `sku`; so không phân biệt hoa thường, bỏ trắng.
+     - Đơn huỷ (`LaDonHuy`) **không tính**.
+     - Giờ đơn = `first_seen_at`, thiếu thì `synced_at`.
+     - Khoá SP = `parent_sku` (upper/trim); rỗng thì `ExtractSku(name)` của SP; vẫn rỗng → SP không khớp được (trả `lastSoldAt`
+       null, `orderCount` 0, kèm cờ `noSku: true`).
+     - Nhiều SP cùng SKU trong shop: SP nào cũng nhận cùng `lastSoldAt` / `orderCount` (không biết đơn rơi vào SP nào).
+   - Chỉ tính SP chưa mất (`gone_at IS NULL`).
+4. **Ngày đăng SP**: Postgres migration 9 thêm `seller_shop_products.first_seen_at timestamptz` — giữ mốc Hub thấy SP lần đầu
+   (upsert dùng COALESCE, không đè; **vòng sửa 3:** đặt lại `now()` khi SP mất rồi hiện lại hoặc chuyển từ trạng thái khác sang live). Backfill bằng `synced_at` hiện có (làm SP cũ trông "mới" hơn thật → lọc ra ít hơn, phía an
+   toàn). ~~"Ngày đăng" = `shopee_created_at`, null thì `first_seen_at`.~~ **Đổi (user 2026-11-26):** tuổi SP = chỉ
+   `first_seen_at` ("Về app"); null → không lọc ra. DTO SP trả thêm `firstSeenAt`.
+   - **Bổ sung sau phản biện vòng 1 (đã làm ở vòng sửa 2):** `GET sales?days=N` trả thêm `ordersTo`, `lastPushAt`
+     (`max(synced_at)`), `longestGap` (trong cửa sổ N, tính cả đoạn cuối tới "bây giờ"), `match` (đơn đã xét / có SKU / khớp ≥1 SP
+     kể cả SP đã mất), `windowDays`. App: cảnh báo chưa đẩy đơn > 3 ngày, khoảng trống > 7 ngày, khớp < 50% (≥ 20 đơn) → cờ
+     `CoCanhBaoDuLieu`. SP có đơn mà không rõ giờ → không xét. Ở bước 5 bên dưới: đọc "ngày đăng" là "Về app", cột "Ngày đăng"
+     là cột "Về app"; lọc bật mà không áp được → lưới rỗng kèm lý do (thay "ô lọc mờ"); ghép qua nút "Ghép" + xác nhận.
+5. **App lọc**, màn "Đồng bộ Shopee":
+   - Ô "Không bán được trong": 1 / 2 / 3 / 6 tháng, hoặc "Tự nhập" số ngày (1–3650). 1 tháng = 30 ngày. Nút/ô bật lọc; tắt lọc
+     thì màn như cũ.
+   - Lọc ra SP thoả **đủ cả**: trạng thái Đang hoạt động; chưa mất; ngày đăng ≤ hôm nay − N ngày; **không** có đơn (không huỷ)
+     trong N ngày gần nhất (`lastSoldAt` null hoặc < hôm nay − N). SP `noSku` **không** lọc ra (không biết có bán hay không), đếm
+     riêng: "N SP không có SKU — không xét".
+   - Cột thêm: "Bán gần nhất" (dd/MM/yyyy hoặc "chưa có đơn"), "Số đơn", "Ngày đăng".
+   - Dòng tổng: "X / Y SP đang hoạt động không bán được trong N ngày".
+   - **Cảnh báo phủ dữ liệu**: `ordersFrom` null → "Shop check đơn chưa có đơn nào trên Hub"; `ordersFrom` > hôm nay − N →
+     "Đơn của shop này mới có từ dd/MM/yyyy — SP lọc ra có thể đã bán trước ngày đó".
+   - Luật lọc là hàm thuần trong `workspace/src/Shopee.Core` (hoặc ViewModel nếu màn đang để luật ở đó), test ma trận ca: biên đúng
+     N ngày, `lastSoldAt` null, ngày đăng null, `noSku`, SP đã mất, trạng thái khác Đang hoạt động.
+   - Chưa ghép shop check đơn → ô lọc mờ + dòng nhắc ghép.
+6. **Không** đổi extension ở đợt 1. **Không** đụng app check đơn (`suite/orders`).
+
+**Tiêu chí nghiệm thu đợt 1:** build 0 warning (`workspace/ShopeeWorkspace.sln`, `suite/server/ShopeeHub.sln`); test cũ + mới
+xanh (`workspace/tests`, `suite/server/Shopee.Hub.Web.Tests`); hai bản `HubRoutes.cs` / `SellerShopDtos.cs` khớp nhau ở phần
+thêm mới; migration 9 idempotent; không còn chữ "Shopee Upload" hiện ra cho user trong app.
+
+#### Đợt 2 (CHỜ request xoá SP đang hoạt động)
+
+- App tick SP trong danh sách đã lọc → "Xoá SP đã chọn" → tạo **yêu cầu xoá** trên Hub (shop, item ids, mốc tạo).
+- Extension trên Seller Centre của đúng shop: thấy "App yêu cầu xoá N SP" → gõ N xác nhận → đọc lại, chỉ xoá SP còn Đang hoạt
+  động, có trong yêu cầu và chưa có đơn mới từ lúc tạo yêu cầu (Hub lọc lại lúc extension lấy yêu cầu) → lô + nút Dừng như GĐ14 →
+  đọc lại xác nhận → báo Hub id đã xoá thật → Hub gỡ hẳn các dòng đó → đồng bộ lại.
+- **Cần user gửi:** cURL (bỏ cookie) + response khi xoá tay 1 SP đang hoạt động, ưu tiên xoá nhiều SP cùng lúc.
+- **Chặn xoá ở đợt 2 (từ phản biện vòng 2, 2026-11-26):**
+  - `CoCanhBaoDuLieu` = true thì không cho tạo yêu cầu xoá. Riêng cảnh báo "khoảng trống > 7 ngày" sẽ luôn bật với shop bán chậm,
+    nên **hỏi user** có cho bỏ qua không.
+  - Số liệu bán phải mới: đọc lại ngay trước khi tạo yêu cầu. Lúc extension lấy yêu cầu, Hub lọc lại SP có đơn kể từ **mốc đọc số
+    liệu**, không phải mốc tạo yêu cầu.
+  - `lastPushAt` có thể "tươi" giả vì đơn cũ được đẩy lại. Thêm cảnh báo theo `OrdersTo` (đơn MỚI gần nhất) so với nhịp đơn thường
+    ngày của shop.
+  - Bằng chứng ghép đúng shop: so mã file ảnh `cf.shopee.vn/file/<id>` trong `items_json` với `cover_image` / `variations` của SP
+    shop bán. Ảnh được tải lên riêng cho từng shop nên mã khác nhau giữa các shop dùng chung nguồn SKU.
+  - Trước khi bật xoá, đếm trên Hub thật: số lượt quét đơn chạm trần 10 trang (`MAX_ORDER_PAGES`), và số đơn có `item_count` lớn hơn
+    số phần tử `items_json`. Có thì đưa thành cảnh báo.
+- (vòng sửa 3) Tuổi SP: user giải thích "Chỉ khi hoạt động thì mới sync được" → `first_seen_at` = mốc bắt đầu **đợt đang hoạt
+  động hiện tại**; đặt lại khi SP mất rồi hiện lại, hoặc chuyển từ trạng thái khác sang live.
+
 ### GĐ13: Tự động "Hiển thị" bản nháp, có chống trùng (đề xuất 2026-11-20). CHỜ request của nút Hiển thị
 
 - Chạy trong extension đồng bộ, sau khi đồng bộ xong (cần cả danh sách live lẫn draft của GĐ10).

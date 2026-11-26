@@ -27,7 +27,7 @@ public partial class App : Application
             _vm = new MainViewModel(
                 store,
                 ui: action => Dispatcher.BeginInvoke(action),
-                confirm: message => MessageBox.Show(message, "Shopee Upload", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                confirm: message => MessageBox.Show(message, "Shopee Product Man", MessageBoxButton.YesNo, MessageBoxImage.Question)
                                     == MessageBoxResult.Yes,
                 export: export,
                 showBrowserFeatures: UploadFeatures.ShowBrowserFeatures,
@@ -43,7 +43,7 @@ public partial class App : Application
             // Không dựng được cửa sổ: báo rồi THOÁT HẲN. Không thoát thì tiến trình sống không cửa sổ, giữ Mutex — mở lại app chỉ thấy
             // "đang chạy". (DispatcherUnhandledException bên dưới cũng nuốt lỗi nên phải bắt ngay ở đây.) Chưa có key nào lên form nên
             // không cần che.
-            MessageBox.Show($"Không mở được Shopee Upload: {ex.Message}", "Shopee Upload — lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Không mở được Shopee Product Man: {ex.Message}", "Shopee Product Man — lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }
@@ -55,7 +55,7 @@ public partial class App : Application
         var message = e.Exception.Message;
         try { if (_vm is not null) message = _vm.Redact(message); }
         catch { message = "(lỗi không hiện được nội dung)"; }
-        MessageBox.Show(message, "Shopee Upload — lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show(message, "Shopee Product Man — lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
         // Lỗi lọt ra khi chưa có cửa sổ nào hiện → thoát, không để tiến trình mồ côi giữ Mutex.
         if (MainWindow is not { IsVisible: true }) Shutdown(1);
     }

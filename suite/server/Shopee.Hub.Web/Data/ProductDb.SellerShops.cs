@@ -79,9 +79,9 @@ ON CONFLICT (shop_id) DO UPDATE SET
   updated_at = now();";
         const string sqlUpsert = @"
 INSERT INTO seller_shop_products (shop_id, item_id, shop_name, shop_user_id, name, parent_sku, status, price_min, price_max, stock,
-  cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id)
+  cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id, first_seen_at)
 SELECT $1, u.item_id, $2, $3, u.name, u.parent_sku, u.status, u.price_min, u.price_max, u.stock, u.cover_image, u.variations::jsonb,
-  u.created_at, u.modified_at, now(), NULL, $4
+  u.created_at, u.modified_at, now(), NULL, $4, now()
 FROM unnest($5::bigint[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::bigint[], $11::bigint[], $12::text[], $13::text[],
   $14::timestamptz[], $15::timestamptz[])
   AS u(item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations, created_at, modified_at)
@@ -93,7 +93,14 @@ ON CONFLICT (shop_id, item_id) DO UPDATE SET
   parent_sku = COALESCE(NULLIF(btrim(EXCLUDED.parent_sku), ''), seller_shop_products.parent_sku),
   status = EXCLUDED.status, price_min = EXCLUDED.price_min,
   price_max = EXCLUDED.price_max, stock = EXCLUDED.stock, cover_image = EXCLUDED.cover_image, variations = EXCLUDED.variations,
-  shopee_created_at = EXCLUDED.shopee_created_at, shopee_modified_at = EXCLUDED.shopee_modified_at, synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id;";
+  shopee_created_at = EXCLUDED.shopee_created_at, shopee_modified_at = EXCLUDED.shopee_modified_at, synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id,
+  -- GĐ15: first_seen_at = mốc BẮT ĐẦU đợt đang hoạt động hiện tại. Đặt lại now() khi SP quay lại hoạt động: dòng cũ đã mất (gone_at) rồi hiện
+  -- lại, hoặc trạng thái cũ khác live mà mới là live. Mọi ca khác giữ mốc cũ. (Vế phải của SET đọc giá trị CŨ của dòng, nên gone_at / status ở
+  -- đây là trước lượt này.)
+  first_seen_at = CASE
+    WHEN seller_shop_products.gone_at IS NOT NULL THEN now()
+    WHEN seller_shop_products.status <> '" + SellerShopStatuses.Live + @"' AND EXCLUDED.status = '" + SellerShopStatuses.Live + @"' THEN now()
+    ELSE COALESCE(seller_shop_products.first_seen_at, EXCLUDED.first_seen_at) END;";
         const string sqlGone = @"
 UPDATE seller_shop_products SET gone_at = now()
 WHERE shop_id = $1 AND gone_at IS NULL AND status = ANY($2) AND synced_at < $3;";
@@ -225,7 +232,8 @@ SELECT s.shop_id, s.shop_name, s.shop_user_id, s.last_sync_at, s.last_complete_s
   (SELECT count(*) FROM seller_shop_products p WHERE p.shop_id = s.shop_id AND p.gone_at IS NOT NULL),
   (SELECT count(*) FROM (SELECT 1 FROM seller_shop_products p
      WHERE p.shop_id = s.shop_id AND p.gone_at IS NULL AND NULLIF(btrim(p.parent_sku), '') IS NOT NULL
-     GROUP BY upper(btrim(p.parent_sku)) HAVING count(*) > 1) d)
+     GROUP BY upper(btrim(p.parent_sku)) HAVING count(*) > 1) d),
+  s.orders_shop_id
 FROM seller_shops s ORDER BY s.shop_id;";
         var list = new List<SellerShopInfo>();
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
@@ -236,7 +244,8 @@ FROM seller_shops s ORDER BY s.shop_id;";
             var statuses = rd.IsDBNull(4) ? null : JsonSerializer.Deserialize<List<string>>(rd.GetString(4));
             var counts = JsonSerializer.Deserialize<Dictionary<string, long>>(rd.GetString(5)) ?? [];
             list.Add(new SellerShopInfo(rd.GetInt64(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetInt64(2),
-                rd.IsDBNull(3) ? null : rd.GetFieldValue<DateTimeOffset>(3), statuses, counts, rd.GetInt64(6), rd.GetInt64(7)));
+                rd.IsDBNull(3) ? null : rd.GetFieldValue<DateTimeOffset>(3), statuses, counts, rd.GetInt64(6), rd.GetInt64(7),
+                rd.IsDBNull(8) ? null : rd.GetInt64(8)));
         }
         return list;
     }
@@ -251,7 +260,7 @@ FROM seller_shops s ORDER BY s.shop_id;";
 
     private const string SellerShopProductCols =
         "item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations::text, synced_at, gone_at, " +
-        "shopee_created_at, shopee_modified_at";
+        "shopee_created_at, shopee_modified_at, first_seen_at";
 
     private static SellerShopProduct ReadSellerShopProduct(NpgsqlDataReader rd)
     {
@@ -265,7 +274,8 @@ FROM seller_shops s ORDER BY s.shop_id;";
             rd.GetString(3), rd.IsDBNull(4) ? null : rd.GetInt64(4), rd.IsDBNull(5) ? null : rd.GetInt64(5),
             rd.IsDBNull(6) ? null : rd.GetInt64(6), rd.IsDBNull(7) ? null : rd.GetString(7), variations,
             rd.GetFieldValue<DateTimeOffset>(9), rd.IsDBNull(10) ? null : rd.GetFieldValue<DateTimeOffset>(10),
-            rd.IsDBNull(11) ? null : rd.GetFieldValue<DateTimeOffset>(11), rd.IsDBNull(12) ? null : rd.GetFieldValue<DateTimeOffset>(12));
+            rd.IsDBNull(11) ? null : rd.GetFieldValue<DateTimeOffset>(11), rd.IsDBNull(12) ? null : rd.GetFieldValue<DateTimeOffset>(12),
+            rd.IsDBNull(13) ? null : rd.GetFieldValue<DateTimeOffset>(13));
     }
 
     // ── Đọc: một trang SP của shop, xếp itemId tăng. status rỗng = mọi trạng thái; includeGone=false = chỉ SP còn. ──
@@ -315,6 +325,61 @@ WHERE shop_id = $1 AND upper(btrim(parent_sku)) = ANY($2) ORDER BY item_id;";
             while (await rd.ReadAsync(ct)) items.Add(ReadSellerShopProduct(rd));
         }
         return new SellerShopBySkuResponse(last is not null, last, items);
+    }
+
+    // ── GĐ15: ghép shop bán ↔ shop check đơn + dữ liệu cho "bán gần nhất" ──
+
+    /// <summary>Ghi <c>orders_shop_id</c> (null = bỏ ghép) cho shop bán. false = shop bán chưa từng đồng bộ (không có dòng). Việc kiểm
+    /// <paramref name="ordersShopId"/> có trong bảng <c>shops</c> (SQLite) là của caller — hai CSDL khác nhau.</summary>
+    public async Task<bool> SetSellerShopOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct)
+    {
+        const string sql = "UPDATE seller_shops SET orders_shop_id = $2, updated_at = now() WHERE shop_id = $1;";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(shopId);
+        cmd.Parameters.Add(Param(ordersShopId));
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Shop bán đã có chưa + shop check đơn đang ghép (null = chưa ghép).</summary>
+    public async Task<(bool Exists, long? OrdersShopId)> GetSellerShopOrdersShopAsync(long shopId, CancellationToken ct)
+    {
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand("SELECT orders_shop_id FROM seller_shops WHERE shop_id = $1;", conn);
+        cmd.Parameters.AddWithValue(shopId);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        if (!await rd.ReadAsync(ct)) return (false, null);
+        return (true, rd.IsDBNull(0) ? null : rd.GetInt64(0));
+    }
+
+    /// <summary>MỌI SP của shop (mọi trạng thái, kể cả đã mất — đánh dấu <see cref="SellerShopSaleCandidate.Gone"/>) — đủ để khớp SKU với đơn
+    /// (<see cref="SellerShopSalesCalc"/>): SP chưa mất nhận số liệu bán, SP đã mất chỉ góp vào tỉ lệ khớp.</summary>
+    public async Task<List<SellerShopSaleCandidate>> GetSellerShopSaleCandidatesAsync(long shopId, CancellationToken ct)
+    {
+        const string sql = "SELECT item_id, name, parent_sku, gone_at IS NOT NULL FROM seller_shop_products WHERE shop_id = $1 ORDER BY item_id;";
+        var list = new List<SellerShopSaleCandidate>();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(shopId);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct))
+            list.Add(new SellerShopSaleCandidate(rd.GetInt64(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetString(2),
+                rd.GetBoolean(3)));
+        return list;
+    }
+
+    /// <summary>Các shop bán KHÁC <paramref name="exceptShopId"/> cũng đang ghép với shop check đơn <paramref name="ordersShopId"/>.</summary>
+    public async Task<List<SellerShopRef>> GetOtherSellerShopsLinkedAsync(long ordersShopId, long exceptShopId, CancellationToken ct)
+    {
+        const string sql = "SELECT shop_id, shop_name FROM seller_shops WHERE orders_shop_id = $1 AND shop_id <> $2 ORDER BY shop_id;";
+        var list = new List<SellerShopRef>();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(ordersShopId);
+        cmd.Parameters.AddWithValue(exceptShopId);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) list.Add(new SellerShopRef(rd.GetInt64(0), rd.IsDBNull(1) ? null : rd.GetString(1)));
+        return list;
     }
 
     private static string? Cut(string? s) =>
