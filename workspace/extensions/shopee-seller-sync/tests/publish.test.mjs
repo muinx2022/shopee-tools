@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { readSrc } from "./read-src.mjs";
 
-const SRC = fs.readFileSync(fileURLToPath(new URL("../sync-core.js", import.meta.url)), "utf8");
+const SRC = readSrc(fileURLToPath(new URL("../sync-core.js", import.meta.url)));
 const loadCore = () => {
   const ctx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console });
   vm.runInContext(SRC, ctx);
@@ -76,7 +77,7 @@ const mkDeps = (w, extra = {}) => {
 const sentIds = (w) => w.state.posts.flatMap((p) => p.body.unpublished_ids);
 const mixed = (id) => (id % 3 === 0 ? 15 : 31);
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const BRIDGE_SRC = fs.readFileSync(fileURLToPath(new URL("../page-bridge.js", import.meta.url)), "utf8");
+const BRIDGE_SRC = readSrc(fileURLToPath(new URL("../page-bridge.js", import.meta.url)));
 
 /** Cửa sổ giả cho cầu nối: addEventListener / removeEventListener / postMessage (ghi vào `out`, gọi onPost) / deliver(ev) = phát một sự kiện "message". */
 const makeFakeWin = ({ onPost } = {}) => {

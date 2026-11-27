@@ -1082,13 +1082,23 @@
     }
   };
 
+  /** Chế độ yêu cầu xoá (GĐ15 đợt 2b): "unsold" = đường lọc "không bán được" (Hub đã lọc theo số bán); "manual" = xoá thủ công theo ý user (Hub KHÔNG kiểm số bán, SP đang bán chạy cũng có thể nằm trong Items). */
+  const DELETE_MODES = Object.freeze(["unsold", "manual"]);
+  /** `mode` Hub trả: thiếu / null = "unsold" (Hub cũ chưa có trường này); giá trị lạ → ném (từ chối cả yêu cầu, không xoá gì — không đoán được Hub đã kiểm gì). */
+  const parseDeleteMode = (v) => {
+    if (v === undefined || v === null) return "unsold";
+    if (typeof v === "string" && DELETE_MODES.includes(v)) return v;
+    throw new SyncError(`Hub trả chế độ xoá lạ (${trunc(v, 40)}) — từ chối, không xoá gì (extension chỉ biết: ${DELETE_MODES.join(", ")})`);
+  };
+
   /**
    * Kiểm yêu cầu xoá Hub trả (GET delete-requests/pending, 200). Sai dạng → ném SyncError (không đoán). itemId PHẢI là số nguyên dương an toàn (kiểu number), không trùng.
-   * Trả { requestId, shopId, createdAt, days, items: [{ id, sku, name }], excluded: [{ id, reason }] }.
+   * Trả { requestId, shopId, createdAt, days, mode, items: [{ id, sku, name }], excluded: [{ id, reason }] }. `mode` lạ → ném.
    */
   const parseDeletePending = (json) => {
     const bad = (why) => new SyncError(`Hub trả yêu cầu xoá sai dạng: ${why}`);
     if (!isObj(json)) throw bad("không phải object");
+    const mode = parseDeleteMode(json.mode);
     const requestId = toId(json.requestId);
     const shopId = toId(json.shopId);
     if (requestId === null) throw bad("thiếu requestId");
@@ -1106,7 +1116,7 @@
     }
     const excluded = Array.isArray(json.excluded)
       ? json.excluded.filter(isObj).map((e) => ({ id: toId(e.itemId), reason: typeof e.reason === "string" && e.reason ? e.reason : "?" })) : [];
-    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, days: toId(json.days), items, excluded };
+    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, days: toId(json.days), mode, items, excluded };
   };
 
   /** Hỏi Hub yêu cầu xoá `pending` của shop (deps.getPending(shopId) → { ok:true, none:true } | { ok:true, pending } | { ok:false, reason }). Hub không có yêu cầu → null.
@@ -1132,7 +1142,7 @@
       if (p === null) return { ok: true, none: true, shopId: shop.shopId, shopName: shop.name };
       return {
         ok: true, none: false, shopId: shop.shopId, shopName: shop.name,
-        request: { requestId: p.requestId, createdAt: p.createdAt, days: p.days, count: p.items.length + p.excluded.length, itemCount: p.items.length, excludedCount: p.excluded.length },
+        request: { requestId: p.requestId, createdAt: p.createdAt, days: p.days, mode: p.mode, count: p.items.length + p.excluded.length, itemCount: p.items.length, excludedCount: p.excluded.length },
       };
     } catch (e) {
       return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${e?.message || e}` };
@@ -1168,7 +1178,7 @@
         ok: true,
         empty: items.length === 0,
         plan: {
-          planId: newPlanId(), requestId: hub.requestId, shopId: shop.shopId, shopName: shop.name, createdAt: hub.createdAt, days: hub.days, items,
+          planId: newPlanId(), requestId: hub.requestId, shopId: shop.shopId, shopName: shop.name, createdAt: hub.createdAt, days: hub.days, mode: hub.mode, items,
           requested: hub.items.length + hub.excluded.length, notLive, excludedCount: hub.excluded.length, excludedReasons: groupReasons(hub.excluded),
           preview: items.slice(0, LIMITS.previewNames).map((i) => i.sku || i.name || `(id ${i.id})`),
         },
@@ -1246,7 +1256,7 @@
     const requestId = typeof json.requestId === "number" ? toId(json.requestId) : null;   // số thật (hợp đồng JSON), không nhận chuỗi
     const shopId = typeof json.shopId === "number" ? toId(json.shopId) : null;
     if (requestId === null || shopId === null || typeof json.status !== "string") throw new SyncError("Hub trả trạng thái yêu cầu xoá sai dạng (thiếu requestId / shopId / status)");
-    return { requestId, shopId, status: json.status };
+    return { requestId, shopId, status: json.status, mode: parseDeleteMode(json.mode) };   // mode lạ → ném → judgeDeleteCurrent dừng
   };
 
   /**
@@ -1262,6 +1272,8 @@
     if (cur.shopId !== plan.shopId) return `yêu cầu đã bị huỷ / thay trên app (Hub trả yêu cầu của shop_id ${cur.shopId}, lượt này của shop_id ${plan.shopId})`;
     if (cur.requestId !== plan.requestId) return `yêu cầu đã bị huỷ / thay trên app (lượt này #${plan.requestId}, Hub đang có #${cur.requestId})`;
     if (cur.status !== "pending") return `yêu cầu đã bị huỷ / thay trên app (trạng thái trên Hub: ${cur.status})`;
+    // Cùng #requestId mà chế độ đổi (unsold ↔ manual) = không còn là yêu cầu user đã xác nhận (Hub đã kiểm / không kiểm số bán khác đi) → dừng.
+    if (cur.mode !== plan.mode) return `yêu cầu đã bị thay trên app (chế độ lúc xác nhận: ${plan.mode}, Hub đang có: ${cur.mode})`;
     return null;
   };
 
@@ -1276,7 +1288,7 @@
     const baseSpec = {
       doneKey: "deleted", api: API.deleteLive, query: DELETE_LIVE_QUERY, verb: "xoá", did: "đã mất", noun: "SP đang bán", logLabel: "delete_product (live)",
       prepare: (p, t, d) => {
-        if (!p || !Array.isArray(p.items) || !Number.isSafeInteger(p.shopId) || !Number.isSafeInteger(p.requestId)) throw new SyncError("chưa có kế hoạch xoá SP đang bán — đọc yêu cầu từ app lại");
+        if (!p || !Array.isArray(p.items) || !Number.isSafeInteger(p.shopId) || !Number.isSafeInteger(p.requestId) || !DELETE_MODES.includes(p.mode)) throw new SyncError("chưa có kế hoạch xoá SP đang bán (hoặc thiếu chế độ xoá) — đọc yêu cầu từ app lại");
         if (p.items.length === 0) throw new SyncError("không có SP nào để xoá");
         if (!confirmMatches(t, p.items.length)) {
           throw new ConfirmMismatchError(`số gõ vào (${JSON.stringify(String(t ?? ""))}) không khớp số SP sẽ xoá (${p.items.length}) của shop ${p.shopName ?? ""} (shop_id ${p.shopId}) — không xoá gì`);
@@ -1304,6 +1316,7 @@
         if (hub.requestId !== p.requestId) {
           throw new SyncError(`yêu cầu xoá đã bị huỷ / thay trên app (lúc đọc #${p.requestId}, bây giờ #${hub.requestId}) — không xoá gì; đọc lại yêu cầu từ app`);
         }
+        if (hub.mode !== p.mode) throw new SyncError(`yêu cầu xoá đã bị thay trên app (chế độ lúc xác nhận: ${p.mode}, bây giờ: ${hub.mode}) — không xoá gì; đọc lại yêu cầu từ app`);
         const hubIds = new Set(hub.items.map((i) => i.id));
         const planIds = p.items.map((i) => i.id);
         const toSend = planIds.filter((id) => hubIds.has(id) && live.liveIds.has(id));
@@ -1408,6 +1421,78 @@
     }
   };
 
+  // ══ Đợt 2c: tải lại trang Seller Centre sau thao tác THÀNH CÔNG trọn vẹn (hàm thuần — content.js chỉ gọi) ═════════════════════════════════════════════════
+  /** Khoá sessionStorage giữ chữ kết quả qua lần tải lại; hiện lại ≤ RELOAD_NOTE_MAX_AGE_MS rồi xoá. */
+  const RELOAD_NOTE_KEY = "shopeeSellerSyncLastResult";
+  const RELOAD_NOTE_MAX_AGE_MS = 2 * 60 * 1000;
+  /** Chờ chừng này (mili giây) sau khi đã trả lời popup + lưu kết quả thì mới tải lại — cho user kịp thấy kết quả. */
+  const RELOAD_DELAY_MS = 1500;
+
+  /** Lượt ghi theo lô chạy TRỌN: đã gửi POST, không dừng, không đổi shop, không lô lỗi, đọc lại được, gửi hết các lô. */
+  const completedWrite = (r) => r.sentAny === true && !r.stopped && !r.shopChanged && (r.failedBatch === null || r.failedBatch === undefined) &&
+    r.remainingTotal !== null && r.remainingTotal !== undefined && r.totalBatches > 0 && r.sentBatches === r.totalBatches;
+
+  /**
+   * Có nên tải lại trang sau thao tác `op` do user bấm không? op: "sync" | "publish" | "delete" | "deleteLive" | "reconfirm". r = dữ liệu kết quả (xem từng nhánh); ctx = { busy, sessionRunning,
+   * otherPlan, auto } tại THỜI ĐIỂM QUYẾT ĐỊNH (sau khi đã nhả khoá / phiên): đang bận, có phiên ghi đang chạy, có kế hoạch khác đang chờ, hay việc tự chạy → KHÔNG. Chỉ true khi kết quả TRỌN VẸN:
+   * không dừng giữa chừng, không lỗi, không verified:false, và đồng bộ lại sau đó (syncOk) cũng ok (riêng "sync" thì chính nó ok).
+   *  - sync: { ok }
+   *  - publish / delete: kết quả runWriteBatches + syncOk (publish: có SP lỗi riêng (failedItemIds) hoặc còn id nào ở bản nháp → KHÔNG tải lại, để user đọc danh sách lỗi)
+   *  - deleteLive: kết quả deleteLive (report.verified true, không dừng, không id chưa xoá) + reportedOk (báo Hub ok) + syncOk
+   *  - reconfirm: { ok, report (verified:true, không còn notDeleted), reportedOk, syncOk }
+   */
+  const shouldReloadAfter = (op, r, ctx = {}) => {
+    if (!isObj(r) || !isObj(ctx)) return false;
+    if (ctx.busy || ctx.sessionRunning || ctx.otherPlan || ctx.auto) return false;
+    switch (op) {
+      case "sync": return r.ok === true;
+      case "publish": {
+        if (!completedWrite(r) || r.syncOk !== true) return false;
+        // Có SP bị Shopee từ chối riêng → KHÔNG tải lại (giữ danh sách lỗi trên console và trong ô kết quả cho user đọc); còn id ở bản nháp mà không rõ vì sao cũng vậy.
+        if ((Array.isArray(r.failedItemIds) ? r.failedItemIds : []).length > 0) return false;
+        return (Array.isArray(r.remainingIds) ? r.remainingIds : []).length === 0;
+      }
+      case "delete": return r.ok === true && completedWrite(r) && r.requested > 0 && r.syncOk === true;
+      case "deleteLive":
+        return r.ok === true && completedWrite(r) && r.requested > 0 && isObj(r.report) && r.report.verified === true && r.report.stopped === false &&
+          (r.report.notDeletedItemIds ?? []).length === 0 && r.reportedOk === true && r.syncOk === true;
+      case "reconfirm": // verified:true NHƯNG còn id chưa xoá (notDeleted) thì không tải lại — thống nhất với deleteLive: user cần đọc kết quả
+        return r.ok === true && isObj(r.report) && r.report.verified === true && (r.report.notDeletedItemIds ?? []).length === 0 && r.reportedOk === true && r.syncOk === true;
+      default: return false;
+    }
+  };
+
+  /** Số kết quả gần nhất giữ lại khi nhiều thao tác nối tiếp nhau trong lúc chờ tải lại (mỗi cái một đoạn). */
+  const RELOAD_NOTE_MAX_ITEMS = 3;
+  /** Đọc các mục còn hạn (≤ 2 phút, không ở tương lai quá 5 giây, đúng dạng) từ chuỗi đã lưu — dạng mới { items: [{ text, op, at }] } hoặc dạng cũ một mục { text, op, at }. */
+  const readReloadNotes = (raw, now) => {
+    if (typeof raw !== "string" || !raw) return [];
+    let v;
+    try { v = JSON.parse(raw); } catch (_) { return []; }
+    const list = isObj(v) && Array.isArray(v.items) ? v.items : [v];
+    return list.filter((i) => isObj(i) && typeof i.text === "string" && i.text !== "" && typeof i.at === "number" && Number.isFinite(i.at) && now - i.at <= RELOAD_NOTE_MAX_AGE_MS && now - i.at >= -5000)
+      .map((i) => ({ text: i.text, op: typeof i.op === "string" ? i.op : "", at: i.at }));
+  };
+  /**
+   * Chuỗi lưu vào sessionStorage: { items: [{ text, op, at }] }. `prevRaw` = chuỗi đã có (thao tác trước chưa kịp tải lại) → NỐI thêm, giữ tối đa RELOAD_NOTE_MAX_ITEMS kết quả gần nhất còn hạn;
+   * không có thì chỉ một mục.
+   */
+  const packReloadNote = ({ text, op }, now, prevRaw = null) => {
+    const prev = readReloadNotes(prevRaw, now);
+    return JSON.stringify({ items: [...prev, { text: String(text ?? ""), op: String(op ?? ""), at: now }].slice(-RELOAD_NOTE_MAX_ITEMS) });
+  };
+  /** Đọc lại chuỗi đã lưu: { text (các kết quả còn hạn, cách nhau một dòng trống), op (của kết quả mới nhất) } hoặc null nếu không còn mục nào hợp lệ. */
+  const unpackReloadNote = (raw, now) => {
+    const items = readReloadNotes(raw, now);
+    return items.length === 0 ? null : { text: items.map((i) => i.text).join("\n\n"), op: items[items.length - 1].op };
+  };
+  /** Bỏ các mục có `at` thuộc `ats` khỏi chuỗi đã lưu (một lượt hẹn tải lại gặp bận chỉ xoá chữ CỦA MÌNH, không động tới mục khác). Trả chuỗi mới, hoặc null nếu hết mục. */
+  const removeReloadNotes = (raw, ats, now) => {
+    const drop = new Set(ats);
+    const left = readReloadNotes(raw, now).filter((i) => !drop.has(i.at));
+    return left.length === 0 ? null : JSON.stringify({ items: left });
+  };
+
   const createDeleteLiveSession = () => createWriteSession(deleteLive, { preparing: "Đang chuẩn bị xoá SP đang bán…", busy: "đang có lượt xoá SP đang bán chạy — chờ xong hoặc bấm Dừng xoá" });
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
@@ -1415,7 +1500,8 @@
       ORIGIN, API, STATUS, LIMITS, SyncError, normalizeProduct, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
       idList, draftId, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag, publishOutcome, groupErrors, preparePublishDrafts, publishDrafts, createPublishSession,
-      parseDeletePending, checkDeleteLiveRequest, prepareDeleteLive, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
+      parseDeletePending, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
+      shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
     }),
   });

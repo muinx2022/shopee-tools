@@ -43,12 +43,32 @@ public sealed partial class MainViewModel
 
     public bool HasDeleteStatus => DeleteStatusText.Length > 0;
 
-    partial void OnIsDeleteBusyChanged(bool value) => OnDeleteSelectionChanged();
+    partial void OnIsDeleteBusyChanged(bool value)
+    {
+        // Lúc đang tạo / huỷ yêu cầu: khoá ô lọc (bật-tắt, kỳ, tự nhập) và ô tick — lựa chọn / chế độ không được đổi giữa chừng.
+        foreach (var row in ShopeeProducts) row.SetLocked(value);
+        OnPropertyChanged(nameof(UnsoldControlsEnabled));
+        OnDeleteSelectionChanged();
+    }
 
     // ─────────────── các thuộc tính hiện / mờ ───────────────
 
-    /// <summary>Cột ô tick + khối chọn / yêu cầu xoá chỉ hiện khi bộ lọc "Không bán được trong" đang bật VÀ áp được.</summary>
-    public bool ShowSelectColumn => UnsoldFilterOn && CanUseUnsoldFilter;
+    /// <summary>Đợt 2b — chế độ THỦ CÔNG: lọc "Không bán được" TẮT và đang xem một shop → tick được mọi dòng SP đang hoạt động chưa mất, KHÔNG cần ghép shop check đơn, KHÔNG kiểm số liệu bán.</summary>
+    public bool IsManualDeleteMode => !UnsoldFilterOn && SelectedHubShop is not null;
+
+    /// <summary>Chế độ "không bán được" (đợt 2): lọc đang bật VÀ áp được — chỉ tick được SP trong kết quả lọc, mọi chốt cũ.</summary>
+    public bool IsUnsoldDeleteMode => UnsoldFilterOn && CanUseUnsoldFilter;
+
+    /// <summary>Cột ô tick + khối chọn / xoá hiện ở chế độ thủ công HOẶC chế độ "không bán được". Lọc bật mà không áp được → ẩn (như đợt 2).</summary>
+    public bool ShowSelectColumn => IsManualDeleteMode || IsUnsoldDeleteMode;
+
+    /// <summary>Dòng nói rõ đang ở chế độ nào (hiện dưới nút chọn).</summary>
+    public string DeleteModeText => IsManualDeleteMode
+        ? "Xoá thủ công: tick SP đang hoạt động bất kỳ — KHÔNG kiểm số liệu bán, không cần ghép shop check đơn."
+        : IsUnsoldDeleteMode ? "Xoá SP không bán được: theo kết quả lọc, có kiểm số liệu bán." : "";
+
+    /// <summary>SP xoá được (cả hai chế độ): đang hoạt động và chưa mất. Dòng khác (bản nháp, đã mất, trạng thái khác) không tick được.</summary>
+    internal static bool LaSpXoaDuoc(SellerShopProduct p) => p.GoneAt is null && p.Status == SellerShopStatuses.Live;
 
     /// <summary>Độ rộng cột ô tick: 0 khi ẩn (<see cref="ShowSelectColumn"/>).</summary>
     public double SelectColumnWidth => ShowSelectColumn ? 40 : 0;
@@ -57,21 +77,25 @@ public sealed partial class MainViewModel
 
     public string SelectedCountText => $"Đã chọn {_selectedUnsold.Count:N0} SP";
 
-    public string SelectAllText => $"Chọn tất cả ({ShopeeProducts.Count:N0})";
+    public string SelectAllText => $"Chọn tất cả ({ShopeeProducts.Count(r => r.CanSelect):N0})";
 
-    public string DeleteButtonText => $"Yêu cầu xoá {_selectedUnsold.Count:N0} SP khỏi Shopee";
+    public string DeleteButtonText => IsManualDeleteMode
+        ? $"Xoá {_selectedUnsold.Count:N0} SP đã chọn khỏi Shopee"
+        : $"Yêu cầu xoá {_selectedUnsold.Count:N0} SP khỏi Shopee";
 
     /// <summary>Lý do nút "Yêu cầu xoá" đang mờ; null = bấm được.</summary>
     public string? DeleteBlockReason
     {
         get
         {
-            if (!ShowSelectColumn) return "Bật lọc \"Không bán được trong\" (và có số liệu bán) để chọn SP.";
+            if (!ShowSelectColumn)
+                return SelectedHubShop is null ? "Chọn shop để chọn SP." : "Lọc \"Không bán được\" chưa áp được (xem lý do ở trên) — tắt lọc để xoá thủ công, hoặc đợi số liệu bán.";
             if (IsDeleteBusy) return "Đang xử lý…";
             // T5: Hub chỉ nhận yêu cầu xoá với Days >= MinDeleteDays; màn lọc vẫn nhận mọi số ngày 1–3650.
-            if (UnsoldDays is { } soNgay && soNgay < SellerShopLimits.MinDeleteDays) return $"Chỉ xoá được khi lọc từ {SellerShopLimits.MinDeleteDays} ngày trở lên.";
+            if (IsUnsoldDeleteMode && UnsoldDays is { } soNgay && soNgay < SellerShopLimits.MinDeleteDays) return $"Chỉ xoá được khi lọc từ {SellerShopLimits.MinDeleteDays} ngày trở lên.";
             if (_selectedUnsold.Count == 0) return "Chưa chọn SP nào — tick ô ở đầu dòng.";
-            if (CoCanhBaoDuLieu) return "Dữ liệu đơn đang có cảnh báo (xem phía trên) — không cho tạo yêu cầu xoá.";
+            if (_selectedUnsold.Count > SellerShopLimits.MaxDeleteItems) return $"Tối đa {SellerShopLimits.MaxDeleteItems} SP mỗi lần — bỏ bớt chọn.";
+            if (IsUnsoldDeleteMode && CoCanhBaoDuLieu) return "Dữ liệu đơn đang có cảnh báo (xem phía trên) — không cho tạo yêu cầu xoá.";
             return null;
         }
     }
@@ -83,13 +107,16 @@ public sealed partial class MainViewModel
 
     public bool CanCancelDeleteRequest => !IsDeleteBusy && _deleteCurrent is { Status: SellerShopDeleteStatuses.Pending };
 
-    private bool CanSelectAll() => ShowSelectColumn && !IsDeleteBusy && ShopeeProducts.Count > 0;
+    private bool CanSelectAll() => ShowSelectColumn && !IsDeleteBusy && ShopeeProducts.Any(r => r.CanSelect);
 
     private bool CanClearSelection() => !IsDeleteBusy && _selectedUnsold.Count > 0;
 
     /// <summary>Báo giao diện + nút: tập chọn / lọc / cảnh báo / trạng thái bận đổi.</summary>
     private void OnDeleteSelectionChanged()
     {
+        OnPropertyChanged(nameof(IsManualDeleteMode));
+        OnPropertyChanged(nameof(IsUnsoldDeleteMode));
+        OnPropertyChanged(nameof(DeleteModeText));
         OnPropertyChanged(nameof(ShowSelectColumn));
         OnPropertyChanged(nameof(SelectColumnWidth));
         OnPropertyChanged(nameof(SelectedCount));
@@ -111,6 +138,16 @@ public sealed partial class MainViewModel
     /// <summary>User tick / bỏ tick một dòng.</summary>
     private void OnRowSelectChanged(long itemId, bool selected)
     {
+        if (selected && (!ShowSelectColumn || IsDeleteBusy))                       // phòng thủ: chưa ở chế độ chọn / đang tạo yêu cầu thì không nhận (trả ô tick về như cũ)
+        {
+            ShopeeProducts.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(false);
+            return;
+        }
+        if (!selected && IsDeleteBusy)
+        {
+            ShopeeProducts.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(true);
+            return;
+        }
         if (selected) _selectedUnsold.Add(itemId);
         else _selectedUnsold.Remove(itemId);
         OnDeleteSelectionChanged();
@@ -134,11 +171,11 @@ public sealed partial class MainViewModel
         SetDeleteStatus(null);
     }
 
-    /// <summary>Nút "Chọn tất cả (N)": chọn mọi SP đang hiện trên lưới (đã là kết quả lọc).</summary>
+    /// <summary>Nút "Chọn tất cả (N)": chọn mọi dòng TICK ĐƯỢC đang hiện trên lưới (kết quả lọc ở chế độ "không bán được"; SP đang hoạt động chưa mất ở chế độ thủ công).</summary>
     [RelayCommand(CanExecute = nameof(CanSelectAll))]
     private void SelectAllUnsold()
     {
-        foreach (var row in ShopeeProducts)
+        foreach (var row in ShopeeProducts.Where(r => r.CanSelect))
         {
             _selectedUnsold.Add(row.ItemId);
             row.SetSelectedSilently(true);
@@ -161,9 +198,15 @@ public sealed partial class MainViewModel
     [RelayCommand(CanExecute = nameof(CanRequestDelete))]
     internal async Task RequestDeleteAsync()
     {
-        if (SelectedHubShop is not { } shop || UnsoldDays is not { } days || !CanRequestDelete) return;
+        if (SelectedHubShop is not { } shop || !CanRequestDelete) return;
+        var thuCong = IsManualDeleteMode;
+        if (!thuCong && UnsoldDays is null) return;
         IsDeleteBusy = true;
-        try { await RequestDeleteCoreAsync(shop, days); }
+        try
+        {
+            if (thuCong) await RequestManualDeleteCoreAsync(shop);
+            else await RequestDeleteCoreAsync(shop, UnsoldDays!.Value);
+        }
         finally { IsDeleteBusy = false; }
     }
 
@@ -180,7 +223,7 @@ public sealed partial class MainViewModel
             DeleteMessage = "Không đọc lại được số liệu bán từ Hub — chưa tạo yêu cầu: " + ex.Message;
             return;
         }
-        if (!ReferenceEquals(shop, SelectedHubShop) || !ShowSelectColumn || UnsoldDays != days)
+        if (!ReferenceEquals(shop, SelectedHubShop) || !IsUnsoldDeleteMode || UnsoldDays != days)       // đổi chế độ (vd tắt lọc → thủ công) cũng là "bộ lọc đã đổi"
         {
             DeleteMessage = "Shop hoặc bộ lọc đã đổi trong lúc đọc số liệu — chưa tạo yêu cầu. Chọn lại rồi bấm lại.";
             return;
@@ -234,12 +277,45 @@ public sealed partial class MainViewModel
             return;
         }
 
-        // 4) Tạo yêu cầu trên Hub.
+        await GuiYeuCauXoaAsync(shop, ids, days, null, ghiChu);
+    }
+
+    /// <summary>Đợt 2b — xoá THỦ CÔNG: không đọc lại sales, không kiểm cảnh báo dữ liệu / số ngày; chỉ hỏi xác nhận (nói rõ KHÔNG kiểm số liệu bán) rồi gửi <c>mode = manual</c>.</summary>
+    private async Task RequestManualDeleteCoreAsync(HubShopRow shop)
+    {
+        DeleteMessage = "";
+        var chon = ShopeeProducts.Where(r => r.CanSelect && _selectedUnsold.Contains(r.ItemId)).ToList();
+        if (chon.Count == 0)
+        {
+            DeleteMessage = "Chưa chọn SP nào — chưa tạo yêu cầu.";
+            return;
+        }
+        var ids = chon.Select(r => r.ItemId).ToList();
+        var skus = string.Join(", ", chon.Take(5).Select(r => r.Sku.Length > 0 ? r.Sku : "(không SKU)"));
+        var cauHoi = $"Xoá {ids.Count:N0} SP khỏi Shopee (THỦ CÔNG)?\n\n" +
+                     $"Shop: {shop.Name} (shop_id {shop.ShopId})\n" +
+                     $"SP: {ids.Count:N0} SP đang hoạt động do bạn tự tick.\n" +
+                     $"{Math.Min(5, ids.Count)} SKU đầu: {skus}" + (ids.Count > 5 ? $" … (+{ids.Count - 5:N0} SP nữa)" : "") + "\n\n" +
+                     "Xoá thủ công — KHÔNG kiểm số liệu bán, SP đang bán chạy cũng bị xoá.\n" +
+                     "Xoá trên Shopee không hoàn tác được." +
+                     "\n\nSau khi bấm Có, mở Seller Centre của ĐÚNG shop này → extension → \"Xoá SP theo yêu cầu app\" để xoá thật. " +
+                     "Yêu cầu hết hạn sau 24 giờ.";
+        if (!_confirm(cauHoi))
+        {
+            DeleteMessage = "Đã huỷ — chưa tạo yêu cầu nào.";
+            return;
+        }
+        await GuiYeuCauXoaAsync(shop, ids, 0, SellerShopDeleteModes.Manual, "");
+    }
+
+    /// <summary>Gửi yêu cầu lên Hub (cả hai chế độ), báo kết quả, bỏ chọn và đọc lại khối trạng thái.</summary>
+    private async Task GuiYeuCauXoaAsync(HubShopRow shop, List<long> ids, int days, string? mode, string ghiChu)
+    {
         SellerShopDeleteRequestInfo tao;
-        try { tao = await _shopee.CreateDeleteRequestAsync(shop.ShopId, ids, days); }
+        try { tao = await _shopee.CreateDeleteRequestAsync(shop.ShopId, ids, days, mode); }
         catch (Exception ex)
         {
-            DeleteMessage = ghiChu + "Hub không tạo được yêu cầu xoá: " + LoiYeuCauXoa(ex);
+            DeleteMessage = ghiChu + "Hub không tạo được yêu cầu xoá: " + LoiYeuCauXoa(ex, mode);
             await LoadDeleteStatusAsync(shop);
             return;
         }
@@ -255,8 +331,11 @@ public sealed partial class MainViewModel
         }
     }
 
-    private static string LoiYeuCauXoa(Exception ex) =>
-        ex.Message.Contains("no-eligible-items", StringComparison.Ordinal)
+    private static string LoiYeuCauXoa(Exception ex, string? mode = null) =>
+        // Hub cũ (chưa có mode) bỏ qua trường lạ rồi kiểm Days = 0 → 400 days: báo đúng nguyên nhân thay vì lỗi thô.
+        mode == SellerShopDeleteModes.Manual && ex is HttpRequestException && ex.Message.Contains("(400 days", StringComparison.Ordinal)
+            ? "Hub chưa cập nhật bản hỗ trợ xoá thủ công — cần deploy Hub."
+        : ex.Message.Contains("no-eligible-items", StringComparison.Ordinal)
             ? "Hub lọc lại và loại hết SP (vừa có đơn / không còn đủ điều kiện) — không tạo yêu cầu. " + ex.Message
             : ex.Message.Contains("sales-data-warning", StringComparison.Ordinal)
                 ? "Hub tự kiểm lại dữ liệu đơn và thấy cảnh báo — không tạo yêu cầu. " + ex.Message
@@ -293,18 +372,19 @@ public sealed partial class MainViewModel
     internal static string FormatDeleteStatus(SellerShopDeleteRequestInfo r)
     {
         static string Gio(DateTimeOffset t) => t.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
+        var tc = r.Mode == SellerShopDeleteModes.Manual ? " (thủ công)" : "";
         return r.Status switch
         {
-            SellerShopDeleteStatuses.Pending => $"Đang chờ extension xoá {r.RequestedCount:N0} SP (tạo {Gio(r.CreatedAt)})",
+            SellerShopDeleteStatuses.Pending => $"Đang chờ extension xoá {r.RequestedCount:N0} SP{tc} (tạo {Gio(r.CreatedAt)})",
             SellerShopDeleteStatuses.Done =>
-                $"Lần xoá gần nhất {Gio(r.FinishedAt ?? r.CreatedAt)}: đã xoá {r.DeletedCount ?? 0:N0}, không xoá {r.NotDeletedCount ?? 0:N0}" +
+                $"Lần xoá gần nhất{tc} {Gio(r.FinishedAt ?? r.CreatedAt)}: đã xoá {r.DeletedCount ?? 0:N0}, không xoá {r.NotDeletedCount ?? 0:N0}" +
                 (r.Stopped == true ? ", đã dừng giữa chừng" : "") +
                 (string.IsNullOrWhiteSpace(r.Message) ? "" : $" — {r.Message.Trim()}"),
-            SellerShopDeleteStatuses.Cancelled => $"Yêu cầu {r.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.InvariantCulture)} đã huỷ" +
+            SellerShopDeleteStatuses.Cancelled => $"Yêu cầu{tc} {r.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.InvariantCulture)} đã huỷ" +
                 (r.DeletedCount is > 0 ? $" (đã xoá {r.DeletedCount:N0} SP trước khi dừng)" : "") +
                 (string.IsNullOrWhiteSpace(r.Message) ? "" : $" — {r.Message.Trim()}"),
             SellerShopDeleteStatuses.Unconfirmed =>
-                $"Đã gửi xoá {r.AttemptedCount ?? r.RequestedCount:N0} SP nhưng chưa xác nhận được — mở extension để xác nhận lại",
+                $"Đã gửi xoá {r.AttemptedCount ?? r.RequestedCount:N0} SP{tc} nhưng chưa xác nhận được — mở extension để xác nhận lại",
             _ => $"Yêu cầu xoá {r.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.InvariantCulture)}: {r.Status}",
         };
     }

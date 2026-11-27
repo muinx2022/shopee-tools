@@ -169,6 +169,8 @@ public static class HubRoutes
     /// (Hub tính lại bằng <c>sales</c> với <c>Days</c> của yêu cầu, ở thời điểm gọi): <see cref="SellerShopDeleteReasons"/>. Hub còn TỰ CHẶN khi dữ liệu đơn xấu
     /// (<see cref="SellerShopDeleteWarningKinds"/>; MỌI cảnh báo đều chặn, không có ngoại lệ): 409 <c>sales-data-warning</c> body <c>{error, warnings:[{kind, text}]}</c>.
     /// Yêu cầu <c>pending</c> tạo quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ tự thành <c>cancelled</c> (message "hết hạn sau 24 giờ").
+    /// Đợt 2b: <c>mode</c> = <see cref="SellerShopDeleteModes"/> (<c>unsold</c> mặc định / <c>manual</c> = xoá thủ công không qua lọc: không cần ghép shop, không đọc sales, không cảnh báo dữ liệu, không kiểm Days;
+    /// mode lạ → 400 <c>mode</c>); <see cref="SellerShopDeleteRequestInfo"/> và <see cref="SellerShopDeletePending"/> trả thêm <c>mode</c>.
     /// <c>POST {shopId}/delete-requests</c> body <see cref="SellerShopDeleteCreateRequest"/> → <see cref="SellerShopDeleteRequestInfo"/>
     /// (lọc lại, chỉ lưu SP đủ điều kiện; 400 <c>items-required</c> / <c>too-many-items</c> / <c>days</c> / <c>item-id</c> / <c>duplicate-items</c> / <c>days-too-short</c> (Days &lt; <see cref="SellerShopLimits.MinDeleteDays"/>) /
     /// <c>items-not-in-shop</c>, 404 <c>shop-not-found</c>, 409 <c>orders-shop-not-linked</c> / <c>sales-data-warning</c> / <c>no-eligible-items</c>);

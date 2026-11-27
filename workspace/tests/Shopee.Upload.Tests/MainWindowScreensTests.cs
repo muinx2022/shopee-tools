@@ -47,7 +47,7 @@ public sealed class MainWindowScreensTests
         public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
             Task.FromResult<SellerShopSalesResponse?>(null);
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default) =>
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
@@ -175,7 +175,7 @@ public sealed class MainWindowScreensTests
         public SellerShopDeleteRequestInfo? Current { get; set; } =
             new(41, 7, "pending", DateTimeOffset.Now.AddHours(-1), 30, 2, 0, null, null, null, null, null);
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default) =>
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default) =>
             Task.FromResult(Current = new SellerShopDeleteRequestInfo(42, shopId, "pending", DateTimeOffset.Now, days, itemIds.Count, 0, null, null, null, null, null));
 
         public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) => Task.FromResult(Current);
@@ -201,9 +201,10 @@ public sealed class MainWindowScreensTests
         var luoi = All(w).OfType<ListView>().Single(l => System.Windows.Automation.AutomationProperties.GetName(l) == "SP trên Shopee");
         var cot = ((GridView)luoi.View).Columns[0];
 
-        Assert.False(Visible(w, "Chọn SP để yêu cầu xoá"));         // lọc chưa bật
+        Assert.True(Visible(w, "Chọn SP để yêu cầu xoá"));          // lọc chưa bật → chế độ THỦ CÔNG (đợt 2b): vẫn có cột + khối chọn
         Assert.True(Visible(w, "Trạng thái yêu cầu xoá"));          // khối trạng thái hiện vì shop có yêu cầu pending
-        Assert.Equal(0, cot.Width);
+        Assert.Equal(40, cot.Width);
+        Assert.Contains("Xoá thủ công", vm.DeleteModeText);
 
         vm.UnsoldFilterOn = true;
         w.UpdateLayout();
@@ -225,6 +226,11 @@ public sealed class MainWindowScreensTests
         Assert.DoesNotContain(All(w).OfType<CheckBox>(), c => System.Windows.Automation.AutomationProperties.GetName(c) == "Shop bán chậm vẫn cho xoá");   // T1: ô "shop bán chậm" đã bị bỏ hẳn
 
         vm.UnsoldFilterOn = false;
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.True(Visible(w, "Chọn SP để yêu cầu xoá"));          // tắt lọc: lại là chế độ thủ công
+        Assert.Equal(40, cot.Width);
+        vm.SelectedHubShop = null;                                  // không có shop: ẩn cột + khối chọn
         w.UpdateLayout();
         Dispatch(w);
         Assert.False(Visible(w, "Chọn SP để yêu cầu xoá"));

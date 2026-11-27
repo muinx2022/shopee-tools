@@ -127,6 +127,28 @@ public sealed class SellerShopDeleteRulesTests
         Assert.Empty(v.Excluded);
     }
 
+    // ─────────────── chế độ manual (đợt 2b): chỉ not-found / gone / not-live ───────────────
+
+    [Fact]
+    public void ThuCong_ChiLocNotFoundGoneNotLive_KhongHoiDonTuoiSku()
+    {
+        Assert.Equal("not-found", SellerShopDeleteRules.LyDoLoaiThuCong(null));
+        Assert.Equal("gone", SellerShopDeleteRules.LyDoLoaiThuCong(Sp(goneAt: Now)));
+        Assert.Equal("not-live", SellerShopDeleteRules.LyDoLoaiThuCong(Sp(status: "draft")));
+        Assert.Equal("gone", SellerShopDeleteRules.LyDoLoaiThuCong(Sp(status: "draft", goneAt: Now)));       // ưu tiên gone trước not-live (như luật unsold)
+        Assert.Null(SellerShopDeleteRules.LyDoLoaiThuCong(Sp()));
+        Assert.Null(SellerShopDeleteRules.LyDoLoaiThuCong(Sp(veApp: Now, veAppNull: true)));                   // mới về app / không rõ ngày: thủ công vẫn cho
+    }
+
+    [Fact]
+    public void ThuCong_Loc_GiuThuTu_VaTachLyDo()
+    {
+        var sp = new Dictionary<long, SellerShopDeleteProduct> { [1] = Sp(1), [2] = Sp(2, status: "draft"), [3] = Sp(3, goneAt: Now), [4] = Sp(4) };
+        var v = SellerShopDeleteRules.LocThuCong([4, 1, 2, 3, 99], sp);
+        Assert.Equal([4L, 1], v.Eligible);
+        Assert.Equal([(2L, "not-live"), (3L, "gone"), (99L, "not-found")], v.Excluded.Select(e => (e.ItemId, e.Reason)));
+    }
+
     [Fact]
     public void MoiLyDoDeuLaHangSoCuaHopDong()
     {

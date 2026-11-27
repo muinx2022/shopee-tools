@@ -276,6 +276,10 @@ CREATE TABLE IF NOT EXISTS seller_shop_delete_request_items (
         // để DB đã áp bản 10 vẫn lên được. Idempotent: ADD COLUMN IF NOT EXISTS.
         (11, @"
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS orders_shop_id bigint;"),
+        // GĐ15 đợt 2b: chế độ của yêu cầu xoá — 'unsold' (đường lọc "không bán được", mặc định cho hàng cũ + app cũ) / 'manual' (xoá thủ công không qua lọc: không ghép shop,
+        // không đọc sales; orders_shop_id lưu null, days lưu 0). Migration 11 đã deploy nên cột mới nằm ở 12. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (12, @"
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'unsold';"),
     };
 
     public ProductDb(string connString)

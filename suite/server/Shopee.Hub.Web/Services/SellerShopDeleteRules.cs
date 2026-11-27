@@ -42,6 +42,29 @@ public static class SellerShopDeleteRules
         return null;
     }
 
+    /// <summary>Lý do loại ở chế độ <c>manual</c> (đợt 2b) — chỉ phần KHÔNG cần số liệu bán: <c>not-found</c> / <c>gone</c> / <c>not-live</c>. null = còn đủ điều kiện (không kiểm đơn, tuổi, SKU).</summary>
+    public static string? LyDoLoaiThuCong(SellerShopDeleteProduct? sp)
+    {
+        if (sp is null) return SellerShopDeleteReasons.NotFound;
+        if (sp.GoneAt is not null) return SellerShopDeleteReasons.Gone;
+        if (sp.Status != SellerShopStatuses.Live) return SellerShopDeleteReasons.NotLive;
+        return null;
+    }
+
+    /// <summary>Lọc danh sách id cho chế độ <c>manual</c>: chỉ <see cref="LyDoLoaiThuCong"/> (giữ thứ tự đầu vào).</summary>
+    public static SellerShopDeleteVerdict LocThuCong(IEnumerable<long> itemIds, IReadOnlyDictionary<long, SellerShopDeleteProduct> sanPham)
+    {
+        var duoc = new List<long>();
+        var loai = new List<SellerShopDeleteExcluded>();
+        foreach (var id in itemIds)
+        {
+            sanPham.TryGetValue(id, out var sp);
+            if (LyDoLoaiThuCong(sp) is { } lyDo) loai.Add(new SellerShopDeleteExcluded(id, lyDo));
+            else duoc.Add(id);
+        }
+        return new SellerShopDeleteVerdict(duoc, loai);
+    }
+
     /// <summary>Lọc cả danh sách id (đã khử trùng, giữ thứ tự). <paramref name="sanPham"/> / <paramref name="ban"/> theo itemId.</summary>
     public static SellerShopDeleteVerdict Loc(IEnumerable<long> itemIds, IReadOnlyDictionary<long, SellerShopDeleteProduct> sanPham,
         IReadOnlyDictionary<long, SellerShopSaleItem> ban, int soNgay, DateTimeOffset bayGio)

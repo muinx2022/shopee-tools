@@ -65,6 +65,71 @@
   const deleteLivePostJson = core.makeBridgePostJson({ ...bridgeTimers, path: core.API.deleteLive, extraHeaders: pageHeaders });
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ── Đợt 2c: tải lại trang Seller Centre sau thao tác THÀNH CÔNG trọn vẹn do user bấm (quyết định là hàm thuần core.shouldReloadAfter) ──
+  /** Dữ liệu quyết định của từng kết quả trả về (WeakMap để không lẫn vào phản hồi gửi popup). */
+  const reloadInputs = new WeakMap();
+  const withReload = (out, op, r) => { reloadInputs.set(out, { op, r }); return out; };
+  /** Các trường của kết quả ghi theo lô mà shouldReloadAfter cần (+ syncOk / reportedOk / report do từng thao tác thêm). */
+  const writeFlags = (r, extra) => ({
+    ok: r.ok, sentAny: r.sentAny, stopped: r.stopped, shopChanged: r.shopChanged, failedBatch: r.failedBatch, remainingTotal: r.remainingTotal, totalBatches: r.totalBatches,
+    sentBatches: r.sentBatches, remainingIds: r.remainingIds, failedItemIds: (r.failedItems ?? []).map((f) => f.id), requested: r.requested, ...extra,
+  });
+  /** Quyết định TẠI THỜI ĐIỂM NÀY (sau khi đã nhả khoá, phiên, cờ busy): có tải lại không. */
+  const decideReload = (out) => {
+    const inp = out && typeof out === "object" ? reloadInputs.get(out) : null;
+    if (!inp) return false;
+    return core.shouldReloadAfter(inp.op, inp.r, { busy, sessionRunning: anyWriteRunning(), otherPlan: livePending() !== null });
+  };
+  /** Lưu chữ kết quả vào sessionStorage rồi, sau RELOAD_DELAY_MS, tải lại — trừ khi lúc đó lại đang bận / có kế hoạch chờ (khi đó bỏ cả chữ đã lưu). */
+  /** Đã gọi lệnh tải lại trang: trang đang tải lại → mọi thao tác (kể cả từ popup) từ chối NGAY, không lấy khoá. */
+  let reloadingNow = false;
+  const RELOADING_MSG = "Trang đang tải lại — chờ vài giây rồi thao tác lại";
+  /** Hẹn giờ tải lại DUY NHẤT đang chờ (thao tác mới xong trong lúc chờ thì huỷ cái cũ, đặt cái mới) + các `at` của những mục chữ do chuỗi hẹn giờ này lưu (để gặp bận chỉ xoá chữ của mình). */
+  let reloadTimer = null;
+  let myNoteAts = [];
+  let lastNoteAt = 0;
+  const readNotes = () => { try { return globalThis.sessionStorage?.getItem(core.RELOAD_NOTE_KEY) ?? null; } catch (_) { return null; } };
+  const scheduleReload = (out) => {
+    const inp = reloadInputs.get(out);
+    const at = Math.max(Date.now(), lastNoteAt + 1);                     // mỗi mục một `at` riêng (hai thao tác trong cùng mili giây vẫn phân biệt được)
+    lastNoteAt = at;
+    // Nối với chữ của thao tác trước chưa kịp tải lại (tối đa vài kết quả gần nhất, còn hạn), không đè.
+    try { globalThis.sessionStorage?.setItem(core.RELOAD_NOTE_KEY, core.packReloadNote({ text: out.text, op: inp?.op }, at, readNotes())); myNoteAts.push(at); } catch (_) { /* không lưu được: vẫn tải lại, chỉ mất chữ */ }
+    if (reloadTimer !== null) clearTimeout(reloadTimer);                  // chỉ giữ MỘT hẹn giờ
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (busy || anyWriteRunning() || livePending() !== null) {          // lúc hẹn giờ lại bận / có kế hoạch chờ: bỏ tải lại, xoá chữ CỦA MÌNH (mục khác trong sessionStorage giữ nguyên)
+        try {
+          const left = core.removeReloadNotes(readNotes(), myNoteAts, Date.now());
+          if (left === null) globalThis.sessionStorage?.removeItem(core.RELOAD_NOTE_KEY); else globalThis.sessionStorage?.setItem(core.RELOAD_NOTE_KEY, left);
+        } catch (_) { /* bỏ qua */ }
+        myNoteAts = [];
+        return;
+      }
+      myNoteAts = [];
+      try { globalThis.location.reload(); reloadingNow = true; } catch (_) { /* không tải lại được: thôi — cờ chỉ đặt khi lệnh tải lại đã gọi được */ }
+    }, core.RELOAD_DELAY_MS);
+  };
+  /** Thao tác bấm từ nút nổi (không có sendResponse): xong thì quyết định tải lại. */
+  const afterAction = (out) => { if (decideReload(out)) scheduleReload(out); return out; };
+  /** ĐƯỜNG CHUNG của MỌI nút nổi chạy một thao tác (Đồng bộ, Xác nhận hiển thị / xoá bản nháp / xoá SP, Xác nhận lại): chạy → quyết định tải lại bằng cùng shouldReloadAfter. Nút nổi KHÔNG được gọi
+   * thẳng run / confirm* / reconfirm* — luôn qua đây (có test tĩnh trong extension-files.test.mjs) để không sót nút. */
+  const floatAction = async (fn) => afterAction(await fn());
+  /** Thao tác nhận lệnh từ popup: nhả xong → sendResponse (kèm reloading:true nếu sẽ tải lại) → lưu kết quả → hẹn tải lại. */
+  const respond = (promise, sendResponse) => promise.then((out) => {
+    const will = decideReload(out);
+    sendResponse(will ? { ...out, reloading: true } : out);
+    if (will) scheduleReload(out);
+  });
+  /** Sau khi tải lại: còn chữ kết quả ≤ 2 phút thì hiện lại trong ô kết quả (thêm "(đã tải lại trang)"), luôn xoá khỏi sessionStorage. Không tự chạy thao tác nào. */
+  const showSavedResult = () => {
+    let raw = null;
+    try { raw = globalThis.sessionStorage?.getItem(core.RELOAD_NOTE_KEY) ?? null; } catch (_) { raw = null; }
+    try { globalThis.sessionStorage?.removeItem(core.RELOAD_NOTE_KEY); } catch (_) { /* bỏ qua */ }
+    const note = core.unpackReloadNote(raw, Date.now());
+    if (note) render(`${note.text}\n(đã tải lại trang)`);
+  };
   const send = (msg) => chrome.runtime.sendMessage(msg);
   const logTo = (lines) => (line) => { lines.push(line); console.log("[seller-sync]", line); render(line); };
 
@@ -118,6 +183,7 @@
   };
 
   const run = async () => {
+    if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy) return { ok: false, error: BUSY_MSG };
     busy = true;
     render("Đang đọc danh sách SP…");
@@ -129,7 +195,7 @@
       const r = await syncOnce(lines);
       const text = describe(r);
       render(text);
-      return { ok: r.ok, text, log: lines };
+      return withReload({ ok: r.ok, text, log: lines }, "sync", { ok: r.ok });
     } catch (e) {
       const text = `✗ Lỗi: ${e?.message || e}`;
       render(text);
@@ -150,6 +216,7 @@
 
   /** Bước 1: đọc hết bản nháp + live (đủ chốt "đọc đủ"), giữ kế hoạch chờ user gõ số. Chưa xoá gì. */
   const prepareDelete = async () => {
+    if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy || anyWriteRunning()) { render(`✗ ${BUSY_MSG}`); return { ok: false, error: BUSY_MSG }; }
     busy = true;
     pending = null;
@@ -200,6 +267,7 @@
   const confirmDelete = async (typed, planId) => {
     // Từ chối nào cũng HIỆN trên nút nổi (đường bấm từ panel khi popup đã đóng không có chỗ nào khác để thấy lý do).
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
+    if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     if (livePending()?.kind !== "delete") {                      // chưa có / quá hạn (livePending dọn) / đang giữ kế hoạch hiển thị
       return refuse({ error: "kế hoạch xoá đã quá hạn (3 phút) hoặc chưa có — bấm \"Xoá tất cả bản nháp\" để đọc lại danh sách" });
@@ -244,12 +312,13 @@
       else text = `✗ ${r.error}`;
       text += shrunk;
       // Đã gửi POST nào (kể cả lô lỗi) hoặc dừng → đồng bộ lại để Hub / app thấy trạng thái thật. Shop đã đổi thì KHÔNG đồng bộ (dữ liệu shop khác).
+      let syncOk = false;
       if ((r.sentAny || r.stopped) && !r.skipSync) {
         render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { text += "\n" + describe(await syncOnce(lines)); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
-      return { ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines };
+      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines }, "delete", writeFlags(r, { syncOk }));
     } catch (e) {
       pending = null;
       const text = `✗ Lỗi: ${e?.message || e}`;
@@ -309,6 +378,7 @@
 
   /** Bước 1: đọc hết bản nháp (đủ chốt "đọc đủ"), chia đăng được / bỏ qua, giữ kế hoạch chờ bấm Xác nhận. Chưa đăng gì. */
   const preparePublish = async () => {
+    if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy || anyWriteRunning()) { render(`✗ ${BUSY_MSG}`); return { ok: false, error: BUSY_MSG }; }
     busy = true;
     pending = null;
@@ -381,6 +451,7 @@
   /** Bước 2: user bấm Xác nhận cho kế hoạch `planId` (kế hoạch khác / quá hạn bị từ chối). Đăng theo lô (có nút Dừng), đọc lại để xác nhận, rồi tự đồng bộ lên Hub. */
   const confirmPublish = async (planId) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
+    if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     const cur = livePending();
     if (cur?.kind !== "publish") {
@@ -409,12 +480,13 @@
       pending = null;
       let text = publishResultText(r, plan);
       // Đã gửi POST nào (kể cả lô lỗi) hoặc dừng → đồng bộ lại để Hub / app thấy trạng thái thật. Shop đã đổi thì KHÔNG đồng bộ (dữ liệu shop khác).
+      let syncOk = false;
       if ((r.sentAny || r.stopped) && !r.skipSync) {
         render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { text += "\n" + describe(await syncOnce(lines)); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
-      return { ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines };
+      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines }, "publish", writeFlags(r, { syncOk }));
     } catch (e) {
       pending = null;
       const text = `✗ Lỗi: ${e?.message || e}`;
@@ -475,18 +547,23 @@
     return r;
   };
 
+  /** Nhãn chế độ yêu cầu xoá (mode: "unsold" | "manual") — hiện ở tóm tắt, popup và nút nổi. */
+  const modeLabel = (mode) => (mode === "manual" ? "Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)" : "Xoá SP không bán được theo yêu cầu app");
+  const modeShort = (mode) => (mode === "manual" ? "thủ công" : "không bán được");
   const reasonsText = (groups) => (groups ?? []).map((g) => `${g.reason} ×${g.count}`).join(", ");
   /** Nội dung hộp xác nhận (popup và nút nổi dùng chung một chuỗi). */
   const delLiveText = (s) => [
+    `${modeLabel(s.mode)}.`,
+    ...(s.mode === "manual" ? ["Chế độ THỦ CÔNG: Hub KHÔNG kiểm số liệu bán — SP đang bán chạy cũng sẽ bị xoá nếu nằm trong danh sách."] : []),
     `App yêu cầu xoá ${s.requested} SP của ${s.shopName ?? ""} (shop_id ${s.shopId}); sẽ xoá ${s.count} SP đang bán.`,
     ...(s.notLive > 0 ? [`${s.notLive} SP không còn đang bán — bỏ qua`] : []),
-    ...(s.excludedCount > 0 ? [`${s.excludedCount} SP bị Hub loại (đã có đơn mới / không còn đủ điều kiện): ${reasonsText(s.excludedReasons)}`] : []),
+    ...(s.excludedCount > 0 ? [`${s.excludedCount} SP bị Hub loại (${s.mode === "manual" ? "không còn trên Hub / đã mất / không còn đang bán" : "đã có đơn mới / không còn đủ điều kiện"}): ${reasonsText(s.excludedReasons)}`] : []),
     ...(s.preview.length > 0 ? [`SKU sẽ xoá: ${s.preview.join(", ")}${s.count > s.preview.length ? ` và ${s.count - s.preview.length} SP khác` : ""}`] : []),
     `Xoá trên Shopee KHÔNG hoàn tác được. Gõ ${s.count} để xác nhận:`,
   ].join("\n");
   const delLiveSummaryOf = (plan) => {
     const s = {
-      planId: plan.planId, requestId: plan.requestId, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, requested: plan.requested,
+      planId: plan.planId, requestId: plan.requestId, mode: plan.mode, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, requested: plan.requested,
       notLive: plan.notLive, excludedCount: plan.excludedCount, excludedReasons: plan.excludedReasons, preview: plan.preview, days: plan.days,
     };
     return { ...s, text: delLiveText(s) };
@@ -517,6 +594,7 @@
 
   /** Bước 1: hỏi Hub yêu cầu xoá của shop của tab, đọc hết SP đang hoạt động, giữ kế hoạch chờ user gõ số. Chưa xoá gì. */
   const prepareDeleteLive = async () => {
+    if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy || anyWriteRunning()) { render(`✗ ${BUSY_MSG}`); return { ok: false, error: BUSY_MSG }; }
     busy = true;
     pending = null;
@@ -621,6 +699,7 @@
   /** Bước 2: user đã gõ số cho kế hoạch `planId`. Xoá theo lô (nút Dừng), đọc lại live xác nhận, BÁO HUB, rồi mới đồng bộ lại. */
   const confirmDeleteLive = async (typed, planId) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
+    if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     const cur = livePending();
     if (cur?.kind !== "deleteLive") {
@@ -652,18 +731,22 @@
       }
       pending = null;
       let text = deleteLiveResultText(r, plan);
+      let reportedOk = false;
+      let syncOk = false;
       // THỨ TỰ: báo kết quả cho Hub TRƯỚC, đồng bộ lại SAU (đồng bộ xong Hub mới thấy SP đã mất; kết quả mới là thứ gỡ hẳn dòng SP khỏi danh sách shop).
       if (r.report) {
         render(`${text}\nĐang báo kết quả cho Hub…`);
-        text += "\n" + await reportToHub(plan, r.report);
+        const rep = await reportToHub(plan, r.report);
+        reportedOk = rep.startsWith("✓");
+        text += "\n" + rep;
       }
       // Đã gửi POST nào (kể cả lô lỗi) hoặc dừng → đồng bộ lại. Shop đã đổi thì KHÔNG đồng bộ (dữ liệu shop khác).
       if ((r.sentAny || r.stopped) && !r.skipSync) {
         render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { text += "\n" + describe(await syncOnce(lines)); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
-      return { ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null };
+      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
     } catch (e) {
       pending = null;
       const text = `✗ Lỗi: ${e?.message || e}`;
@@ -689,6 +772,7 @@
   /** "Xác nhận lại lần xoá trước": KHÔNG gửi lệnh xoá nào. Hỏi Hub yêu cầu unconfirmed của shop, đọc hết đang bán + bản nháp, báo kết quả thật (verified) lên Hub rồi đồng bộ lại. */
   const reconfirmDeleteLive = async () => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
+    if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     busy = true;
     pending = null;
@@ -707,9 +791,10 @@
       const reported = await reportToHub({ shopId: r.shopId, requestId: r.requestId }, r.report);
       text += "\n" + reported;
       render(`${text}\nĐang đồng bộ lại lên Hub…`);
-      try { text += "\n" + describe(await syncOnce(lines)); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+      let syncOk = false;
+      try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       render(text);
-      return { ok: reported.startsWith("✓"), text, log: lines, reported: r.report };
+      return withReload({ ok: reported.startsWith("✓"), text, log: lines, reported: r.report }, "reconfirm", { ok: true, report: r.report, reportedOk: reported.startsWith("✓"), syncOk });
     } catch (e) {
       const text = `✗ Lỗi: ${e?.message || e}`;
       render(text);
@@ -787,20 +872,17 @@
       .ok{background:#15803d}
       input{width:70px;font:12px "Segoe UI",Arial,sans-serif;padding:3px 5px;margin:4px 6px 0 0}
       [hidden]{display:none!important}
-    </style><div class="box"><button class="sync" type="button">Đồng bộ SP</button><div class="note"></div>
-      <div class="sep"></div>
-      <button class="ok pub" type="button">Hiển thị tất cả bản nháp</button>
-      <div class="ppanel" hidden><div class="psum"></div>
-        <button class="ok pgo" type="button">Xác nhận</button> <button class="grey pcopy" type="button" hidden>Chép SKU bỏ qua</button> <button class="grey pcancel" type="button">Huỷ</button></div>
-      <div style="margin-top:6px"><button class="ok pstop" type="button" hidden>Dừng hiển thị</button></div>
-      <div class="sep"></div>
-      <button class="danger del" type="button">Xoá tất cả bản nháp</button>
-      <div class="panel" hidden><div class="sum"></div>
-        <input class="typed" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số">
-        <button class="danger go" type="button">Xoá</button> <button class="grey cancel" type="button">Huỷ</button></div>
-      <div style="margin-top:6px"><button class="danger stop" type="button" hidden>Dừng xoá</button></div>
+      .title{font-weight:700;margin:0 0 4px}
+      .t-req{color:#991b1b}
+      .t-pub{color:#166534}
+      .t-danger{color:#991b1b}
+      .dz{padding:6px;border:1px solid #fca5a5;background:#fff;border-radius:6px}
+    </style><div class="box">
+      <button class="sync" type="button">Đồng bộ SP</button>
+      <div class="note"></div>
       <div class="lblock" hidden>
         <div class="sep"></div>
+        <div class="title t-req">Yêu cầu từ app</div>
         <div class="lreq" hidden><div class="lreqtxt"></div><button class="danger lview" type="button">Xem &amp; xoá</button></div>
         <div class="lwarn" hidden></div>
         <div class="lunc" hidden><div class="lunctxt"></div><button class="danger lreconf" type="button">Xác nhận lại lần xoá trước</button></div>
@@ -808,6 +890,21 @@
           <input class="ltyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số">
           <button class="danger lgo" type="button">Xoá SP</button> <button class="grey lcancel" type="button">Huỷ</button></div>
         <div style="margin-top:6px"><button class="danger lstop" type="button" hidden>Dừng xoá SP</button></div>
+      </div>
+      <div class="sep"></div>
+      <div class="title t-pub">Bản nháp</div>
+      <button class="ok pub" type="button">Hiển thị tất cả bản nháp</button>
+      <div class="ppanel" hidden><div class="psum"></div>
+        <button class="ok pgo" type="button">Xác nhận</button> <button class="grey pcopy" type="button" hidden>Chép SKU bỏ qua</button> <button class="grey pcancel" type="button">Huỷ</button></div>
+      <div style="margin-top:6px"><button class="ok pstop" type="button" hidden>Dừng hiển thị</button></div>
+      <div class="sep"></div>
+      <div class="dz">
+        <div class="title t-danger">Vùng nguy hiểm</div>
+        <button class="danger del" type="button">Xoá tất cả bản nháp</button>
+        <div class="panel" hidden><div class="sum"></div>
+          <input class="typed" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số">
+          <button class="danger go" type="button">Xoá</button> <button class="grey cancel" type="button">Huỷ</button></div>
+        <div style="margin-top:6px"><button class="danger stop" type="button" hidden>Dừng xoá</button></div>
       </div></div>`;
     button = root.querySelector(".sync");
     note = root.querySelector(".note");
@@ -839,14 +936,14 @@
     lConfirm = root.querySelector(".lgo");
     lCancel = root.querySelector(".lcancel");
     lStop = root.querySelector(".lstop");
-    button.addEventListener("click", () => { run(); });
+    button.addEventListener("click", async () => { await floatAction(run); });
     pubBtn.addEventListener("click", async () => {
       const r = await preparePublish();
       if (r.ok && !r.empty) syncPanel(false);
     });
     pubConfirm.addEventListener("click", async () => {
       if (!pubPanelPlanId) { render("Chưa có kế hoạch hiển thị trên màn hình — bấm \"Hiển thị tất cả bản nháp\" để đọc lại."); return; }
-      await confirmPublish(pubPanelPlanId);
+      await floatAction(() => confirmPublish(pubPanelPlanId));
       syncPanel(false);
     });
     pubCancel.addEventListener("click", () => { cancelPublish(); syncPanel(false); });
@@ -863,7 +960,7 @@
     });
     delConfirm.addEventListener("click", async () => {
       if (!panelPlanId) { render("Chưa có kế hoạch xoá trên màn hình — bấm \"Xoá tất cả bản nháp\" để đọc lại."); return; }
-      const r = await confirmDelete(delInput.value, panelPlanId);
+      const r = await floatAction(() => confirmDelete(delInput.value, panelPlanId));
       if (!r.typedMismatch) { delInput.value = ""; syncPanel(false); }
     });
     delCancel.addEventListener("click", () => { cancelDelete(); syncPanel(false); });
@@ -874,12 +971,12 @@
     });
     lConfirm.addEventListener("click", async () => {
       if (!lPanelPlanId) { render("Chưa có kế hoạch xoá SP trên màn hình — bấm \"Xem & xoá\" để đọc lại yêu cầu từ app."); return; }
-      const r = await confirmDeleteLive(lInput.value, lPanelPlanId);
+      const r = await floatAction(() => confirmDeleteLive(lInput.value, lPanelPlanId));
       if (!r.typedMismatch) { lInput.value = ""; syncPanel(false); }
     });
     lCancel.addEventListener("click", () => { cancelDeleteLive(); syncPanel(false); });
     lStop.addEventListener("click", () => { stopDeleteLive(); });
-    lReconf.addEventListener("click", () => { reconfirmDeleteLive(); });
+    lReconf.addEventListener("click", async () => { await floatAction(reconfirmDeleteLive); });
     document.body.appendChild(host);
   };
   const panelText = (s) => `Xoá ${s.count} bản nháp của ${s.shopName ?? ""} (shop_id ${s.shopId})?\n` + s.preview.map((n) => `• ${n}`).join("\n") +
@@ -904,7 +1001,7 @@
     // Khối "Xoá SP theo yêu cầu app": chỉ hiện khi Hub CÓ yêu cầu cho shop này, hoặc đang có kế hoạch / lượt xoá, hoặc còn kết quả chưa báo được Hub.
     const requestShown = delLiveRequest.state === "pending" && !lp && !deleteLiveSession.running;
     lReq.hidden = !requestShown;
-    if (requestShown) lReqText.textContent = `App yêu cầu xoá ${delLiveRequest.count} SP của ${delLiveRequest.shopName ?? ""} (shop_id ${delLiveRequest.shopId})`;
+    if (requestShown) lReqText.textContent = `App yêu cầu xoá ${delLiveRequest.count} SP của ${delLiveRequest.shopName ?? ""} (shop_id ${delLiveRequest.shopId}) — ${modeShort(delLiveRequest.mode)}`;
     lWarn.hidden = !(lastQueued > 0);
     if (lastQueued > 0) lWarn.textContent = `Còn ${lastQueued} kết quả xoá CHƯA báo được Hub — app vẫn thấy các SP đó; extension tự gửi lại ở lần mở popup / đồng bộ sau.`;
     const uncShown = delLiveUnconfirmed !== null && !lp && !deleteLiveSession.running;
@@ -965,30 +1062,31 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     switch (msg?.type) {
-      case "SELLER_SYNC_RUN": run().then(sendResponse); return true;
+      case "SELLER_SYNC_RUN": respond(run(), sendResponse); return true;
       case "SELLER_DELETE_PREPARE": prepareDelete().then(sendResponse); return true;
-      case "SELLER_DELETE_CONFIRM": confirmDelete(msg.typed, msg.planId).then(sendResponse); return true;
+      case "SELLER_DELETE_CONFIRM": respond(confirmDelete(msg.typed, msg.planId), sendResponse); return true;
       case "SELLER_DELETE_CANCEL": sendResponse(cancelDelete()); return false;
       case "SELLER_DELETE_STOP": sendResponse(stopDelete()); return false;
       case "SELLER_DELETE_STATUS": sendResponse(deleteStatus()); return false;
       case "SELLER_PUBLISH_PREPARE": preparePublish().then(sendResponse); return true;
-      case "SELLER_PUBLISH_CONFIRM": confirmPublish(msg.planId).then(sendResponse); return true;
+      case "SELLER_PUBLISH_CONFIRM": respond(confirmPublish(msg.planId), sendResponse); return true;
       case "SELLER_PUBLISH_CANCEL": sendResponse(cancelPublish()); return false;
       case "SELLER_PUBLISH_STOP": sendResponse(stopPublish()); return false;
       case "SELLER_PUBLISH_STATUS": sendResponse(publishStatus()); return false;
       case "SELLER_PUBLISH_LABELS": sendResponse(publishSkippedLabels()); return false;
       case "SELLER_DELLIVE_CHECK": checkDeleteLive().then(sendResponse); return true;
       case "SELLER_DELLIVE_PREPARE": prepareDeleteLive().then(sendResponse); return true;
-      case "SELLER_DELLIVE_CONFIRM": confirmDeleteLive(msg.typed, msg.planId).then(sendResponse); return true;
+      case "SELLER_DELLIVE_CONFIRM": respond(confirmDeleteLive(msg.typed, msg.planId), sendResponse); return true;
       case "SELLER_DELLIVE_CANCEL": sendResponse(cancelDeleteLive()); return false;
       case "SELLER_DELLIVE_STOP": sendResponse(stopDeleteLive()); return false;
       case "SELLER_DELLIVE_STATUS": sendResponse(deleteLiveStatus()); return false;
-      case "SELLER_DELLIVE_RECONFIRM": reconfirmDeleteLive().then(sendResponse); return true;
+      case "SELLER_DELLIVE_RECONFIRM": respond(reconfirmDeleteLive(), sendResponse); return true;
       default: return false;
     }
   });
 
   mount();
   render();
+  showSavedResult();                               // sau khi tải lại: hiện lại kết quả thao tác trước (≤ 2 phút) rồi xoá — KHÔNG tự chạy thao tác nào
   checkDeleteLive().catch(() => {});               // vào trang: Hub có yêu cầu xoá SP của shop này không? (chỉ hỏi — hiện nút "Xem & xoá", không đọc / xoá gì)
 })();

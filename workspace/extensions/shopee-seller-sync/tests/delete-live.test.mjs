@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { readSrc } from "./read-src.mjs";
 
-const SRC = fs.readFileSync(fileURLToPath(new URL("../sync-core.js", import.meta.url)), "utf8");
-const BRIDGE_SRC = fs.readFileSync(fileURLToPath(new URL("../page-bridge.js", import.meta.url)), "utf8");
+const SRC = readSrc(fileURLToPath(new URL("../sync-core.js", import.meta.url)));
+const BRIDGE_SRC = readSrc(fileURLToPath(new URL("../page-bridge.js", import.meta.url)));
 const loadCore = () => {
   const ctx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Map, Error, Promise, encodeURIComponent, console });
   vm.runInContext(SRC, ctx);
@@ -24,6 +25,7 @@ const DEL_LIVE = "/api/v3/product/delete_product/";
 const URL_OK = `https://banhang.shopee.vn${DEL_LIVE}?version=3.1.0&SPC_CDS=cds-abc&SPC_CDS_VER=2`;
 
 const hubJson = (hub) => ({
+  ...(hub.mode === undefined ? {} : { mode: hub.mode }),                            // thiếu mode = Hub cũ (extension coi là unsold)
   requestId: hub.requestId, shopId: hub.shopId, createdAt: "2026-11-27T01:00:00Z", days: 90,
   items: hub.items.map((id) => ({ itemId: id, sku: `B${String(id).slice(-5)}`, name: `SP ${id}` })),
   excluded: (hub.excluded ?? []).map((id) => ({ itemId: id, reason: "sold-recently" })),
@@ -88,7 +90,8 @@ const world = ({
     state.currentAsked = shopIdAsked;
     if (currentOf) return currentOf(state, state.currentCalls);
     if (state.hub.currentError) return { ok: false, reason: state.hub.currentError };
-    return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? "pending", createdAt: "2026-11-27T01:00:00Z" } };
+    const curMode = state.hub.currentMode === null ? undefined : state.hub.currentMode !== undefined ? state.hub.currentMode : state.hub.mode;   // currentMode: null = current KHÔNG có trường mode
+    return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? "pending", createdAt: "2026-11-27T01:00:00Z", ...(curMode === undefined ? {} : { mode: curMode }) } };
   };
   const getUnconfirmed = async (shopIdAsked) => {
     state.unconfirmedAsked = shopIdAsked;
@@ -128,7 +131,7 @@ test("parseDeletePending: nhận yêu cầu đúng hợp đồng (itemId > 2^31 
     items: [{ itemId: 46_522_336_894, sku: " B1 ", name: "Áo" }, { itemId: 46_522_336_879, sku: null, name: null }], excluded: [{ itemId: 9, reason: "sold-recently" }, { itemId: 10, reason: "too-new" }],
   });
   assert.deepEqual(plain(good), {
-    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90,
+    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90, mode: "unsold",
     items: [{ id: 46_522_336_894, sku: "B1", name: "Áo" }, { id: 46_522_336_879, sku: null, name: null }], excluded: [{ id: 9, reason: "sold-recently" }, { id: 10, reason: "too-new" }],
   });
   const withItems = (items) => ({ requestId: 5, shopId: 7, items });
@@ -660,7 +663,7 @@ test("assertDeleteLiveBody (lớp chặn cuối trước POST): chỉ cho body {
 // ══ Vòng sửa 1 (sau phản biện 2026-11-27) ═══════════════════════════════════════════════════════════════════════════════════════════════
 
 test("judgeDeleteCurrent: chỉ cho gửi khi yêu cầu MỚI NHẤT của shop là đúng #requestId và còn pending; mọi trường hợp khác (huỷ / thay / Hub lỗi / sai dạng) → câu lý do để dừng", () => {
-  const plan = { requestId: 5, shopId: 7 };
+  const plan = { requestId: 5, shopId: 7, mode: "unsold" };
   const cur = (o = {}) => ({ ok: true, current: { requestId: 5, shopId: 7, status: "pending", ...o } });
   assert.equal(core.judgeDeleteCurrent(cur(), plan, 0), null);
   assert.match(core.judgeDeleteCurrent(cur({ status: "cancelled" }), plan, 1), /đã bị huỷ \/ thay trên app \(trạng thái trên Hub: cancelled\)/);
@@ -1014,4 +1017,97 @@ test("S2c: shop đổi NGAY TRONG vòng chờ R4b → dừng chờ (không chờ
   assert.deepEqual(plain([r.shopChanged, r.skipSync]), [true, true]);
   assert.equal(r.report.verified, false);
   assert.deepEqual(plain([r.report.deletedItemIds, r.report.notDeletedItemIds]), [[], []]);
+});
+
+// ══ Đợt 2b: xoá thủ công (mode) ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test("2b: mode — thiếu / null = unsold (Hub cũ); unsold / manual nhận; giá trị lạ (chữ hoa, rỗng, số, object, có khoảng trắng) → từ chối cả yêu cầu, không xoá", () => {
+  const base = { requestId: 5, shopId: 7, items: [{ itemId: 1, sku: "B1", name: "a" }] };
+  assert.equal(core.parseDeletePending(base).mode, "unsold");
+  assert.equal(core.parseDeletePending({ ...base, mode: null }).mode, "unsold");
+  assert.equal(core.parseDeletePending({ ...base, mode: "unsold" }).mode, "unsold");
+  assert.equal(core.parseDeletePending({ ...base, mode: "manual" }).mode, "manual");
+  for (const bad of ["Manual", "MANUAL", "", " manual", "manual ", "auto", 1, true, {}, ["manual"]]) {
+    assert.throws(() => core.parseDeletePending({ ...base, mode: bad }), /chế độ xoá lạ/, JSON.stringify(bad));
+  }
+  assert.deepEqual([...core.DELETE_MODES], ["unsold", "manual"]);
+});
+
+test("2b: prepare mang mode vào kế hoạch / yêu cầu; manual không đổi mọi chốt còn lại (Items ∩ live, gõ số, hỏi Hub mỗi lô, đọc lại, verified); mode lạ → prepare / check từ chối, không đọc live, không POST", async () => {
+  const planned = ids(45);
+  const mkw = (mode) => world({ live: [...planned, ...ids(10, 900_000_000_000)], hub: { requestId: 5, shopId: 7, items: planned, excluded: [], ...(mode === undefined ? {} : { mode }) } });
+  for (const [mode, expected] of [["manual", "manual"], ["unsold", "unsold"], [undefined, "unsold"]]) {
+    const w = mkw(mode);
+    const { deps } = mkDeps(w);
+    const chk = await core.checkDeleteLiveRequest(deps);
+    assert.equal(chk.request.mode, expected);
+    const { prep, r } = await run(w);
+    assert.equal(prep.plan.mode, expected);
+    assert.deepEqual(plain(sentIds(w)), planned);                                   // chỉ id của Items, không đụng 10 SP live ngoài yêu cầu
+    assert.equal(w.state.currentCalls, 3);                                          // vẫn hỏi Hub trước MỖI lô
+    assert.deepEqual(plain([r.report.verified, r.report.deletedItemIds.length]), [true, 45]);
+  }
+  const bad = mkw("delete-everything");
+  const { deps } = mkDeps(bad);
+  const prep = await core.prepareDeleteLive(deps);
+  assert.equal(prep.ok, false);
+  assert.match(prep.error, /Hub trả chế độ xoá lạ \(delete-everything\)/);
+  assert.match((await core.checkDeleteLiveRequest(deps)).error, /chế độ xoá lạ/);
+  assert.ok(!bad.state.gets.some((g) => g.endsWith("/search_product_list")));
+  assert.equal(bad.state.posts.length, 0);
+});
+
+test("2b: kế hoạch thiếu / sai mode → deleteLive từ chối trước mọi lần đọc; mode của yêu cầu đổi giữa lúc xác nhận và lô 1 (manual → unsold hoặc ngược lại, kể cả lạ) → huỷ, không POST", async () => {
+  const planned = ids(25);
+  const w = world({ live: planned, hub: { requestId: 5, shopId: 7, items: planned, excluded: [], mode: "manual" } });
+  const { deps } = mkDeps(w);
+  const prep = await core.prepareDeleteLive(deps);
+  for (const mode of [undefined, "", "Manual", "auto", 3]) {
+    const r = await core.deleteLive(deps, { ...prep.plan, mode }, "25");
+    assert.equal(r.ok, false, String(mode));
+    assert.match(r.error, /thiếu chế độ xoá/, String(mode));
+  }
+  assert.equal(w.state.posts.length, 0);
+  for (const [name, now] of [["manual → unsold", "unsold"], ["manual → thiếu (Hub cũ)", undefined], ["manual → lạ", "weird"]]) {
+    const w2 = world({ live: planned, hub: { requestId: 5, shopId: 7, items: planned, excluded: [], mode: "manual" } });
+    const { deps: d2 } = mkDeps(w2);
+    const p2 = await core.prepareDeleteLive(d2);
+    w2.state.hub.mode = now;
+    const r = await core.deleteLive(d2, p2.plan, "25");
+    assert.equal(r.ok, false, name);
+    assert.equal(w2.state.posts.length, 0, name);
+    assert.deepEqual(plain(r.report), null, name);
+    assert.match(r.error, /chế độ xoá lạ|chế độ lúc xác nhận: manual, bây giờ: unsold/, name);
+  }
+});
+
+test("2b: chế độ của `current` đổi giữa hai lô (cùng #requestId, vẫn pending) → dừng như bị thay; thiếu mode ở current = unsold nên khác plan manual → dừng; mode lạ → dừng; khớp thì chạy hết", async () => {
+  const planned = ids(45);
+  for (const [name, planMode, curMode, stops] of [
+    ["manual → unsold", "manual", "unsold", true], ["manual → current thiếu mode", "manual", null, true], ["manual → lạ", "manual", "weird", true],
+    ["unsold → manual", "unsold", "manual", true], ["manual → manual", "manual", "manual", false], ["unsold → current thiếu mode", "unsold", null, false],
+  ]) {
+    const w = world({
+      live: planned, hub: { requestId: 5, shopId: 7, items: planned, excluded: [], mode: planMode },
+      behaviour: (n, _b, st) => { if (n === 1) st.hub.currentMode = curMode; return null; },
+    });
+    const { r } = await run(w);
+    if (stops) {
+      assert.equal(w.state.posts.length, 1, name);
+      assert.equal(r.stopped, true, name);
+      assert.match(r.stopReason, /chế độ lúc xác nhận|chế độ xoá lạ/, name);
+      assert.deepEqual(plain([r.report.verified, r.report.deletedItemIds]), [true, planned.slice(0, 20)], name);
+    } else {
+      assert.equal(w.state.posts.length, 3, name);
+      assert.equal(r.report.deletedItemIds.length, 45, name);
+    }
+  }
+});
+
+test("2b: judgeDeleteCurrent so mode: cùng mode → null; khác → câu 'bị thay'; plan unsold + current thiếu mode → null", () => {
+  const cur = (mode) => ({ ok: true, current: { requestId: 5, shopId: 7, status: "pending", ...(mode === undefined ? {} : { mode }) } });
+  assert.equal(core.judgeDeleteCurrent(cur("manual"), { requestId: 5, shopId: 7, mode: "manual" }, 0), null);
+  assert.equal(core.judgeDeleteCurrent(cur(), { requestId: 5, shopId: 7, mode: "unsold" }, 0), null);
+  assert.match(core.judgeDeleteCurrent(cur("unsold"), { requestId: 5, shopId: 7, mode: "manual" }, 1), /chế độ lúc xác nhận: manual, Hub đang có: unsold/);
+  assert.match(core.judgeDeleteCurrent(cur("weird"), { requestId: 5, shopId: 7, mode: "unsold" }, 1), /chế độ xoá lạ/);
 });

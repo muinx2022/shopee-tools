@@ -132,18 +132,19 @@ public sealed class SellerShopDeleteHttpTests : IClassFixture<HarvestHubApp>
                 return await cmd.ExecuteScalarAsync();
             }
             Assert.Equal(2L, await One("SELECT count(*) FROM information_schema.tables WHERE table_name IN ('seller_shop_delete_requests', 'seller_shop_delete_request_items')"));
-            Assert.Equal(11, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            Assert.Equal(12, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            Assert.Equal(1L, await One("SELECT count(*) FROM information_schema.columns WHERE table_name = 'seller_shop_delete_requests' AND column_name = 'mode'"));
             Assert.Equal(1L, await One("SELECT count(*) FROM information_schema.columns WHERE table_name = 'seller_shop_delete_requests' AND column_name IN ('allow_order_gap', 'orders_shop_id')"));   // chỉ còn orders_shop_id: allow_order_gap đã bị bỏ
 
             await Exec(@"INSERT INTO seller_shop_delete_requests (shop_id, status, days) VALUES (1, 'pending', 30);
 INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT id, 5, 'B5' FROM seller_shop_delete_requests;");
 
             // Ép chạy lại thân migration 10 và 11 (xoá bản ghi version): IF NOT EXISTS nên không lỗi, không mất dữ liệu.
-            await Exec("DELETE FROM schema_version WHERE version IN (10, 11);");
+            await Exec("DELETE FROM schema_version WHERE version IN (10, 11, 12);");
             await using (var pdb = new ProductDb(conn)) await pdb.InitAsync(CancellationToken.None);
             Assert.Equal(1L, await One("SELECT count(*) FROM seller_shop_delete_requests WHERE status = 'pending'"));
             Assert.Equal(1L, await One("SELECT count(*) FROM seller_shop_delete_request_items WHERE item_id = 5"));
-            Assert.Equal(2L, await One("SELECT count(*) FROM schema_version WHERE version IN (10, 11)"));
+            Assert.Equal(3L, await One("SELECT count(*) FROM schema_version WHERE version IN (10, 11, 12)"));
 
             // Unique index một phần: shop 1 không thêm được pending thứ hai; shop khác thì được; đã cancelled thì không tính.
             await Assert.ThrowsAsync<PostgresException>(() => Exec("INSERT INTO seller_shop_delete_requests (shop_id, status, days) VALUES (1, 'pending', 30)"));
@@ -1008,5 +1009,278 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
         var pending = (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!;
 
         Assert.Equal([1L, 3], pending.Items.Select(i => i.ItemId));
+    }
+
+    // ═══════════════ Đợt 2b: chế độ xoá thủ công (mode = manual) ═══════════════
+
+    private static Task<HttpResponseMessage> TaoThuCong(HttpClient c, long shop, params long[] ids) =>
+        c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest(ids, 0, SellerShopDeleteModes.Manual));
+
+    private async Task<string> ModeTrongDb(long requestId) => (string)(await Dem2("SELECT mode FROM seller_shop_delete_requests WHERE id = $1", requestId))!;
+
+    [PgFact]
+    public async Task Manual_KhongCanGhepShop_KhongDocSales_Days0HopLe_LuuDays0VaOrdersShopNull()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await DongBo(c, shop, Sp(1), Sp(2), Sp(3));                       // KHÔNG ghép shop check đơn, SP "mới về app" (unsold sẽ loại too-new)
+
+        var info = await Info(await TaoThuCong(c, shop, 1, 2));
+
+        Assert.Equal((SellerShopDeleteModes.Manual, 0, SellerShopDeleteStatuses.Pending, 2, 0), (info.Mode, info.Days, info.Status, info.RequestedCount, info.ExcludedCount));
+        Assert.Equal(SellerShopDeleteModes.Manual, await ModeTrongDb(info.RequestId));
+        Assert.Equal(1L, await Dem("SELECT count(*) FROM seller_shop_delete_requests WHERE id = $1 AND orders_shop_id IS NULL AND days = 0", info.RequestId));
+        Assert.Equal(SellerShopDeleteModes.Manual, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).Mode);
+
+        var pending = (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!;
+        Assert.Equal((SellerShopDeleteModes.Manual, 0), (pending.Mode, pending.Days));
+        Assert.Equal([1L, 2], pending.Items.Select(i => i.ItemId));
+        Assert.Empty(pending.Excluded);
+    }
+
+    [PgFact]
+    public async Task Manual_BoQuaDays_AnyValue_DuLuuDays0()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await DongBo(c, shop, Sp(1));
+        foreach (var days in new[] { 0, 5, 29, -3, 99999 })
+        {
+            var info = await Info(await c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest([1], days, "manual")));
+            Assert.Equal(0, info.Days);
+        }
+    }
+
+    [PgFact]
+    public async Task Manual_KhongBiCanhBaoDuLieuChan_UnsoldCungShopThiBiChan()
+    {
+        // Dữ liệu đơn rất xấu (2 đơn): unsold bị 409 sales-data-warning, manual không đọc sales nên qua.
+        var (c, shop, _) = await ShopVoiDon(now => [Don("A", now.AddDays(-2), "Áo thun B00002"), Don("B", now.AddDays(-90), "Áo thun B00003")]);
+
+        Assert.Equal("sales-data-warning", await Loi(await Tao(c, shop, 30, 1, 3)));
+        var info = await Info(await TaoThuCong(c, shop, 1, 2, 3));                 // gồm SP 2 vừa bán 2 ngày trước: thủ công vẫn cho (user tự chịu — app đã cảnh báo)
+
+        Assert.Equal(3, info.RequestedCount);
+        var pending = (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!;
+        Assert.Equal([1L, 2, 3], pending.Items.Select(i => i.ItemId));
+    }
+
+    [PgFact]
+    public async Task Manual_VanLocLai_NotFoundGoneNotLive_KhongLotSpKhongDuDieuKien()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await DongBo(c, shop, Sp(1), Sp(2, "draft"), Sp(3), Sp(4));
+        await DongBo(c, shop, Sp(1), Sp(2, "draft"), Sp(4));                       // SP 3 mất (gone_at)
+
+        var info = await Info(await TaoThuCong(c, shop, 1, 2, 3, 4));
+
+        Assert.Equal((2, 2), (info.RequestedCount, info.ExcludedCount));             // chỉ 1 và 4 (live, chưa mất)
+        var pending = (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!;
+        Assert.Equal([1L, 4], pending.Items.Select(i => i.ItemId));
+
+        // Sau khi tạo: SP 4 thành nháp, SP 1 bị gỡ dòng → pending loại đúng lý do.
+        await using (var conn = await _app.MoDbAsync())
+        {
+            foreach (var sql in new[] { "UPDATE seller_shop_products SET status = 'draft' WHERE shop_id = $1 AND item_id = 4;", "DELETE FROM seller_shop_products WHERE shop_id = $1 AND item_id = 1;" })
+            {
+                await using var cmd = new NpgsqlCommand(sql, conn);
+                cmd.Parameters.AddWithValue(shop);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+        var sau = (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!;
+        Assert.Empty(sau.Items);
+        Assert.Equal([(1L, "not-found"), (4L, "not-live")], sau.Excluded.Select(e => (e.ItemId, e.Reason)));
+    }
+
+    [PgFact]
+    public async Task Manual_KhongSpNaoDuDieuKien_409NoEligible_IdNgoaiShop_400_GiuChotCoBan()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        var khac = ShopMoi();
+        await DongBo(c, shop, Sp(1, "draft"));
+        await DongBo(c, khac, Sp(100));
+
+        var none = await TaoThuCong(c, shop, 1);
+        Assert.Equal(HttpStatusCode.Conflict, none.StatusCode);
+        Assert.Equal("no-eligible-items", await Loi(none));
+        Assert.Equal(0L, await Dem("SELECT count(*) FROM seller_shop_delete_requests WHERE shop_id = $1", shop));
+
+        Assert.Equal("items-not-in-shop", await Loi(await TaoThuCong(c, shop, 1, 100)));          // 100 thuộc shop khác
+        Assert.Equal("items-not-in-shop", await Loi(await TaoThuCong(c, shop, 999_999)));
+        Assert.Equal("items-required", await Loi(await TaoThuCong(c, shop)));
+        Assert.Equal("duplicate-items", await Loi(await TaoThuCong(c, shop, 1, 1)));
+        Assert.Equal("item-id", await Loi(await TaoThuCong(c, shop, 0)));
+        Assert.Equal("too-many-items", await Loi(await TaoThuCong(c, shop, Enumerable.Range(1, SellerShopLimits.MaxDeleteItems + 1).Select(i => (long)i).ToArray())));
+        Assert.Equal(HttpStatusCode.NotFound, (await TaoThuCong(c, ShopMoi(), 1)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync($"{HubRoutes.SellerShops}/abc/delete-requests", new SellerShopDeleteCreateRequest([1], 0, "manual"))).StatusCode);
+    }
+
+    [PgFact]
+    public async Task Mode_La_400Mode_KhongLuuGi_ThieuModeVaUnsoldTuongDuong()
+    {
+        var (c, shop, _) = await ShopMau();
+
+        foreach (var la in new[] { "Manual", "MANUAL", "delete-all", "", " ", "unsold " })
+        {
+            var res = await c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest([1, 3], 30, la));
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            Assert.Equal("mode", await Loi(res));
+        }
+        Assert.Equal(0L, await Dem("SELECT count(*) FROM seller_shop_delete_requests WHERE shop_id = $1", shop));
+
+        // Body KHÔNG có trường mode (app cũ) = unsold: pending hồi quy mọi chốt cũ.
+        var thieu = await c.PostAsync(Url(shop, "/delete-requests"), new StringContent("{\"itemIds\":[1,3],\"days\":30}", System.Text.Encoding.UTF8, "application/json"));
+        var info = await Info(thieu);
+        Assert.Equal((SellerShopDeleteModes.Unsold, 30, 2), (info.Mode, info.Days, info.RequestedCount));
+        Assert.Equal(SellerShopDeleteModes.Unsold, await ModeTrongDb(info.RequestId));
+        // Mode "unsold" tường minh cũng y hệt.
+        var rieng = await Info(await c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest([1, 3], 30, "unsold")));
+        Assert.Equal(SellerShopDeleteModes.Unsold, rieng.Mode);
+    }
+
+    [PgFact]
+    public async Task ThieuMode_GiuMoiChotUnsold_DaysNgan_ChuaGhep_CanhBao_SpMoi()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await DongBo(c, shop, Sp(1));
+        string Body(int days) => $"{{\"itemIds\":[1],\"days\":{days}}}";
+        async Task<HttpResponseMessage> Gui(int days) =>
+            await c.PostAsync(Url(shop, "/delete-requests"), new StringContent(Body(days), System.Text.Encoding.UTF8, "application/json"));
+
+        Assert.Equal("days-too-short", await Loi(await Gui(10)));                    // thiếu mode: Days ngắn vẫn bị chặn
+        Assert.Equal("days", await Loi(await Gui(0)));                               // Days 0 CHỈ hợp lệ ở manual
+        Assert.Equal("orders-shop-not-linked", await Loi(await Gui(30)));            // và vẫn đòi ghép shop check đơn
+
+        var (c2, shop2, _) = await ShopVoiDon(now => [Don("A", now.AddDays(-2), "Áo thun B00002"), Don("B", now.AddDays(-90), "Áo thun B00003")]);
+        var xau = await c2.PostAsync(Url(shop2, "/delete-requests"), new StringContent(Body(30).Replace("[1]", "[1,3]"), System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal("sales-data-warning", await Loi(xau));                          // và vẫn bị cảnh báo dữ liệu chặn
+
+        var (c3, shop3, _) = await ShopMau();
+        var moi = await c3.PostAsync(Url(shop3, "/delete-requests"), new StringContent("{\"itemIds\":[5],\"days\":30}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal("no-eligible-items", await Loi(moi));                           // SP 5 mới về app: too-new, vẫn lọc
+    }
+
+    [PgFact]
+    public async Task MotPendingMoiShop_XuyenCheDo_ManualHuyUnsoldVaNguocLai()
+    {
+        var (c, shop, _) = await ShopMau();
+        var a = await Info(await Tao(c, shop, 30, 1, 3));                              // unsold
+        var b = await Info(await TaoThuCong(c, shop, 1, 2));                            // manual huỷ unsold
+        Assert.Equal("cancelled", (string)(await Dem2("SELECT status FROM seller_shop_delete_requests WHERE id = $1", a.RequestId))!);
+        Assert.Equal(b.RequestId, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).RequestId);
+
+        var d = await Info(await Tao(c, shop, 30, 1, 3));                              // unsold huỷ manual
+        Assert.Equal("cancelled", (string)(await Dem2("SELECT status FROM seller_shop_delete_requests WHERE id = $1", b.RequestId))!);
+        Assert.Equal(1L, await Dem("SELECT count(*) FROM seller_shop_delete_requests WHERE shop_id = $1 AND status = 'pending'", shop));
+        Assert.Equal(SellerShopDeleteModes.Unsold, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).Mode);
+        Assert.Equal(d.RequestId, (await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web))!.RequestId);
+    }
+
+    [PgFact]
+    public async Task Manual_Pending_KhongBiAnhHuongBoiGhepShopDoi_HayBoGhep_VaVanHetHan24Gio()
+    {
+        var (c, shop, ordersShop) = await ShopMau();
+        var info = await Info(await TaoThuCong(c, shop, 1, 3));
+
+        Assert.Equal(HttpStatusCode.OK, (await Ghep(c, shop, null)).StatusCode);                              // bỏ ghép: unsold sẽ 409 orders-shop-not-linked
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync(Url(shop, "/delete-requests/pending"))).StatusCode);
+        var moi = TaoShopCheckDon();
+        Assert.Equal(HttpStatusCode.OK, (await Ghep(c, shop, moi)).StatusCode);                               // ghép sang shop khác: unsold sẽ 409 orders-shop-changed
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync(Url(shop, "/delete-requests/pending"))).StatusCode);
+        Assert.Equal(SellerShopDeleteStatuses.Pending, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).Status);
+
+        await using (var conn = await _app.MoDbAsync())                                                         // hạn 24 giờ vẫn áp cho manual
+        {
+            await using var cmd = new NpgsqlCommand("UPDATE seller_shop_delete_requests SET created_at = now() - interval '24 hours 1 minute' WHERE id = $1", conn);
+            cmd.Parameters.AddWithValue(info.RequestId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        var het = await c.GetAsync(Url(shop, "/delete-requests/pending"));
+        Assert.Equal(HttpStatusCode.NotFound, het.StatusCode);
+        var cur = await Info(await c.GetAsync(Url(shop, "/delete-requests/current")));
+        Assert.Equal((SellerShopDeleteStatuses.Cancelled, "hết hạn sau 24 giờ", SellerShopDeleteModes.Manual), (cur.Status, cur.Message, cur.Mode));
+    }
+
+    [PgFact]
+    public async Task Manual_Result_VerifiedGoDong_UnverifiedKhongGo_UnconfirmedRoute()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await DongBo(c, shop, Sp(1), Sp(2), Sp(3));
+        var a = await Info(await TaoThuCong(c, shop, 1, 2));
+
+        await BaoKetQua(c, shop, a.RequestId, [], [], attempted: [1, 2], verified: false);
+        Assert.Equal([1L, 2, 3], (await DocHet(c, shop)).Select(p => p.ItemId).Order());                 // chưa xác nhận: không gỡ
+        var u = (await c.GetFromJsonAsync<SellerShopDeleteUnconfirmed>(Url(shop, "/delete-requests/unconfirmed"), Web))!;
+        Assert.Equal([1L, 2], u.AttemptedItemIds);
+        Assert.Equal(SellerShopDeleteModes.Manual, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).Mode);
+
+        await BaoKetQua(c, shop, a.RequestId, deleted: [1], notDeleted: [2], attempted: [1, 2], verified: true);
+        Assert.Equal([2L, 3], (await DocHet(c, shop)).Select(p => p.ItemId).Order());
+        var done = await Info(await c.GetAsync(Url(shop, "/delete-requests/current")));
+        Assert.Equal((SellerShopDeleteStatuses.Done, 1, 1, SellerShopDeleteModes.Manual), (done.Status, done.DeletedCount!.Value, done.NotDeletedCount!.Value, done.Mode));
+    }
+
+    [PgFact]
+    public async Task Manual_R7_SpDaGoCung_VanTinhVaoTiLeKhop()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        var ordersShop = TaoShopCheckDon();
+        var now = DateTimeOffset.UtcNow;
+        DayDon(ordersShop, [.. Enumerable.Range(0, 40).Select(i => Don("T" + i, now.AddDays(-(0.5 + i * 0.7)), i < 10 ? "Áo thun B00001" : "Áo thun B00004"))]);
+        await DongBo(c, shop, Sp(1), Sp(4));
+        await Ghep(c, shop, ordersShop);
+        var info = await Info(await TaoThuCong(c, shop, 4));                                              // SP 4 đang bán chạy: thủ công vẫn xoá được
+        await BaoKetQua(c, shop, info.RequestId, deleted: [4], notDeleted: [], attempted: [4], verified: true);
+
+        Assert.DoesNotContain(4L, (await DocHet(c, shop)).Select(p => p.ItemId));
+        Assert.Equal(new SellerShopOrderMatch(40, 40, 40), (await c.GetFromJsonAsync<SellerShopSalesResponse>(Url(shop, "/sales?days=30"), Web))!.Match);
+    }
+
+    [PgFact]
+    public async Task Migration12_ThemCotMode_MacDinhUnsold_ChayLaiVoHai_HangCuGiuUnsold()
+    {
+        var db = "hub_mig12_" + Guid.NewGuid().ToString("N");
+        PgAdmin.Exec($"CREATE DATABASE \"{db}\";");
+        var conn = new NpgsqlConnectionStringBuilder(PgAdmin.ConnString) { Database = db, Pooling = false }.ConnectionString;
+        try
+        {
+            await using (var pdb = new ProductDb(conn)) await pdb.InitAsync(CancellationToken.None);
+            async Task Exec(string sql)
+            {
+                await using var c = new NpgsqlConnection(conn);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                await cmd.ExecuteNonQueryAsync();
+            }
+            async Task<object?> One(string sql)
+            {
+                await using var c = new NpgsqlConnection(conn);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                return await cmd.ExecuteScalarAsync();
+            }
+            Assert.Equal(12, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            // Đưa về hình trước migration 12 (DB đã deploy bản 11): bỏ cột + bản ghi version 12, có một yêu cầu cũ.
+            await Exec("ALTER TABLE seller_shop_delete_requests DROP COLUMN mode; DELETE FROM schema_version WHERE version = 12; INSERT INTO seller_shop_delete_requests (shop_id, status, days) VALUES (1, 'pending', 30);");
+            await using (var pdb = new ProductDb(conn)) await pdb.InitAsync(CancellationToken.None);
+            Assert.Equal("unsold", (string)(await One("SELECT mode FROM seller_shop_delete_requests"))!);
+            Assert.Equal(1L, await One("SELECT count(*) FROM schema_version WHERE version = 12"));
+
+            // Ép chạy lại thân migration 12: IF NOT EXISTS → không lỗi, không đè mode đã có.
+            await Exec("UPDATE seller_shop_delete_requests SET mode = 'manual'; DELETE FROM schema_version WHERE version = 12;");
+            await using (var pdb = new ProductDb(conn)) await pdb.InitAsync(CancellationToken.None);
+            Assert.Equal("manual", (string)(await One("SELECT mode FROM seller_shop_delete_requests"))!);
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            try { PgAdmin.Exec($"DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE);"); } catch { }
+        }
     }
 }

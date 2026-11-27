@@ -1,10 +1,27 @@
 // Popup: nút "Đồng bộ SP" cho tab Seller Centre đang mở (gửi lệnh tới content script của tab) + kết quả lần gần nhất.
+// Bố trí (khớp nút nổi trong content.js): 1 Đồng bộ + ô KẾT QUẢ CHUNG ngay dưới → 2 "Yêu cầu từ app" (ẩn khi không có việc) → 3 Bản nháp: Hiển thị (xanh) → 4 Vùng nguy hiểm: Xoá tất cả bản nháp (đỏ).
+// Mọi thao tác ghi kết quả vào MỘT ô duy nhất (#result) — không để chữ kết quả lẫn giữa các nút.
 const $ = (id) => document.getElementById(id);
 
 const setStatus = (text, ok) => {
-  $("status").textContent = text;
-  $("status").className = ok === undefined ? "" : ok ? "ok" : "bad";
+  $("result").textContent = text;
+  $("result").className = ok === undefined ? "" : ok ? "ok" : "bad";
 };
+
+// Sau thao tác THÀNH CÔNG trọn vẹn, content script tự tải lại trang Seller Centre (~1,5 giây sau khi trả lời): response có `reloading:true`. Trong một CỬA SỔ NGẮN sau đó
+// (RELOAD_GRACE_MS) mất kết nối tạm với content script là bình thường — không báo lỗi đỏ. Hết cửa sổ thì lỗi kết nối là lỗi thật (cờ KHÔNG dính suốt phiên popup, và không có mẫu
+// lỗi nào tự động bị coi là "đang tải lại" — "Receiving end does not exist" ngoài cửa sổ nghĩa là tab chưa F5 sau khi cập nhật extension).
+const RELOAD_GRACE_MS = 15_000;
+let reloadingSince = 0;
+const RELOADING_NOTE = "\nĐang tải lại trang Seller Centre…";
+const LOST_MSG = "Trang Seller Centre đang tải lại hoặc vừa mất kết nối — mở lại popup sau vài giây để xem trạng thái.";
+/** Chữ kết quả từ response của content (+ dòng "Đang tải lại…" nếu sắp tải lại). */
+const resultText = (r, fallback = "Không có phản hồi.") => {
+  const base = r?.text || (r?.error ? `✗ ${r.error}` : fallback);
+  if (r?.reloading) { reloadingSince = Date.now(); return base + RELOADING_NOTE; }
+  return base;
+};
+const connLost = () => reloadingSince > 0 && Date.now() - reloadingSince <= RELOAD_GRACE_MS;
 
 const fmt = (ms) => new Date(ms).toLocaleString("vi-VN");
 
@@ -31,9 +48,10 @@ $("syncBtn").addEventListener("click", async () => {
   try {
     const r = await chrome.tabs.sendMessage(tab.id, { type: "SELLER_SYNC_RUN" });
     // Trang đang có lượt khác chạy / lỗi trước khi chạy: content trả { ok:false, error } — hiện đúng lỗi đó.
-    setStatus(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    setStatus(resultText(r), Boolean(r?.ok));
   } catch (e) {
-    setStatus(`Không gọi được trang (${e?.message || e}) — tải lại trang Seller Centre (F5) rồi bấm lại.`, false);
+    if (connLost(e)) setStatus(LOST_MSG);
+    else setStatus(`Không gọi được trang (${e?.message || e}) — tải lại trang Seller Centre (F5) rồi bấm lại.`, false);
   } finally {
     $("syncBtn").disabled = false;
     showLast();
@@ -54,7 +72,7 @@ const toTab = async (message) => {
   if (!tab) throw new Error("Tab đang mở không phải Seller Centre (banhang.shopee.vn).");
   return chrome.tabs.sendMessage(tab.id, message);
 };
-const setDel = (text, ok) => { $("delStatus").textContent = text; $("delStatus").className = ok === undefined ? "" : ok ? "ok" : "bad"; };
+const setDel = setStatus;
 
 let planId = null;   // planId của kế hoạch đang hiện — xác nhận gửi kèm đúng id này (khác kế hoạch hiện tại của trang thì bị từ chối)
 const showPlan = (s) => {
@@ -116,10 +134,11 @@ $("delGo").addEventListener("click", async () => {
   setDel("Đang xoá… Đừng đóng hay F5 tab Seller Centre.");
   try {
     const r = await toTab({ type: "SELLER_DELETE_CONFIRM", typed, planId });
-    setDel(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    setDel(resultText(r), Boolean(r?.ok));
     if (!r?.typedMismatch) { $("delPanel").hidden = true; $("delTyped").value = ""; }
   } catch (e) {
-    setDel(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
+    if (connLost(e)) setDel(LOST_MSG);
+    else setDel(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
   } finally {
     $("delGo").disabled = false;
     showLast();
@@ -142,7 +161,7 @@ $("stopBtn").addEventListener("click", async () => {
 });
 
 // ── Hiển thị tất cả bản nháp: cùng khuôn với xoá nhưng không gõ số — chỉ bấm Xác nhận (kèm planId của kế hoạch đang hiện). ──
-const setPub = (text, ok) => { $("pubStatus").textContent = text; $("pubStatus").className = ok === undefined ? "" : ok ? "ok" : "bad"; };
+const setPub = setStatus;
 
 let pubPlanId = null;
 const showPubPlan = (s) => {
@@ -188,10 +207,11 @@ $("pubGo").addEventListener("click", async () => {
   setPub("Đang hiển thị… Đừng đóng hay F5 tab Seller Centre.");
   try {
     const r = await toTab({ type: "SELLER_PUBLISH_CONFIRM", planId: pubPlanId });
-    setPub(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    setPub(resultText(r), Boolean(r?.ok));
     $("pubPanel").hidden = true;
   } catch (e) {
-    setPub(`Mất kết nối với trang (${e?.message || e}). Nếu đang hiển thị, lượt này vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
+    if (connLost(e)) setPub(LOST_MSG);
+    else setPub(`Mất kết nối với trang (${e?.message || e}). Nếu đang hiển thị, lượt này vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
   } finally {
     $("pubGo").disabled = false;
     showLast();
@@ -222,7 +242,7 @@ $("pubStopBtn").addEventListener("click", async () => {
 });
 
 // ── Xoá SP đang bán theo yêu cầu của app (GĐ15 đợt 2). Cùng khuôn với xoá bản nháp; mọi trạng thái nằm ở content script, popup chỉ hiển thị. ──
-const setDl = (text, ok) => { $("dlStatus").textContent = text; $("dlStatus").className = ok === undefined ? "" : ok ? "ok" : "bad"; };
+const setDl = setStatus;
 
 let dlPlanId = null;   // planId của kế hoạch đang hiện — xác nhận gửi kèm đúng id này
 const showDlPlan = (s) => {
@@ -244,11 +264,12 @@ const showDlRequest = (st) => {
   const r = st.request ?? { state: "unknown" };
   const showView = r.state === "pending" && !st.running && !st.pending;
   $("dlView").hidden = !showView;
+  // Khối "Yêu cầu từ app" CHỈ hiện khi có việc: yêu cầu đang chờ, lần xoá chưa xác nhận, kết quả chưa báo được Hub, đang có kế hoạch / lượt chạy, hoặc Hub báo lỗi cần user đọc (vd cảnh báo dữ liệu).
+  $("reqZone").hidden = !(showView || unc || q || st.running || st.pending || r.state === "error");
   if (st.running || st.pending) { $("dlReq").textContent = ""; return; }
-  if (r.state === "pending") $("dlReq").textContent = `App yêu cầu xoá ${r.count} SP của ${r.shopName ?? ""} (shop_id ${r.shopId})${r.createdAt ? ` — tạo lúc ${fmt(Date.parse(r.createdAt) || Date.now())}` : ""}.`;
-  else if (r.state === "none") $("dlReq").textContent = "Hub không có yêu cầu xoá SP nào đang chờ cho shop này (tạo trên app: màn \"Đồng bộ Shopee\").";
+  if (r.state === "pending") $("dlReq").textContent = `${r.mode === "manual" ? "Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)" : "Xoá SP không bán được theo yêu cầu app"}: ${r.count} SP của ${r.shopName ?? ""} (shop_id ${r.shopId})${r.createdAt ? ` — tạo lúc ${fmt(Date.parse(r.createdAt) || Date.now())}` : ""}.`;
   else if (r.state === "error") $("dlReq").textContent = `Không hỏi được yêu cầu xoá từ Hub: ${r.error}`;
-  else $("dlReq").textContent = "Đang hỏi Hub…";
+  else $("dlReq").textContent = "";
 };
 
 const refreshDeleteLive = async () => {
@@ -291,10 +312,11 @@ $("dlGo").addEventListener("click", async () => {
   setDl("Đang xoá SP… Đừng đóng hay F5 tab Seller Centre.");
   try {
     const r = await toTab({ type: "SELLER_DELLIVE_CONFIRM", typed, planId: dlPlanId });
-    setDl(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    setDl(resultText(r), Boolean(r?.ok));
     if (!r?.typedMismatch) { $("dlPanel").hidden = true; $("dlTyped").value = ""; dlPlanId = null; }
   } catch (e) {
-    setDl(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
+    if (connLost(e)) setDl(LOST_MSG);
+    else setDl(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
   } finally {
     $("dlGo").disabled = false;
     showLast();
@@ -326,9 +348,10 @@ $("dlReconf").addEventListener("click", async () => {
   setDl("Đang đọc lại danh sách đang bán + bản nháp để xác nhận lần xoá trước (không xoá thêm gì)…");
   try {
     const r = await toTab({ type: "SELLER_DELLIVE_RECONFIRM" });
-    setDl(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    setDl(resultText(r), Boolean(r?.ok));
   } catch (e) {
-    setDl(`Mất kết nối với trang (${e?.message || e}). Nếu đang đọc lại, lượt này vẫn chạy trong tab — mở lại popup để xem.`, false);
+    if (connLost(e)) setDl(LOST_MSG);
+    else setDl(`Mất kết nối với trang (${e?.message || e}). Nếu đang đọc lại, lượt này vẫn chạy trong tab — mở lại popup để xem.`, false);
   } finally {
     updateStartButtons();
     refreshDeleteLive();

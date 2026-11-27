@@ -2070,6 +2070,130 @@ Có đơn mới sau lúc app đọc số liệu thì `LastSoldAt` nằm trong c�
   - Xoá thử 1–2 SP trên một shop thật, đọc log `[seller-sync] delete_product (live)` để có response mẫu, và xem SP đã xoá còn ở tab nào
     (SO-TAY P-20261127-3).
 
+#### Đợt 2b: xoá thủ công, không cần lọc (user yêu cầu 2026-11-27, sau khi đợt 2 đã commit `fe42794` + deploy Hub)
+
+**User chốt:**
+- Product Man là app độc lập, phải dùng được cho mọi shop.
+- Bộ lọc "Không bán được" vẫn cần ghép shop check đơn như cũ.
+- Ngoài đường lọc, phải xoá được SP **mà không qua bước lọc**: tick bất kỳ SP nào rồi xoá.
+- (Đề xuất để sau, chờ request của user: lấy số bán từ Seller Centre, qua báo cáo "Hiệu quả sản phẩm" hoặc danh sách đơn, để bỏ hẳn bước
+  ghép.)
+
+**Thiết kế:**
+- **Hai chế độ yêu cầu xoá**, lưu ở cột `mode`:
+  - `unsold`: đường lọc của đợt 2, giữ nguyên mọi chốt.
+  - `manual`: xoá thủ công.
+- **Hub:**
+  - Migration **12** (migration 11 đã deploy): `seller_shop_delete_requests.mode text NOT NULL DEFAULT 'unsold'`, idempotent.
+  - `SellerShopDeleteCreateRequest` thêm `string? Mode = null` (null / thiếu = `unsold`, tương thích app cũ).
+  - `SellerShopDeleteRequestInfo` và `SellerShopDeletePending` thêm `string Mode` ở cuối, có mặc định. Hằng `SellerShopDeleteModes { Unsold,
+    Manual }`. Thêm **giống hệt** vào hai bản DTO.
+  - Mode lạ → 400 `mode`.
+- **Chế độ `manual` ở Hub** (cả `POST` lẫn `pending`):
+  - **Không** đòi ghép shop check đơn, **không** đọc sales, **không** áp `SellerShopDataWarnings`, **không** kiểm `Days ≥ 30`, **không**
+    kiểm `orders-shop-changed`. `Days` gửi 0 và Hub lưu 0.
+  - Vẫn giữ: id phải thuộc shop; lọc lại `not-found` / `gone` / `not-live` (luật thuần riêng hoặc tách phần không cần sales khỏi
+    `SellerShopDeleteRules`); tối đa 1000 SP, không trùng id; hết hạn 24 giờ; mỗi shop 1 `pending` (yêu cầu `manual` mới huỷ `pending`
+    cũ, kể cả `unsold`, và ngược lại); `result` / `verified` / `unconfirmed` / gỡ cứng như cũ.
+  - R7 (gộp SP đã xoá vào tỉ lệ khớp) áp cho mọi mode.
+- **App, màn "Đồng bộ Shopee":**
+  - **Lọc tắt** → chế độ thủ công:
+    - Cột ô tick hiện cho **mọi dòng SP đang hoạt động và chưa mất**. Dòng khác (bản nháp, đã mất, trạng thái khác) không tick được: ô mờ
+      hoặc ẩn.
+    - Có "Chọn tất cả (N)" (chỉ dòng tick được đang hiện trên lưới), "Bỏ chọn", "Đã chọn X SP", và nút **"Xoá X SP đã chọn khỏi
+      Shopee"**.
+    - Không cần ghép shop. Không bị chặn bởi cảnh báo dữ liệu bán.
+  - **Lọc bật và áp được** → chế độ `unsold` như đợt 2 (nút "Yêu cầu xoá…", mọi chốt cũ).
+  - Lọc bật mà không áp được → như cũ (lưới rỗng kèm lý do, không có ô tick).
+  - Đổi chế độ, đổi shop hoặc "Làm mới" thì xoá tập chọn. Tập chọn vẫn chỉ gồm SP đang hiện trên lưới (ô tìm kiếm / tab như cũ).
+  - **Hộp xác nhận ở chế độ thủ công:** tên shop, shop_id, số SP, 5 SKU đầu, câu **"Xoá thủ công — KHÔNG kiểm số liệu bán, SP đang bán
+    chạy cũng bị xoá"**, "không hoàn tác được", "hết hạn sau 24 giờ", và hướng dẫn mở extension. Không đọc lại sales.
+  - Khối trạng thái yêu cầu ghi rõ chế độ, ví dụ "(thủ công)".
+- **Extension:**
+  - Đọc `mode` từ `pending` / `current` (thiếu = `unsold`).
+  - Tóm tắt ghi rõ "Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)" hoặc "Xoá SP không bán được". Còn lại giữ nguyên (gõ số, Items ∩
+    live, kiểm Hub mỗi lô, đọc lại, `verified`).
+  - Mode lạ → từ chối, không xoá.
+- **Test:**
+  - Hub: `manual` không cần ghép, không bị cảnh báo chặn, `Days` 0 hợp lệ, vẫn lọc gone / not-live / not-found, vẫn 1 `pending`, mode
+    lạ 400, thiếu mode = `unsold` (giữ mọi chốt cũ), migration 12 idempotent.
+  - App: lọc tắt có ô tick cho dòng live, dòng không live không tick được, nút xoá thủ công, xác nhận, không gọi sales, đổi chế độ xoá
+    tập chọn; lọc bật vẫn như đợt 2.
+  - Extension: hiện đúng chế độ, mode lạ bị từ chối.
+  - Hai bản DTO khớp từng byte.
+
+#### Đợt 2c: bố trí lại extension + tải lại trang sau thao tác thành công (user yêu cầu 2026-11-27)
+
+**Bối cảnh:** lần xoá thật đầu tiên (yêu cầu #1, shop ngxuanmui, 2 SP, chế độ thủ công) chạy trọn:
+- Lượt xoá ra "chưa xác nhận" vì Shopee chậm cập nhật danh sách.
+- "Xác nhận lại" sau đó báo đã xoá 2/2, và Hub gỡ 2 dòng.
+
+User muốn hai việc:
+- bố trí lại các thao tác trên trình duyệt cho hợp lý;
+- sau mỗi thao tác thành công thì tải lại trang Seller Centre.
+
+**Bố trí mới.** Popup và nút nổi dùng cùng thứ tự và cùng tên khối:
+1. **Đồng bộ:** nút "Đồng bộ SP" (chính, cam). Popup có thêm "Cài đặt Hub" dạng nút phụ nhỏ / link, không chiếm cả dòng.
+2. **Yêu cầu từ app** (đưa lên ngay dưới Đồng bộ, chỉ hiện khi có việc):
+   - "App yêu cầu xoá N SP — thủ công / không bán được" + nút "Xem & xoá";
+   - "Xác nhận lại lần xoá trước";
+   - cảnh báo kết quả chưa báo được Hub;
+   - panel gõ số và nút Dừng.
+   Không có việc gì thì ẩn cả khối.
+3. **Bản nháp:** "Hiển thị tất cả bản nháp" (xanh), kèm panel và nút Dừng như cũ.
+4. **Vùng nguy hiểm** (dưới cùng, viền đỏ): "Xoá tất cả bản nháp", kèm panel và nút Dừng.
+5. **Kết quả:** một ô kết quả chung đặt **dưới khối của thao tác vừa chạy**, hoặc một ô cố định ngay dưới "Đồng bộ". Chọn một cách và dùng nhất quán. Không để chữ kết quả lẫn giữa các nút như hiện nay.
+
+Rút gọn đoạn giới thiệu đầu popup (1–2 câu). Giữ nguyên màu ý nghĩa: cam là đọc, xanh là đăng, đỏ là xoá.
+
+**Tải lại trang sau thao tác THÀNH CÔNG.** Chỉ tải lại khi:
+- thao tác do user bấm (popup hoặc nút nổi), không phải việc tự chạy;
+- kết quả trọn vẹn: không dừng giữa chừng, không lỗi, không `verified:false`, đồng bộ sau đó cũng ok.
+
+Áp dụng cho:
+- "Đồng bộ SP" (ok);
+- "Hiển thị tất cả bản nháp": lượt chạy hết, không lô lỗi; có SP lỗi riêng thì vẫn coi là xong lượt;
+- "Xoá tất cả bản nháp": xoá hết, đọc lại xác nhận;
+- "Xoá SP theo yêu cầu app": `verified:true`, đã báo Hub được;
+- "Xác nhận lại lần xoá trước": `verified:true`, báo Hub ok.
+
+Không tải lại khi:
+- dừng, lỗi, chưa xác nhận, Huỷ, chỉ chuẩn bị kế hoạch, chép SKU;
+- có kế hoạch khác đang chờ xác nhận, hoặc có lượt khác đang chạy.
+
+**Cách tải lại:**
+- Thứ tự: xong việc → nhả khoá chung giữa các tab → `sendResponse` cho popup (nếu thao tác từ popup) → lưu chữ kết quả vào
+  `sessionStorage` của tab, kèm thời điểm và tên thao tác → chờ khoảng 1,5 giây cho user kịp thấy → `location.reload()`.
+- Sau khi tải lại: nếu `sessionStorage` có kết quả không quá 2 phút thì hiện lại trong ô kết quả của nút nổi, thêm dòng "(đã tải lại
+  trang)", rồi xoá khỏi `sessionStorage`.
+- Popup vẫn mở: hiện chữ kết quả từ response, thêm "Đang tải lại trang Seller Centre…". Mất kết nối tạm với content trong lúc trang
+  tải lại thì không báo lỗi đỏ.
+- Không bao giờ tải lại khi `busy` / có session đang chạy, và không có vòng lặp (vào trang không tự chạy thao tác nào).
+
+**Test:**
+- Quyết định "có tải lại hay không" là **hàm thuần**, test ma trận ca: từng thao tác × ok / dừng / lỗi / `unverified` / huỷ.
+- Tải lại được gọi qua một hàm chèn vào được (để test), đúng thứ tự (nhả khoá trước).
+- `sessionStorage` lưu và hiện lại đúng, kết quả quá 2 phút thì bỏ.
+- Popup không báo lỗi đỏ khi trang đang tải lại.
+- `extension-files` khớp các id / class mới. Mọi test cũ xanh.
+
+**Kết quả 2b + 2c (2026-11-27). Chưa commit:**
+- **2b:**
+  - Nghiệm thu ĐẠT 14/14; phản biện không còn lỗi chặn. Sau phản biện đã sửa: V1 tắt lọc lúc đang đọc lại thì huỷ, ô lọc và ô tick
+    bị khoá; N1 trần 1000; N3 báo "Hub chưa cập nhật"; N2 nhãn lý do loại.
+  - Hub đã deploy (migration 12), app desktop đã cập nhật.
+  - Yêu cầu thật #1 (thủ công, 2 SP): xoá 2/2 qua "Xác nhận lại", Hub gỡ 2 dòng.
+- **2c:**
+  - Nghiệm thu vòng 1 KHÔNG ĐẠT: 3 nút nổi không tải lại trang. Đã sửa, gom cả 5 nút qua `floatAction`.
+  - Phản biện không chặn. Sau phản biện đã sửa:
+    - V1: test giữ hẹn giờ 1,5 giây.
+    - V2: hiển thị có SP lỗi thì không tải lại.
+    - N1: nối chữ kết quả, chỉ giữ một hẹn giờ.
+    - N2: cờ `reloadingNow` chặn thao tác mới.
+    - N4: "Xác nhận lại" còn `notDeleted` thì không tải lại.
+  - node 280/280 xanh.
+  - Chỉ cần reload extension, không đụng Hub / app.
+
 **Tiêu chí nghiệm thu đợt 2:**
 - Build 0 warning: `workspace/ShopeeWorkspace.sln`, `suite/server/ShopeeHub.sln`.
 - Test cũ + mới xanh: `workspace/tests`, `suite/server/Shopee.Hub.Web.Tests` (ghi rõ HTTP test có chạy thật hay bị skip vì thiếu

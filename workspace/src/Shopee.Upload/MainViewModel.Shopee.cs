@@ -57,21 +57,42 @@ public enum ShopeeProductTab { All, Live, Draft, Gone }
 /// <summary>Một dòng của lưới SP trên Shopee. <paramref name="selected"/> / <paramref name="onSelect"/> (GĐ15 đợt 2): ô tick chọn SP để yêu cầu xoá —
 /// lựa chọn thật nằm trong <c>HashSet</c> của <see cref="MainViewModel"/> (lưới dựng lại liên tục), dòng chỉ phản chiếu + báo ngược khi user tick.</summary>
 public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bool duplicateSku, SellerShopSaleItem? sale = null,
-    bool selected = false, Action<long, bool>? onSelect = null) : ObservableObject
+    bool selected = false, Action<long, bool>? onSelect = null, bool locked = false) : ObservableObject
 {
     private bool _isSelected = selected;
+    private bool _locked = locked;
 
     public SellerShopProduct Product { get; } = p;
 
     public long ItemId => Product.ItemId;
 
-    /// <summary>Ô tick chọn SP (chỉ hiện khi bộ lọc "không bán được" đang áp được). User tick → báo VM; VM đổi hàng loạt thì dùng <see cref="SetSelectedSilently"/>.</summary>
+    /// <summary>Đợt 2b — dòng này tick được không: SP đang hoạt động và chưa mất (<see cref="MainViewModel.LaSpXoaDuoc"/>). Bản nháp, đã mất, trạng thái khác: không tick được (ô mờ).</summary>
+    public bool CanSelect => MainViewModel.LaSpXoaDuoc(Product);
+
+    /// <summary>Ô tick bấm được: <see cref="CanSelect"/> VÀ không đang tạo / huỷ yêu cầu xoá (khoá lúc <c>IsDeleteBusy</c> để lựa chọn không đổi giữa lúc app đọc lại số liệu / chờ xác nhận).</summary>
+    public bool CanTick => CanSelect && !_locked;
+
+    /// <summary>VM khoá / mở ô tick khi bắt đầu / kết thúc một lượt tạo yêu cầu.</summary>
+    internal void SetLocked(bool locked)
+    {
+        if (_locked == locked) return;
+        _locked = locked;
+        OnPropertyChanged(nameof(CanTick));
+    }
+
+    /// <summary>Ô tick chọn SP (hiện ở chế độ xoá thủ công, hoặc khi bộ lọc "không bán được" đang áp được). User tick → báo VM; VM đổi hàng loạt thì dùng <see cref="SetSelectedSilently"/>.
+    /// Dòng không tick được (<see cref="CanSelect"/> = false) thì từ chối.</summary>
     public bool IsSelected
     {
         get => _isSelected;
         set
         {
             if (_isSelected == value) return;
+            if (value && !CanSelect)
+            {
+                OnPropertyChanged();                       // báo lại để ô tick giao diện quay về trạng thái cũ
+                return;
+            }
             _isSelected = value;
             OnPropertyChanged();
             onSelect?.Invoke(ItemId, value);
@@ -362,7 +383,7 @@ public sealed partial class MainViewModel
     public bool CanUseUnsoldFilter => UnsoldBlockReason is null;
 
     /// <summary>Ô lọc bật được: shop đang xem đã ghép shop check đơn, hoặc lọc đang bật (để còn tắt được). Chưa ghép → mờ.</summary>
-    public bool UnsoldControlsEnabled => UnsoldFilterOn || SelectedHubShop?.OrdersShopId is not null;
+    public bool UnsoldControlsEnabled => !IsDeleteBusy && (UnsoldFilterOn || SelectedHubShop?.OrdersShopId is not null);
 
     /// <summary>Nhắc dưới ô lọc khi lọc đang TẮT và chưa dùng được (lọc bật thì lý do nằm ở dòng tổng).</summary>
     public string UnsoldDisabledHint => UnsoldFilterOn || SelectedHubShop is null || UnsoldDataReason is not { } r ? ""
@@ -568,6 +589,7 @@ public sealed partial class MainViewModel
             ShopeeProductsStatus = HubShops.Count == 0 ? "Chưa có shop nào đồng bộ trên Hub." : "";
             return;
         }
+        ResetDeleteSelection();                              // "Làm mới": xoá tập chọn (kể cả chế độ thủ công, nơi lưới không qua trạng thái "đang đọc số liệu bán")
         ShopeeProductsStatus = "Đang đọc từ Hub…";
         await LoadDeleteStatusAsync(shop);                   // khối trạng thái yêu cầu xoá (đọc `current` mỗi khi chọn shop / Làm mới)
         IReadOnlyList<SellerShopProduct> products;
@@ -833,11 +855,12 @@ public sealed partial class MainViewModel
         UpdateUnsoldTexts(unsold, block);
         // GĐ15 đợt 2: tập chọn xoá chỉ có nghĩa khi lọc đang áp được; SP không còn trong lưới (hết đạt / bị ô tìm, tab che) tự bỏ khỏi tập.
         var shown = rows.ToList();
-        if (UnsoldFilterOn && block is null) _selectedUnsold.IntersectWith(shown.Select(p => p.ItemId));
+        // Đợt 2b: chế độ thủ công (lọc tắt, đang xem một shop) cũng giữ tập chọn — chỉ SP tick được (đang hoạt động, chưa mất) và đang hiện trên lưới.
+        if (UnsoldFilterOn ? block is null : SelectedHubShop is not null) _selectedUnsold.IntersectWith(shown.Where(LaSpXoaDuoc).Select(p => p.ItemId));
         else _selectedUnsold.Clear();
         ShopeeProducts.Clear();
         foreach (var p in shown)
-            ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged));
+            ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy));
         OnDeleteSelectionChanged();
         ShopeeTabAllText = $"Tất cả ({active.Count})";
         ShopeeTabLiveText = $"Đang hoạt động ({active.Count(p => p.Status == SellerShopStatuses.Live)})";

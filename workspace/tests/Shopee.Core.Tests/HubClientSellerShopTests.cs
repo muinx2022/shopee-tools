@@ -221,8 +221,31 @@ public sealed class HubClientSellerShopTests
 
         Assert.Equal(HttpMethod.Post, hub.Methods.Single());
         Assert.Equal("/api/seller-shops/7/delete-requests", hub.Calls.Single().Url);
-        Assert.Equal("{\"itemIds\":[11,22,33],\"days\":60}", hub.Calls.Single().Body);
+        Assert.Equal("{\"itemIds\":[11,22,33],\"days\":60,\"mode\":null}", hub.Calls.Single().Body);         // mode null = unsold (Hub coi thiếu / null như nhau)
         Assert.Equal((9L, "pending", 2, 1), (r.RequestId, r.Status, r.RequestedCount, r.ExcludedCount));
+    }
+
+    [Fact]
+    public async Task TaoYeuCauXoa_ThuCong_GuiModeManualDays0_DocModeTraVe()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau() with { Mode = SellerShopDeleteModes.Manual, Days = 0 }));
+        using var c = Client(hub);
+
+        var r = await c.CreateSellerShopDeleteRequestAsync(7, [1, 2], 0, SellerShopDeleteModes.Manual);
+
+        Assert.Equal("{\"itemIds\":[1,2],\"days\":0,\"mode\":\"manual\"}", hub.Calls.Single().Body);
+        Assert.Equal((SellerShopDeleteModes.Manual, 0), (r.Mode, r.Days));
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_ThieuTruongMode_DocLaUnsold()
+    {
+        var hub = new FakeHub((_, _, _) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"requestId\":9,\"shopId\":7,\"status\":\"pending\",\"createdAt\":\"2026-11-27T03:00:00+00:00\",\"days\":30,\"requestedCount\":2,\"excludedCount\":0}", Encoding.UTF8, "application/json") });
+        using var c = Client(hub);
+
+        var r = (await c.GetSellerShopDeleteCurrentAsync(7))!;
+
+        Assert.Equal(SellerShopDeleteModes.Unsold, r.Mode);                         // Hub cũ chưa có trường mode: mặc định unsold
     }
 
     [Fact]

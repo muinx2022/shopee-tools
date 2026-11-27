@@ -32,12 +32,12 @@ WHERE shop_id = $1 AND status = 'pending' AND created_at < now() - make_interval
     private const string DeleteRequestCols =
         "r.id, r.shop_id, r.status, r.created_at, r.days, (SELECT count(*) FROM seller_shop_delete_request_items i WHERE i.request_id = r.id), " +
         "r.excluded_count, r.finished_at, r.deleted_count, r.not_deleted_count, r.stopped, r.message, " +
-        "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted')";
+        "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted'), r.mode";
 
     private static SellerShopDeleteRequestInfo ReadDeleteRequest(NpgsqlDataReader rd) =>
         new(rd.GetInt64(0), rd.GetInt64(1), rd.GetString(2), rd.GetFieldValue<DateTimeOffset>(3), rd.GetInt32(4), (int)rd.GetInt64(5), rd.GetInt32(6),
             rd.IsDBNull(7) ? null : rd.GetFieldValue<DateTimeOffset>(7), rd.IsDBNull(8) ? null : rd.GetInt32(8), rd.IsDBNull(9) ? null : rd.GetInt32(9),
-            rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12));
+            rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12), rd.GetString(13));
 
     /// <summary>Các dòng SP của shop (kể cả đã mất) có itemId trong <paramref name="itemIds"/> — chỉ phần luật xoá cần. Id không có dòng thì vắng mặt.</summary>
     public async Task<Dictionary<long, SellerShopDeleteProduct>> GetSellerShopDeleteProductsAsync(long shopId, IReadOnlyCollection<long> itemIds,
@@ -61,13 +61,13 @@ SELECT item_id, name, parent_sku, status, gone_at, first_seen_at FROM seller_sho
     /// <summary>Tạo yêu cầu xoá: huỷ yêu cầu <c>pending</c> cũ của shop rồi thêm yêu cầu mới (cùng transaction). Hai lần tạo đồng thời cho một shop: lần
     /// thua đụng unique index (23505) → thử lại tối đa 3 lần; vẫn đụng → null (caller trả 409 <c>delete-request-conflict</c>).</summary>
     public async Task<SellerShopDeleteRequestInfo?> CreateSellerShopDeleteRequestAsync(long shopId, int days,
-        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long ordersShopId, CancellationToken ct)
+        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct)
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
         const string sqlCancel = @"
 UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now() WHERE shop_id = $1 AND status = 'pending';";
         const string sqlInsert = @"
-INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id) VALUES ($1, 'pending', $2, $3, $4) RETURNING id;";
+INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id, mode) VALUES ($1, 'pending', $2, $3, $4, $5) RETURNING id;";
         const string sqlItems = @"
 INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku, name)
 SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::text[]) AS u(item_id, sku, name);";
@@ -88,7 +88,8 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
                     cmd.Parameters.AddWithValue(shopId);
                     cmd.Parameters.AddWithValue(days);
                     cmd.Parameters.AddWithValue(excludedCount);
-                    cmd.Parameters.AddWithValue(ordersShopId);
+                    cmd.Parameters.Add(Param(ordersShopId));
+                    cmd.Parameters.AddWithValue(mode);
                     id = (long)(await cmd.ExecuteScalarAsync(ct))!;
                 }
                 await using (var cmd = new NpgsqlCommand(sqlItems, conn, tx))
@@ -150,7 +151,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             if (!await rd.ReadAsync(ct)) return null;
             info = ReadDeleteRequest(rd);
-            ordersShop = rd.IsDBNull(13) ? null : rd.GetInt64(13);
+            ordersShop = rd.IsDBNull(14) ? null : rd.GetInt64(14);
         }
         var items = new List<SellerShopDeleteItem>();
         await using (var cmd = new NpgsqlCommand(sqlItems, conn))

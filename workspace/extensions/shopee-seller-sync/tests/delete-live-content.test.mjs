@@ -7,8 +7,9 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { createLockManager, memoryStore } from "../lock.js";
+import { readSrc } from "./read-src.mjs";
 
-const read = (f) => fs.readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), "utf8");
+const read = (f) => readSrc(fileURLToPath(new URL(`../${f}`, import.meta.url)));
 const CORE = read("sync-core.js");
 const CONTENT = read("content.js");
 const PAGE_BRIDGE = read("page-bridge.js");
@@ -38,6 +39,7 @@ const makeDom = () => {
 };
 
 const hubJson = (hub) => ({
+  ...(hub.mode === undefined ? {} : { mode: hub.mode }),
   requestId: hub.requestId, shopId: hub.shopId, createdAt: "2026-11-27T01:00:00Z", days: 90,
   items: hub.items.map((id) => ({ itemId: id, sku: `B${String(id).slice(-5)}`, name: `SP ${id}` })),
   excluded: (hub.excluded ?? []).map((id) => ({ itemId: id, reason: "sold-recently" })),
@@ -49,9 +51,9 @@ const hubJson = (hub) => ({
  */
 const setup = ({
   live = [], hub = { requestId: 5, shopId: 7, items: [], excluded: [] }, shopId = 7, lock = createLockManager(memoryStore()), tabId = 1, gates = {}, noBridge = false, clock = null,
-  resultResponse = null, stubborn = new Set(), failLiveReadAfterPost = false, queuedAtStart = 0, drafts = [], deleteReply = null,
+  resultResponse = null, stubborn = new Set(), failLiveReadAfterPost = false, queuedAtStart = 0, drafts = [], deleteReply = null, sessionData = null, pushResult = null, reloadable = true, holdTimers = false,
 } = {}) => {
-  const state = { live: [...live], drafts: [...drafts], failLive: failLiveReadAfterPost, hub: { ...hub }, shopId, posts: [], sent: [], results: [], hubCalls: 0, listener: null, logs: [], queued: queuedAtStart, syncs: 0 };
+  const state = { timers: new Map(), timerSeq: 0, session: new Map(sessionData ?? []), events: [], reloads: 0, live: [...live], drafts: [...drafts], failLive: failLiveReadAfterPost, hub: { ...hub }, shopId, posts: [], sent: [], results: [], hubCalls: 0, listener: null, logs: [], queued: queuedAtStart, syncs: 0 };
   const dom = makeDom();
   const fetchImpl = async (url, init = {}, world = "isolated") => {
     const u = new URL(url);
@@ -85,22 +87,34 @@ const setup = ({
   const ctx = vm.createContext({
     URL, Date: clock ? class FakeDate extends Date { static now() { return clock.now; } } : Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise,
     encodeURIComponent, console: { log: (...a) => state.logs.push(a.join(" ")) },
-    setTimeout: (f, ms) => { if (ms >= 2_500) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: (h) => realClearTimeout(h),
+    // holdTimers: giữ hẹn giờ tải lại (đúng 1500 ms) để test tự kích (fireTimers) — kiểm nhánh "lúc hẹn giờ lại bận" và việc chỉ giữ MỘT hẹn giờ; còn lại chạy ngay như cũ.
+    setTimeout: (f, ms) => {
+      if (holdTimers && ms === 1500) { const id = ++state.timerSeq; state.timers.set(id, f); return id; }
+      if (ms >= 2_500) return realSetTimeout(f, ms);
+      f(); return 0;
+    },
+    clearTimeout: (h) => { state.timers.delete(h); realClearTimeout(h); },
     setInterval: () => 1, clearInterval: () => {},
     fetch: (url, init) => fetchImpl(url, init, "isolated"),
     navigator: { clipboard: { writeText: async () => {} } },
     document: { body: dom.host, createElement: () => dom.host },
-    localStorage: { getItem: (k) => (k === "sc-fe-ver" ? "1.2.3" : null) }, sessionStorage: { getItem: () => null },
+    localStorage: { getItem: (k) => (k === "sc-fe-ver" ? "1.2.3" : null) }, sessionStorage: {
+      getItem: (k) => (state.session.has(k) ? state.session.get(k) : null),
+      setItem: (k, v) => { state.events.push("storage-set"); state.session.set(k, String(v)); },
+      removeItem: (k) => { state.session.delete(k); },
+    },
+    // Tải lại trang (đợt 2c): ghi vào events để kiểm THỨ TỰ (nhả khoá → trả lời popup → lưu kết quả → tải lại).
+    location: reloadable === false ? {} : { reload: () => { state.reloads++; state.events.push("reload"); } },
     chrome: {
       runtime: {
         sendMessage: async (msg) => {
           state.sent.push(msg.type);
           switch (msg.type) {
             case "SELLER_SYNC_COOKIES": return { cds: "cds-abc", shopUserId: "5" };
-            case "SELLER_SYNC_PUSH": state.syncs++; return { kind: "ok", response: { gone: 0, finalized: true } };
+            case "SELLER_SYNC_PUSH": state.syncs++; if (gates.push) await gates.push; return pushResult ?? { kind: "ok", response: { gone: 0, finalized: true } };
             case "SELLER_LOCK_ACQUIRE": state.lockKinds = [...(state.lockKinds ?? []), msg.kind]; return lock.acquire({ owner: tabId, kind: msg.kind });
             case "SELLER_LOCK_HEARTBEAT": return { ok: await lock.heartbeat(msg.token) };
-            case "SELLER_LOCK_RELEASE": return { ok: await lock.release(msg.token) };
+            case "SELLER_LOCK_RELEASE": { const r = { ok: await lock.release(msg.token) }; state.events.push("lock-release"); return r; }
             case "SELLER_DEL_REQ_PENDING": {
               state.hubCalls++;
               state.askedShop = msg.shopId;
@@ -111,7 +125,7 @@ const setup = ({
             case "SELLER_DEL_REQ_CURRENT": {
               state.currentCalls = (state.currentCalls ?? 0) + 1;
               if (state.hub.currentError) return { ok: false, reason: state.hub.currentError };
-              return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? (state.hub.none ? "done" : "pending") } };
+              return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? (state.hub.none ? "done" : "pending"), ...(state.hub.mode === undefined ? {} : { mode: state.hub.mode }) } };
             }
             case "SELLER_DEL_REQ_UNCONFIRMED": {
               state.unconfirmedCalls = (state.unconfirmedCalls ?? 0) + 1;
@@ -142,7 +156,7 @@ const setup = ({
   const listeners = [];
   const attach = (w) => {
     const self = vm.runInContext("globalThis", w);
-    w.location = { origin: SC_ORIGIN };
+    w.location = Object.assign(w.location ?? {}, { origin: SC_ORIGIN });   // giữ location.reload giả của harness (đợt 2c)
     w.addEventListener = (type, f) => { if (type === "message") listeners.push({ w, self, f }); };
     w.removeEventListener = (type, f) => { const i = listeners.findIndex((l) => l.w === w && l.f === f); if (i >= 0) listeners.splice(i, 1); };
     w.postMessage = (data) => { for (const l of [...listeners]) Promise.resolve().then(() => l.f({ source: l.self, origin: SC_ORIGIN, data })); };
@@ -155,7 +169,7 @@ const setup = ({
   if (!noBridge) vm.runInContext(PAGE_BRIDGE, pageCtx);
   vm.runInContext(CORE, ctx);
   vm.runInContext(CONTENT, ctx);
-  const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, resolve); });
+  const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, (r) => { state.events.push("response"); resolve(r); }); });
   const prepare = () => call({ type: "SELLER_DELLIVE_PREPARE" });
   const confirm = (prep, typed) => call({ type: "SELLER_DELLIVE_CONFIRM", typed, planId: prep.summary.planId });
   return { state, call, prepare, confirm, el: dom.el, lock };
@@ -167,7 +181,7 @@ const standard = (n = 45, extra = {}) => {
 };
 
 test("luồng đầy đủ: Hub có yêu cầu → prepare (kế hoạch) → gõ sai không xoá → gõ đúng xoá QUA CẦU NỐI → đọc lại → BÁO HUB TRƯỚC → rồi mới đồng bộ lại", async () => {
-  const { state, call, prepare, confirm } = standard(45);
+  const { state, call, prepare, confirm } = standard(45, { reloadable: false });   // không tải lại: test còn thao tác tiếp trên cùng trang
   await settle();
   const st0 = await call({ type: "SELLER_DELLIVE_STATUS" });                      // vào trang đã hỏi Hub một lần
   eq([st0.request.state, st0.request.count, st0.request.itemCount, st0.request.excludedCount, st0.running], ["pending", 48, 45, 3, false]);
@@ -573,4 +587,474 @@ test("T4 (content): lô Shopee trả 504 mà id còn hiện → chữ báo KHÔN
   const r2 = await clear.confirm(p2, "45");
   assert.doesNotMatch(r2.text, /Chưa kết luận/);
   assert.deepEqual(plain([clear.state.results[0].verified, clear.state.results[0].notDeletedItemIds.length, clear.state.results[0].deletedItemIds.length]), [true, 20, 20]);
+});
+
+test("2b (content): tóm tắt / nút nổi ghi rõ chế độ — manual: 'Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)' + cảnh báo SP bán chạy cũng bị xoá; unsold / thiếu mode: 'Xoá SP không bán được theo yêu cầu app'; mode lạ → từ chối", async () => {
+  const items = ids(12);
+  const mk = (mode) => setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], ...(mode === undefined ? {} : { mode }) } });
+  const manual = mk("manual");
+  await settle();
+  assert.match(manual.el(".lreqtxt").textContent, /App yêu cầu xoá 12 SP của shop7 \(shop_id 7\) — thủ công/);
+  const prep = await manual.prepare();
+  assert.equal(prep.summary.mode, "manual");
+  assert.match(prep.summary.text, /^Xoá THỦ CÔNG theo yêu cầu app \(không kiểm số bán\)\./);
+  assert.match(prep.summary.text, /Hub KHÔNG kiểm số liệu bán — SP đang bán chạy cũng sẽ bị xoá/);
+  assert.match(prep.summary.text, /sẽ xoá 12 SP đang bán/);
+  assert.match(prep.summary.text, /Gõ 12 để xác nhận/);                             // chốt gõ số giữ nguyên
+  await manual.el(".lview").click();
+  assert.match(manual.el(".lsum").textContent, /Xoá THỦ CÔNG theo yêu cầu app \(không kiểm số bán\)/);
+  const prep2 = await manual.prepare();                                             // bấm "Xem & xoá" ở nút nổi đã đọc lại kế hoạch mới (planId mới)
+  const wrong = await manual.confirm(prep2, "11");
+  assert.equal(wrong.typedMismatch, true);
+  const done = await manual.confirm(prep2, "12");
+  assert.equal(done.ok, true, done.text);
+  assert.deepEqual(plain(manual.state.results[0].deletedItemIds), items);
+
+  for (const mode of ["unsold", undefined]) {
+    const s = mk(mode);
+    const p = await s.prepare();
+    assert.equal(p.summary.mode, "unsold");
+    assert.match(p.summary.text, /^Xoá SP không bán được theo yêu cầu app\./);
+    assert.doesNotMatch(p.summary.text, /THỦ CÔNG/);
+    await settle();
+    assert.equal((await s.call({ type: "SELLER_DELLIVE_STATUS" })).request.mode, "unsold");
+  }
+
+  const bad = mk("anything-else");
+  await settle();
+  const r = await bad.prepare();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /chế độ xoá lạ/);
+  assert.equal(bad.state.posts.length, 0);
+  const st = await bad.call({ type: "SELLER_DELLIVE_STATUS" });
+  assert.equal(st.request.state, "error");
+  assert.equal(bad.el(".lreq").hidden, true);                                       // không có nút "Xem & xoá" cho yêu cầu không hiểu
+});
+
+test("2b (content): Hub đổi chế độ yêu cầu giữa hai lô → dừng, báo lý do, báo Hub phần đã xoá thật", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const items = ids(45);
+  const { state, prepare, confirm } = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], mode: "manual" }, gates: { post: gate } });
+  const prep = await prepare();
+  const running = confirm(prep, "45");
+  await settle();
+  state.hub.mode = "unsold";
+  release();
+  const r = await running;
+  assert.equal(state.posts.length, 1);
+  assert.match(r.text, /chế độ lúc xác nhận: manual, Hub đang có: unsold/);
+  assert.equal(state.results[0].verified, true);
+});
+
+test("N2 (content): lý do 'bị Hub loại' khớp chế độ — manual: 'không còn trên Hub / đã mất / không còn đang bán' (không nhắc đơn mới); unsold: 'đã có đơn mới / không còn đủ điều kiện'", async () => {
+  const items = ids(12);
+  const mk = (mode) => setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: ids(3, 100), mode } });
+  const manual = await mk("manual").prepare();
+  assert.match(manual.summary.text, /3 SP bị Hub loại \(không còn trên Hub \/ đã mất \/ không còn đang bán\): sold-recently ×3/);
+  assert.doesNotMatch(manual.summary.text, /đã có đơn mới/);
+  const unsold = await mk("unsold").prepare();
+  assert.match(unsold.summary.text, /3 SP bị Hub loại \(đã có đơn mới \/ không còn đủ điều kiện\)/);
+  assert.doesNotMatch(unsold.summary.text, /không còn trên Hub/);
+});
+
+// ══ Đợt 2c: tải lại trang sau thao tác THÀNH CÔNG ═══════════════════════════════════════════════════════════════════════════════════
+const NOTE_KEY = "shopeeSellerSyncLastResult";
+const lastNote = (raw) => { const v = JSON.parse(raw); return v.items[v.items.length - 1]; };   // chữ lưu qua tải lại: { items: [{ text, op, at }] } — mục mới nhất
+
+const order = (state, from) => state.events.slice(from).filter((e) => ["lock-release", "response", "storage-set", "reload"].includes(e));
+
+test("2c: Đồng bộ SP ok qua tin nhắn của popup → nhả khoá → trả lời (reloading:true) → lưu kết quả → tải lại (đúng thứ tự); qua nút nổi (không có sendResponse) cũng tải lại", async () => {
+  const { state, call, el } = standard(5);
+  await settle();
+  const from = state.events.length;
+  const r = await call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(r.ok, true, r.text);
+  assert.equal(r.reloading, true);
+  assert.deepEqual(order(state, from), ["lock-release", "response", "storage-set", "reload"]);
+  const saved = lastNote(state.session.get(NOTE_KEY));
+  assert.deepEqual([saved.text, saved.op], [r.text, "sync"]);
+  assert.ok(Math.abs(Date.now() - saved.at) < 5000);                                // kèm thời điểm
+  assert.equal(state.reloads, 1);
+  // nút nổi (setup riêng: sau lần tải lại đầu trang đang tải lại nên thao tác kế tiếp bị từ chối — N2)
+  const fl = standard(5);
+  await settle();
+  const from2 = fl.state.events.length;
+  await fl.el(".sync").click();
+  assert.deepEqual(order(fl.state, from2), ["lock-release", "storage-set", "reload"]);   // không có popup → không có response
+  assert.equal(fl.state.reloads, 1);
+  void el;
+});
+
+test("2c: Đồng bộ SP lỗi (Hub từ chối) → KHÔNG tải lại, không lưu chữ", async () => {
+  const { state, call } = setup({ live: ids(5), hub: { requestId: 5, shopId: 7, items: ids(5), excluded: [], none: true }, pushResult: { kind: "temp", reason: "Hub tạm lỗi (HTTP 503)" } });
+  await settle();
+  const r = await call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(r.ok, false);
+  assert.equal(r.reloading, undefined);
+  assert.equal(state.reloads, 0);
+  assert.equal(state.session.has(NOTE_KEY), false);
+});
+
+test("2c: xoá SP theo yêu cầu app THÀNH CÔNG (verified:true, đã báo Hub ok, đồng bộ ok) → tải lại đúng thứ tự (nhả khoá, trả lời, lưu, tải lại)", async () => {
+  const items = ids(12);
+  const { state, call, prepare, confirm } = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], mode: "manual" } });
+  const prep = await prepare();
+  assert.equal(state.reloads, 0);                                                   // chỉ chuẩn bị
+  const wrong = await confirm(prep, "11");
+  assert.equal(wrong.reloading, undefined);                                         // gõ sai
+  assert.equal(state.reloads, 0);
+  const from = state.events.length;
+  const r = await call({ type: "SELLER_DELLIVE_CONFIRM", typed: "12", planId: prep.summary.planId });
+  assert.equal(r.ok, true, r.text);
+  assert.equal(r.reloading, true);
+  assert.deepEqual(order(state, from), ["lock-release", "response", "storage-set", "reload"]);
+  assert.equal(state.results.length, 1);
+  assert.equal(state.results[0].verified, true);
+  const saved = lastNote(state.session.get(NOTE_KEY));
+  assert.deepEqual([saved.text, saved.op], [r.text, "deleteLive"]);
+  assert.match(saved.text, /Đã xoá 12\/12 SP/);
+  assert.equal(state.reloads, 1);
+});
+
+test("2c: xoá SP theo yêu cầu app KHÔNG tải lại khi: chưa xác nhận (verified:false) / Dừng / chưa báo được Hub / đồng bộ hỏng / Huỷ", async () => {
+  const items = ids(45);
+  const mk = (extra = {}) => setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, ...extra });
+  const cases = [
+    ["unverified (đọc lại hỏng)", mk({ failLiveReadAfterPost: true })],
+    ["chưa báo được Hub", mk({ resultResponse: () => ({ ok: false, queued: true, reason: "Hub tạm lỗi", queuedResults: 1 }) })],
+    ["đồng bộ sau đó hỏng", mk({ pushResult: { kind: "temp", reason: "Hub tạm lỗi (HTTP 503)" } })],
+  ];
+  for (const [name, t] of cases) {
+    const prep = await t.prepare();
+    const r = await t.confirm(prep, String(prep.summary.count));
+    assert.equal(r.reloading, undefined, name);
+    assert.equal(t.state.reloads, 0, name);
+    assert.equal(t.state.session.has(NOTE_KEY), false, name);
+  }
+  // Dừng: bấm Dừng trong lúc lô 1 đang gửi
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const s = mk({ gates: { post: gate } });
+  const prep = await s.prepare();
+  const running = s.confirm(prep, "45");
+  await settle();
+  await s.call({ type: "SELLER_DELLIVE_STOP" });
+  release();
+  const stopped = await running;
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.reloading, undefined);
+  assert.equal(s.state.reloads, 0);
+  // Huỷ (chưa xoá)
+  const c = mk();
+  await c.prepare();
+  await c.call({ type: "SELLER_DELLIVE_CANCEL" });
+  assert.equal(c.state.reloads, 0);
+});
+
+test("2c: có kế hoạch KHÁC đang chờ xác nhận thì thao tác khác xong cũng không tải lại (không làm mất kế hoạch); bận (lượt khác đang chạy) → từ chối, không tải lại", async () => {
+  const items = ids(12);
+  const { state, call, prepare } = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] } });
+  await prepare();                                                                  // kế hoạch xoá SP đang chờ gõ số
+  const r = await call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(r.ok, true, r.text);                                                 // đồng bộ vẫn ok
+  assert.equal(r.reloading, undefined);                                             // nhưng không tải lại: sẽ mất kế hoạch đang chờ
+  assert.equal(state.reloads, 0);
+  assert.equal(state.session.has(NOTE_KEY), false);
+  assert.equal((await call({ type: "SELLER_DELLIVE_STATUS" })).pending.count, 12);   // kế hoạch còn nguyên
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const busy = setup({ live: ids(45), hub: { requestId: 5, shopId: 7, items: ids(45), excluded: [] }, gates: { post: gate } });
+  const prep = await busy.prepare();
+  const running = busy.confirm(prep, "45");
+  await settle();
+  const refused = await busy.call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.reloading, undefined);
+  assert.equal(busy.state.reloads, 0);
+  await busy.call({ type: "SELLER_DELLIVE_STOP" });
+  release();
+  await running;
+});
+
+test("2c: 'Xác nhận lại lần xoá trước' verified:true + báo Hub ok + đồng bộ ok → tải lại; đọc lại vẫn hỏng → không", async () => {
+  const items = ids(25);
+  const { state, call, prepare, confirm } = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, failLiveReadAfterPost: true });
+  const prep = await prepare();
+  const first = await confirm(prep, "25");
+  assert.equal(first.reloading, undefined);                                         // lượt xoá ra unverified → không tải lại
+  assert.equal(state.reloads, 0);
+  await settle();
+  const bad = await call({ type: "SELLER_DELLIVE_RECONFIRM" });                     // vẫn mất mạng
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reloading, undefined);
+  assert.equal(state.reloads, 0);
+  state.failLive = false;
+  const from = state.events.length;
+  const done = await call({ type: "SELLER_DELLIVE_RECONFIRM" });
+  assert.equal(done.ok, true, done.text);
+  assert.equal(done.reloading, true);
+  assert.deepEqual(order(state, from), ["lock-release", "response", "storage-set", "reload"]);
+  assert.equal(lastNote(state.session.get(NOTE_KEY)).op, "reconfirm");
+  assert.equal(state.reloads, 1);
+});
+
+test("2c: nút nổi 'Xác nhận lại lần xoá trước' xong cũng tải lại (không có popup); sau tải lại hiện lại kết quả kèm '(đã tải lại trang)' rồi xoá, quá 2 phút thì bỏ; vào trang KHÔNG tự chạy gì", async () => {
+  const items = ids(25);
+  const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, failLiveReadAfterPost: true });
+  const prep = await t.prepare();
+  await t.confirm(prep, "25");
+  await settle();
+  t.state.failLive = false;
+  await t.el(".lreconf").click();
+  assert.equal(t.state.reloads, 1);
+  const savedText = lastNote(t.state.session.get(NOTE_KEY)).text;
+  // Mô phỏng trang vừa tải lại: content dựng mới, sessionStorage còn chữ vừa lưu
+  const after = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], none: true }, sessionData: [[NOTE_KEY, t.state.session.get(NOTE_KEY)]] });
+  assert.equal(after.el(".note").textContent, `${savedText}\n(đã tải lại trang)`);
+  assert.equal(after.state.session.has(NOTE_KEY), false);                           // hiện xong thì xoá
+  await settle();
+  assert.equal(after.state.reloads, 0);                                             // không vòng lặp
+  assert.equal(after.state.posts.length, 0);
+  assert.equal(after.state.syncs, 0);
+  assert.equal(after.state.lockKinds, undefined);                                   // không tự lấy khoá = không tự chạy thao tác nào
+  const old = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], none: true }, sessionData: [[NOTE_KEY, JSON.stringify({ text: "cũ", op: "sync", at: Date.now() - 121_000 })]] });
+  assert.equal(old.el(".note").textContent, "");
+  assert.equal(old.state.session.has(NOTE_KEY), false);
+});
+
+test("2c: bố trí nút nổi — thứ tự Đồng bộ → ô kết quả chung → 'Yêu cầu từ app' → Bản nháp (xanh) → Vùng nguy hiểm (đỏ); khối yêu cầu ẩn khi không có việc", async () => {
+  const src = readSrc(fileURLToPath(new URL("../content.js", import.meta.url)));
+  const htmlAt = src.indexOf('<div class="box">');
+  const htmlEnd = src.indexOf('button = root.querySelector(".sync");');
+  assert.ok(htmlAt >= 0 && htmlEnd > htmlAt, "không thấy khối HTML nút nổi trong content.js");
+  const html = src.slice(htmlAt, htmlEnd);
+  const at = (needle) => { const i = html.indexOf(needle); assert.ok(i >= 0, needle); return i; };
+  const sync = at('class="sync"');
+  const note = at('class="note"');
+  const lblock = at('class="lblock"');
+  const reqTitle = at("Yêu cầu từ app");
+  const pubTitle = at(">Bản nháp<");
+  const pub = at('class="ok pub"');
+  const dz = at("Vùng nguy hiểm");
+  const del = at('class="danger del"');
+  assert.ok(sync < note && note < lblock && lblock < reqTitle && reqTitle < pubTitle && pubTitle < pub && pub < dz && dz < del, "sai thứ tự khối");
+  for (const cls of ["lview", "lreconf", "lwarn", "lpanel", "lstop"]) assert.ok(html.indexOf(`"${cls}`) > lblock || html.indexOf(` ${cls}"`) > lblock, cls);
+  for (const cls of ["lview", "lreconf", "lwarn", "lstop"]) {
+    const i = html.indexOf(cls);
+    assert.ok(i > lblock && i < pubTitle, `${cls} phải nằm trong khối Yêu cầu từ app`);
+  }
+  const idle = setup({ live: ids(3), hub: { requestId: 5, shopId: 7, items: ids(3), excluded: [], none: true } });
+  await settle();
+  assert.equal(idle.el(".lblock").hidden, true);                                    // không có việc → ẩn cả khối
+});
+
+test("2c nút nổi: 'Xoá SP' theo yêu cầu app (.lgo) thành công → nhả khoá → lưu → tải lại; gõ sai số / unverified / Dừng / chưa báo được Hub / Huỷ → không", async () => {
+  const items = ids(12);
+  const ok = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], mode: "manual" } });
+  await settle();
+  await ok.el(".lview").click();                                                    // Xem & xoá → panel gõ số
+  ok.el(".ltyped").value = "11";                                                    // gõ sai trước
+  await ok.el(".lgo").click();
+  assert.equal(ok.state.reloads, 0);
+  assert.equal(ok.state.posts.length, 0);
+  ok.el(".ltyped").value = "12";
+  const from = ok.state.events.length;
+  await ok.el(".lgo").click();
+  assert.deepEqual(order(ok.state, from), ["lock-release", "storage-set", "reload"]);   // không có popup → không có response
+  assert.equal(ok.state.reloads, 1);
+  assert.equal(lastNote(ok.state.session.get(NOTE_KEY)).op, "deleteLive");
+
+  const mk = (extra = {}) => setup({ live: ids(45), hub: { requestId: 5, shopId: 7, items: ids(45), excluded: [] }, ...extra });
+  const bad = [
+    ["unverified (đọc lại hỏng)", mk({ failLiveReadAfterPost: true })],
+    ["chưa báo được Hub", mk({ resultResponse: () => ({ ok: false, queued: true, reason: "Hub tạm lỗi", queuedResults: 1 }) })],
+    ["đồng bộ sau đó hỏng", mk({ pushResult: { kind: "temp", reason: "Hub tạm lỗi (HTTP 503)" } })],
+  ];
+  for (const [name, t] of bad) {
+    await settle();
+    await t.el(".lview").click();
+    t.el(".ltyped").value = "45";
+    await t.el(".lgo").click();
+    assert.equal(t.state.reloads, 0, name);
+    assert.equal(t.state.session.has(NOTE_KEY), false, name);
+  }
+  // Dừng bằng nút .lstop trong lúc lô 1 đang gửi
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const s = mk({ gates: { post: gate } });
+  await settle();
+  await s.el(".lview").click();
+  s.el(".ltyped").value = "45";
+  const running = s.el(".lgo").click();
+  await settle();
+  await s.el(".lstop").click();
+  release();
+  await running;
+  assert.equal(s.state.posts.length, 1);
+  assert.equal(s.state.reloads, 0);
+  // Huỷ
+  const c = mk();
+  await settle();
+  await c.el(".lview").click();
+  await c.el(".lcancel").click();
+  assert.equal(c.state.reloads, 0);
+});
+
+// ══ Vòng sửa 2c (V1, N1, N2, N4) ══════════════════════════════════════════════════════════════════════════════════════════════════
+const fireTimers = async (state) => { const fns = [...state.timers.values()]; state.timers.clear(); for (const f of fns) f(); await settle(); };
+const noteItems = (state) => (state.session.has(NOTE_KEY) ? JSON.parse(state.session.get(NOTE_KEY)).items : []);
+const SYNC = { type: "SELLER_SYNC_RUN" };
+
+test("V1: hẹn giờ 1500 ms được GIỮ rồi tự kích — không vướng gì thì tải lại (chữ giữ nguyên); bận lúc hẹn giờ → bỏ tải lại + xoá chữ lưu; có kế hoạch chờ lúc hẹn giờ → bỏ + xoá chữ (kế hoạch còn nguyên)", async () => {
+  // đối chứng: không vướng gì
+  const ctl = standard(5, { holdTimers: true });
+  await settle();
+  const a = await ctl.call(SYNC);
+  assert.equal(a.reloading, true);
+  assert.equal(ctl.state.timers.size, 1);                                          // hẹn giờ đang chờ, CHƯA tải lại
+  assert.equal(ctl.state.reloads, 0);
+  assert.equal(noteItems(ctl.state).length, 1);
+  await fireTimers(ctl.state);
+  assert.equal(ctl.state.reloads, 1);
+  assert.equal(noteItems(ctl.state).length, 1);                                    // tải lại thật: chữ ở lại cho trang sau hiện
+
+  // bận lúc hẹn giờ: một lượt Đồng bộ khác đang chạy (treo ở bước gửi Hub)
+  const gates = {};
+  const busy = standard(5, { holdTimers: true, gates });
+  await settle();
+  await busy.call(SYNC);
+  assert.equal(busy.state.timers.size, 1);
+  let release;
+  gates.push = new Promise((r) => { release = r; });
+  const running = busy.call(SYNC);
+  await settle();
+  await fireTimers(busy.state);                                                    // hẹn giờ của lượt trước kích khi lượt này đang chạy
+  assert.equal(busy.state.reloads, 0);
+  assert.equal(busy.state.session.has(NOTE_KEY), false);                           // bỏ cả chữ đã lưu
+  release();
+  const second = await running;
+  assert.equal(second.reloading, true);                                            // lượt sau xong riêng → hẹn giờ mới
+  assert.equal(busy.state.timers.size, 1);
+  await fireTimers(busy.state);
+  assert.equal(busy.state.reloads, 1);
+
+  // có kế hoạch chờ xác nhận lúc hẹn giờ
+  const items = ids(12);
+  const plan = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, holdTimers: true });
+  await settle();
+  const s = await plan.call(SYNC);
+  assert.equal(s.reloading, true);
+  const prep = await plan.prepare();                                               // kế hoạch xoá SP đang chờ gõ số
+  assert.equal(prep.ok, true);
+  await fireTimers(plan.state);
+  assert.equal(plan.state.reloads, 0);
+  assert.equal(plan.state.session.has(NOTE_KEY), false);
+  assert.equal((await plan.call({ type: "SELLER_DELLIVE_STATUS" })).pending.count, 12);   // kế hoạch còn nguyên
+});
+
+test("N1: hai thao tác trong 1,5 giây → chỉ MỘT hẹn giờ (cái cũ bị huỷ), chữ NỐI (tối đa 3 kết quả gần nhất), sau tải lại hiện cả hai; hẹn giờ gặp bận chỉ xoá chữ của mình, không xoá chữ khác", async () => {
+  const t = standard(5, { holdTimers: true });
+  await settle();
+  await t.call(SYNC);
+  assert.equal(t.state.timers.size, 1);
+  await t.call(SYNC);                                                              // thao tác thứ hai trước khi hẹn giờ thứ nhất kích
+  assert.equal(t.state.timers.size, 1);                                            // hẹn giờ cũ đã bị huỷ: chỉ còn một
+  assert.equal(noteItems(t.state).length, 2);                                      // chữ nối, không đè
+  assert.ok(noteItems(t.state).every((i) => i.op === "sync" && i.text.length > 0));
+  await fireTimers(t.state);
+  assert.equal(t.state.reloads, 1);                                                // đúng MỘT lần tải lại
+  // sau tải lại hiện cả hai kết quả (mỗi cái một đoạn) kèm "(đã tải lại trang)"
+  const raw = t.state.session.get(NOTE_KEY);
+  const after = setup({ live: ids(5), hub: { requestId: 5, shopId: 7, items: ids(5), excluded: [], none: true }, sessionData: [[NOTE_KEY, raw]] });
+  const texts = noteItems(t.state).map((i) => i.text);
+  assert.equal(after.el(".note").textContent, texts.join("\n\n") + "\n(đã tải lại trang)");
+  assert.equal(after.state.session.has(NOTE_KEY), false);
+
+  // giữ tối đa 3 kết quả gần nhất
+  const many = standard(5, { holdTimers: true });
+  await settle();
+  for (let i = 0; i < 5; i++) await many.call(SYNC);
+  assert.equal(many.state.timers.size, 1);
+  assert.equal(noteItems(many.state).length, 3);
+
+  // hẹn giờ gặp bận: chỉ xoá chữ CỦA MÌNH (A + B của chuỗi hẹn giờ này); mục khác (không do chuỗi này lưu) giữ nguyên
+  const items = ids(12);
+  const own = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, holdTimers: true });
+  await settle();
+  own.state.session.set(NOTE_KEY, JSON.stringify({ items: [{ text: "KẾT QUẢ KHÁC", op: "sync", at: Date.now() - 1000 }] }));
+  await own.call(SYNC);                                                            // A
+  await own.call(SYNC);                                                            // B (huỷ hẹn giờ của A)
+  assert.equal(own.state.timers.size, 1);
+  assert.equal(noteItems(own.state).length, 3);                                    // KHÁC + A + B
+  await own.prepare();                                                             // kế hoạch chờ → hẹn giờ sẽ bỏ
+  await fireTimers(own.state);
+  assert.equal(own.state.reloads, 0);
+  assert.deepEqual(noteItems(own.state).map((i) => i.text), ["KẾT QUẢ KHÁC"]);     // A và B (của chuỗi này) bị xoá; chữ khác còn nguyên
+});
+
+test("N2: sau khi ĐÃ gọi tải lại, mọi thao tác (chạy / chuẩn bị / xác nhận / xác nhận lại — từ popup lẫn nút nổi) bị từ chối NGAY, không lấy khoá, không gửi gì; đọc trạng thái / Dừng / Huỷ vẫn dùng được; chưa tải lại được thì chưa chặn", async () => {
+  const items = ids(12);
+  const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, holdTimers: true });
+  await settle();
+  const prep = await t.prepare();
+  await t.call({ type: "SELLER_DELLIVE_CANCEL" });                                 // bỏ kế hoạch để sync không bị chặn bởi kế hoạch chờ
+  assert.equal((await t.call(SYNC)).reloading, true);
+  const locksBefore = (t.state.lockKinds ?? []).length;
+  const syncsBefore = t.state.syncs;
+  const sentBefore = t.state.sent.length;
+  assert.equal(t.state.reloads, 0);
+  // chưa tải lại (hẹn giờ chưa kích): thao tác khác còn dùng được → đối chứng bằng một lần "chuẩn bị"
+  assert.equal((await t.call({ type: "SELLER_DELLIVE_PREPARE" })).ok, true);
+  await t.call({ type: "SELLER_DELLIVE_CANCEL" });
+  await fireTimers(t.state);                                                       // ĐÃ tải lại
+  assert.equal(t.state.reloads, 1);
+  const refused = [
+    ["SELLER_SYNC_RUN", {}], ["SELLER_DELETE_PREPARE", {}], ["SELLER_PUBLISH_PREPARE", {}], ["SELLER_DELLIVE_PREPARE", {}],
+    ["SELLER_DELETE_CONFIRM", { typed: "1", planId: "p1-x" }], ["SELLER_PUBLISH_CONFIRM", { planId: "p1-x" }], ["SELLER_DELLIVE_CONFIRM", { typed: "12", planId: prep.summary.planId }], ["SELLER_DELLIVE_RECONFIRM", {}],
+  ];
+  const lockMark = (t.state.lockKinds ?? []).length;
+  const sentMark = t.state.sent.length;
+  for (const [type, extra] of refused) {
+    const r = await t.call({ type, ...extra });
+    assert.equal(r.ok, false, type);
+    assert.match(r.error ?? r.text, /Trang đang tải lại/, type);
+    assert.equal(r.reloading, undefined, type);
+  }
+  await t.el(".sync").click();                                                     // nút nổi cũng bị từ chối
+  assert.match(t.el(".note").textContent, /Trang đang tải lại/);
+  assert.equal((t.state.lockKinds ?? []).length, lockMark);                        // KHÔNG lấy khoá
+  assert.equal(t.state.sent.slice(sentMark).filter((m) => m.startsWith("SELLER_LOCK") || m === "SELLER_SYNC_PUSH" || m === "SELLER_SYNC_COOKIES").length, 0);   // không gửi gì
+  assert.equal(t.state.posts.length, 0);
+  assert.equal(t.state.reloads, 1);                                                // và không tải lại thêm
+  assert.equal((await t.call({ type: "SELLER_DELLIVE_STATUS" })).running, false);  // chỉ đọc trạng thái vẫn được
+  assert.equal((await t.call({ type: "SELLER_DELLIVE_STOP" })).ok, false);
+  void locksBefore; void syncsBefore; void sentBefore;
+
+  // lệnh tải lại không gọi được (vd location.reload không có) thì KHÔNG đặt cờ: thao tác vẫn chạy
+  const bad = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, holdTimers: true, reloadable: false });
+  await settle();
+  await bad.call(SYNC);
+  await fireTimers(bad.state);
+  assert.equal(bad.state.reloads, 0);
+  assert.equal((await bad.call(SYNC)).ok, true);
+});
+
+test("N4: 'Xác nhận lại' kết luận dứt khoát (verified:true) nhưng còn id chưa xoá → báo Hub, đồng bộ, KHÔNG tải lại, chữ kết quả ở lại", async () => {
+  const items = ids(25);
+  const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, failLiveReadAfterPost: true });
+  const prep = await t.prepare();
+  await t.confirm(prep, "25");
+  await settle();
+  t.state.failLive = false;
+  t.state.live.push(items[0], items[1], items[2]);                                 // 3 SP vẫn còn trên Shopee
+  const r = await t.call({ type: "SELLER_DELLIVE_RECONFIRM" });
+  assert.equal(r.ok, true, r.text);
+  assert.match(r.text, /đã xoá 22, còn 3 trên Shopee/);
+  assert.equal(t.state.results.at(-1).verified, true);
+  assert.equal(t.state.results.at(-1).notDeletedItemIds.length, 3);
+  assert.equal(r.reloading, undefined);
+  assert.equal(t.state.reloads, 0);
+  assert.equal(t.state.session.has(NOTE_KEY), false);
+  assert.match(t.el(".note").textContent, /đã xoá 22, còn 3 trên Shopee/);
 });

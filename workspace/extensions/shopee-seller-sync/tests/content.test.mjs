@@ -8,8 +8,9 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { createLockManager, memoryStore } from "../lock.js";
+import { readSrc } from "./read-src.mjs";
 
-const read = (f) => fs.readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), "utf8");
+const read = (f) => readSrc(fileURLToPath(new URL(`../${f}`, import.meta.url)));
 const CORE = read("sync-core.js");
 const CONTENT = read("content.js");
 const PAGE_BRIDGE = read("page-bridge.js");
@@ -41,9 +42,9 @@ const makeDom = () => {
  */
 const setup = ({
   drafts = [], live = [], shopId = 7, stubborn = new Set(), onPost = null, clock = null, postResponse = null, lock = createLockManager(memoryStore()),
-  tabId = 1, gates = {}, flagOf = () => 31, failIds = new Map(), publishResponse = null, failReadAfterPost = false, publishStatus = null, listStatus = null, noBridge = false,
+  tabId = 1, gates = {}, flagOf = () => 31, failIds = new Map(), publishResponse = null, failReadAfterPost = false, publishStatus = null, listStatus = null, noBridge = false, sessionData = null, reloadable = true,
 } = {}) => {
-  const state = { drafts: [...drafts], live: [...live], shopId, posts: [], sent: [], listener: null, logs: [], intervals: [], heartbeats: 0, blocked: 0 };
+  const state = { session: new Map(sessionData ?? []), events: [], reloads: 0, drafts: [...drafts], live: [...live], shopId, posts: [], sent: [], listener: null, logs: [], intervals: [], heartbeats: 0, blocked: 0 };
   const dom = makeDom();
   // world = "isolated" (content script) hoặc "page" (main world, nơi SDK của Shopee gắn Af-Ac-Enc-Sz-Token): POST publish từ isolated world bị 403 như thật.
   const fetchImpl = async (url, init = {}, world = "isolated") => {
@@ -100,7 +101,13 @@ const setup = ({
     fetch: (url, init) => fetchImpl(url, init, "isolated"),
     navigator: { clipboard: { writeText: async (t) => { state.clipboard = t; } } },
     document: { body: dom.host, createElement: () => dom.host },
-    localStorage: { getItem: (k) => (k === "sc-fe-ver" ? "1.2.3" : null) }, sessionStorage: { getItem: () => null },
+    localStorage: { getItem: (k) => (k === "sc-fe-ver" ? "1.2.3" : null) }, sessionStorage: {
+      getItem: (k) => (state.session.has(k) ? state.session.get(k) : null),
+      setItem: (k, v) => { state.events.push("storage-set"); state.session.set(k, String(v)); },
+      removeItem: (k) => { state.session.delete(k); },
+    },
+    // Tải lại trang (đợt 2c): ghi vào events để kiểm THỨ TỰ (nhả khoá → trả lời popup → lưu kết quả → tải lại).
+    location: reloadable === false ? {} : { reload: () => { state.reloads++; state.events.push("reload"); } },
     chrome: {
       runtime: {
         sendMessage: async (msg) => {
@@ -110,7 +117,7 @@ const setup = ({
             case "SELLER_SYNC_PUSH": if (gates.push) await gates.push; return { kind: "ok", response: { gone: 0, finalized: true } };
             case "SELLER_LOCK_ACQUIRE": return lock.acquire({ owner: tabId, kind: msg.kind });
             case "SELLER_LOCK_HEARTBEAT": state.heartbeats++; return { ok: await lock.heartbeat(msg.token) };
-            case "SELLER_LOCK_RELEASE": return { ok: await lock.release(msg.token) };
+            case "SELLER_LOCK_RELEASE": { const r = { ok: await lock.release(msg.token) }; state.events.push("lock-release"); return r; }
             default: return { ok: true };
           }
         },
@@ -124,7 +131,7 @@ const setup = ({
   const attach = (w) => {
     // Trong vm, `window` / `globalThis` là global của context, KHÔNG phải đối tượng sandbox truyền vào createContext → source phải là global trong context.
     const self = vm.runInContext("globalThis", w);
-    w.location = { origin: SC_ORIGIN };
+    w.location = Object.assign(w.location ?? {}, { origin: SC_ORIGIN });   // giữ location.reload giả của harness (đợt 2c)
     w.addEventListener = (type, f) => { if (type === "message") listeners.push({ w, self, f }); };
     w.removeEventListener = (type, f) => { const i = listeners.findIndex((l) => l.w === w && l.f === f); if (i >= 0) listeners.splice(i, 1); };
     w.postMessage = (data) => { for (const l of [...listeners]) Promise.resolve().then(() => l.f({ source: l.self, origin: SC_ORIGIN, data })); };
@@ -137,7 +144,7 @@ const setup = ({
   if (!noBridge) vm.runInContext(PAGE_BRIDGE, pageCtx);                            // noBridge: giả lập tab chưa nạp page-bridge.js (chưa F5 sau khi cập nhật)
   vm.runInContext(CORE, ctx);
   vm.runInContext(CONTENT, ctx);
-  const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, resolve); });
+  const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, (r) => { state.events.push("response"); resolve(r); }); });
   const prepare = () => call({ type: "SELLER_DELETE_PREPARE" });
   const confirm = (prep, typed) => call({ type: "SELLER_DELETE_CONFIRM", typed, planId: prep.summary.planId });
   const preparePub = () => call({ type: "SELLER_PUBLISH_PREPARE" });
@@ -148,7 +155,7 @@ const setup = ({
 const pushes = (state) => state.sent.filter((t) => t === "SELLER_SYNC_PUSH").length;
 
 test("luồng xoá: prepare → gõ sai không xoá → gõ đúng (kèm planId) xoá theo lô 20 → đọc lại → tự đồng bộ lên Hub; chỉ POST tới API xoá, kèm cookie + header trang", async () => {
-  const { state, call, prepare, confirm } = setup({ drafts: range(45, 1000), live: range(10, 900000) });
+  const { state, call, prepare, confirm } = setup({ drafts: range(45, 1000), live: range(10, 900000), reloadable: false });   // không tải lại: test còn thao tác tiếp trên cùng trang
 
   const prep = await prepare();
   assert.equal(prep.ok, true, prep.error);
@@ -455,7 +462,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const mixed = (id) => (id % 3 === 0 ? 15 : 31);          // 1002, 1005, … 1044 (15 id) bit 16 tắt; còn lại đăng được (30 id)
 
 test("luồng hiển thị: prepare (30 đăng được / 15 bỏ qua) → Xác nhận kèm planId → POST publish_product lô 20/10, body {unpublished_ids, unlisted:false} → đọc lại → tự đồng bộ Hub", async () => {
-  const { state, call, preparePub, confirmPub } = setup({ drafts: range(45, 1000), live: range(10, 900000), flagOf: mixed });
+  const { state, call, preparePub, confirmPub } = setup({ drafts: range(45, 1000), live: range(10, 900000), flagOf: mixed, reloadable: false });
   const prep = await preparePub();
   assert.equal(prep.ok, true, prep.error);
   assert.equal(prep.empty, false);
@@ -912,4 +919,163 @@ test("bắt tay cầu nối: tab chưa nạp page-bridge.js (không có pong tro
   assert.equal(pushes(t.state), pushes0);                                          // chưa gửi POST nào → không đồng bộ
   assert.equal(await lock.status(), null);
   assert.equal((await t.call({ type: "SELLER_PUBLISH_STATUS" })).running, false);
+});
+
+// ══ Đợt 2c: tải lại trang sau thao tác THÀNH CÔNG (xoá / hiển thị bản nháp) ═════════════════════════════════════════════════════════
+const lastNote = (raw) => { const v = JSON.parse(raw); return v.items[v.items.length - 1]; };   // chữ lưu qua tải lại: { items: [{ text, op, at }] } — mục mới nhất
+const tail = (state, from) => state.events.slice(from).filter((e) => ["lock-release", "response", "storage-set", "reload"].includes(e));
+
+test("2c: xoá bản nháp THÀNH CÔNG trọn vẹn (xoá hết + đọc lại + đồng bộ ok) → nhả khoá → trả lời popup (reloading:true) → lưu kết quả vào sessionStorage → tải lại; gõ sai / chỉ chuẩn bị / Huỷ không tải lại", async () => {
+  const { state, call, prepare, confirm } = setup({ drafts: range(45, 1000), live: range(10, 900000) });
+  const prep = await prepare();
+  assert.equal(state.reloads, 0);                                                  // chỉ chuẩn bị: không tải lại
+  const wrong = await confirm(prep, "44");
+  assert.equal(wrong.reloading, undefined);
+  assert.equal(state.reloads, 0);                                                  // gõ sai: không tải lại
+  const from = state.events.length;
+  const done = await confirm(prep, "45");
+  assert.equal(done.ok, true, done.text);
+  assert.equal(done.reloading, true);
+  assert.deepEqual(tail(state, from), ["lock-release", "response", "storage-set", "reload"]);   // nhả khoá TRƯỚC, rồi trả lời, rồi lưu, rồi tải lại
+  assert.equal(state.reloads, 1);
+  const saved = lastNote(state.session.get("shopeeSellerSyncLastResult"));
+  assert.deepEqual([saved.text, saved.op], [done.text, "delete"]);
+  assert.match(saved.text, /Đã xoá 45\/45 bản nháp/);
+  assert.equal(typeof saved.at, "number");
+  await prepare();
+  await call({ type: "SELLER_DELETE_CANCEL" });
+  assert.equal(state.reloads, 1);                                                  // Huỷ: không tải lại thêm
+});
+
+test("2c: xoá bản nháp bị Dừng / còn sót (không xác nhận hết) → KHÔNG tải lại, không lưu kết quả", async () => {
+  const stopped = setup({ drafts: range(45, 1000), onPost: (n) => { if (n === 1) stopped.call({ type: "SELLER_DELETE_STOP" }); } });
+  const p1 = await stopped.prepare();
+  const r1 = await stopped.confirm(p1, "45");
+  assert.equal(r1.stopped, true);
+  assert.equal(r1.reloading, undefined);
+  assert.equal(stopped.state.reloads, 0);
+  assert.equal(stopped.state.session.has("shopeeSellerSyncLastResult"), false);
+  const leftover = setup({ drafts: range(45, 1000), stubborn: new Set([1003]) });
+  const p2 = await leftover.prepare();
+  const r2 = await leftover.confirm(p2, "45");
+  assert.equal(r2.ok, false);
+  assert.equal(leftover.state.reloads, 0);
+});
+
+test("2c: hiển thị bản nháp chạy HẾT → tải lại (đúng thứ tự); có SP lỗi riêng → KHÔNG tải lại (V2); Dừng / lô lỗi → không", async () => {
+  const ok = setup({ drafts: range(45, 1000) });
+  const p = await ok.preparePub();
+  const from = ok.state.events.length;
+  const r = await ok.confirmPub(p);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(r.reloading, true);
+  assert.deepEqual(tail(ok.state, from), ["lock-release", "response", "storage-set", "reload"]);
+  assert.equal(ok.state.reloads, 1);
+  assert.equal(lastNote(ok.state.session.get("shopeeSellerSyncLastResult")).op, "publish");
+
+  const partial = setup({ drafts: range(45, 1000), failIds: new Map([[1003, "Thiếu ảnh"], [1024, "Thiếu ảnh"]]) });
+  const p2 = await partial.preparePub();
+  const r2 = await partial.confirmPub(p2);
+  assert.match(r2.text, /2 lỗi/);                                                   // có SP bị Shopee từ chối riêng
+  assert.equal(r2.reloading, undefined);                                           // V2: KHÔNG tải lại — giữ danh sách lỗi trên console + trong ô kết quả cho user đọc
+  assert.equal(partial.state.reloads, 0);
+  assert.equal(partial.state.session.has("shopeeSellerSyncLastResult"), false);
+  assert.match(partial.el(".note").textContent, /2 lỗi/);                          // ô kết quả giữ nguyên chữ lỗi
+
+  const stopped = setup({ drafts: range(45, 1000), onPost: (n) => { if (n === 1) stopped.call({ type: "SELLER_PUBLISH_STOP" }); } });
+  const p3 = await stopped.preparePub();
+  const r3 = await stopped.confirmPub(p3);
+  assert.equal(r3.stopped, true);
+  assert.equal(r3.reloading, undefined);
+  assert.equal(stopped.state.reloads, 0);
+
+  const failedBatch = setup({ drafts: range(45, 1000), publishStatus: (n) => (n === 2 ? 500 : null) });
+  const p4 = await failedBatch.preparePub();
+  const r4 = await failedBatch.confirmPub(p4);
+  assert.equal(r4.ok, false);
+  assert.equal(failedBatch.state.reloads, 0);
+  assert.equal(failedBatch.state.session.has("shopeeSellerSyncLastResult"), false);
+
+  const idle = setup({ drafts: range(45, 1000) });
+  await idle.preparePub();
+  await idle.call({ type: "SELLER_PUBLISH_CANCEL" });
+  assert.equal(idle.state.reloads, 0);                                             // chuẩn bị rồi Huỷ: không tải lại
+});
+
+test("2c: sau tải lại hiện lại kết quả đã lưu (≤ 2 phút) kèm '(đã tải lại trang)' rồi xoá; quá hạn / sai dạng thì bỏ; KHÔNG tự chạy thao tác nào", async () => {
+  const KEY = "shopeeSellerSyncLastResult";
+  const pack = (text, ageMs) => JSON.stringify({ text, op: "sync", at: Date.now() - ageMs });
+  // setup() chạy content.js ngay lúc dựng (= vừa tải lại trang) nên sessionStorage phải có sẵn qua sessionData:
+  const shown = setup({ drafts: range(5, 1000), sessionData: [[KEY, pack("✓ Đã đồng bộ shop7", 3000)]] });
+  assert.equal(shown.el(".note").textContent, "✓ Đã đồng bộ shop7\n(đã tải lại trang)");
+  assert.equal(shown.state.session.has(KEY), false);                                // hiện xong thì xoá
+  assert.equal(shown.state.reloads, 0);
+  assert.equal(shown.state.posts.length, 0);                                        // vào trang KHÔNG tự chạy gì: không POST, không đồng bộ, không khoá
+  assert.equal(shown.state.sent.includes("SELLER_SYNC_PUSH"), false);
+  assert.equal(shown.state.sent.includes("SELLER_LOCK_ACQUIRE"), false);
+  for (const [name, raw] of [["quá 2 phút", pack("cũ", 121_000)], ["không phải JSON", "rác"], ["thiếu text", JSON.stringify({ at: Date.now() })]]) {
+    const s = setup({ drafts: range(5, 1000), sessionData: [[KEY, raw]] });
+    assert.equal(s.el(".note").textContent, "", name);
+    assert.equal(s.state.session.has(KEY), false, name);                            // bỏ nhưng vẫn xoá
+  }
+});
+
+// ── Nút nổi (không có popup / sendResponse): MỌI nút xác nhận phải tải lại khi thành công trọn vẹn, và không khi dừng / lỗi / gõ sai ──
+test("2c nút nổi: 'Xác nhận' hiển thị bản nháp (.pgo) thành công → nhả khoá → lưu → tải lại; Dừng / lô lỗi / Huỷ → không", async () => {
+  const ok = setup({ drafts: range(45, 1000) });
+  await ok.el(".pub").click();                                                      // đọc kế hoạch → panel xác nhận
+  assert.equal(ok.state.reloads, 0);
+  const from = ok.state.events.length;
+  await ok.el(".pgo").click();
+  assert.deepEqual(tail(ok.state, from), ["lock-release", "storage-set", "reload"]);   // không có popup → không có response
+  assert.equal(ok.state.reloads, 1);
+  assert.equal(lastNote(ok.state.session.get("shopeeSellerSyncLastResult")).op, "publish");
+
+  const stopped = setup({ drafts: range(45, 1000), onPost: (n) => { if (n === 1) stopped.call({ type: "SELLER_PUBLISH_STOP" }); } });
+  await stopped.el(".pub").click();
+  await stopped.el(".pgo").click();
+  assert.equal(stopped.state.reloads, 0);
+  assert.equal(stopped.state.session.has("shopeeSellerSyncLastResult"), false);
+
+  const failed = setup({ drafts: range(45, 1000), publishStatus: (n) => (n === 2 ? 500 : null) });
+  await failed.el(".pub").click();
+  await failed.el(".pgo").click();
+  assert.equal(failed.state.reloads, 0);
+
+  const cancelled = setup({ drafts: range(45, 1000) });
+  await cancelled.el(".pub").click();
+  await cancelled.el(".pcancel").click();
+  assert.equal(cancelled.state.reloads, 0);
+});
+
+test("2c nút nổi: 'Xoá' bản nháp (.go) thành công → tải lại; gõ sai số / Dừng / còn sót / Huỷ → không", async () => {
+  const ok = setup({ drafts: range(45, 1000), live: range(10, 900000) });
+  await ok.el(".del").click();
+  ok.el(".typed").value = "44";                                                     // gõ sai trước
+  await ok.el(".go").click();
+  assert.equal(ok.state.reloads, 0);
+  assert.equal(ok.state.posts.length, 0);
+  ok.el(".typed").value = "45";
+  const from = ok.state.events.length;
+  await ok.el(".go").click();
+  assert.deepEqual(tail(ok.state, from), ["lock-release", "storage-set", "reload"]);
+  assert.equal(ok.state.reloads, 1);
+  assert.equal(lastNote(ok.state.session.get("shopeeSellerSyncLastResult")).op, "delete");
+
+  const stopped = setup({ drafts: range(45, 1000), onPost: (n) => { if (n === 1) stopped.call({ type: "SELLER_DELETE_STOP" }); } });
+  await stopped.el(".del").click();
+  stopped.el(".typed").value = "45";
+  await stopped.el(".go").click();
+  assert.equal(stopped.state.reloads, 0);
+
+  const leftover = setup({ drafts: range(45, 1000), stubborn: new Set([1003]) });
+  await leftover.el(".del").click();
+  leftover.el(".typed").value = "45";
+  await leftover.el(".go").click();
+  assert.equal(leftover.state.reloads, 0);
+
+  const cancelled = setup({ drafts: range(45, 1000) });
+  await cancelled.el(".del").click();
+  await cancelled.el(".cancel").click();
+  assert.equal(cancelled.state.reloads, 0);
 });

@@ -868,7 +868,7 @@
                         <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,2,0,0" Foreground="{StaticResource WarningBrush}" Text="{Binding UnsoldWarning}"
                                    AutomationProperties.Name="Cảnh báo dữ liệu đơn" />
 
-                        <!-- GĐ15 đợt 2: chọn SP trong kết quả lọc → tạo yêu cầu xoá trên Hub (extension xoá thật). Chỉ hiện khi lọc đang áp được.
+                        <!-- GĐ15 đợt 2 / 2b: chọn SP → tạo yêu cầu xoá trên Hub (extension xoá thật). Hiện ở chế độ thủ công (lọc tắt, có shop) hoặc khi lọc "không bán được" đang áp được; lọc bật mà không áp được thì ẩn.
                              Gọn một dải (lưới SP phía dưới cần chỗ): nút chọn / đếm / nút yêu cầu xoá trên một hàng WrapPanel. -->
                         <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}"
                                     AutomationProperties.Name="Chọn SP để yêu cầu xoá">
@@ -884,6 +884,8 @@
                                         AutomationProperties.Name="Yêu cầu xoá SP đã chọn"
                                         ToolTip="Tạo yêu cầu xoá trên Hub; extension trên Seller Centre của đúng shop sẽ xoá thật. Xoá trên Shopee không hoàn tác được." />
                             </WrapPanel>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteModeText}"
+                                       AutomationProperties.Name="Chế độ xoá" />
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteDisabledReason}"
                                        Visibility="{Binding DeleteDisabledReason, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
                                        AutomationProperties.Name="Lý do chưa yêu cầu xoá được" />
@@ -942,11 +944,11 @@
                         </ListView.ItemContainerStyle>
                         <ListView.View>
                             <GridView>
-                                <!-- GĐ15 đợt 2: cột ô tick chọn SP — độ rộng 0 (ẩn) trừ khi lọc "không bán được" đang áp được. -->
+                                <!-- GĐ15 đợt 2 / 2b: cột ô tick chọn SP — độ rộng 0 (ẩn) khi không có shop hoặc khi lọc "không bán được" bật mà chưa áp được; còn lại hiện (chế độ thủ công / chế độ lọc). Dòng không tick được (nháp, đã mất) thì ô mờ. -->
                                 <GridViewColumn Header="" Width="{Binding Data.SelectColumnWidth, Source={StaticResource vmProxy}}">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
-                                            <CheckBox HorizontalAlignment="Center" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="Chọn SP để xoá" />
+                                            <CheckBox HorizontalAlignment="Center" IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding CanTick}" AutomationProperties.Name="Chọn SP để xoá" />
                                         </DataTemplate>
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>

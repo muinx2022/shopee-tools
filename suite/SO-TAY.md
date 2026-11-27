@@ -1373,3 +1373,25 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - grep `Shopee.Upload` trong `.sln` ra 0, nên build solution không bắt lỗi biên dịch của app.
   - `dotnet` trần trong bash trỏ `C:\Program Files\dotnet` không có `sdk`; SDK thật ở `%LOCALAPPDATA%\Microsoft\dotnet`.
 - **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261127-8 · [MỞ] · NHỎ — Test `HarvestMediaServiceTests` đỏ ngắt quãng khi chạy trọn Shopee.Core.Tests
+- **Thấy lúc**: nghiệm thu đợt 2b GĐ15, 2026-11-27
+- **Ở đâu**: `workspace/tests/Shopee.Core.Tests/HarvestMediaServiceTests.cs:143` (`LuotAnh_LamHetViec_…`) và `ThuMucAnhCuaMotSpBiKhoa_GhiLoiRiengSp_…`
+- **Bằng chứng**: mỗi test đỏ 1 lần trong hai lần chạy trọn khác nhau. Chạy riêng cả lớp thì 69/69 xanh (3 lần). Không có thay đổi nào chưa commit trong code Harvest. **Nghi ngờ** phụ thuộc thời gian / máy bận (cùng họ với P-20261126-23)
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261127-9 · [MỞ] · VỪA — F5 / tải lại tab giữa lúc đang có lượt chạy làm kẹt khoá chung giữa các tab tới 120 giây
+- **Thấy lúc**: phản biện đợt 2c GĐ15 (tải lại trang sau thao tác), 2026-11-27
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/background.js:17`, `lock.js:8`
+- **Bằng chứng**: khoá chỉ được nhả khi `tabs.onRemoved`; tải lại không phát sự kiện này. Kết quả: chính tab đó bị báo "đang chạy ở tab khác" cho tới khi hết `LOCK_TTL_MS`. Đợt 2c đã chặn trường hợp do extension tự tải lại (cờ `reloading`), còn F5 tay thì vẫn có
+- **Vì sao không sửa ngay**: ngoài phạm vi. Hướng sửa: background nhả khoá khi `tabs.onUpdated` báo `status: "loading"` cho đúng tab giữ khoá
+
+### P-20261127-10 · [MỞ] · NHẸ — Lặt vặt giao diện extension sau đợt 2c
+- **Thấy lúc**: phản biện đợt 2c GĐ15, 2026-11-27
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/content.js` (~984 `lBlock.hidden`), `popup.js` (~21, ~116-307)
+- **Bằng chứng**:
+  - Nút nổi không hiện lỗi Hub của yêu cầu xoá (ví dụ Hub chặn vì cảnh báo dữ liệu); popup thì có hiện.
+  - Popup có thể kẹt dòng "Đang tải lại trang…" khi hẹn giờ tải lại bị huỷ.
+  - Các nút chuẩn bị bấm trong lúc trang đang tải lại vẫn báo đỏ "F5".
+  - **Nghi ngờ**: nếu Seller Centre chặn rời trang (`beforeunload`) và user bấm Huỷ, chữ kết quả đã lưu sẽ hiện nhầm ở lần vào trang sau (trong 2 phút).
+- **Vì sao không sửa ngay**: nhỏ, ngoài phạm vi vòng sửa

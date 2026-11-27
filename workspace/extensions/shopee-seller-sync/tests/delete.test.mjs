@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { readSrc } from "./read-src.mjs";
 
-const SRC = fs.readFileSync(fileURLToPath(new URL("../sync-core.js", import.meta.url)), "utf8");
+const SRC = readSrc(fileURLToPath(new URL("../sync-core.js", import.meta.url)));
 const loadCore = () => {
   const ctx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console });
   vm.runInContext(SRC, ctx);

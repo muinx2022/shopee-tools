@@ -220,10 +220,44 @@ body `{"product_id_list":[46522336894,46522336879]}`, **không có `Af-Ac-Enc-Sz
 (xoá bản nháp) chặn cả hai. `page-bridge.js` có allow-list **đúng hai path** (hiển thị bản nháp, xoá SP đang bán — **không** có xoá bản nháp) và với path xoá còn kiểm body: chỉ khoá `product_id_list`,
 mảng 1–100 số nguyên dương. **Chưa có response mẫu**: log `[seller-sync] delete_product (live) lô 1 response …` trong console của trang ghi lại dạng thật (kể cả nếu có kết quả theo từng SP) — chưa dựa vào nó.
 
+**Hai chế độ yêu cầu (đợt 2b, trường `mode` của `pending` / `current`):** `unsold` = "Xoá SP không bán được theo yêu cầu app" (Hub đã lọc theo số bán, như trên); `manual` = **"Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)"**:
+Hub KHÔNG kiểm số liệu bán nên SP đang bán chạy cũng có thể nằm trong `Items`; hộp xác nhận (popup + nút nổi) ghi rõ chế độ và nhắc điều này. Thiếu `mode` = `unsold` (Hub cũ); **giá trị lạ → từ chối cả yêu cầu, không xoá gì**.
+Mọi chốt còn lại giữ nguyên cho cả hai chế độ (gõ số, Items ∩ live, hỏi Hub trước MỖI lô, đọc lại, `verified`). Thêm một chốt: `mode` của kế hoạch phải trùng `mode` Hub trả lúc hỏi lại trước lô 1 **và** ở `current` trước mỗi lô — khác (kể cả `current` không còn trường `mode`)
+là yêu cầu đã bị thay → dừng như Hub huỷ.
+
 **Hub chặn (409):** `pending` có thể trả `409 sales-data-warning` (dữ liệu bán hàng đang có cảnh báo — extension hiện **nguyên văn các `text` cảnh báo**, không xoá) hoặc `409 orders-shop-changed` (ghép shop check đơn đã bị đổi từ lúc tạo yêu cầu).
 
 **Nếu tab bị đóng / F5 giữa chừng:** lượt xoá dừng ở lô đang làm, **chưa báo Hub** (tab đã mất). Mở lại Seller Centre: Hub vẫn thấy yêu cầu `pending` với đủ SP → bấm Xem & xoá lại, extension đọc
 live thật và chỉ gửi phần còn live (SP đã xoá rồi không còn trong live nên không bị gửi lại); Hub sẽ nhận kết quả của lần đó. Bấm **Đồng bộ SP** để Hub cập nhật trạng thái SP đã mất.
+
+## Bố trí giao diện và tải lại trang (đợt 2c)
+
+**Bố trí** — popup và nút nổi dùng CÙNG thứ tự và cùng tên khối (màu giữ nghĩa: cam = đọc, xanh = đăng, đỏ = xoá thật):
+1. **Đồng bộ SP** (cam). Popup có thêm "Cài đặt Hub" dạng link nhỏ ngay dưới nút.
+2. **Ô kết quả chung** — MỘT ô cố định ngay dưới "Đồng bộ SP" (popup: `#result`; nút nổi: dòng chữ dưới nút Đồng bộ). Mọi thao tác ghi kết quả / tiến độ vào ô này, không còn chữ kết quả riêng dưới từng nút. Chọn vị trí này vì chỉ có một chỗ để nhìn, không nhảy giữa các khối
+   khi panel mở / đóng, và popup (ngắn) vẫn thấy ngay. Popup có thêm dòng "Lần gần nhất" (đồng bộ lần trước) dưới ô này.
+3. **Yêu cầu từ app** (viền đỏ) — "App yêu cầu xoá N SP … — thủ công / không bán được" + "Xem & xoá", "Xác nhận lại lần xoá trước", cảnh báo kết quả chưa báo được Hub, panel gõ số, nút Dừng. **Ẩn cả khối khi không có việc** (popup hiện thêm khi Hub báo lỗi cần đọc, vd cảnh báo dữ liệu).
+4. **Bản nháp** (xanh) — "Hiển thị tất cả bản nháp" + panel + Dừng.
+5. **Vùng nguy hiểm** (dưới cùng, viền đỏ) — "Xoá tất cả bản nháp" + panel + Dừng.
+
+**Tải lại trang sau thao tác THÀNH CÔNG.** Sau thao tác do user bấm (popup hoặc nút nổi) mà kết quả trọn vẹn, extension tải lại tab Seller Centre để trang thấy dữ liệu mới. Quyết định là hàm thuần `shouldReloadAfter(op, r, ctx)` trong `sync-core.js`:
+
+| Thao tác | Tải lại khi |
+|---|---|
+| Đồng bộ SP | đồng bộ ok |
+| Hiển thị tất cả bản nháp | lượt chạy hết (không dừng, không lô lỗi, không đổi shop), đọc lại được, đồng bộ sau đó ok, **và không có SP nào bị Shopee từ chối riêng** (có thì KHÔNG tải lại, để user đọc danh sách lỗi trong ô kết quả + console); còn id ở bản nháp thì cũng không |
+| Xoá tất cả bản nháp | xoá hết + đọc lại xác nhận + đồng bộ ok |
+| Xoá SP theo yêu cầu app | `verified:true`, không dừng, không id chưa xoá, đã báo Hub ok, đồng bộ ok |
+| Xác nhận lại lần xoá trước | `verified:true` **và không còn id chưa xoá** (còn thì không tải lại, như xoá SP), báo Hub ok, đồng bộ ok |
+
+**KHÔNG tải lại** khi dừng giữa chừng, lỗi, `verified:false` (chưa xác nhận), Huỷ, chỉ chuẩn bị kế hoạch, chép SKU, gõ sai số, bị từ chối vì bận; hoặc khi tại thời điểm quyết định đang bận / còn phiên ghi chạy / có kế hoạch khác đang chờ xác nhận (sẽ mất kế hoạch).
+Vào trang KHÔNG tự chạy thao tác nào (chỉ hỏi Hub có yêu cầu xoá không), nên không có vòng lặp tải lại.
+**Hai thao tác trong 1,5 giây:** chỉ giữ MỘT hẹn giờ (thao tác sau huỷ hẹn giờ của thao tác trước); chữ kết quả được NỐI (tối đa 3 kết quả gần nhất, mỗi cái một đoạn, vẫn hạn 2 phút) chứ không đè. Hẹn giờ kích lúc đang bận / có kế hoạch chờ thì bỏ tải lại và chỉ xoá chữ do chuỗi hẹn giờ đó lưu.
+**Sau khi đã gọi lệnh tải lại**, mọi thao tác (chạy / chuẩn bị / xác nhận / xác nhận lại — từ popup lẫn nút nổi) bị từ chối ngay với "Trang đang tải lại — chờ vài giây rồi thao tác lại", không lấy khoá chung (cờ chỉ đặt khi lệnh tải lại gọi được).
+
+Thứ tự: xong việc → **nhả khoá chung giữa các tab** → `sendResponse` cho popup (kèm `reloading:true`) → lưu chữ kết quả vào `sessionStorage` của tab (khoá `shopeeSellerSyncLastResult`, kèm thời điểm và tên thao tác) → chờ ~1,5 giây cho user kịp thấy → `location.reload()`
+(kiểm lại lúc đó vẫn không bận / không có kế hoạch chờ, không thì bỏ cả chữ đã lưu). Sau khi tải lại, nếu có chữ đã lưu ≤ 2 phút thì hiện trong ô kết quả của nút nổi kèm "(đã tải lại trang)" rồi xoá; quá hạn hoặc sai dạng thì bỏ (vẫn xoá). Popup đang mở hiện chữ kết quả + "Đang tải lại trang Seller Centre…"
+và **không báo lỗi đỏ** khi mất kết nối tạm với content script lúc trang tải lại.
 
 ## Cho người phát triển
 
