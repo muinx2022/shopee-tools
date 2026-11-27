@@ -1651,6 +1651,39 @@ lần đầu mở màn 2.
      - request lúc bấm Lưu (Copy as cURL, **bỏ cookie**, kèm response);
      - HTML của khung "Video sản phẩm" và nút Lưu, để dự phòng cách làm trên giao diện.
   3. Trong danh sách SP (`search_product_list` / `get_draft_product_list`) có trường nào cho biết SP đã có video không.
+- **User chốt 2026-11-27:** gắn cho **cả bản nháp lẫn SP đang bán**; extension **lái giao diện** (không tự dựng body Lưu);
+  **đổi MD5 video theo shop**.
+- **Đã bắt thật 2026-11-27** (Claude in Chrome, shop_id 214522044, bản nháp 1119256024 = B54473, file `D:\videos\N0001.mp4`
+  1,7 MB / 22 s; bấm "Lưu & Ẩn", SP vẫn ở Bản nháp):
+  - Ô video: `.video-manager input.eds-upload__input[type=file][accept="video/mp4"]` (khối "Video sản phẩm", chữ "Thêm video").
+    Gán file xong Shopee mở hộp **"Chỉnh sửa Video"** (cắt đoạn 10–60 s), phải bấm **"Xác nhận"** thì mới tải lên.
+  - Tải lên (SDK `mms-3.5.15`, tự chạy sau Xác nhận):
+    1. `POST https://api.mms.shopee.vn/uploadapi/api/v1/vod/preupload` body `{"biz":105,"ver":2,"mediatype":1,"reportdata":{…}}` →
+       `data.services[0]` (token, uploaddomain `https://up-ws-vn.vod.susercontent.com`, …), `data.vid` (vd `vn-11110105-6vbjv-…`),
+       `data.fingerprint_info {md5, fsize, hit, hit_status}` ⇒ **Shopee có tra trùng theo md5** (lý do đổi MD5 theo shop).
+    2. `POST https://up-ws-vn.vod.susercontent.com/file/upload` multipart: `file` (tên `<vid>.ori.mp4`), `token`, `key`, `mimeType=video/mp4`.
+    3. `POST https://api.mms.shopee.vn/uploadapi/api/v1/vod/reportupload` body có `vid`, `fsize`, `md5`, `videourl`,
+       `process.seekstart/seekend` (ms, đoạn cắt) và `extendparams` có `shop_id` → `{"code":0,…,"data":{"vid":…,"format":200001}}`.
+    4. Hỏi trạng thái: `POST https://api.mms.shopee.vn/videoapi/api/v1/video/outerbatchgetdispatcherinfo` body `{"vid":[…],"sign":…}`
+       (`sign` do SDK ký) → `data[].duration` (ms), `cover`, `formats[]` (`path` `api/v4/11110105/mms/<vid>.16000101….mp4`).
+  - Lưu bản nháp: `POST https://banhang.shopee.vn/api/v3/product/create_product_info_for_draft?SPC_CDS=…&SPC_CDS_VER=2`, body là
+    **toàn bộ** SP (`product_id`, `product_info{…}`), video nằm ở
+    `product_info.video_list[{video_id:"api/v4/…mp4", thumb_url:"<vid>_cover", duration:22, version:2, vid}]`. Header chống bot
+    `x-sap-ri`, `x-sap-sec`, `af-ac-enc-sz-token`, `sz-dfp` do SDK trang gắn ⇒ lý do chọn lái giao diện.
+    Response `{"code":0,"msg":"success","data":{"product_id":…,"model_basic_list":[…]}}`.
+  - Máy này **không có ffmpeg**. Đổi MD5 không cần mã hoá lại: thêm một hộp MP4 `free` (byte ngẫu nhiên theo shop) vào cuối file.
+  - **Hệ quả phát hiện sau:** ở trang bản nháp chỉ có "Hủy" / "Lưu & Ẩn" / "Hiển thị", **không có nút lưu nháp**. "Lưu & Ẩn"
+    **biến bản nháp thành SP thật trạng thái "Đã ẩn"** (response trả `product_id` mới 49722316282; B54473 hiện ở "Đã ẩn" trong Tất cả).
+    ⇒ Gắn video cho bản nháp nghĩa là phải ẩn hoặc đăng nó.
+  - **SP đang bán** (44522339896 = B82627, file `D:\videos\N0003.mp4` 18 s): cùng các bước tải lên; trong lúc xử lý khối video hiện
+    "Đang xử lý", xong thì có `.video-duration` (vd `00:18`). Nút Lưu là **"Cập nhật"** →
+    `POST /api/v3/product/update_product_info?SPC_CDS=…&SPC_CDS_VER=2`, body `{"product_id":…,"product_info":{…,"video_list":[{video_id,
+    thumb_url, duration, version:2, vid}], …}}` (chỉ ~1,5 KB, trang chỉ gửi phần đổi + vài trường), header chống bot như trên;
+    response `{"code":0,"msg":"success","data":{"product_id":44522339896}}`. Sau Cập nhật trang chuyển về danh sách SP.
+    Nút Cập nhật nằm lệch ra ngoài khung khi cửa sổ hẹp: bấm bằng `button.click()` trong trang chứ không bấm toạ độ.
+  - Ghi chú đỏ "Quá chiều cao" ở phần vận chuyển là `error-message error-unactive` (kênh không dùng được), **không** chặn lưu.
+  - **Danh sách SP không có trường video** (`search_product_list`, `get_product_list`, `get_product_extensive_info` đều không chứa
+    khoá nào có chữ `video`) ⇒ biết "đã có video" bằng cách xem khối `.video-manager` trên trang sửa trước khi gắn.
 
 ### GĐ14: Nút "Xoá tất cả bản nháp" trong extension (user yêu cầu 2026-11-20). XONG (nghiệm thu + phản biện), chờ thử thật
 
@@ -1781,6 +1814,270 @@ thêm mới; migration 9 idempotent; không còn chữ "Shopee Upload" hiện ra
 - (vòng sửa 3) Tuổi SP: user giải thích "Chỉ khi hoạt động thì mới sync được" → `first_seen_at` = mốc bắt đầu **đợt đang hoạt
   động hiện tại**; đặt lại khi SP mất rồi hiện lại, hoặc chuyển từ trạng thái khác sang live.
 
+#### Đợt 2: plan chi tiết (2026-11-27, đã có request)
+
+**Request xoá SP đang hoạt động (user gửi 2026-11-27, xoá tay 2 SP cùng lúc trên tab live):**
+- `POST https://banhang.shopee.vn/api/v3/product/delete_product/?version=3.1.0&SPC_CDS=<cookie SPC_CDS>&SPC_CDS_VER=2`
+- Header: `content-type: application/json;charset=UTF-8`, `caller-source: local_pc`, `locale: vi`, `sc-fe-session`, `sc-fe-ver`.
+  **Không** có `Af-Ac-Enc-Sz-Token`.
+- Body `{"product_id_list":[46522336894,46522336879]}`: mảng số, nhận nhiều id.
+- **Chưa có response.** Vì vậy chỉ tin HTTP 200 + `code === 0` (hoặc `error === 0`). Kết quả thật phải lấy từ lần **đọc lại danh
+  sách live**. Nếu response có kết quả theo từng SP (`data.result[]` hay tương tự) thì ghi lại để biết, không dựa vào đó.
+- Gửi qua **page-bridge** (fetch của chính trang), giống `publish_product`. Không có token thì đường content script có lẽ cũng chạy,
+  nhưng đi qua bridge thì giống hệt trình duyệt thật, không phải đoán (xem SO-TAY P-20261126-30).
+
+**Dữ liệu thật trên Hub (đọc 2026-11-27, chỉ đọc):** mới có 1 seller shop đồng bộ (6 SP live, chưa ghép shop check đơn). 666 đơn
+thuộc 13 shop check đơn. Ảnh trong `items_json` là URL `…/file/<id>`, `cover_image` của SP là id trần. Chưa có cặp shop nào ghép nên
+chưa kiểm được "so mã ảnh" → **để sau** (xem "Ngoài đợt này").
+
+**Chốt (phiên chính 2026-11-27; user chưa trả lời câu "khoảng trống > 7 ngày", lấy mặc định an toàn):**
+- `CoCanhBaoDuLieu` = true → **không** tạo yêu cầu xoá được. Ngoại lệ duy nhất: khi cảnh báo duy nhất còn lại là "khoảng trống > 7
+  ngày / không có đơn trong cửa sổ", hiện ô tick **"Shop bán chậm — vẫn cho xoá dù có khoảng trống không có đơn"**. Tick rồi mới bấm
+  được, và lựa chọn này **không lưu** (đổi shop / làm mới thì tự bỏ tick).
+- Một yêu cầu tối đa **1000 SP** (`SellerShopLimits.MaxDeleteItems`).
+- Mỗi shop chỉ có **một** yêu cầu `pending`. Tạo yêu cầu mới thì yêu cầu `pending` cũ chuyển thành `cancelled`, làm trong cùng
+  transaction.
+
+**Hợp đồng chung** (thêm **giống hệt** vào cả hai bản `SellerShopDtos.cs` / `HubRoutes.cs`):
+
+```csharp
+public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days);
+public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
+    int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message);
+public sealed record SellerShopDeleteItem(long ItemId, string? Sku, string? Name);
+public sealed record SellerShopDeleteExcluded(long ItemId, string Reason);   // Reason: xem dưới
+public sealed record SellerShopDeletePending(long RequestId, long ShopId, DateTimeOffset CreatedAt, int Days,
+    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded);
+public sealed record SellerShopDeleteResultRequest(IReadOnlyList<long> DeletedItemIds, IReadOnlyList<long> NotDeletedItemIds,
+    bool Stopped, string? Message);
+public sealed record SellerShopDeleteResultResponse(int Removed, int IgnoredNotInRequest);
+public static class SellerShopDeleteStatuses { Pending="pending", Done="done", Cancelled="cancelled" }
+```
+JSON camelCase như các DTO sẵn có. Route, đều nằm dưới `/api/seller-shops/{shopId}`, policy `"Client"`:
+
+| Route | Việc | Lỗi |
+|---|---|---|
+| `POST delete-requests` body `SellerShopDeleteCreateRequest` | Lọc lại bằng luật Hub (dưới), lưu SP **đủ điều kiện**, huỷ `pending` cũ → 200 `SellerShopDeleteRequestInfo` (`ExcludedCount` = số bị loại) | 400: rỗng, > 1000, `Days` ngoài 1..3650, id trùng, id không thuộc shop · 409 `orders-shop-not-linked` · 409 `no-eligible-items` |
+| `GET delete-requests/current` | Yêu cầu mới nhất của shop (mọi trạng thái) | 404 `no-delete-request` |
+| `GET delete-requests/pending` | Yêu cầu `pending`, **lọc lại ngay lúc gọi** → `SellerShopDeletePending` (`Items` = còn đủ điều kiện, `Excluded` = bị loại kèm lý do) | 404 `no-pending-delete-request` · 409 `orders-shop-not-linked` |
+| `POST delete-requests/{id}/result` body `SellerShopDeleteResultRequest` | Xoá cứng (`DELETE`) các dòng `seller_shop_products` có `item_id` ∈ `DeletedItemIds` ∩ SP của yêu cầu. Ghi kết quả từng SP. `pending` → `done` (yêu cầu đã `cancelled` thì giữ nguyên trạng thái, nhưng vẫn ghi kết quả và vẫn xoá dòng, vì SP đã mất thật trên Shopee). Gửi lại lần hai không xoá thêm gì, không lỗi | 404 id không thuộc shop · 400 id vừa nằm trong Deleted vừa nằm trong NotDeleted |
+| `DELETE delete-requests/{id}` | Huỷ yêu cầu `pending` | 404 · 409 `delete-request-not-pending` |
+
+**Luật Hub "còn đủ điều kiện xoá"** (hàm thuần, ví dụ `SellerShopDeleteRules`, test ma trận ca). Tính lại `SellerShopSalesCalc` với
+`Days` của yêu cầu ở thời điểm gọi. SP bị loại kèm `Reason`:
+- `not-found`: không còn dòng trong `seller_shop_products`;
+- `gone`: `gone_at` khác null;
+- `not-live`: `status` khác `live`;
+- `no-sku` / `sku-mismatch`: cờ `NoSku` / `NameSkuMismatch` của sales;
+- `sold-unknown-time`: `OrderCount > 0` nhưng `LastSoldAt` null;
+- `sold-recently`: `LastSoldAt ≥ now − Days`;
+- `too-new`: `first_seen_at` null hoặc `> now − Days`.
+Có đơn mới sau lúc app đọc số liệu thì `LastSoldAt` nằm trong cửa sổ, nên luật này bắt được mà không cần lưu "mốc đọc số liệu".
+
+**Postgres migration 10** (idempotent, `IF NOT EXISTS`):
+- `seller_shop_delete_requests(id bigserial PK, shop_id bigint NOT NULL, status text NOT NULL, days int NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz, deleted_count int, not_deleted_count int, stopped bool, message text)`;
+- index `(shop_id, created_at DESC)`;
+- unique index một phần `(shop_id) WHERE status='pending'`;
+- `seller_shop_delete_request_items(request_id bigint REFERENCES seller_shop_delete_requests(id) ON DELETE CASCADE, item_id bigint NOT NULL, sku text, name text, outcome text NULL, PRIMARY KEY(request_id, item_id))`, với `outcome` là `deleted` / `not-deleted`.
+
+**Phần A: Hub + 2 bản Core + `HubClient` + app.**
+
+1. Hub: migration 10, `ProductDb.SellerShopDeletes.cs` (partial), endpoint ở `SellerShopEndpoints.cs`, luật thuần + test ma trận,
+   HTTP test (theo khuôn `SellerShopSalesHttpTests`, cần `HUB_TEST_PG_CONN`).
+2. `workspace/.../HubClient.cs` thêm `CreateSellerShopDeleteRequestAsync`, `GetSellerShopDeleteCurrentAsync` (404 → null) và
+   `CancelSellerShopDeleteRequestAsync`. Thêm vào `IShopeeShopsService` / `ShopeeShopsService`. Test theo khuôn `HubClientSellerShopTests`.
+3. App, màn "Đồng bộ Shopee":
+   - **Chọn SP.** Cột ô tick đầu lưới **chỉ hiện khi bộ lọc "Không bán được trong" đang áp được**. Lựa chọn giữ trong
+     `HashSet<long>` của VM theo `ItemId`, nên `ApplyShopeeFilter` dựng lại lưới không làm mất. SP không còn trong kết quả lọc thì tự
+     bỏ khỏi tập chọn. Đổi shop, tắt lọc hay đổi số ngày thì xoá tập chọn. Có nút "Chọn tất cả (N)" và "Bỏ chọn", kèm dòng "Đã chọn X SP".
+   - **Nút "Yêu cầu xoá X SP khỏi Shopee"**: mờ khi X = 0, khi `CoCanhBaoDuLieu` (trừ ngoại lệ ô tick "shop bán chậm" ở trên), hoặc
+     khi đang tải. Có dòng lý do khi nút bị mờ.
+   - **Bấm nút:**
+     - Đọc lại sales của shop (`GetSalesAsync`) và áp lại luật `LocSpKhongBanDuoc` + cảnh báo. Cảnh báo bật lên thì dừng và báo.
+       SP không còn đạt thì bỏ khỏi tập chọn, kèm thông báo "X SP vừa có đơn / không còn đạt — đã bỏ chọn". Không còn SP nào thì dừng.
+     - Hộp xác nhận: tên shop, shop_id, số SP, 5 SKU đầu, câu "Xoá trên Shopee **không hoàn tác được**", và hướng dẫn "Mở Seller Centre
+       của đúng shop này → extension → Xoá SP theo yêu cầu app".
+     - Đồng ý thì `POST delete-requests` với `Days` đang lọc. Báo `RequestedCount` / `ExcludedCount`.
+   - **Khối trạng thái yêu cầu** (đọc `current` mỗi khi chọn shop, "Làm mới" và sau khi tạo):
+     - `pending`: "Đang chờ extension xoá N SP (tạo dd/MM HH:mm)" + nút "Huỷ yêu cầu" (có xác nhận);
+     - `done`: "Lần xoá gần nhất dd/MM HH:mm: đã xoá X, không xoá Y[, đã dừng giữa chừng]";
+     - `cancelled`: "Yêu cầu dd/MM đã huỷ";
+     - 404: ẩn khối.
+   - Test VM (theo khuôn `MainViewModelProductManTests`, service giả): tập chọn sống qua lọc lại, nút mờ khi có cảnh báo, ngoại lệ
+     khoảng trống, đọc lại số liệu loại SP vừa có đơn, huỷ khi chưa xác nhận, khối trạng thái.
+
+**Phần B: extension `shopee-seller-sync`.**
+
+1. `background.js` + `hub-client.js` thêm 2 lệnh. Chỉ nhận từ tab `banhang.shopee.vn`, giống `SELLER_SYNC_PUSH`.
+   - `SELLER_DEL_REQ_PENDING {shopId}` → `GET …/delete-requests/pending`. 404 → `{ok:true, none:true}`.
+   - `SELLER_DEL_REQ_RESULT {shopId, requestId, deletedItemIds, notDeletedItemIds, stopped, message}` → `POST …/result`. Lỗi mạng hay
+     5xx thì thử lại tối đa 3 lần (nghỉ 2 s, 5 s). Vẫn lỗi thì lưu vào `chrome.storage.local` (`pendingDeleteResults`) và gửi lại ở lần
+     `PENDING` / đồng bộ sau. Lỗi này phải báo rõ cho user ("chưa báo được Hub — app sẽ vẫn thấy các SP này cho tới khi gửi được").
+2. `sync-core.js`:
+   - `API.deleteLive = "/api/v3/product/delete_product/"` (URL kèm `version=3.1.0&SPC_CDS=…&SPC_CDS_VER=2`).
+   - `deleteLiveSpec` chạy trên engine `runWriteBatches` sẵn có, body `{product_id_list:[…]}`, lô 20, nghỉ 1–2 s, Dừng / 429 / 403 /
+     đổi shop như GĐ14.
+   - Đánh giá lô: HTTP 200 + `code === 0` / `error === 0`. Mọi kết luận "đã xoá" lấy từ `finalize`: đọc lại **toàn bộ** live
+     (`collectLive` + `checkComplete`). Id đã gửi mà không còn trong live → `deleted`. Còn trong live → `notDeleted`. Id chưa gửi (dừng /
+     lô lỗi) → không báo trong cả hai danh sách. **Lần đọc lại lỗi hay thiếu → không báo `deleted` id nào**: báo Hub `Stopped=true`,
+     kèm message "không xác nhận được", không gửi id nào.
+   - Prepare: lấy `pending` từ Hub (qua background) và đọc `shop_info`. `ShopId` của yêu cầu khác shop của tab → từ chối, báo rõ hai
+     shop_id. Đọc hết live. Kế hoạch = `Items` của Hub ∩ id đang live. Tóm tắt: "App yêu cầu xoá N SP của <shop> (shop_id); sẽ xoá X
+     SP đang bán; Y không còn đang bán (bỏ qua); Z bị Hub loại (đã có đơn mới…)", kèm 5 SKU đầu sẽ xoá.
+   - User **gõ đúng X** để xác nhận. Kế hoạch có `planId`, giữ 3 phút, mỗi lúc chỉ một kế hoạch: dùng chung cơ chế với xoá / hiển
+     thị bản nháp và khoá chung giữa các tab (`LOCK_LABELS.deleteLive = "xoá SP đang bán"`).
+   - Ngay trước lô 1 (`fresh`): gọi **lại** `pending`. `RequestId` phải trùng và yêu cầu vẫn còn, không thì huỷ: "yêu cầu đã bị huỷ /
+     thay trên app". Đọc lại live. Chỉ gửi id ∈ kế hoạch ∩ `Items` mới ∩ live mới.
+   - **Không bao giờ** gửi id nằm ngoài `Items` của Hub, kể cả khi id đó đang live.
+3. `page-bridge.js`: allow-list thêm đúng path `/api/v3/product/delete_product/` (khớp chính xác như `publish_product`). Content gửi lô
+   xoá qua `makeBridgePostJson`. `extension-files.test.mjs` khoá path này.
+4. UI (popup + nút nổi): khối **"Xoá SP theo yêu cầu app"** (màu đỏ, trong "Vùng nguy hiểm"). Khi mở popup hay vào trang, nếu Hub có
+   `pending` của đúng shop thì hiện "App yêu cầu xoá N SP" + nút "Xem & xoá". Có ô gõ số, nút Xoá, nút Dừng, tiến độ "lô x/y". Xong thì
+   báo "✓ Đã xoá X/Y SP; Z còn trên Shopee", gửi kết quả lên Hub, rồi tự đồng bộ lại (`syncOnce`). Thứ tự: **báo result trước, đồng bộ
+   sau**.
+5. Test node: spec / outcome, đọc lại lỗi thì không báo deleted, Dừng, yêu cầu bị thay giữa chừng, shop lệch, id ngoài `Items` không
+   bao giờ gửi, retry / hàng đợi result, bridge allow-list.
+6. README extension: thêm mục "Xoá SP đang bán theo yêu cầu app".
+
+**Ngoài đợt này (ghi lại, không làm):**
+- So mã ảnh đơn ↔ SP để chứng minh ghép đúng shop: chờ có cặp shop ghép thật để kiểm tỉ lệ khớp trước khi đặt ngưỡng.
+- Đếm lượt quét đơn chạm `MAX_ORDER_PAGES`: chưa đủ dữ liệu (666 đơn).
+- Cảnh báo theo `OrdersTo`: `LongestGap` đã tính cả đoạn cuối tới "bây giờ", nên đã phủ phần lớn trường hợp.
+
+**Vòng sửa 1 (sau phản biện 2026-11-27, phiên chính chốt):**
+
+*Hub + app (phần A):*
+- **R1. Hub tự chặn khi dữ liệu xấu.** Ở `POST delete-requests` và `GET pending`, Hub tự tính lại các cảnh báo dữ liệu bằng cùng
+  ngưỡng với `LocSpKhongBanDuoc.CanhBaoDuLieuCoLoai`, đặt trong hàm thuần phía Hub, test song song từng ca với bản app:
+  - phủ dữ liệu: `OrdersFrom` null hoặc `> now − Days`;
+  - chưa đẩy đơn: `LastPushAt` cũ hơn 3 ngày;
+  - khoảng trống / không có đơn;
+  - tỉ lệ khớp thấp hoặc quá ít đơn;
+  - shop bán khác cũng ghép vào cùng shop check đơn.
+  Có cảnh báo thì trả 409 `sales-data-warning` kèm `warnings:[{kind, text}]`, và `pending` không trả `Items`.
+- **Ngoại lệ "shop bán chậm" đi theo yêu cầu.** `SellerShopDeleteCreateRequest` thêm `bool AllowOrderGap` (mặc định false), lưu vào cột
+  `allow_order_gap` của yêu cầu. Cờ này chỉ miễn loại `KhoangTrongDon`.
+- **R1b. Ghép shop bị đổi thì chặn.** Yêu cầu lưu `orders_shop_id` lúc tạo. Lúc `pending`, ghép hiện tại khác giá trị đã lưu thì trả 409
+  `orders-shop-changed`.
+- **R1c. Hạn dùng 24 giờ.** Yêu cầu `pending` tạo quá 24 giờ thì tự chuyển `cancelled` với message "hết hạn sau 24 giờ". Lúc đó `pending`
+  trả 404 `no-pending-delete-request`, còn `current` cho thấy lý do. Hộp xác nhận trên app ghi rõ "yêu cầu hết hạn sau 24 giờ".
+- **R2. Không có đơn nào trong cửa sổ thì không miễn được.** Ca `OrdersConsidered == 0` chuyển sang loại không miễn được (`KhopThap`
+  hoặc loại mới), áp ở cả app lẫn Hub. Shop có 1–19 đơn trong cửa sổ vẫn bị chặn như cũ (chưa có ý user, giữ phía an toàn).
+- **R3 (app).**
+  - Câu xác nhận huỷ đổi thành: "Nếu extension đang xoá, lượt xoá dừng từ lô kế tiếp; SP đã xoá trước đó không lấy lại được."
+  - Trạng thái `cancelled` có `DeletedCount` thì hiện thêm "(đã xoá X SP trước khi dừng)".
+  - Đổi câu "Hub sẽ lọc lại" trong hộp xác nhận cho đúng với R1/R1c.
+- **R4 (Hub).** Thêm trạng thái `unconfirmed` vào `SellerShopDeleteStatuses`. `SellerShopDeleteResultRequest` thêm
+  `IReadOnlyList<long> AttemptedItemIds` và `bool Verified`.
+  - `Verified=false`: lưu outcome `attempted` cho các id đã gửi, chuyển yêu cầu sang `unconfirmed`, không gỡ dòng nào.
+  - `Verified=true`: chạy như cũ, đi tới `done`.
+  - Route `result` nhận được khi yêu cầu đang `pending`, `unconfirmed` hoặc `cancelled`.
+  - Yêu cầu `unconfirmed` không bị tính là `pending`, nên tạo yêu cầu mới vẫn được.
+  - `current` trả cả `unconfirmed`; nếu yêu cầu mới nhất không phải `unconfirmed` thì thêm route `GET delete-requests/unconfirmed`
+    trả yêu cầu `unconfirmed` gần nhất kèm danh sách id `attempted` (404 nếu không có).
+  - App hiện trạng thái `unconfirmed`: "Đã gửi xoá X SP nhưng chưa xác nhận được — mở extension để xác nhận lại".
+- **R7.** SP đã gỡ cứng (outcome `deleted`) vẫn được tính vào tỉ lệ khớp: `GetSellerShopSaleCandidatesAsync` (hoặc chỗ tính `TiLeKhop`)
+  thêm SKU / tên của `seller_shop_delete_request_items` có outcome `deleted` của shop đó, coi như SP đã mất.
+- `Verified` / `AttemptedItemIds` / `AllowOrderGap` / trạng thái mới thêm **giống hệt** vào cả hai bản DTO.
+
+*Extension (phần B):*
+- **R3. Kiểm Hub trước mỗi lô.** Trước **mỗi** lô, extension hỏi Hub yêu cầu còn `pending` và đúng `requestId` không. Dùng `GET current`
+  (rẻ, không lọc lại), qua lệnh background mới. Khác đi thì dừng như bấm Dừng, kèm message "yêu cầu đã bị huỷ / thay trên app". Hub
+  lỗi tạm thời thì cũng dừng, phía an toàn.
+- **R4. Chưa xác nhận được thì báo đúng như vậy.**
+  - Báo cáo luôn kèm `attemptedItemIds`.
+  - Đọc lại lỗi, thiếu hoặc đổi shop: gửi `verified:false` (không gửi `stopped:true` với 0 id như trước).
+  - Thêm luồng **"Xác nhận lại lần xoá trước"**: lấy yêu cầu `unconfirmed` của đúng shop, đọc hết live **và** bản nháp. Id đã gửi mà
+    không có ở cả hai danh sách → `deleted`; còn ở một trong hai → `notDeleted`. Gửi `verified:true`. Không gửi lệnh xoá nào.
+  - Popup / nút nổi có nút này khi Hub có yêu cầu `unconfirmed`.
+- **R4b. Chờ Shopee cập nhật.** Ở `finalize` của xoá SP đang bán, nếu còn id đã gửi vẫn hiện trong live thì chờ 3 giây, đọc lại, tối đa
+  2 lần.
+- **R5 (giảm nhẹ). Kiểm cả bản nháp.** Chỉ coi là `deleted` khi id vắng ở cả live **và** bản nháp. Cả hai lần đọc phải đầy đủ, không thì
+  `verified:false`. Rủi ro còn lại: SP bị chuyển sang tab Vi phạm / Đã ẩn (đồng bộ không quét các tab đó). Ghi vào README và chờ thử
+  thật.
+- **R6. Test dây nối cho hai lớp chặn.** Bỏ lớp `assertDeleteLiveBody` bọc `postJson`, hoặc bỏ chốt shop đầu ≠ shop cuối trong
+  `liveAttempt`, thì phải có test đỏ.
+- **R8. Popup báo đúng khi bấm Huỷ.** Chữ hiện ra lấy từ trả lời của content ("đang dừng…" nếu lượt xoá đã chạy), không cố định "Đã huỷ —
+  không xoá gì".
+- **Header cầu nối.** Lệnh xoá SP đang bán qua bridge gửi thêm `caller-source: local_pc` và `locale: vi`, cộng `sc-fe-session` /
+  `sc-fe-ver` nếu content đọc được (lấy giống `pageHeaders` hiện có). Bridge chỉ cho qua đúng 4 header này.
+
+**Vòng sửa 2 (sau phản biện vòng 2 2026-11-27, phiên chính chốt):**
+
+- **S1 (A, chặn phát hành): thu hẹp ngoại lệ "shop bán chậm".**
+  - Probe phản biện vòng 2 cho thấy `order-gap` hiện miễn được mọi khoảng trống, kể cả khi máy check đơn tắt 25/30 ngày. Nó cũng miễn
+    được đoạn cuối "đơn mới nhất → bây giờ" dài 9 ngày trong khi `lastPushAt` vẫn tươi vì đơn cũ được đẩy lại.
+  - Luật mới, áp ở cả app (`LocSpKhongBanDuoc`) lẫn Hub (`SellerShopDataWarnings`), tính từ `SellerShopSalesCalc`:
+    - Đoạn cuối `now − OrdersTo > 7 ngày` → loại riêng **`stale-orders`** / `DonMoiNhatQuaCu`. Không miễn được.
+    - Khoảng trống **giữa hai đơn** > 7 ngày → `order-gap`. Chỉ miễn được (với `AllowOrderGap`) khi khoảng trống giữa hai đơn **dài nhất
+      ≤ 14 ngày**. Dài hơn thì thành loại **`long-order-gap`**, không miễn được.
+  - `SellerShopSalesResponse` thêm `LongestInnerGap` (khoảng trống giữa hai đơn dài nhất trong cửa sổ, null nếu có dưới 2 đơn), đặt ở cuối
+    và có mặc định. Thêm giống hệt vào hai bản DTO. Chữ cảnh báo phải nói rõ ngày.
+  - Nhãn ô trên app đổi thành "Shop bán chậm — cho xoá dù có khoảng trống ≤ 14 ngày giữa các đơn".
+  - Test song song hai phía, có hai ca probe của phản biện.
+- **S2 (B).** Thêm test cho các chốt sau, mỗi chốt bị gỡ thì phải có test đỏ:
+  - `rereadLiveAndDrafts`: live có dòng thiếu id → `verified:false`;
+  - shop của lần đọc live khác shop của lần đọc nháp;
+  - vòng chờ R4b gặp shop đổi.
+- **S3 (B). Còn hiện trên live sau khi chờ chưa chắc là xoá hỏng.** Id thuộc lô đã gửi và Shopee trả thành công (`code === 0`) mà vẫn còn
+  trên live sau 2 lần chờ → chưa kết luận, báo `verified:false`. Hub chuyển yêu cầu sang `unconfirmed`, user dùng "Xác nhận lại" sau.
+  Chỉ những id thuộc lô Shopee trả lỗi mới được kết luận `notDeleted` ngay với `verified:true`. Nếu trong cùng lượt vừa có id chưa kết
+  luận vừa có id đã rõ thì cả lượt báo `verified:false`. Luồng xác nhận lại vẫn kết luận dứt khoát: vắng cả live lẫn nháp → `deleted`,
+  còn → `notDeleted`.
+- **S4 (B).** `checkDeleteLive` hỏi `unconfirmed` độc lập với kết quả `pending`: `pending` có trả 409 thì nút "Xác nhận lại" vẫn hiện.
+- **S5 (A).** Thêm test khoá hạn 24 giờ ở `GET current`: yêu cầu quá hạn, chỉ gọi `current`, không gọi `pending` → phải ra `cancelled`.
+
+**Vòng sửa 3 (sau phản biện vòng 3 2026-11-27, phiên chính chốt): BỎ HẲN ngoại lệ "shop bán chậm"**
+
+- Lý do: hai vòng vá liền vẫn còn lỗ. Phản biện vòng 3 dùng probe cho thấy vẫn miễn được khi máy check đơn tắt 28/30 ngày, vì khoảng
+  trống chia nhiều đoạn ≤ 14 ngày. Ở N = 180 vẫn qua với 13/180 ngày có dữ liệu. Với N ≤ 14 thì không bao giờ bật được `long-order-gap`.
+  Ngoại lệ này do phiên chính tự thêm, user chưa yêu cầu. User muốn có thì làm lại sau, có thiết kế riêng.
+- **T1 (A).** Bỏ ngoại lệ ở mọi nơi:
+  - Bỏ ô tick trên app, `ChiCoCanhBaoKhoangTrong` và `AllowOrderGap` (DTO hai bản, HubClient, service, VM).
+  - Bỏ cột `allow_order_gap` khỏi migration 11 (chưa deploy nên sửa thẳng migration 11 được).
+  - `Chan` không còn tham số miễn: mọi cảnh báo đều chặn xoá.
+- **T2 (A).** Khoảng trống quay về đo bằng `LongestGap` cũ (gồm đoạn đầu cửa sổ, giữa các đơn, và đoạn cuối tới `now`):
+  `> 7 ngày` → `order-gap`.
+  - Bỏ `LongestInnerGap` / `KhoangTrongGiuaDonDaiNhat` / `long-order-gap` / `KhoangTrongDonDai`.
+  - Cách này cũng sửa luôn việc app mới chạy với Hub cũ mất cảnh báo khoảng trống, vì Hub cũ có trả `LongestGap`.
+- **T3 (A).** `stale-orders` / `DonMoiNhatQuaCu`: tính từ đơn **không huỷ** mới nhất có giờ ≤ `now` (bỏ qua đơn giờ tương lai), không
+  dùng `OrdersTo`. Giữ ngưỡng `> 7 ngày`. Test ca chỉ còn đơn huỷ đổ về, và ca có một đơn mang giờ tương lai.
+- **T4 (B).** S3 thu hẹp "lô Shopee lỗi rõ":
+  - Chỉ tính là lỗi rõ khi HTTP 200 kèm `code` / `error` là số khác 0, hoặc HTTP 429 / 403.
+  - Còn lại (5xx, body không phải JSON, 200 mà thiếu `code`, lỗi mạng) → chưa kết luận → `verified:false`.
+  - Sửa chữ báo user ở `content.js` cho khớp.
+- Test song song hai phía với các ca probe vòng 3:
+  - hai đợt đơn dồn (N = 30, 28/30 ngày trống);
+  - N = 180 cứ 14 ngày có 2 đơn;
+  - N = 10 với 20 đơn dồn trong 1 ngày;
+  - chỉ còn đơn huỷ;
+  - có đơn giờ tương lai.
+  Cả năm ca đều phải bị chặn.
+- **T5 (A, thêm sau báo cáo thợ).** Luật khoảng trống cố định `> 7 ngày` không co theo N. Với N ≤ 14 mà đơn dồn vào giữa cửa sổ (N = 10,
+  20 đơn ở ngày −5) thì không có cảnh báo nào. Vì vậy yêu cầu xoá cần **`Days ≥ 30`** (`SellerShopLimits.MinDeleteDays = 30`, có ở
+  hai bản DTO):
+  - Hub: `POST` trả 400 `days-too-short`; `pending` cũng kiểm lại.
+  - App: nút mờ kèm lý do "Chỉ xoá được khi lọc từ 30 ngày trở lên". Màn lọc vẫn dùng mọi số ngày như cũ.
+
+**Kết quả đợt 2 (2026-11-27). XONG code + 4 vòng phản biện, chưa commit, chưa deploy, chưa thử thật:**
+- **Nghiệm thu vòng sửa 3:** ĐẠT. Build 0 warning ở `ShopeeWorkspace.sln`, `ShopeeHub.sln`, `Shopee.Upload` và `Shopee.Upload.Tests`. Test: Hub
+  616 (Postgres thật), Upload 269, Core 2301 (bỏ `MucDocMotMinh`), node 239.
+- **Phản biện vòng 4:** không còn lỗi chặn.
+  - Đã sửa thêm: `TiLeKhop` bỏ đơn giờ tương lai, và thẻ `</summary>` trong DTO.
+  - Chấp nhận rủi ro: máy check đơn chỉ bật 1 ngày/tuần thì không có cảnh báo nào (SO-TAY P-20261127-1).
+- **Trước khi dùng thật:**
+  - Deploy Hub (migration 10 + 11) và reload extension. Phát hành app.
+  - Xoá thử 1–2 SP trên một shop thật, đọc log `[seller-sync] delete_product (live)` để có response mẫu, và xem SP đã xoá còn ở tab nào
+    (SO-TAY P-20261127-3).
+
+**Tiêu chí nghiệm thu đợt 2:**
+- Build 0 warning: `workspace/ShopeeWorkspace.sln`, `suite/server/ShopeeHub.sln`.
+- Test cũ + mới xanh: `workspace/tests`, `suite/server/Shopee.Hub.Web.Tests` (ghi rõ HTTP test có chạy thật hay bị skip vì thiếu
+  Postgres), và `node --test "extensions/shopee-seller-sync/tests/*.test.mjs"` từ `workspace/`.
+- Hai bản DTO / route khớp từng byte ở phần thêm.
+- Migration 10 idempotent.
+- Không đường nào gửi id ngoài `Items` của Hub, và không đường nào báo `deleted` khi chưa đọc lại live thành công.
+
 ### GĐ13: Tự động "Hiển thị" bản nháp, có chống trùng (đề xuất 2026-11-20). CHỜ request của nút Hiển thị
 
 - Chạy trong extension đồng bộ, sau khi đồng bộ xong (cần cả danh sách live lẫn draft của GĐ10).
@@ -1889,3 +2186,136 @@ Shopee kéo được ảnh bảng size từ `api.schedra.net`.
 - Giá lấy `price_before_discount`. Nếu muốn đăng theo giá đang bán, hoặc nhân hệ số, thì thêm vào `Defaults` sau.
 - Cột `cat_id` trên Hub (do `ShopeePdpParser` ghi) là **ngành cấp 1**, không phải ngành lá. Bước đăng phải lấy ngành từ
   `raw`, không dùng cột đó.
+
+## Từ điển thuộc tính từ get_attribute_tree (2026-11-26)
+
+### Phát hiện
+
+- SP đăng lên bị Shopee làm mờ nút "Hiển thị" vì thiếu thuộc tính. Từ điển tay `AttributeDictionary.json` gần như
+  rỗng cho ngành thời trang, nên mapper bỏ gần hết thuộc tính.
+- Danh sách bản nháp `get_draft_product_list` trả `validation_flag`. Bit 16 bật = bấm "Hiển thị" được. Chỉ SP điền đủ
+  thuộc tính (như B60457) mới có bit này.
+- Các ngành 100353 / 100356 / 100378 không có thuộc tính mandatory / `is_key_attr`.
+- Shopee có API `get_attribute_tree` trả `value_id` + tên EN + tên VN. Đã tải cho 2105 ngành lá: 1660 thuộc tính, 0 xung
+  đột. Một thuộc tính dùng chung một bộ giá trị ở mọi ngành.
+- `value_id` (`val_id`) trong dữ liệu Hub trùng `value_id` của cây thuộc tính.
+- Hub ghi "China" còn cây ghi "Mainland China" (cùng value_id 35, VN "Trung Quốc"). Khớp theo chữ EN không ra, phải tra
+  theo `val_id`.
+
+### Cách làm trong code
+
+- `Shopee.Core/MassUpload/AttributeTree.vi.json` (nhúng, `WithCulture="false"` vì ".vi" trong tên file bị MSBuild hiểu
+  là culture): dạng `{"meta":{...},"attributes":{"<attrId>":{"en","vi","values":{EN:VN},"ids":{valueId:VN}}}}`.
+- `AttributeDictionary.Default` = `Merge(AttributeDictionary.json, AttributeTree.vi.json)`: file gõ tay THẮNG khi trùng
+  (mã thuộc tính, EN không phân biệt hoa thường) và khi trùng value_id; luật mẫu lấy của file gõ tay; thêm
+  `TryTranslateById(attrId, valId, out vn)`.
+- `MassUploadMapper.MapAttributes`: sau Direct + dịch EN thất bại, tra theo `val_id` khi giá trị không tách nhiều phần,
+  hoặc khi không phần nào giải được. Với giá trị nhiều phần mà có phần tự dịch được ("Lace, Linen", val_id chỉ ứng với
+  phần đầu) thì đi đường dịch EN từng phần, không dùng val_id. Cột kiểu danh sách vẫn phải khớp danh sách của mẫu.
+
+### Vòng 2: lọc dữ liệu xấu của file sinh và thứ tự ưu tiên (2026-11-26)
+
+- `AttributeDictionary.LoadGenerated` lọc khi nạp: bỏ VN rỗng / "nan" / "null" / "undefined" (cả `values` lẫn `ids`; có
+  Sheepskin → nan ở 100134 và 3 vị Flavour ở 100249), gộp khoảng trắng thừa trong VN; ở 100037 loại ĐÍCH DANH value_id 175
+  và khoá EN "Europe & America" (Shopee đặt tên VN sai "Nhật Bản", trùng value_id 1 "Japan"). Các cặp trùng tên VN khác
+  (142 England / 167 UK → "Anh") cùng nghĩa nên giữ; hai khoá EN chỉ khác hoa thường mà VN khác nhau thì bỏ cả hai khỏi
+  bảng EN (vẫn giữ ở `ids`).
+- Thứ tự tra theo chữ EN: cặp gõ tay → luật mẫu gõ tay → cặp file sinh (nên "18 Months" ra "18 tháng", không phải "18 Months").
+  Giá trị MỘT phần có `val_id` thì `val_id` (file sinh, vì file gõ tay không có `ids`) thắng cặp gõ tay. Kết quả có cờ `fromTree`.
+- Mapper, cột tùy chỉnh (không phải danh sách): tên VN lấy từ file sinh THEO CHỮ EN chỉ được nhận khi nằm trong danh sách ánh xạ
+  của mẫu cho ngành đó (so bằng `AttributeKey`, ghi đúng chuỗi của mẫu); không có hoặc danh sách rỗng thì coi như chưa giải
+  được. Tên VN lấy THEO `val_id` thì nhận luôn: có trong danh sách ánh xạ thì ghi đúng chuỗi của mẫu, không có thì ghi chính tên
+  VN đã làm sạch (vd Polyester val 1168, Hong Kong val 156 → "Hồng Kông" ở ngành 100353). Cột danh sách luôn phải thuộc danh sách
+  của mẫu. Cặp / luật mẫu gõ tay không bị chặn.
+- Giá trị MỘT phần có `val_id`: khớp thẳng mẫu → `val_id` → dịch chữ EN. Nhiều phần: chữ EN từng phần như cũ, `val_id` chỉ
+  làm dự phòng khi không phần nào giải được.
+- Cột tùy chỉnh nhiều phần có `val_id` khác 0 và ít nhất 1 phần giải được: giữ các phần giải được, bỏ phần còn lại kèm
+  cảnh báo + missing (như cột danh sách). `val_id` 0 (chữ tự gõ) giữ luật cũ: ghi nguyên chuỗi.
+- Khi phải cắt theo số giá trị tối đa, "Others"/"Khác" xếp xuống cuối trước khi cắt.
+
+### Sinh lại file `AttributeTree.vi.json`
+
+Mở tab banhang.shopee.vn (đã đăng nhập), dán script dưới đây vào Console (chỉ đọc), nó tải về `attr-dict.json`. Xoá
+`meta.sample` rồi chép đè lên `workspace/src/Shopee.Core/MassUpload/AttributeTree.vi.json` (giữ 1 dòng JSON), build lại.
+Xung đột (`meta.conflicts`) bây giờ tính theo khoá EN viết thường và theo value_id. Phiên bản lần tải 2026-11-26 chưa được
+tính theo cách này nên có sẵn 2 cặp trùng hoa thường (100133 "Paraben-Free"/"Paraben-free", 100249 "Mango"/"mango").
+Đừng sửa tay file sinh: code lọc lúc nạp (xem mục dưới).
+
+```js
+// Chạy trong Console tab banhang.shopee.vn (đã đăng nhập). Chỉ đọc. Tải về attr-dict.json.
+(async () => {
+  const cds = (document.cookie.match(/(?:^|;\s*)SPC_CDS=([^;]+)/) || [])[1] || "";
+  const q = `SPC_CDS=${cds}&SPC_CDS_VER=2`;
+  const get = async u => (await fetch(u, { credentials: "include" })).json();
+  const tree = await get(`/api/v3/category/get_category_tree/?${q}&version=1.0.1`);
+  const leaves = new Set(), sample = [];
+  const walk = n => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!n || typeof n !== "object") return;
+    const kids = n.children || n.sub_categories || [];
+    const id = n.id ?? n.category_id;
+    if (id && (n.display_name || n.name) && !kids.length && n.has_children !== true) { leaves.add(id); if (sample.length < 3) sample.push(n); }
+    Object.values(n).forEach(v => v && typeof v === "object" && walk(v));
+  };
+  walk(tree.data);
+  console.log("ngành lá:", leaves.size);
+  const dict = {}, conflicts = [], failed = [], seen = {}; // seen: khoá EN viết thường → VN, để bắt xung đột hoa thường ("Mango"/"mango")
+  const add = a => {
+    const e = dict[a.attribute_id] ??= { en: a.name, vi: a.display_name, values: {}, ids: {} };
+    for (const v of a.children || []) {
+      if (v.attribute_id) { add(v); continue; }
+      const en = (v.name || "").trim(), vi = (v.display_name || "").trim();
+      if (!v.value_id || !vi) continue;
+      if (en) {
+        const k = a.attribute_id + "|" + en.toLowerCase(), old = seen[k];
+        if (old !== undefined && old !== vi) conflicts.push([a.attribute_id, en, old, vi]);
+        seen[k] = old ?? vi; e.values[en] = vi;
+      }
+      const oldId = e.ids[v.value_id];
+      if (oldId !== undefined && oldId !== vi) conflicts.push([a.attribute_id, "id:" + v.value_id, oldId, vi]);
+      e.ids[v.value_id] = vi;
+      for (const s of v.children || []) if (s.attribute_id) add(s);
+    }
+  };
+  const ids = [...leaves];
+  for (let i = 0; i < ids.length; i += 20) {
+    const b = ids.slice(i, i + 20);
+    try {
+      const j = await get(`/api/v3/category/get_attribute_tree?${q}&category_ids=${b.join(",")}`);
+      if (j.code !== 0) failed.push([b.join(","), j.code, j.message]);
+      else for (const c of j.data?.list || []) for (const a of c.attribute_tree || []) add(a);
+    } catch (e) { failed.push([b.join(","), String(e)]); }
+    if (i % 200 === 0) console.log(i, "/", ids.length);
+    await new Promise(r => setTimeout(r, 300));
+  }
+  const out = { meta: { at: new Date().toISOString(), leaves: ids.length, attrs: Object.keys(dict).length, failed, conflicts, sample }, attributes: dict };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: "application/json" }));
+  a.download = "attr-dict.json"; a.click();
+  console.log("xong:", out.meta.attrs, "thuộc tính,", failed.length, "lô lỗi,", conflicts.length, "xung đột");
+})();
+```
+
+### Việc còn mở
+
+- Kiểm thật trên Shopee: đăng thử vài SP, đọc `validation_flag` của bản nháp (bit 16) xem có bấm "Hiển thị" được không.
+- Nếu SP ít thuộc tính vẫn bị mờ: đợt sau điền mặc định an toàn (Petite / Rất lớn / Đặt theo yêu cầu = "Không";
+  101067 / 101068 = "Đang cập nhật").
+
+### Nguyên nhân thật của bản nháp mờ "Hiển thị": nhóm màu chuẩn 101054 (2026-11-26)
+
+- Đã loại trừ: không phải thuộc tính (đủ thuộc tính vẫn mờ) và không phải Thương hiệu (cột để trống vẫn được Shopee lưu
+  brand_id 0 "No brand"; ghi "0" vào cột cũng vẫn mờ).
+- Đối chiếu 11 SP thật bằng `validation_flag` (bit 16 bật = bấm được):
+
+  | Nhóm phân loại 1 trong file | Kết quả |
+  |---|---|
+  | `101054` + lựa chọn là mã (6252 Trắng, 9172 Be…) | mờ, mọi SP |
+  | `101054` + lựa chọn lẫn mã và chữ (ca B20331) | mờ |
+  | "Màu sắc" + tên tự đặt (kể cả nhóm 2 là `101056` / `6272`) | bấm được, mọi SP |
+  | Cùng file, chỉ đổi F = "Màu sắc", G = Trắng / Be / Xanh dương nhạt / Xanh coban (giữ Size `101056`) | cả 2 SP hết mờ |
+
+- Cách sửa: `VariationStandard.json` đánh dấu nhóm "Màu sắc" `"convert": false` (kèm ghi chú lý do); `VariationStandard.Apply` bỏ qua
+  nhóm có cờ này, nên tên nhóm và lựa chọn giữ chữ gốc (đã cắt / chống trùng như thường). Dữ liệu mã 101054 giữ nguyên trong
+  JSON để tra hoặc bật lại. Các nhóm khác chuẩn hoá như cũ: Size `101056` (S → 10302, M → 10301) chạy tốt.
+- Ghi chú "phân loại chuẩn: x/y giá trị đổi sang mã" vẫn đúng: tổng vẫn đếm cả lựa chọn màu, số đã đổi không còn gồm màu.

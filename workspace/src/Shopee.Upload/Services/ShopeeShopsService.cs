@@ -32,6 +32,19 @@ public interface IShopeeShopsService
     /// <b>null</b> = shop chưa ghép shop check đơn (Hub 409).</summary>
     Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default);
 
+    // ── GĐ15 đợt 2: yêu cầu xoá SP đang hoạt động ──
+
+    /// <summary>Tạo yêu cầu xoá <paramref name="itemIds"/> (SP đã lọc "không bán được trong <paramref name="days"/> ngày"); Hub lọc lại, chỉ lưu SP còn đủ điều kiện
+    /// và huỷ yêu cầu pending cũ của shop. Ném khi Hub từ chối
+    /// (vd 409 <c>no-eligible-items</c> / <c>sales-data-warning</c> — message có mã lỗi và chữ các cảnh báo).</summary>
+    Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default);
+
+    /// <summary>Yêu cầu xoá mới nhất của shop (mọi trạng thái); <b>null</b> = chưa có yêu cầu nào.</summary>
+    Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default);
+
+    /// <summary>Huỷ yêu cầu xoá đang pending. Ném khi yêu cầu không còn pending (extension đã xong / bị thay) hay không có.</summary>
+    Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default);
+
     /// <summary>Mở link trong trình duyệt mặc định.</summary>
     void OpenUrl(string url);
 }
@@ -70,6 +83,15 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeSh
     public async Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
         await Client.GetSellerShopSalesAsync(shopId, days, ct).ConfigureAwait(false);
 
+    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default) =>
+        await Client.CreateSellerShopDeleteRequestAsync(shopId, itemIds, days, ct).ConfigureAwait(false);
+
+    public async Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
+        await Client.GetSellerShopDeleteCurrentAsync(shopId, ct).ConfigureAwait(false);
+
+    public async Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
+        await Client.CancelSellerShopDeleteRequestAsync(shopId, requestId, ct).ConfigureAwait(false);
+
     public void OpenUrl(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
@@ -100,6 +122,15 @@ public sealed class DisabledShopeeShopsService : IShopeeShopsService
         throw new InvalidOperationException(HubProblem);
 
     public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
         throw new InvalidOperationException(HubProblem);
 
     public void OpenUrl(string url) { }

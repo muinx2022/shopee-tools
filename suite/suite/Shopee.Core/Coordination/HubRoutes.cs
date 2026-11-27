@@ -165,10 +165,28 @@ public static class HubRoutes
     /// từ đơn (không huỷ) của shop check đơn đã ghép, khớp theo SKU; kèm mốc đơn đầu / cuối, lần gần nhất Hub nhận đơn, khoảng trống đơn dài
     /// nhất và tỉ lệ khớp đơn ↔ SP trong cửa sổ N ngày (<c>days</c> 1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>, sai → 400 <c>days</c>;
     /// bỏ qua thì không tính khoảng trống / tỉ lệ khớp); kèm username shop check đơn + các shop bán khác cùng ghép với nó. Chưa ghép → 409 <c>orders-shop-not-linked</c>; shop không có → 404.</item>
+    /// <item>GĐ15 đợt 2 — yêu cầu xoá SP đang hoạt động (app tạo → extension xoá trên Seller Centre → báo kết quả), tối đa MỘT yêu cầu
+    /// <c>pending</c> mỗi shop (tạo mới thì yêu cầu <c>pending</c> cũ thành <c>cancelled</c>; <c>unconfirmed</c> không tính là pending). Luật "còn đủ điều kiện xoá"
+    /// (Hub tính lại bằng <c>sales</c> với <c>Days</c> của yêu cầu, ở thời điểm gọi): <see cref="SellerShopDeleteReasons"/>. Hub còn TỰ CHẶN khi dữ liệu đơn xấu
+    /// (<see cref="SellerShopDeleteWarningKinds"/>; MỌI cảnh báo đều chặn, không có ngoại lệ): 409 <c>sales-data-warning</c> body <c>{error, warnings:[{kind, text}]}</c>.
+    /// Yêu cầu <c>pending</c> tạo quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ tự thành <c>cancelled</c> (message "hết hạn sau 24 giờ").
+    /// <c>POST {shopId}/delete-requests</c> body <see cref="SellerShopDeleteCreateRequest"/> → <see cref="SellerShopDeleteRequestInfo"/>
+    /// (lọc lại, chỉ lưu SP đủ điều kiện; 400 <c>items-required</c> / <c>too-many-items</c> / <c>days</c> / <c>item-id</c> / <c>duplicate-items</c> / <c>days-too-short</c> (Days &lt; <see cref="SellerShopLimits.MinDeleteDays"/>) /
+    /// <c>items-not-in-shop</c>, 404 <c>shop-not-found</c>, 409 <c>orders-shop-not-linked</c> / <c>sales-data-warning</c> / <c>no-eligible-items</c>);
+    /// <c>GET {shopId}/delete-requests/current</c> → <see cref="SellerShopDeleteRequestInfo"/> (yêu cầu mới nhất mọi trạng thái, RẺ: không lọc lại; 404 <c>no-delete-request</c>);
+    /// <c>GET {shopId}/delete-requests/pending</c> → <see cref="SellerShopDeletePending"/> (lọc lại ngay lúc gọi; 404 <c>no-pending-delete-request</c>,
+    /// 409 <c>days-too-short</c> (yêu cầu cũ có Days &lt; MinDeleteDays) / <c>orders-shop-not-linked</c> / <c>orders-shop-changed</c> (ghép đã đổi so với lúc tạo) / <c>sales-data-warning</c>, các 409 này KHÔNG trả <c>Items</c>);
+    /// <c>GET {shopId}/delete-requests/unconfirmed</c> → <see cref="SellerShopDeleteUnconfirmed"/> (yêu cầu <c>unconfirmed</c> gần nhất + id đã gửi lệnh xoá; 404 <c>no-unconfirmed-delete-request</c>);
+    /// <c>POST {shopId}/delete-requests/{id}/result</c> body <see cref="SellerShopDeleteResultRequest"/> → <see cref="SellerShopDeleteResultResponse"/>
+    /// (<c>verified=true</c>: gỡ hẳn dòng SP đã xoá, → <c>done</c>; <c>verified=false</c>: chỉ ghi <c>attempted</c>, → <c>unconfirmed</c>, không gỡ dòng; gửi lại vô hại;
+    /// 404 <c>delete-request-not-found</c>, 400 <c>ids-overlap</c> / <c>too-many-items</c>);
+    /// <c>DELETE {shopId}/delete-requests/{id}</c> → <see cref="SellerShopDeleteRequestInfo"/> (huỷ yêu cầu <c>pending</c>; 404 <c>delete-request-not-found</c>,
+    /// 409 <c>delete-request-not-pending</c>).</item>
     /// </list>
     /// Client: <c>HubClient.SyncSellerShopAsync</c> / <c>GetSellerShopsAsync</c> / <c>GetSellerShopProductsAsync</c> /
     /// <c>GetSellerShopBySkuAsync</c> / <c>SetSellerShopOrdersShopAsync</c> / <c>GetSellerShopSalesAsync</c> /
-    /// <c>GetSellerShopOrdersShopsAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
+    /// <c>GetSellerShopOrdersShopsAsync</c> / <c>CreateSellerShopDeleteRequestAsync</c> / <c>GetSellerShopDeleteCurrentAsync</c> /
+    /// <c>CancelSellerShopDeleteRequestAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
     public const string SellerShops = "/api/seller-shops";
 
     /// <summary>GET → <see cref="SellerShopOrdersShopListResponse"/>: các shop bên app check đơn (id, tên, username của bảng <c>shops</c> trên

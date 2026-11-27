@@ -203,4 +203,132 @@ public sealed class HubClientSellerShopTests
         using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
         await Assert.ThrowsAsync<HttpRequestException>(() => c.GetSellerShopSalesAsync(7, 30));
     }
+
+    // ─────────────── GĐ15 đợt 2: yêu cầu xoá ───────────────
+
+    private static readonly DateTimeOffset T0 = new(2026, 11, 27, 3, 0, 0, TimeSpan.Zero);
+
+    private static SellerShopDeleteRequestInfo YeuCau(string status = "pending", long id = 9) =>
+        new(id, 7, status, T0, 30, 2, 1, null, null, null, null, null);
+
+    [Fact]
+    public async Task TaoYeuCauXoa_PostDungDuongDanVaBody_DocThongTinYeuCau()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau()));
+        using var c = Client(hub);
+
+        var r = await c.CreateSellerShopDeleteRequestAsync(7, [11, 22, 33], 60);
+
+        Assert.Equal(HttpMethod.Post, hub.Methods.Single());
+        Assert.Equal("/api/seller-shops/7/delete-requests", hub.Calls.Single().Url);
+        Assert.Equal("{\"itemIds\":[11,22,33],\"days\":60}", hub.Calls.Single().Body);
+        Assert.Equal((9L, "pending", 2, 1), (r.RequestId, r.Status, r.RequestedCount, r.ExcludedCount));
+    }
+
+    [Fact]
+    public async Task TaoYeuCauXoa_409SalesDataWarning_MessageCoMaVaChuTungCanhBao()
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(HttpStatusCode.Conflict,
+            "{\"error\":\"sales-data-warning\",\"warnings\":[{\"kind\":\"stale-push\",\"text\":\"Chưa đẩy đơn từ 10/11.\"},{\"kind\":\"low-match\",\"text\":\"Chỉ 3 đơn.\"}]}")));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.CreateSellerShopDeleteRequestAsync(7, [1], 30));
+
+        Assert.Equal(HttpStatusCode.Conflict, ex.StatusCode);
+        Assert.Contains("sales-data-warning", ex.Message);
+        Assert.Contains("Chưa đẩy đơn từ 10/11.", ex.Message);
+        Assert.Contains("Chỉ 3 đơn.", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "{\"error\":\"no-eligible-items\"}", "no-eligible-items")]
+    [InlineData(HttpStatusCode.Conflict, "{\"error\":\"orders-shop-not-linked\"}", "orders-shop-not-linked")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"items-not-in-shop\"}", "items-not-in-shop")]
+    [InlineData(HttpStatusCode.NotFound, "{\"error\":\"shop-not-found\"}", "shop-not-found")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"pg-unavailable\"}", "pg-unavailable")]
+    public async Task TaoYeuCauXoa_HubTuChoi_NemKemMaLoiVaStatus(HttpStatusCode code, string body, string maLoi)
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.CreateSellerShopDeleteRequestAsync(7, [1], 30));
+
+        Assert.Contains(maLoi, ex.Message);
+        Assert.Equal(code, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task TaoYeuCauXoa_ShopIdSai_NemTruocKhiGoi()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau()));
+        using var c = Client(hub);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.CreateSellerShopDeleteRequestAsync(0, [1], 30));
+        Assert.Empty(hub.Calls);
+    }
+
+    [Fact]
+    public async Task YeuCauXoaHienTai_200_DocDayDuCacTruong()
+    {
+        var xong = new SellerShopDeleteRequestInfo(9, 7, "done", T0, 30, 5, 0, T0.AddMinutes(8), 4, 1, true, "dừng giữa chừng");
+        var hub = new FakeHub((_, _, _) => Json(xong));
+        using var c = Client(hub);
+
+        var r = await c.GetSellerShopDeleteCurrentAsync(7);
+
+        Assert.Equal(HttpMethod.Get, hub.Methods.Single());
+        Assert.Equal("/api/seller-shops/7/delete-requests/current", hub.Calls.Single().Url);
+        Assert.Equal(xong, r);
+    }
+
+    [Fact]
+    public async Task YeuCauXoaHienTai_404NoDeleteRequest_TraNull()
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(HttpStatusCode.NotFound, "{\"error\":\"no-delete-request\"}")));
+        Assert.Null(await c.GetSellerShopDeleteCurrentAsync(7));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "{\"error\":\"shop-not-found\"}")]       // 404 mã khác: không được nuốt thành "chưa có yêu cầu"
+    [InlineData(HttpStatusCode.NotFound, "<html>proxy</html>")]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"shop-id\"}")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"pg-unavailable\"}")]
+    public async Task YeuCauXoaHienTai_LoiKhac_Nem(HttpStatusCode code, string body)
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
+        await Assert.ThrowsAsync<HttpRequestException>(() => c.GetSellerShopDeleteCurrentAsync(7));
+    }
+
+    [Fact]
+    public async Task HuyYeuCauXoa_DeleteDungDuongDan_TraYeuCauDaHuy()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau("cancelled")));
+        using var c = Client(hub);
+
+        var r = await c.CancelSellerShopDeleteRequestAsync(7, 9);
+
+        Assert.Equal(HttpMethod.Delete, hub.Methods.Single());
+        Assert.Equal("/api/seller-shops/7/delete-requests/9", hub.Calls.Single().Url);
+        Assert.Equal("cancelled", r.Status);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "{\"error\":\"delete-request-not-pending\"}", "delete-request-not-pending")]
+    [InlineData(HttpStatusCode.NotFound, "{\"error\":\"delete-request-not-found\"}", "delete-request-not-found")]
+    public async Task HuyYeuCauXoa_HubTuChoi_NemKemMaLoiVaStatus(HttpStatusCode code, string body, string maLoi)
+    {
+        using var c = Client(new FakeHub((_, _, _) => Err(code, body)));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.CancelSellerShopDeleteRequestAsync(7, 9));
+
+        Assert.Contains(maLoi, ex.Message);
+        Assert.Equal(code, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task HuyYeuCauXoa_IdSai_NemTruocKhiGoi()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau("cancelled")));
+        using var c = Client(hub);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.CancelSellerShopDeleteRequestAsync(7, 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => c.CancelSellerShopDeleteRequestAsync(0, 9));
+        Assert.Empty(hub.Calls);
+    }
 }

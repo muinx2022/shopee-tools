@@ -816,6 +816,51 @@ public sealed class HubClient : IDisposable
                ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops sales.");
     }
 
+    // ── GĐ15 đợt 2: yêu cầu xoá SP đang hoạt động (app tạo → extension xoá trên Seller Centre → Hub gỡ dòng SP) ──
+
+    /// <summary>Tạo yêu cầu xoá <paramref name="itemIds"/> của shop (<c>POST {shopId}/delete-requests</c>): Hub lọc lại bằng số liệu bán mới với
+    /// <paramref name="days"/> ngày, chỉ lưu SP còn đủ điều kiện (<see cref="SellerShopDeleteRequestInfo.RequestedCount"/>; số bị loại ở
+    /// <see cref="SellerShopDeleteRequestInfo.ExcludedCount"/>) và huỷ yêu cầu pending cũ của shop. Hub từ chối (400 body sai / id không thuộc shop,
+    /// 404 shop, 409 <c>orders-shop-not-linked</c> / <c>no-eligible-items</c>) → HttpRequestException kèm mã lỗi của Hub trong message và
+    /// <see cref="HttpRequestException.StatusCode"/>. Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo> CreateSellerShopDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default)
+    {
+        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests"), new SellerShopDeleteCreateRequest(itemIds, days), ct);
+        if (!r.IsSuccessStatusCode)
+        {
+            // 409 sales-data-warning: Hub tự chặn vì dữ liệu đơn xấu — đưa chữ của từng cảnh báo vào message để user thấy VÌ SAO.
+            var (code, warnings) = await ReadErrorAndWarningsAsync(r, ct);
+            throw new HttpRequestException($"Hub từ chối tạo yêu cầu xoá ({(int)r.StatusCode} {code ?? r.ReasonPhrase})." +
+                                           (warnings.Count > 0 ? " " + string.Join(" ", warnings) : ""), null, r.StatusCode);
+        }
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests.");
+    }
+
+    /// <summary>Yêu cầu xoá MỚI NHẤT của shop, mọi trạng thái (<c>GET {shopId}/delete-requests/current</c>). <b>null</b> = shop chưa có yêu cầu nào
+    /// (404 <c>no-delete-request</c>). Lỗi khác (404 khác, 5xx) → HttpRequestException. Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo?> GetSellerShopDeleteCurrentAsync(long shopId, CancellationToken ct = default)
+    {
+        using var r = await _http.GetAsync(SellerShopUrl(shopId, "/delete-requests/current"), ct);
+        if (r.StatusCode == HttpStatusCode.NotFound && await ReadErrorCodeAsync(r, ct) == "no-delete-request") return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/current.");
+    }
+
+    /// <summary>Huỷ yêu cầu xoá đang pending (<c>DELETE {shopId}/delete-requests/{requestId}</c>); trả bản yêu cầu sau khi huỷ. 404
+    /// <c>delete-request-not-found</c> / 409 <c>delete-request-not-pending</c> (extension đã xong / yêu cầu đã bị thay) → HttpRequestException kèm mã lỗi
+    /// và status. Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo> CancelSellerShopDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default)
+    {
+        if (requestId <= 0) throw new ArgumentOutOfRangeException(nameof(requestId), "requestId phải > 0");
+        using var r = await _http.DeleteAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture)), ct);
+        if (!r.IsSuccessStatusCode)
+            throw new HttpRequestException($"Hub từ chối huỷ yêu cầu xoá ({(int)r.StatusCode} {await ReadErrorCodeAsync(r, ct) ?? r.ReasonPhrase}).", null, r.StatusCode);
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests (huỷ).");
+    }
+
     private static string SellerShopUrl(long shopId, string tail) =>
         shopId > 0 ? $"{HubRoutes.SellerShops}/{shopId.ToString(CultureInfo.InvariantCulture)}{tail}"
             : throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");
@@ -827,6 +872,25 @@ public sealed class HubClient : IDisposable
         var bad = all.FirstOrDefault(i => !SourceImageLimits.IsValidId(i));
         if (bad is not null || all.Contains(null!)) throw new ArgumentException($"mã ảnh sai luật: '{bad}'", nameof(ids));
         return all;
+    }
+
+    /// <summary>Mã <c>error</c> + chữ các cảnh báo (<c>warnings[].text</c>, 409 <c>sales-data-warning</c>) trong body JSON; body không đọc được → (null, rỗng).</summary>
+    private static async Task<(string? Code, List<string> Warnings)> ReadErrorAndWarningsAsync(HttpResponseMessage r, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        try
+        {
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, warnings);
+            string? code = doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+            if (doc.RootElement.TryGetProperty("warnings", out var w) && w.ValueKind == JsonValueKind.Array)
+                foreach (var x in w.EnumerateArray())
+                    if (x.ValueKind == JsonValueKind.Object && x.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 } s)
+                        warnings.Add(s);
+            return (code, warnings);
+        }
+        catch (JsonException) { return (null, warnings); }
     }
 
     /// <summary>Trường <c>error</c> trong body JSON của phản hồi lỗi; body không phải JSON (proxy/Cloudflare) → null.</summary>

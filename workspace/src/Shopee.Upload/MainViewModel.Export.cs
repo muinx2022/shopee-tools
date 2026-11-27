@@ -141,7 +141,7 @@ public sealed partial class MainViewModel
     {
         _export = export ?? DisabledExportService.Instance;
         _exportPrompts = prompts;
-        _ = RefreshBatchesAsync();
+        _ = LoadBatchesAsync();
         _ = RefreshHubStorageAsync();
     }
 
@@ -428,7 +428,7 @@ public sealed partial class MainViewModel
         {
             // CHỈ khi user bấm Huỷ. Hết giờ chờ HTTP (TaskCanceledException) rơi xuống nhánh lỗi bên dưới.
             _exportRun = null;
-            ExportStatus = "Đã huỷ — không để lại file nào. Ảnh đã đưa lên Hub ghi theo lượt, xoá ở mục \"Ảnh tạm theo lượt\".";
+            ExportStatus = "Đã huỷ — không để lại file nào. Ảnh đã đưa lên Hub ghi theo lượt, xoá ở tab Cấu hình, mục \"Ảnh tạm theo lượt\".";
             ExportStepText = "";
             Log($"Đã huỷ lượt {batchId}.");
         }
@@ -449,7 +449,7 @@ public sealed partial class MainViewModel
             _exportCts.Dispose();
             _exportCts = null;
             IsExporting = false;
-            await RefreshBatchesAsync();
+            await LoadBatchesAsync();
         }
     }
 
@@ -595,21 +595,33 @@ public sealed partial class MainViewModel
 
     // ─────────────── ảnh tạm theo lượt ───────────────
 
+    /// <summary>Nút "Làm mới" của thẻ "Ảnh tạm theo lượt": nạp lại danh sách và báo kết quả dưới thẻ.</summary>
     [RelayCommand]
     internal async Task RefreshBatchesAsync()
+    {
+        var error = await LoadBatchesAsync();
+        BatchStatus = error is null ? $"Cập nhật lúc {DateTime.Now:HH:mm:ss}." : "Không đọc được danh sách lượt: " + error;
+    }
+
+    /// <summary>Nạp danh sách lượt (không đụng <see cref="BatchStatus"/>, để không đè kết quả thao tác vừa làm). Trả null nếu xong, lỗi thì trả lời lỗi (đã ghi log).</summary>
+    private async Task<string?> LoadBatchesAsync()
     {
         IReadOnlyList<ExportBatchInfo> list;
         try { list = await _export.ListBatchesAsync(); }
         catch (Exception ex)
         {
             Log($"Không đọc được danh sách lượt (upload.db): {ex.Message}");
-            return;
+            return ex.Message;
         }
         var keep = SelectedBatch?.BatchId;
         Batches.Clear();
         foreach (var b in list) Batches.Add(new BatchRow(b));
         SelectedBatch = Batches.FirstOrDefault(b => b.BatchId == keep);
+        return null;
     }
+
+    /// <summary>Kết quả các nút của thẻ "Ảnh tạm theo lượt" (hiện ngay trong thẻ, vì tab Cấu hình không có thanh Xuất xlsx).</summary>
+    [ObservableProperty] private string _batchStatus = "";
 
     private bool CanClearBatch() => SelectedBatch is not null && !IsExporting && !IsClearing;
 
@@ -628,7 +640,8 @@ public sealed partial class MainViewModel
             var n = await _export.CountBatchExportedSkusAsync(b.BatchId);
             if (n == 0)
             {
-                ExportStatus = $"Lượt {b.When} — {b.Shop}: không có SKU nào trong sổ SKU đã xuất.";
+                BatchStatus = $"Lượt {b.When} — {b.Shop}: không có SKU nào trong sổ SKU đã xuất.";
+                Log(BatchStatus);
                 return;
             }
             // Xem trước: Hub đã thấy bao nhiêu SKU của lượt, bao nhiêu còn ở lượt khác (vẫn bị chặn), shop đã đồng bộ sau lượt chưa.
@@ -656,13 +669,13 @@ public sealed partial class MainViewModel
                        "— nếu file đã đẩy rồi thì sẽ ĐĂNG TRÙNG.";
             if (!Prompts.Confirm("Lượt này không đẩy lên Shopee", message)) return;
             var deleted = await _export.DeleteBatchExportedSkusAsync(b.BatchId);
-            ExportStatus = $"Lượt {b.When} — {b.Shop}: đã gỡ {deleted} SKU khỏi sổ — các SP đó xuất lại được.";
+            BatchStatus = $"Lượt {b.When} — {b.Shop}: đã gỡ {deleted} SKU khỏi sổ — các SP đó xuất lại được.";
             Log($"Lượt {b.BatchId} không đẩy lên Shopee: gỡ {deleted} SKU khỏi sổ SKU đã xuất.");
         }
         catch (Exception ex)
         {
-            ExportStatus = "Không gỡ được SKU của lượt khỏi sổ: " + ex.Message;
-            Log(ExportStatus);
+            BatchStatus = "Không gỡ được SKU của lượt khỏi sổ: " + ex.Message;
+            Log(BatchStatus);
         }
     }
 
@@ -683,18 +696,18 @@ public sealed partial class MainViewModel
                        (r.SharedKept > 0 ? $", giữ {r.SharedKept} ảnh lượt khác còn dùng" : "") +
                        (r.SizeChartKept > 0 ? ", giữ ảnh bảng size dùng chung (Hub tự xoá khi hết hạn)" : "") +
                        (r.Failed > 0 ? $", HỤT {r.Failed} ảnh (Hub không trả lời) — bấm xoá lại sau" : "") + ".";
-            ExportStatus = text;
+            BatchStatus = text;
             Log(text);
         }
         catch (Exception ex)
         {
-            ExportStatus = "Không xoá được ảnh của lượt: " + ex.Message;
+            BatchStatus = "Không xoá được ảnh của lượt: " + ex.Message;
             Log($"Không xoá được ảnh của lượt {b.BatchId}: {ex.Message}");
         }
         finally
         {
             IsClearing = false;
-            await RefreshBatchesAsync();
+            await LoadBatchesAsync();
         }
     }
 
@@ -781,7 +794,7 @@ public sealed partial class MainViewModel
                     if (marked > 0) Log($"Đã đánh dấu {marked} lượt: ảnh gốc trên Hub đã xoá.");
                 }
                 catch (Exception ex) { Log("Không đánh dấu được các lượt dùng ảnh trên Hub: " + ex.Message); }
-                await RefreshBatchesAsync();
+                await LoadBatchesAsync();
             }
             await RefreshHubStorageAsync();
             var left = _hubStats?.SourceCount ?? r.Remaining;

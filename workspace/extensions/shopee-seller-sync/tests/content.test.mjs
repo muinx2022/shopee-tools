@@ -1,6 +1,6 @@
 // content.js chạy NGUYÊN trong vm với DOM / chrome / fetch giả: nút nổi dựng được và bấm được (panel xác nhận, Huỷ, Dừng), luồng xoá bản nháp (prepare →
-// gõ sai → gõ đúng, kèm planId → xoá → đọc lại → tự đồng bộ lên Hub), cờ `busy` trong tab + khoá chung giữa các tab (lock.js thật), Huỷ ngay sau Xoá,
-// kế hoạch quá hạn, shop đổi giữa lượt.
+// gõ sai → gõ đúng, kèm planId → xoá → đọc lại → tự đồng bộ lên Hub), luồng hiển thị bản nháp (prepare → Xác nhận kèm planId → đăng theo lô → đọc lại →
+// đồng bộ Hub), cờ `busy` trong tab + khoá chung giữa các tab (lock.js thật), Huỷ ngay sau Xoá, kế hoạch quá hạn, shop đổi giữa lượt.
 // Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,6 +12,10 @@ import { createLockManager, memoryStore } from "../lock.js";
 const read = (f) => fs.readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), "utf8");
 const CORE = read("sync-core.js");
 const CONTENT = read("content.js");
+const PAGE_BRIDGE = read("page-bridge.js");
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+const SC_ORIGIN = "https://banhang.shopee.vn";
 
 const ok = (data) => ({ code: 0, message: "succ", data });
 const range = (n, from = 1) => Array.from({ length: n }, (_, i) => from + i);
@@ -37,27 +41,48 @@ const makeDom = () => {
  */
 const setup = ({
   drafts = [], live = [], shopId = 7, stubborn = new Set(), onPost = null, clock = null, postResponse = null, lock = createLockManager(memoryStore()),
-  tabId = 1, gates = {},
+  tabId = 1, gates = {}, flagOf = () => 31, failIds = new Map(), publishResponse = null, failReadAfterPost = false, publishStatus = null, listStatus = null, noBridge = false,
 } = {}) => {
-  const state = { drafts: [...drafts], live: [...live], shopId, posts: [], sent: [], listener: null, logs: [], intervals: [], heartbeats: 0 };
+  const state = { drafts: [...drafts], live: [...live], shopId, posts: [], sent: [], listener: null, logs: [], intervals: [], heartbeats: 0, blocked: 0 };
   const dom = makeDom();
-  const fetchImpl = async (url, init = {}) => {
+  // world = "isolated" (content script) hoặc "page" (main world, nơi SDK của Shopee gắn Af-Ac-Enc-Sz-Token): POST publish từ isolated world bị 403 như thật.
+  const fetchImpl = async (url, init = {}, world = "isolated") => {
     const u = new URL(url);
-    const respond = (json) => ({ ok: true, status: 200, json: async () => json });
+    const respond = (json, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => json, text: async () => (json === undefined ? "" : JSON.stringify(json)) });
     if (init.method === "POST") {
+      const isPublish = u.pathname === "/api/tool/mass_product/publish_product/";
+      if (isPublish && world !== "page") { state.blocked++; return respond({ code: 1000100009, message: "no token" }, 403); }
       if (gates.post) await gates.post;
       const body = JSON.parse(init.body);
-      state.posts.push({ path: u.pathname, body, headers: init.headers, credentials: init.credentials });
-      for (const id of body.unpublished_ids) { const i = state.drafts.indexOf(id); if (i >= 0 && !stubborn.has(id)) state.drafts.splice(i, 1); }
+      state.posts.push({ path: u.pathname, body, headers: init.headers, credentials: init.credentials, world });
+      const forced = isPublish ? publishStatus?.(state.posts.length) : null;
+      if (forced) return respond({ code: 1, message: "forced" }, forced);
+      for (const id of body.unpublished_ids) {
+        if (isPublish && failIds.has(id)) continue;                              // Shopee từ chối SP này: còn trong bản nháp
+        const i = state.drafts.indexOf(id);
+        if (i >= 0 && !stubborn.has(id)) { state.drafts.splice(i, 1); if (isPublish) state.live.push(id); }   // đăng xong: bản nháp → SP live
+      }
       await onPost?.(state.posts.length, state);
+      if (isPublish) {
+        return respond(publishResponse?.(state.posts.length, body) ?? {
+          code: 0, message: "success", user_message: "success",
+          data: {
+            result: body.unpublished_ids.map((id) => (failIds.has(id)
+              ? { unpublished_id: id, code: 1, message: "fail", user_message: failIds.get(id), transify_key: "" }
+              : { unpublished_id: id, product_id: id + 40_000_000_000, code: 0, message: "success", user_message: "success", transify_key: "" })),
+          },
+        });
+      }
       return respond(postResponse?.(state.posts.length) ?? { code: 0, message: "succ" });
     }
     if (u.pathname === "/api/selleraccount/shop_info/") return respond(ok({ shop_id: state.shopId, name: `shop${state.shopId}` }));
+    if (failReadAfterPost && state.posts.length > 0 && u.pathname.endsWith("/get_draft_product_list")) throw new Error("mất mạng");   // đọc lại xác nhận sau POST thất bại
+    if (u.pathname.endsWith("/get_draft_product_list") && listStatus?.(state.posts.length)) return respond({}, listStatus(state.posts.length));
     if (u.pathname.endsWith("/get_draft_product_list")) {
       const n = Number(u.searchParams.get("page_number"));
       const size = Math.min(Number(u.searchParams.get("page_size")), 48);
       return respond(ok({
-        products: state.drafts.slice((n - 1) * size, n * size).map((id) => ({ id, name: `Nháp ${id}`, parent_sku: `D${id}` })),
+        products: state.drafts.slice((n - 1) * size, n * size).map((id) => ({ id, name: `Nháp ${id}`, parent_sku: `D${id}`, validation_flag: flagOf(id) })),
         page_info: { total: state.drafts.length },
       }));
     }
@@ -69,9 +94,11 @@ const setup = ({
   const ctx = vm.createContext({
     URL, Date: clock ? class FakeDate extends Date { static now() { return clock.now; } } : Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise,
     encodeURIComponent, console: { log: (...a) => state.logs.push(a.join(" ")) },
-    setTimeout: (f) => { f(); return 0; },                                      // nghỉ giữa trang / lô: chạy ngay
+    // nghỉ giữa trang / lô (≤ 2 giây): chạy ngay; chỉ hạn chờ của cầu nối (bắt tay 3 giây, POST 65 giây) là hẹn giờ thật (bị clear khi có trả lời).
+    setTimeout: (f, ms) => { if (ms >= 2_500) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: (h) => realClearTimeout(h),
     setInterval: (f) => { state.intervals.push(f); return state.intervals.length; }, clearInterval: () => {},
-    fetch: fetchImpl,
+    fetch: (url, init) => fetchImpl(url, init, "isolated"),
+    navigator: { clipboard: { writeText: async (t) => { state.clipboard = t; } } },
     document: { body: dom.host, createElement: () => dom.host },
     localStorage: { getItem: (k) => (k === "sc-fe-ver" ? "1.2.3" : null) }, sessionStorage: { getItem: () => null },
     chrome: {
@@ -92,12 +119,30 @@ const setup = ({
     },
   });
   ctx.globalThis = ctx;
+  // Cầu nối: hai "world" (content = ctx, trang = pageCtx) dùng chung MỘT bus window.postMessage; mỗi listener thấy event.source = cửa sổ của chính nó.
+  const listeners = [];
+  const attach = (w) => {
+    // Trong vm, `window` / `globalThis` là global của context, KHÔNG phải đối tượng sandbox truyền vào createContext → source phải là global trong context.
+    const self = vm.runInContext("globalThis", w);
+    w.location = { origin: SC_ORIGIN };
+    w.addEventListener = (type, f) => { if (type === "message") listeners.push({ w, self, f }); };
+    w.removeEventListener = (type, f) => { const i = listeners.findIndex((l) => l.w === w && l.f === f); if (i >= 0) listeners.splice(i, 1); };
+    w.postMessage = (data) => { for (const l of [...listeners]) Promise.resolve().then(() => l.f({ source: l.self, origin: SC_ORIGIN, data })); };
+  };
+  const pageCtx = vm.createContext({ URL, JSON, Promise, Error, Object, String, Array, AbortController, setTimeout: realSetTimeout, clearTimeout: realClearTimeout,
+    fetch: (url, init) => fetchImpl(url, init, "page") });
+  pageCtx.window = pageCtx;
+  attach(ctx);
+  attach(pageCtx);
+  if (!noBridge) vm.runInContext(PAGE_BRIDGE, pageCtx);                            // noBridge: giả lập tab chưa nạp page-bridge.js (chưa F5 sau khi cập nhật)
   vm.runInContext(CORE, ctx);
   vm.runInContext(CONTENT, ctx);
   const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, resolve); });
   const prepare = () => call({ type: "SELLER_DELETE_PREPARE" });
   const confirm = (prep, typed) => call({ type: "SELLER_DELETE_CONFIRM", typed, planId: prep.summary.planId });
-  return { state, call, prepare, confirm, el: dom.el, lock };
+  const preparePub = () => call({ type: "SELLER_PUBLISH_PREPARE" });
+  const confirmPub = (prep) => call({ type: "SELLER_PUBLISH_CONFIRM", planId: prep.summary.planId });
+  return { state, call, prepare, confirm, preparePub, confirmPub, el: dom.el, lock };
 };
 
 const pushes = (state) => state.sent.filter((t) => t === "SELLER_SYNC_PUSH").length;
@@ -402,4 +447,469 @@ test("khoá chung: tab 1 đang XOÁ thì tab 2 Đồng bộ bị từ chối ('x
   release();
   assert.equal((await deleting).ok, true);
   assert.equal(await lock.status(), null);
+});
+
+// ══ Hiển thị tất cả bản nháp ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const mixed = (id) => (id % 3 === 0 ? 15 : 31);          // 1002, 1005, … 1044 (15 id) bit 16 tắt; còn lại đăng được (30 id)
+
+test("luồng hiển thị: prepare (30 đăng được / 15 bỏ qua) → Xác nhận kèm planId → POST publish_product lô 20/10, body {unpublished_ids, unlisted:false} → đọc lại → tự đồng bộ Hub", async () => {
+  const { state, call, preparePub, confirmPub } = setup({ drafts: range(45, 1000), live: range(10, 900000), flagOf: mixed });
+  const prep = await preparePub();
+  assert.equal(prep.ok, true, prep.error);
+  assert.equal(prep.empty, false);
+  const s = prep.summary;
+  assert.deepEqual([s.count, s.skippedCount, s.shopId, s.shopName, s.noFlag], [30, 15, 7, "shop7", 0]);
+  assert.deepEqual([...s.skippedPreview], ["D1002", "D1005", "D1008", "D1011", "D1014"]);
+  assert.match(s.text, /Sẽ hiển thị 30 SP của shop7 \(shop_id 7\); bỏ qua 15 SP chưa đủ điều kiện \(link Hiển thị mờ\)\./);
+  assert.match(s.text, /SKU bỏ qua: D1002, D1005, D1008, D1011, D1014 và 10 SP khác/);
+  assert.match(s.planId, /^p\d+-/);
+  assert.equal(state.posts.length, 0);                                           // chưa đăng gì
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending.count, 30);
+  assert.equal((await call({ type: "SELLER_DELETE_STATUS" })).pending, null);   // kế hoạch hiển thị không lọt sang trạng thái xoá
+
+  const pushes0 = pushes(state);
+  const done = await confirmPub(prep);
+  assert.equal(done.ok, true, done.text);
+  assert.match(done.text, /^✓ Đã hiển thị 30\/30 SP của shop7 \(shop_id 7\); còn 15 bản nháp\./);
+  assert.deepEqual(state.posts.map((p) => p.body.unpublished_ids.length), [20, 10]);
+  assert.ok(state.posts.every((p) => p.path === "/api/tool/mass_product/publish_product/" && p.credentials === "include"));
+  assert.ok(state.posts.every((p) => JSON.stringify(Object.keys(p.body)) === '["unpublished_ids","unlisted"]' && p.body.unlisted === false));
+  assert.ok(state.posts.every((p) => p.world === "page"));                         // POST đi qua cầu nối, từ main world của trang
+  assert.equal(state.blocked, 0);                                                  // không có POST nào từ isolated world (sẽ bị 403)
+  assert.equal(state.posts[0].headers["Content-Type"], "application/json;charset=UTF-8");
+  assert.ok(state.posts.flatMap((p) => p.body.unpublished_ids).every((id) => id % 3 !== 0));      // KHÔNG gửi bản nháp bit 16 tắt
+  assert.ok(state.logs.some((l) => l.includes("publish_product lô 1 response (HTTP 200): ")));
+  assert.equal(pushes(state), pushes0 + 1);                                       // đồng bộ lên Hub sau khi xong
+  assert.match(done.text, /Đã đồng bộ/);
+  assert.equal(state.drafts.length, 15);
+
+  const again = await confirmPub(prep);                                           // dùng lại kế hoạch cũ
+  assert.equal(again.ok, false);
+  assert.match(again.error, /kế hoạch hiển thị đã quá hạn \(3 phút\) hoặc chưa có/);
+  assert.equal(state.posts.length, 2);
+});
+
+test("hiển thị: không có SP nào đăng được → empty, báo SKU bỏ qua, không có kế hoạch; Xác nhận cũng không đăng", async () => {
+  const { state, call, preparePub } = setup({ drafts: range(12, 1000), flagOf: () => 15 });
+  const prep = await preparePub();
+  assert.deepEqual([prep.ok, prep.empty], [true, true]);
+  assert.match(prep.text, /không có bản nháp nào đủ điều kiện để hiển thị; 12 SP bị bỏ qua \(link Hiển thị mờ\)\. SKU bỏ qua: D1000, D1001, D1002, D1003, D1004 và 7 SP khác/);
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  const c = await call({ type: "SELLER_PUBLISH_CONFIRM", planId: "p1-x" });
+  assert.equal(c.ok, false);
+  assert.equal(state.posts.length, 0);
+});
+
+test("hiển thị: planId của kế hoạch cũ (shop A) khi pending là shop B / thiếu / lạ → bị từ chối, không đăng; kế hoạch hiện tại thì chạy", async () => {
+  const { state, call, preparePub, confirmPub } = setup({ drafts: range(45, 1000) });
+  const planA = await preparePub();
+  state.shopId = 8;
+  const planB = await preparePub();
+  assert.notEqual(planA.summary.planId, planB.summary.planId);
+  for (const bad of [planA.summary.planId, undefined, "", "p999-x", 12]) {
+    const r = await call({ type: "SELLER_PUBLISH_CONFIRM", planId: bad });
+    assert.equal(r.ok, false, String(bad));
+    assert.equal(r.stalePlan, true, String(bad));
+    assert.match(r.error, /shop shop8, shop_id 8, 45 SP sẽ hiển thị\)/);
+  }
+  assert.equal(state.posts.length, 0);
+  const good = await confirmPub(planB);
+  assert.equal(good.ok, true, good.text);
+  assert.equal(state.posts.length, 3);
+});
+
+test("hiển thị và xoá giữ MỘT kế hoạch: đọc kế hoạch này thì kế hoạch kia bỏ; xác nhận nhầm loại bị từ chối, không POST; Huỷ của việc này không xoá kế hoạch việc kia", async () => {
+  const { state, call, prepare, preparePub, confirm, confirmPub } = setup({ drafts: range(45, 1000) });
+  const del = await prepare();
+  const pub = await preparePub();                                                  // thay kế hoạch xoá
+  const refusedDel = await confirm(del, "45");
+  assert.equal(refusedDel.ok, false);
+  assert.match(refusedDel.error, /kế hoạch xoá đã quá hạn \(3 phút\) hoặc chưa có/);
+  assert.equal((await call({ type: "SELLER_DELETE_STATUS" })).pending, null);
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending.count, 45);
+  assert.equal(state.posts.length, 0);
+  const del2 = await prepare();                                                    // thay kế hoạch hiển thị
+  const refusedPub = await confirmPub(pub);
+  assert.equal(refusedPub.ok, false);
+  assert.match(refusedPub.error, /kế hoạch hiển thị đã quá hạn \(3 phút\) hoặc chưa có/);
+  assert.equal(state.posts.length, 0);
+  assert.equal(del2.ok, true);
+  const pub2 = await preparePub();
+  assert.equal(pub2.ok, true);
+  assert.equal((await call({ type: "SELLER_DELETE_CANCEL" })).ok, true);           // Huỷ xoá không đụng kế hoạch hiển thị
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending.planId, pub2.summary.planId);
+  const del3 = await prepare();
+  assert.equal((await confirm(del3, "45")).ok, true);                              // kế hoạch xoá hiện tại vẫn xoá được
+});
+
+test("đang xoá thì không hiển thị / đồng bộ; đang hiển thị thì không xoá / đồng bộ / hiển thị lần hai (một cờ busy trong tab)", async () => {
+  const BUSY = /đang đồng bộ \/ đang xoá \/ đang hiển thị/;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const del = setup({ drafts: range(45, 1000), gates: { post: gate } });
+  const prepD = await del.prepare();
+  const deleting = del.confirm(prepD, "45");
+  await tick();
+  const pubRefused = await del.preparePub();
+  assert.equal(pubRefused.ok, false);
+  assert.match(pubRefused.error, BUSY);
+  assert.match((await del.call({ type: "SELLER_PUBLISH_CONFIRM", planId: "p1-x" })).error, BUSY);
+  assert.equal((await del.call({ type: "SELLER_SYNC_RUN" })).ok, false);
+  release();
+  assert.equal((await deleting).ok, true);
+
+  let release2;
+  const gate2 = new Promise((r) => { release2 = r; });
+  const pub = setup({ drafts: range(45, 1000), gates: { post: gate2 } });
+  const prepP = await pub.preparePub();
+  const publishing = pub.confirmPub(prepP);
+  await tick();
+  assert.equal((await pub.call({ type: "SELLER_PUBLISH_STATUS" })).running, true);
+  const delRefused = await pub.prepare();
+  assert.equal(delRefused.ok, false);
+  assert.match(delRefused.error, BUSY);
+  assert.match((await pub.call({ type: "SELLER_DELETE_CONFIRM", typed: "45", planId: "p1-x" })).error, BUSY);
+  const syncRefused = await pub.call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(syncRefused.ok, false);
+  assert.match(syncRefused.error, BUSY);
+  assert.equal((await pub.preparePub()).ok, false);
+  release2();
+  assert.equal((await publishing).ok, true);
+  assert.equal(pub.state.posts.length, 3);
+  assert.equal((await pub.call({ type: "SELLER_PUBLISH_STATUS" })).running, false);
+});
+
+test("khoá chung giữa các tab: tab 1 đang HIỂN THỊ → tab 2 Đồng bộ / Xoá / Hiển thị bị từ chối với đúng tên việc 'hiển thị bản nháp'; tab 1 xong thì tab 2 chạy được", async () => {
+  const lock = createLockManager(memoryStore());
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const tab1 = setup({ drafts: range(45, 1000), lock, tabId: 1, gates: { post: gate } });
+  const tab2 = setup({ drafts: range(45, 1000), lock, tabId: 2 });
+  const prep1 = await tab1.preparePub();
+  const prepD2 = await tab2.prepare();
+  const publishing = tab1.confirmPub(prep1);
+  await tick();
+  assert.equal((await lock.status())?.kind, "publish");
+  const sync2 = await tab2.call({ type: "SELLER_SYNC_RUN" });
+  assert.equal(sync2.ok, false);
+  assert.match(sync2.error, /đang chạy ở tab khác \(hiển thị bản nháp, \d+ giây trước\)/);
+  const del2 = await tab2.confirm(prepD2, "45");
+  assert.equal(del2.ok, false);
+  assert.match(del2.error, /đang chạy ở tab khác \(hiển thị bản nháp/);
+  const pub2 = await tab2.preparePub();                                            // đọc kế hoạch ở tab 2 (chỉ đọc, không cần khoá)
+  const pubRefused = await tab2.confirmPub(pub2);
+  assert.equal(pubRefused.ok, false);
+  assert.match(pubRefused.error, /đang chạy ở tab khác \(hiển thị bản nháp/);
+  assert.equal(tab2.state.posts.length, 0);
+
+  release();
+  assert.equal((await publishing).ok, true);
+  assert.equal(await lock.status(), null);                                         // tab 1 nhả khoá
+  const later = await tab2.confirmPub(pub2);
+  assert.equal(later.ok, true, later.text);
+  assert.equal(await lock.status(), null);
+});
+
+test("khoá chung: tab 1 đang XOÁ → tab 2 Hiển thị bị từ chối ('xoá bản nháp'); đang ĐỒNG BỘ → ('đồng bộ'); heartbeat của lượt hiển thị gửi token", async () => {
+  const lock = createLockManager(memoryStore());
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const tab1 = setup({ drafts: range(45, 1000), lock, tabId: 1, gates: { post: gate } });
+  const tab2 = setup({ drafts: range(45, 1000), lock, tabId: 2 });
+  const prepD = await tab1.prepare();
+  const pub2 = await tab2.preparePub();
+  const deleting = tab1.confirm(prepD, "45");
+  await tick();
+  const r1 = await tab2.confirmPub(pub2);
+  assert.equal(r1.ok, false);
+  assert.match(r1.error, /đang chạy ở tab khác \(xoá bản nháp/);
+  release();
+  await deleting;
+
+  let release2;
+  const gate2 = new Promise((r) => { release2 = r; });
+  const tab3 = setup({ drafts: range(45, 1000), lock, tabId: 3, gates: { push: gate2 } });
+  const syncing = tab3.call({ type: "SELLER_SYNC_RUN" });
+  await tick();
+  const r2 = await tab2.confirmPub(pub2);
+  assert.match(r2.error, /đang chạy ở tab khác \(đồng bộ/);
+  release2();
+  await syncing;
+
+  let release3;
+  const gate3 = new Promise((r) => { release3 = r; });
+  const tab4 = setup({ drafts: range(45, 1000), lock, tabId: 4, gates: { post: gate3 } });
+  const prep4 = await tab4.preparePub();
+  const publishing = tab4.confirmPub(prep4);
+  await tick();
+  await tab4.state.intervals[0]();                                                 // tới nhịp heartbeat
+  await tick();
+  assert.equal(tab4.state.heartbeats, 1);
+  release3();
+  assert.equal((await publishing).ok, true);
+  assert.equal(await lock.status(), null);
+});
+
+test("mất khoá chung giữa chừng (heartbeat bị từ chối) → lượt hiển thị tự DỪNG, không gửi lô sau", async () => {
+  const lock = createLockManager(memoryStore());
+  const t = setup({
+    drafts: range(130, 1000), lock, tabId: 1,
+    onPost: async (n) => {
+      if (n !== 1) return;
+      await lock.releaseOwner(1);
+      await t.state.intervals[0]();
+      await tick();
+    },
+  });
+  const prep = await t.preparePub();
+  const r = await t.confirmPub(prep);
+  assert.equal(t.state.posts.length, 1);
+  assert.equal(r.stopped, true);
+  assert.ok(t.state.logs.some((l) => l.includes("mất khoá chung")));
+});
+
+test("Dừng hiển thị qua tin nhắn: không có lượt nào thì không làm gì; dừng giữa chừng → 'Đã dừng: đã hiển thị 20/45 …', vẫn đọc lại và đồng bộ Hub", async () => {
+  let call;
+  const t = setup({ drafts: range(45, 1000), onPost: (n) => { if (n === 1) call({ type: "SELLER_PUBLISH_STOP" }); } });
+  call = t.call;
+  const idle = await call({ type: "SELLER_PUBLISH_STOP" });
+  assert.equal(idle.ok, false);
+  assert.match(idle.text, /Không có lượt hiển thị nào đang chạy/);
+  const prep = await t.preparePub();
+  const pushes0 = pushes(t.state);
+  const r = await t.confirmPub(prep);
+  assert.equal(t.state.posts.length, 1);
+  assert.equal(r.stopped, true);
+  assert.match(r.text, /^Đã dừng: đã hiển thị 20\/45 SP, còn 25 bản nháp \(gửi 1\/3 lô\)\./);
+  assert.equal(pushes(t.state), pushes0 + 1);
+  assert.match(r.text, /Đã đồng bộ/);
+});
+
+test("Huỷ ngay sau khi bấm Xác nhận hiển thị (không await) → chuyển thành Dừng: không POST nào, báo đã dừng", async () => {
+  const { state, call, preparePub } = setup({ drafts: range(45, 1000) });
+  const prep = await preparePub();
+  const confirming = call({ type: "SELLER_PUBLISH_CONFIRM", planId: prep.summary.planId });   // KHÔNG await
+  const cancel = await call({ type: "SELLER_PUBLISH_CANCEL" });
+  assert.equal(cancel.ok, true);
+  assert.equal(cancel.stopping, true);
+  assert.match(cancel.text, /Huỷ đã chuyển thành Dừng hiển thị/);
+  const r = await confirming;
+  assert.equal(state.posts.length, 0);
+  assert.equal(r.stopped, true);
+  assert.match(r.text, /Đã dừng: chưa gửi lô nào — không hiển thị gì/);
+});
+
+test("Huỷ hiển thị khi không chạy: bỏ kế hoạch; prepare đang đọc dở mà bị huỷ thì bỏ kết quả", async () => {
+  const { state, call, preparePub, confirmPub } = setup({ drafts: range(45, 1000) });
+  const prep = await preparePub();
+  const cancel = await call({ type: "SELLER_PUBLISH_CANCEL" });
+  assert.deepEqual([cancel.ok, cancel.stopping], [true, false]);
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  assert.equal((await confirmPub(prep)).ok, false);
+  const reading = call({ type: "SELLER_PUBLISH_PREPARE" });
+  await call({ type: "SELLER_PUBLISH_CANCEL" });
+  const r = await reading;
+  assert.deepEqual([r.ok, r.cancelled], [false, true]);
+  assert.equal((await call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  assert.equal(state.posts.length, 0);
+});
+
+test("lỗi theo từng SP (data.result[].code != 0) KHÔNG dừng lượt: 12 SP cùng lý do được gộp 'N SP: …', các lô sau vẫn gửi; báo còn bao nhiêu bản nháp", async () => {
+  const failIds = new Map(range(12, 1000).map((id) => [id, "Thiếu thuộc tính bắt buộc"]));
+  const { state, preparePub, confirmPub } = setup({ drafts: range(45, 1000), failIds });
+  const prep = await preparePub();
+  const pushes0 = pushes(state);
+  const r = await confirmPub(prep);
+  assert.equal(state.posts.length, 3);                                              // đủ 3 lô
+  assert.equal(r.ok, false);
+  assert.match(r.text, /^✗ Đã hiển thị 33\/45 SP của shop7 \(shop_id 7\); còn 12 bản nháp \(12 lỗi: 12 SP: Thiếu thuộc tính bắt buộc\)\./);
+  assert.ok(state.logs.some((l) => l.includes("SP hiển thị lỗi (đủ danh sách):") && l.includes("1011: Thiếu thuộc tính bắt buộc")));
+  assert.equal(pushes(state), pushes0 + 1);                                         // đã gửi POST → vẫn đồng bộ Hub
+});
+
+test("response sai dạng (thiếu data.result) ở lô 2 → dừng như lỗi lô: không gửi lô 3, vẫn đọc lại + đồng bộ Hub", async () => {
+  const { state, preparePub, confirmPub } = setup({
+    drafts: range(45, 1000), publishResponse: (n) => (n === 2 ? { code: 0, message: "success", data: {} } : null),
+  });
+  const prep = await preparePub();
+  const pushes0 = pushes(state);
+  const r = await confirmPub(prep);
+  assert.equal(state.posts.length, 2);
+  assert.equal(r.ok, false);
+  assert.match(r.text, /^✗ Dừng do lỗi lô 2\/3 \(response sai dạng: thiếu data\.result/);
+  assert.match(r.text, /thực tế đã hiển thị 40, còn 5 bản nháp/);                    // lô 2 thực ra đã đăng (fake) — số thật từ lần đọc lại
+  assert.equal(pushes(state), pushes0 + 1);
+});
+
+test("shop đổi GIỮA LƯỢT hiển thị: dừng, báo 'shop đã đổi giữa lượt — dừng', KHÔNG đồng bộ shop mới lên Hub", async () => {
+  const { state, preparePub, confirmPub } = setup({ drafts: range(45, 1000), onPost: (n, st) => { if (n === 1) st.shopId = 8; } });
+  const prep = await preparePub();
+  const pushes0 = pushes(state);
+  const r = await confirmPub(prep);
+  assert.equal(r.ok, false);
+  assert.equal(state.posts.length, 1);
+  assert.match(r.text, /shop đã đổi giữa lượt — dừng/);
+  assert.equal(pushes(state), pushes0);
+});
+
+test("kế hoạch hiển thị quá hạn 3 phút: STATUS không trả; Xác nhận từ nút nổi bị từ chối và HIỆN lý do", async () => {
+  const clock = { now: 1_000_000_000_000 };
+  const t = setup({ drafts: range(45, 1000), clock });
+  const prep = await t.preparePub();
+  clock.now += 2.5 * 60 * 1000;
+  assert.equal((await t.call({ type: "SELLER_PUBLISH_STATUS" })).pending.count, 45);
+  clock.now += 1 * 60 * 1000;
+  assert.equal((await t.call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  const r = await t.confirmPub(prep);
+  assert.equal(r.ok, false);
+  assert.equal(t.state.posts.length, 0);
+
+  const u = setup({ drafts: range(45, 1000), clock });
+  await u.el(".pub").click();
+  assert.equal(u.el(".ppanel").hidden, false);
+  clock.now += 3.5 * 60 * 1000;
+  await u.el(".pgo").click();
+  assert.equal(u.state.posts.length, 0);
+  assert.match(u.el(".note").textContent, /kế hoạch hiển thị đã quá hạn \(3 phút\)/);
+});
+
+test("nút nổi: bấm Hiển thị tất cả bản nháp → panel hiện tóm tắt; Chép SKU bỏ qua; Xác nhận đăng; ĐANG ĐĂNG panel ẩn, Huỷ khoá, Dừng hiện", async () => {
+  let observed = null;
+  const t = setup({
+    drafts: range(45, 1000), flagOf: mixed,
+    onPost: (n) => { if (n === 1) observed = { panelHidden: t.el(".ppanel").hidden, cancelDisabled: t.el(".pcancel").disabled, stopHidden: t.el(".pstop").hidden }; },
+  });
+  await t.el(".pub").click();
+  assert.equal(t.el(".ppanel").hidden, false);
+  assert.match(t.el(".psum").textContent, /Sẽ hiển thị 30 SP của shop7 \(shop_id 7\); bỏ qua 15 SP chưa đủ điều kiện/);
+  assert.equal(t.el(".panel").hidden, true);                                       // panel xoá không bị đụng: không có kế hoạch xoá nào hiện
+  assert.equal(t.el(".sum").textContent, "");
+  assert.equal(t.el(".pcopy").hidden, false);
+  await t.el(".pcopy").click();
+  assert.equal(t.state.clipboard, range(15, 0).map((i) => `D${1002 + 3 * i}`).join("\n"));
+  assert.match(t.el(".note").textContent, /Đã chép 15 SKU/);
+
+  await t.el(".pgo").click();
+  assert.equal(t.state.posts.length, 2);
+  assert.deepEqual(observed, { panelHidden: true, cancelDisabled: true, stopHidden: false });
+  assert.equal(t.el(".ppanel").hidden, true);                                      // xong: ẩn
+  assert.equal(t.el(".pstop").hidden, true);
+});
+
+test("hiển thị loại bản nháp trùng id SP đang bán: tóm tắt báo 'Bỏ qua N bản nháp trùng id SP đang bán', không gửi id đó; câu kết quả không còn '1 lỗi' khi response thiếu kết quả của SP đã lên", async () => {
+  const t = setup({
+    drafts: range(45, 1000), live: [1003, 1010],
+    publishResponse: (n, body) => (n === 1 ? { code: 0, message: "success", data: { result: body.unpublished_ids.slice(1).map((id) => ({ unpublished_id: id, code: 0, message: "success", user_message: "success" })) } } : null),
+  });
+  const prep = await t.preparePub();
+  assert.deepEqual([prep.ok, prep.summary.count, prep.summary.excludedLive], [true, 43, 2]);
+  assert.match(prep.summary.text, /Sẽ hiển thị 43 SP của shop7/);
+  assert.match(prep.summary.text, /Bỏ qua 2 bản nháp trùng id SP đang bán/);
+  const done = await t.confirmPub(prep);
+  assert.equal(done.ok, true, done.text);
+  assert.match(done.text, /^✓ Đã hiển thị 43\/43 SP của shop7 \(shop_id 7\); còn 2 bản nháp\./);
+  assert.doesNotMatch(done.text, /lỗi/);                                          // lô 1 thiếu kết quả của 1 id nhưng đọc lại thấy id đó đã lên
+  assert.ok(!t.state.posts.flatMap((p) => p.body.unpublished_ids).some((id) => id === 1003 || id === 1010));
+  assert.equal(t.state.drafts.length, 2);
+
+  const e = setup({ drafts: range(5, 1000), live: range(5, 1000) });
+  const none = await e.preparePub();
+  assert.deepEqual([none.ok, none.empty], [true, true]);
+  assert.match(none.text, /Bỏ qua 5 bản nháp trùng id SP đang bán\./);
+});
+
+test("xoá: Dừng sau lô 1 rồi lần đọc lại xác nhận lỗi mạng → KHÔNG báo 'chưa gửi lô nào — không xoá gì' (thực tế đã xoá 20): báo đã gửi lô / id, không xác nhận được, bấm Đồng bộ SP; vẫn đồng bộ lại", async () => {
+  let call;
+  const t = setup({ drafts: range(45, 1000), failReadAfterPost: true, onPost: (n) => { if (n === 1) call({ type: "SELLER_DELETE_STOP" }); } });
+  call = t.call;
+  const prep = await t.prepare();
+  assert.equal(prep.ok, true, prep.error);
+  const r = await t.confirm(prep, "45");
+  assert.equal(t.state.posts.length, 1);
+  assert.equal(t.state.drafts.length, 25);                                         // thực tế đã xoá 20
+  assert.equal(r.stopped, true);
+  assert.doesNotMatch(r.text, /chưa gửi lô nào/);
+  assert.match(r.text, /^Đã dừng: đã gửi 1\/3 lô \(20 id\) nhưng không xác nhận được còn bao nhiêu bản nháp/);
+  assert.match(r.text, /KHÔNG đọc lại được danh sách để xác nhận: mất mạng/);
+  assert.match(r.text, /bấm Đồng bộ SP để kiểm tra/);
+
+  // Ca đúng của câu cũ vẫn giữ: Dừng trước khi gửi lô nào → 'chưa gửi lô nào'.
+  const u = setup({ drafts: range(45, 1000), failReadAfterPost: true });
+  const p2 = await u.prepare();
+  const confirming = u.call({ type: "SELLER_DELETE_CONFIRM", typed: "45", planId: p2.summary.planId });
+  await u.call({ type: "SELLER_DELETE_CANCEL" });
+  assert.match((await confirming).text, /Đã dừng: chưa gửi lô nào — không xoá gì/);
+});
+
+test("hiển thị đi qua cầu nối sang main world: POST từ isolated world sẽ bị 403 như thật, nên mọi POST publish phải mang world 'page'; xoá vẫn POST thẳng từ content script (isolated)", async () => {
+  const t = setup({ drafts: range(45, 1000) });
+  const prep = await t.preparePub();
+  const done = await t.confirmPub(prep);
+  assert.equal(done.ok, true, done.text);
+  assert.equal(t.state.blocked, 0);
+  assert.deepEqual(t.state.posts.map((p) => p.world), ["page", "page", "page"]);
+
+  const d = setup({ drafts: range(45, 1000), live: [] });
+  const pd = await d.prepare();
+  const del = await d.confirm(pd, "45");
+  assert.equal(del.ok, true, del.text);
+  assert.ok(d.state.posts.every((p) => p.path === "/api/tool/mass_product/delete_product/" && p.world === "isolated"));
+});
+
+test("hiển thị: HTTP 403 ở POST → dừng lô 1 với câu 'Shopee chặn lệnh (403)'; HTTP 429 ở lô 2 → dừng, 'Shopee đang giới hạn tần suất (HTTP 429)'; vẫn đồng bộ Hub", async () => {
+  const a = setup({ drafts: range(45, 1000), publishStatus: (n) => (n === 1 ? 403 : null) });
+  const pa = await a.preparePub();
+  const ra = await a.confirmPub(pa);
+  assert.equal(a.state.posts.length, 1);
+  assert.equal(ra.ok, false);
+  assert.match(ra.text, /^✗ Dừng do lỗi lô 1\/3 \(Shopee chặn lệnh \(403\) — thử F5 tab Seller Centre rồi chạy lại\)/);
+  assert.match(ra.text, /Đã đồng bộ/);
+
+  const b = setup({ drafts: range(45, 1000), publishStatus: (n) => (n === 2 ? 429 : null) });
+  const pb = await b.preparePub();
+  const rb = await b.confirmPub(pb);
+  assert.equal(b.state.posts.length, 2);
+  assert.match(rb.text, /^✗ Dừng do lỗi lô 2\/3 \(Shopee đang giới hạn tần suất \(HTTP 429\) — chờ vài phút rồi chạy lại phần còn lại\)/);
+});
+
+test("HTTP 429 khi đọc danh sách (prepare hiển thị / xoá) → báo ngay câu giới hạn tần suất, không có kế hoạch", async () => {
+  const t = setup({ drafts: range(45, 1000), listStatus: () => 429 });
+  const r = await t.preparePub();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Shopee đang giới hạn tần suất \(HTTP 429\) — chờ vài phút rồi chạy lại phần còn lại/);
+  assert.equal((await t.call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  const d = await t.prepare();
+  assert.equal(d.ok, false);
+  assert.match(d.error, /HTTP 429/);
+});
+
+test("'all failed' (code ngoài 1000100006 + data.result) ở mọi lô: DỪNG SỚM sau 2 lô liền đều lỗi (không bắn hết 3 lô), câu báo gộp '40 SP: This product duplicates …', không có SP lên", async () => {
+  const msg = "This product duplicates another in your shop. Please modify it or remove the duplicate.";
+  const t = setup({
+    drafts: range(45, 1000), failIds: new Map(range(45, 1000).map((id) => [id, msg])),
+    publishResponse: (n, body) => ({ code: 1000100006, message: "all failed", user_message: "all failed", data: { result: body.unpublished_ids.map((id) => ({ unpublished_id: id, code: 1000100256, message: msg, user_message: msg })) } }),
+  });
+  const prep = await t.preparePub();
+  const r = await t.confirmPub(prep);
+  assert.equal(t.state.posts.length, 2);
+  assert.equal(r.ok, false);
+  assert.match(r.text, /^✗ Dừng sớm: 2 lô liền đều lỗi \(code=1000100006 \(all failed\)\) — kiểm lại các SP rồi chạy lại: thực tế đã hiển thị 0, còn 45 bản nháp/);
+  assert.match(r.text, /\(40 lỗi: 40 SP: This product duplicates another in your shop\./);
+});
+
+test("bắt tay cầu nối: tab chưa nạp page-bridge.js (không có pong trong 3 giây) → báo 'Cầu nối trong trang chưa nạp — F5 …', KHÔNG gửi POST nào, KHÔNG đồng bộ Hub, khoá nhả", async () => {
+  const lock = createLockManager(memoryStore());
+  const t = setup({ drafts: range(45, 1000), noBridge: true, lock });
+  const prep = await t.preparePub();
+  const pushes0 = pushes(t.state);
+  const r = await t.confirmPub(prep);
+  assert.equal(r.ok, false);
+  assert.equal(r.text, "✗ Cầu nối trong trang chưa nạp — F5 tab Seller Centre rồi chạy lại");
+  assert.equal(t.state.posts.length, 0);
+  assert.equal(t.state.blocked, 0);
+  assert.equal(pushes(t.state), pushes0);                                          // chưa gửi POST nào → không đồng bộ
+  assert.equal(await lock.status(), null);
+  assert.equal((await t.call({ type: "SELLER_PUBLISH_STATUS" })).running, false);
 });

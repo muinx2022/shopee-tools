@@ -35,6 +35,16 @@ public static class SellerShopLimits
     /// <summary>Số ngày tối đa của tham số <c>days</c> ở <c>GET {shopId}/sales</c> (GĐ15) — khớp trần ô "Tự nhập" của app; quá thì 400 <c>days</c>.</summary>
     public const int MaxSalesWindowDays = 3650;
 
+    /// <summary>Số SP tối đa của MỘT yêu cầu xoá (<c>POST {shopId}/delete-requests</c>, GĐ15 đợt 2) — quá thì 400 <c>too-many-items</c>.</summary>
+    public const int MaxDeleteItems = 1_000;
+
+    /// <summary>Yêu cầu xoá chỉ nhận <c>Days</c> ≥ chừng này (vòng sửa 3, T5): luật khoảng trống cố định "&gt; 7 ngày" không co theo cửa sổ nên cửa sổ ngắn (≤ 14 ngày) không đủ để chứng minh dữ liệu đơn đủ dày.
+    /// Dưới mức này: <c>POST delete-requests</c> → 400 <c>days-too-short</c>; <c>GET pending</c> của yêu cầu cũ → 409 <c>days-too-short</c>. Màn lọc của app vẫn nhận mọi số ngày 1..<see cref="MaxSalesWindowDays"/>.</summary>
+    public const int MinDeleteDays = 30;
+
+    /// <summary>Yêu cầu xoá <c>pending</c> tạo quá chừng này giờ thì Hub tự chuyển <c>cancelled</c> (message "hết hạn sau 24 giờ").</summary>
+    public const int DeleteRequestTtlHours = 24;
+
     /// <summary>Độ dài tối đa của <see cref="SellerShopSyncRequest.SyncId"/>.</summary>
     public const int MaxSyncIdLength = 64;
 
@@ -148,9 +158,9 @@ public sealed record SellerShopOrderGap(DateTimeOffset From, DateTimeOffset To);
 /// làm tụt tỉ lệ.</summary>
 public sealed record SellerShopOrderMatch(int OrdersConsidered, int OrdersWithSku, int OrdersMatched);
 
-/// <summary>Kết quả GET sales. <see cref="OrdersShopId"/> = shop check đơn đã ghép; <see cref="OrdersFrom"/> / <see cref="OrdersTo"/> = giờ đơn
-/// SỚM nhất / MỚI nhất Hub có của shop đó (mọi đơn kể cả huỷ; null = chưa có đơn nào) — để app cảnh báo "dữ liệu đơn mới có từ …" /
-/// "đơn dừng từ …". <see cref="LastPushAt"/> = lần gần nhất Hub NHẬN đơn của shop check đơn: Hub không có mốc đẩy riêng theo shop nên dùng
+/// <summary>Kết quả GET sales. <see cref="OrdersShopId"/> = shop check đơn đã ghép; <see cref="OrdersFrom"/> = giờ đơn
+/// SỚM nhất Hub có của shop đó (mọi đơn kể cả huỷ; null = chưa có đơn nào) — để app cảnh báo "dữ liệu đơn mới có từ …". <see cref="OrdersTo"/> (vòng sửa 3) = giờ đơn KHÔNG huỷ MỚI nhất mà giờ &lt;= giờ Hub
+/// (đơn huỷ và đơn mang giờ tương lai bị bỏ qua; null = không có đơn nào như vậy) — để cảnh báo "đơn dừng từ …" (<c>stale-orders</c>). <see cref="LastPushAt"/> = lần gần nhất Hub NHẬN đơn của shop check đơn: Hub không có mốc đẩy riêng theo shop nên dùng
 /// <c>max(synced_at)</c> của các đơn của shop đó (null = chưa có đơn). <see cref="WindowDays"/> = cửa sổ N ngày của request (<c>?days=</c>;
 /// null nếu không gửi) mà <see cref="LongestGap"/> và <see cref="Match"/> tính theo. <see cref="LongestGap"/> = khoảng trống dài nhất giữa hai
 /// mốc liên tiếp trong cửa sổ, mốc gồm: đầu cửa sổ (hoặc <see cref="OrdersFrom"/> nếu muộn hơn), mọi đơn KHÔNG huỷ trong cửa sổ, và
@@ -165,3 +175,115 @@ public sealed record SellerShopSalesResponse(long OrdersShopId, DateTimeOffset? 
 
 /// <summary>Một shop bán (shop_id Shopee + tên) — dùng cho <see cref="SellerShopSalesResponse.OtherLinkedShops"/>.</summary>
 public sealed record SellerShopRef(long ShopId, string? Name);
+
+// ── GĐ15 đợt 2 "Shopee Product Man": yêu cầu xoá SP đang hoạt động trên Shopee (app tạo → extension xoá trên Seller Centre → báo kết quả) ──
+
+/// <summary>Trạng thái của một yêu cầu xoá. Mỗi shop chỉ có MỘT yêu cầu <see cref="Pending"/>; tạo yêu cầu mới thì yêu cầu <see cref="Pending"/> cũ
+/// thành <see cref="Cancelled"/>.</summary>
+public static class SellerShopDeleteStatuses
+{
+    public const string Pending = "pending";
+    public const string Done = "done";
+    public const string Cancelled = "cancelled";
+
+    /// <summary>Extension đã GỬI lệnh xoá nhưng không đọc lại được danh sách để xác nhận (<c>verified=false</c> ở <c>result</c>): chưa biết SP nào đã mất, Hub KHÔNG
+    /// gỡ dòng nào. Không tính là <see cref="Pending"/> (tạo yêu cầu mới vẫn được). Extension xác nhận lại bằng <c>GET delete-requests/unconfirmed</c> rồi báo <c>verified=true</c>.</summary>
+    public const string Unconfirmed = "unconfirmed";
+}
+
+/// <summary>Loại cảnh báo dữ liệu đơn mà Hub tự tính lại (<see cref="SellerShopDeleteWarning.Kind"/>) — cùng ngưỡng với <c>LocSpKhongBanDuoc.CanhBaoDuLieuCoLoai</c> của app.
+/// MỌI cảnh báo đều chặn tạo / giao yêu cầu xoá (không có ngoại lệ).</summary>
+public static class SellerShopDeleteWarningKinds
+{
+    /// <summary>Đơn của shop check đơn chưa phủ hết N ngày (hoặc chưa có đơn nào).</summary>
+    public const string Coverage = "coverage";
+
+    /// <summary>Shop check đơn lâu (&gt; 3 ngày) không đẩy đơn lên Hub.</summary>
+    public const string StalePush = "stale-push";
+
+    /// <summary>Khoảng trống dài nhất (<see cref="SellerShopSalesResponse.LongestGap"/>: đầu cửa sổ → đơn → … → bây giờ) &gt; 7 ngày.</summary>
+    public const string OrderGap = "order-gap";
+
+    /// <summary>Đơn KHÔNG huỷ MỚI nhất có giờ &lt;= bây giờ (<see cref="SellerShopSalesResponse.OrdersTo"/>) cách bây giờ &gt; 7 ngày — kể cả khi <c>LastPushAt</c> tươi vì đơn cũ được đẩy lại.</summary>
+    public const string StaleOrders = "stale-orders";
+
+    /// <summary>KHÔNG có đơn không huỷ nào trong cả N ngày.</summary>
+    public const string NoOrdersInWindow = "no-orders-in-window";
+
+    /// <summary>Tỉ lệ đơn khớp SP thấp / không đơn nào khớp / quá ít đơn để xác nhận ghép đúng shop.</summary>
+    public const string LowMatch = "low-match";
+
+    /// <summary>Shop check đơn này đang ghép với từ 2 shop bán trở lên.</summary>
+    public const string SharedOrdersShop = "shared-orders-shop";
+}
+
+/// <summary>Một cảnh báo dữ liệu trong 409 <c>sales-data-warning</c> (<c>{error, warnings:[{kind, text}]}</c>): <see cref="Kind"/> = <see cref="SellerShopDeleteWarningKinds"/>,
+/// <see cref="Text"/> = chữ cho người đọc.</summary>
+public sealed record SellerShopDeleteWarning(string Kind, string Text);
+
+/// <summary>Lý do một SP bị loại khỏi yêu cầu xoá (<see cref="SellerShopDeleteExcluded.Reason"/>) — luật "còn đủ điều kiện xoá" của Hub.</summary>
+public static class SellerShopDeleteReasons
+{
+    /// <summary>Không còn dòng nào của SP trong shop.</summary>
+    public const string NotFound = "not-found";
+
+    /// <summary>SP đã mất (<c>gone_at</c> khác null).</summary>
+    public const string Gone = "gone";
+
+    /// <summary>Trạng thái khác <see cref="SellerShopStatuses.Live"/>.</summary>
+    public const string NotLive = "not-live";
+
+    /// <summary>SP không có SKU định danh được (<see cref="SellerShopSaleItem.NoSku"/>) — không biết bán hay chưa.</summary>
+    public const string NoSku = "no-sku";
+
+    /// <summary>Tên SP không chứa đúng <c>parent_sku</c> (<see cref="SellerShopSaleItem.NameSkuMismatch"/>) — đơn không khớp được.</summary>
+    public const string SkuMismatch = "sku-mismatch";
+
+    /// <summary>Có đơn nhưng Hub không có giờ của đơn nào.</summary>
+    public const string SoldUnknownTime = "sold-unknown-time";
+
+    /// <summary>Có đơn (không huỷ) trong <c>Days</c> ngày gần nhất.</summary>
+    public const string SoldRecently = "sold-recently";
+
+    /// <summary>"Về app" (<c>first_seen_at</c>) không rõ hoặc chưa đủ <c>Days</c> ngày.</summary>
+    public const string TooNew = "too-new";
+}
+
+/// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/delete-requests: <see cref="ItemIds"/> (1..<see cref="SellerShopLimits.MaxDeleteItems"/>,
+/// không trùng, đều thuộc shop) + <see cref="Days"/> (1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>) = số ngày "không bán được" mà app đang lọc.</summary>
+public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days);
+
+/// <summary>Một yêu cầu xoá. <see cref="RequestedCount"/> = số SP ĐÃ LƯU trong yêu cầu (đã qua luật lọc lại của Hub); <see cref="ExcludedCount"/> = số SP
+/// app gửi lên mà Hub loại lúc tạo (tổng app đã gửi = hai số cộng lại). <see cref="FinishedAt"/> / <see cref="DeletedCount"/> /
+/// <see cref="NotDeletedCount"/> / <see cref="Stopped"/> / <see cref="Message"/> có khi yêu cầu đã huỷ hoặc extension đã báo kết quả; null khi chưa.
+/// <see cref="AttemptedCount"/> = số SP extension đã GỬI lệnh xoá mà chưa xác nhận được (outcome <c>attempted</c>; chỉ có nghĩa với trạng thái <c>unconfirmed</c>).</summary>
+public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
+    int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message,
+    int? AttemptedCount = null);
+
+/// <summary>Một SP của yêu cầu xoá (cho extension hiển thị): itemId + SKU + tên.</summary>
+public sealed record SellerShopDeleteItem(long ItemId, string? Sku, string? Name);
+
+/// <summary>SP bị loại kèm lý do (<see cref="SellerShopDeleteReasons"/>).</summary>
+public sealed record SellerShopDeleteExcluded(long ItemId, string Reason);
+
+/// <summary>Kết quả GET <c>delete-requests/pending</c>: Hub LỌC LẠI ngay lúc gọi (cùng luật lúc tạo) — <see cref="Items"/> = SP còn đủ điều kiện xoá,
+/// <see cref="Excluded"/> = SP bị loại kèm lý do (vd vừa có đơn mới). Extension chỉ được xoá SP nằm trong <see cref="Items"/>.</summary>
+public sealed record SellerShopDeletePending(long RequestId, long ShopId, DateTimeOffset CreatedAt, int Days,
+    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded);
+
+/// <summary>Body POST <c>delete-requests/{id}/result</c>. <see cref="Verified"/>=true: extension đã ĐỌC LẠI đủ danh sách và báo SP nào đã xoá thật (<see cref="DeletedItemIds"/>) /
+/// chưa xoá (<see cref="NotDeletedItemIds"/>); Hub gỡ dòng của SP đã xoá, yêu cầu → <c>done</c>. <see cref="Verified"/>=false (mặc định — thiếu cờ coi như false, phía an toàn):
+/// extension ĐÃ GỬI lệnh xoá cho <see cref="AttemptedItemIds"/> nhưng không xác nhận được kết quả; Hub chỉ ghi outcome <c>attempted</c>, yêu cầu → <c>unconfirmed</c>,
+/// KHÔNG gỡ dòng nào (hai danh sách Deleted / NotDeleted bị bỏ qua). Id nằm ở cả Deleted và NotDeleted → 400. Id ngoài yêu cầu bị bỏ qua
+/// (đếm ở <see cref="SellerShopDeleteResultResponse.IgnoredNotInRequest"/>). Nhận khi yêu cầu đang pending / unconfirmed / cancelled.</summary>
+public sealed record SellerShopDeleteResultRequest(IReadOnlyList<long> DeletedItemIds, IReadOnlyList<long> NotDeletedItemIds,
+    bool Stopped, string? Message, IReadOnlyList<long>? AttemptedItemIds = null, bool Verified = false);
+
+/// <summary>Kết quả GET <c>delete-requests/unconfirmed</c>: yêu cầu <c>unconfirmed</c> gần nhất của shop + các id extension đã gửi lệnh xoá (outcome <c>attempted</c>)
+/// — extension đọc lại live + bản nháp để xác nhận từng id, rồi báo <c>verified=true</c>. 404 <c>no-unconfirmed-delete-request</c> nếu không có.</summary>
+public sealed record SellerShopDeleteUnconfirmed(long RequestId, long ShopId, DateTimeOffset CreatedAt, IReadOnlyList<long> AttemptedItemIds);
+
+/// <summary>Kết quả POST result: <see cref="Removed"/> = số dòng SP Hub đã gỡ hẳn khỏi danh sách shop; <see cref="IgnoredNotInRequest"/> = số id
+/// báo lên mà không thuộc yêu cầu.</summary>
+public sealed record SellerShopDeleteResultResponse(int Removed, int IgnoredNotInRequest);

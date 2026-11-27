@@ -1259,3 +1259,117 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/SellerShopSalesCalc.cs` (`SkuCuaDon`, comment dòng ~91); `SanPhamDonParser.cs:10,38-39`
 - **Bằng chứng**: SKU của đơn chỉ lấy từ `ExtractSku(tên)`. SP có tên không chứa SKU đã bị gắn `NameSkuMismatch` và không bị lọc ra, nên bộ lọc vẫn an toàn nhưng bỏ sót. Phải kiểm `sku` đó là SKU cha hay SKU phân loại rồi mới dùng.
 - **Vì sao không sửa ngay**: cải thiện độ phủ, không phải lỗi an toàn; để cân nhắc ở đợt 2
+
+### P-20261126-20 · [MỞ] · VỪA — Test debounce "Tự nhập" chập chờn
+- **Thấy lúc**: đổi radio chọn màn thành tab (GĐ15), 2026-11-26
+- **Ở đâu**: `workspace/tests/Shopee.Upload.Tests/MainViewModelProductManTests.cs:948` (`TuNhap_XoaConChuSoRoiGoLaiTrongDebounce_LuotDebounceBiHuy_KhongGoiHubVoiSoLech`)
+- **Bằng chứng**: trong ngày đỏ 4 lần, chủ yếu ở lần chạy ngay sau build, với "Not found: 'trong 45 ngày'" (nhận "Chưa có số liệu bán — không lọc được…"); chạy lại phần lớn xanh. **Nghi ngờ** race giữa debounce và lượt đọc sales, chưa dựng được ca tái hiện chắc chắn
+- **Vì sao không sửa ngay**: ngoài phạm vi việc đổi tab
+
+### P-20261126-21 · [MỞ] · NHỎ — Cảnh báo "file cấu hình cũ hỏng" bị ẩn khi app mở thẳng vào màn Đồng bộ
+- **Thấy lúc**: phản biện việc đổi tab, 2026-11-26
+- **Ở đâu**: `workspace/src/Shopee.Upload/MainViewModel.cs:183-185` + `MainViewModel.Shopee.cs` (`ShowWarningsPanel`)
+- **Bằng chứng**: màn đã lưu là ShopeeSync thì khung cảnh báo ẩn, trong khi dòng trạng thái đầu cửa sổ vẫn ghi "(xem cảnh báo)". Có từ trước (cảnh báo cũ nằm trong màn Config)
+- **Vì sao không sửa ngay**: hành vi cũ, ngoài phạm vi
+
+### P-20261126-22 · [MỞ] · NHỎ — Hai dạng trả lỗi lệch nhau giữa content và background của Seller Sync
+- **Thấy lúc**: sửa thông báo lỗi khoá chung giữa các tab, 2026-11-26
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/background.js:58,63` + `content.js` (`acquireLock`)
+- **Bằng chứng**: background báo lỗi bằng `{ kind:"bad", reason }`, còn các nhánh lock và catch trong content dùng `{ ok:false, error }`. Content phải đọc cả hai trường, và chỗ nào chỉ đọc `error` sẽ nuốt mất lý do (đúng lỗi vừa sửa ở acquireLock)
+- **Vì sao không sửa ngay**: ngoài phạm vi, chỉ sửa chỗ hiện thông báo
+
+### P-20261126-23 · [MỞ] · VỪA — Chạy trọn Shopee.Core.Tests bị treo hoặc crash
+- **Thấy lúc**: nghiệm thu từ điển thuộc tính get_attribute_tree, 2026-11-26
+- **Ở đâu**: `workspace/tests/Shopee.Core.Tests/HarvestMediaServiceTests.cs:143` (`LuotAnh_LamHetViec_...`) + `JsonAtomicFileTests.Save_HaiLuongCungGhiMotFile_CaHaiThanhCong_KhongMatFile`
+- **Bằng chứng**: qua 3 lượt chạy trọn, lượt 1 fail test Harvest rồi testhost quay CPU hơn 10 phút, lượt 3 crash ở JsonAtomicFile (2176/2179). Chạy riêng từng nhóm thì đều xanh. Chưa so với HEAD sạch, nên mới là **nghi ngờ** lỗi có từ trước
+- **Vì sao không sửa ngay**: ngoài phạm vi, đợt này không đụng tới hai file test đó
+
+### P-20261126-24 · [MỞ] · NHỎ — Cây thuộc tính Shopee còn tên VN dùng chung hoặc dịch lệch nghĩa
+- **Thấy lúc**: phản biện từ điển thuộc tính, 2026-11-26
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/AttributeTree.vi.json`
+- **Bằng chứng**: có 27 nhóm tên VN dùng chung ở 16 thuộc tính, nhiều nhất là 100249 Flavour với 7 nhóm. Một số cặp lệch nghĩa: 100249 "Lemon" ra "Chanh dây", 100880 "Truck" ra "hiệu suất cực cao", 100702 "Art" ra "làm gốm". Đã lọc rác "nan" và 100037/175; các cặp ngoài ngành thời trang thì chưa xử lý
+- **Vì sao không sửa ngay**: ngoài ngành đang bán, chỉ ghi nhận
+
+### P-20261126-25 · [MỞ] · NHỎ — TryTranslate chỉ trả kết quả đầu tiên, mapper loại thì không thử nguồn sau
+- **Thấy lúc**: phản biện vòng 2 từ điển thuộc tính, 2026-11-26
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/AttributeDictionary.cs` (`TryTranslate`) + `MassUploadMapper.cs` (`ResolveEn`)
+- **Bằng chứng**: **nghi ngờ**, mới dựng trên giấy. Giả sử cột danh sách có "Cổ điển" mà không có "Retro", gặp Style "Vintage" với val_id 0. Bản gõ tay ra "Retro" và bị loại, còn bản "Cổ điển" của file sinh không bao giờ được thử. Hai mẫu đang dùng không dính ca này
+- **Vì sao không sửa ngay**: chưa có ca thật
+
+### P-20261126-26 · [MỞ] · NHỎ — Xếp "Others" xuống cuối có thể trượt khi giá trị mẫu chứa ";"
+- **Thấy lúc**: nghiệm thu vòng 2 từ điển thuộc tính, 2026-11-26
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/MassUploadMapper.cs` (tập `others` so với `Replace(';', ',')` trước bước `Take`)
+- **Bằng chứng**: **nghi ngờ**, mới suy ra từ code. `others` chứa giá trị trước khi thay ";", nên `Contains` có thể không khớp
+- **Vì sao không sửa ngay**: chưa có ca thật
+
+### P-20261126-27 · [MỞ] · NHỎ — Test debounce của Shopee.Upload thỉnh thoảng fail
+- **Thấy lúc**: hoàn tác việc ghi Thương hiệu, 2026-11-26
+- **Ở đâu**: `workspace/tests/Shopee.Upload.Tests` (`MainViewModelProductManTests.TuNhap_XoaConChuSoRoiGoLaiTrongDebounce_...`)
+- **Bằng chứng**: **nghi ngờ** test phụ thuộc thời gian. Fail 1 lần ở lượt chạy đầu, chạy lại 3 lần đều pass, lượt sau không gặp lại
+- **Vì sao không sửa ngay**: ngoài phạm vi, nằm ở code Upload mà đợt này không đụng
+
+### P-20261126-28 · [ĐÓNG (sửa cùng đợt nút Hiển thị tất cả bản nháp, chưa commit, 26/11)] · VỪA — Luồng xoá bản nháp báo "chưa gửi lô nào — không xoá gì" dù đã xoá thật
+- **Thấy lúc**: phản biện nút Hiển thị tất cả bản nháp, 2026-11-26
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/content.js` (nhánh `else if (r.stopped && r.remainingTotal === null)` trong `confirmDelete`)
+- **Bằng chứng**: probe P1 chạy trên cả code HEAD. Có 45 bản nháp, bấm Dừng sau lô 1, lần đọc lại sau POST bị lỗi mạng, thì app báo "Đã dừng: chưa gửi lô nào — không xoá gì." Thực tế còn 25 bản nháp, tức đã xoá 20. Luồng hiển thị có điều kiện `!r.sentAny` ở nhánh tương ứng, luồng xoá thì thiếu
+- **Vì sao không sửa ngay**: ngoài phạm vi, lỗi có từ trước trong luồng xoá
+
+### P-20261126-29 · [MỞ] · NHẸ — Phiên xoá/hiển thị có thể kẹt "đang chạy" nếu render ném lỗi
+- **Thấy lúc**: phản biện nút Hiển thị tất cả bản nháp, 2026-11-26
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/content.js` (`busy = true` và `begin()` đặt trước `try`, xen giữa có `render(...)`; ở cả `confirmDelete` lẫn `confirmPublish`)
+- **Bằng chứng**: **nghi ngờ**, mới suy ra từ cấu trúc code, chưa dựng được ca `render` ném lỗi
+- **Vì sao không sửa ngay**: ngoài phạm vi, có từ trước
+
+### P-20261126-30 · [MỞ] · VỪA — Lệnh xoá bản nháp gửi từ isolated world, không có token chống bot
+- **Thấy lúc**: phản biện cầu nối page-bridge (nút Hiển thị tất cả bản nháp), 2026-11-26
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/content.js` (`postJson = core.makePostJson(...)`) + `sync-core.js` (`makePostJson`)
+- **Bằng chứng**: **nghi ngờ**. `publish_product` gửi từ content script bị HTTP 403 vì thiếu `Af-Ac-Enc-Sz-Token`, gửi từ trong trang thì HTTP 200. `delete_product` vẫn gửi từ content script, và chưa kiểm xem API này có đòi token không. Nếu có, xoá sẽ chỉ báo "HTTP 403" trơn
+- **Vì sao không sửa ngay**: ngoài phạm vi; muốn sửa thì cho xoá đi qua cầu nối sau khi kiểm thật
+
+### P-20261127-1 · [MỞ] · VỪA — Luật "khoảng trống > 7 ngày" không chặn máy check đơn chỉ bật 1 ngày/tuần
+- **Thấy lúc**: phản biện vòng 4 GĐ15 đợt 2 (xoá SP đang bán), 2026-11-27
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Services/SellerShopDataWarnings.cs` (`order-gap`) + `workspace/src/Shopee.Core/MassUpload/LocSpKhongBanDuoc.cs`
+- **Bằng chứng**: probe qua `SellerShopSalesCalc.Tinh` thật. N=30 với các đợt đơn ở ngày −23/−16/−9/−2 (4/30 ngày có dữ liệu) ra `warnings[]` rỗng. N=90 cứ 7 ngày có 2 đơn cũng rỗng. Hậu quả có thật hay không vẫn là **nghi ngờ**: đơn chỉ mất nếu rời "Chờ lấy hàng" trong lúc máy tắt (xem P-20261127-2)
+- **Vì sao không sửa ngay**: là chuyện thiết kế ngưỡng (độ dày dữ liệu / mốc "máy còn sống"), cần user chốt. Đợt 2 tạm chấp nhận rủi ro này
+
+### P-20261127-2 · [MỞ] · NHẸ — Đơn chỉ được lưu khi đang "Chờ lấy hàng", giả định này chưa ghi ở đâu
+- **Thấy lúc**: phản biện vòng 4 GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `suite/orders/XuLyDonShopee.App/Services/OrderPersistPipeline.cs:92`
+- **Bằng chứng**: `.Where(o => existing.Contains(o.OrderSn) || ShopeeShippingNav.LaChuanBiHang(o.Status))`. Đơn giao bằng kênh khác trong lúc máy tắt thì không bao giờ lên Hub, trong khi luật "không bán được" (GĐ15) dựa vào đơn trên Hub
+- **Vì sao không sửa ngay**: ngoài phạm vi, không đụng app check đơn
+
+### P-20261127-3 · [MỞ] · VỪA — Xoá SP đang bán: SP bị chuyển sang tab Vi phạm / Đã ẩn đúng lúc xoá có thể bị tính là đã xoá
+- **Thấy lúc**: phản biện vòng 1 GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/sync-core.js` (`rereadLiveAndDrafts`), `suite/server/Shopee.Hub.Web/Data/ProductDb.SellerShopDeletes.cs` (gỡ cứng khi `verified:true`)
+- **Bằng chứng**: **nghi ngờ**. "Đã xoá" = vắng khỏi cả live lẫn bản nháp, nhưng đồng bộ không quét tab Vi phạm / Đã ẩn. Chưa có response mẫu của `delete_product` v3 nên chưa biết Shopee có ẩn thay vì xoá không. Nếu xảy ra thì SKU được xuất lại → đăng trùng
+- **Vì sao không sửa ngay**: cần thử thật trên Seller Centre (xem SP đã xoá còn ở tab nào)
+
+### P-20261127-4 · [MỞ] · NHẸ — Khoá chung giữa các tab chỉ có trong một hồ sơ trình duyệt
+- **Thấy lúc**: phản biện vòng 1 + 2 GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/lock.js`, upsert đồng bộ `suite/server/Shopee.Hub.Web/Data/ProductDb.SellerShops.cs`
+- **Bằng chứng**: **nghi ngờ**, chỉ suy luận. Máy hoặc hồ sơ khác đọc danh sách trước khi xoá rồi đẩy lên sau khi Hub đã gỡ cứng, thì dòng SP bị tạo lại (sau đó thành `gone`) và SKU lại bị chặn xuất
+- **Vì sao không sửa ngay**: ngoài phạm vi đợt 2
+
+### P-20261127-5 · [MỞ] · NHỎ — Yêu cầu xoá `unconfirmed` không hết hạn, app không bỏ được
+- **Thấy lúc**: vòng sửa 1 + nghiệm thu GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `suite/server/Shopee.Hub.Web/Data/ProductDb.SellerShopDeletes.cs` (`GetSellerShopDeleteUnconfirmedAsync`)
+- **Bằng chứng**: không có TTL hay nút bỏ. Nếu extension không còn xác nhận lại được (ví dụ shop bị khoá) thì nút "Xác nhận lại" hiện mãi. Không chặn việc tạo yêu cầu mới
+- **Vì sao không sửa ngay**: ngoài phạm vi, chưa có ca thật
+
+### P-20261127-6 · [MỞ] · NHỎ — Lặt vặt extension Seller Sync thấy trong GĐ15 đợt 2
+- **Thấy lúc**: nghiệm thu / code GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/`
+- **Bằng chứng**:
+  - `deleteOutcome` bỏ qua `error` khi `code === 0` (`sync-core.js`);
+  - hàng đợi `pendingDeleteResults` quá 100 mục thì bỏ mục cũ nhưng không báo user (`hub-client.js` cờ `dropped`);
+  - nút Huỷ của xoá / hiển thị bản nháp trong popup vẫn hiện chữ cố định (`popup.js` `delCancel`, `pubCancel`);
+  - đoạn README về cầu nối trong mục "Hiển thị tất cả bản nháp" vẫn nói bridge chỉ có 1 path.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261127-7 · [MỞ] · NHỎ — `Shopee.Upload` không nằm trong `ShopeeWorkspace.sln`; `dotnet` trong Git Bash không thấy SDK
+- **Thấy lúc**: nghiệm thu GĐ15 đợt 2, 2026-11-27
+- **Ở đâu**: `workspace/ShopeeWorkspace.sln`; PATH / `DOTNET_ROOT` của máy dev
+- **Bằng chứng**:
+  - grep `Shopee.Upload` trong `.sln` ra 0, nên build solution không bắt lỗi biên dịch của app.
+  - `dotnet` trần trong bash trỏ `C:\Program Files\dotnet` không có `sdk`; SDK thật ở `%LOCALAPPDATA%\Microsoft\dotnet`.
+- **Vì sao không sửa ngay**: ngoài phạm vi

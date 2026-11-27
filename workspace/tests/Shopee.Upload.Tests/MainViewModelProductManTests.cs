@@ -81,6 +81,40 @@ public sealed class MainViewModelProductManTests : IDisposable
             return Task.FromResult(Sales.TryGetValue(shopId, out var r) ? r with { WindowDays = days } : null);
         }
 
+        // ── GĐ15 đợt 2: yêu cầu xoá ──
+        /// <summary>Yêu cầu xoá mới nhất Hub "đang giữ" (null = chưa có → 404).</summary>
+        public SellerShopDeleteRequestInfo? Current { get; set; }
+        public int CurrentCalls { get; private set; }
+        public Exception? CurrentFails { get; set; }
+        public List<(long Shop, List<long> Ids, int Days)> CreateCalls { get; } = [];
+        public Exception? CreateFails { get; set; }
+        /// <summary>Id mà Hub "loại" lúc tạo (vừa có đơn…): không vào RequestedCount.</summary>
+        public HashSet<long> HubExcludes { get; } = [];
+        public List<(long Shop, long RequestId)> CancelCalls { get; } = [];
+        public Exception? CancelFails { get; set; }
+
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default)
+        {
+            CreateCalls.Add((shopId, itemIds.ToList(), days));
+            if (CreateFails is not null) throw CreateFails;
+            var loai = itemIds.Count(HubExcludes.Contains);
+            return Task.FromResult(Current = new SellerShopDeleteRequestInfo(500 + CreateCalls.Count, shopId, "pending", Now, days, itemIds.Count - loai, loai,
+                null, null, null, null, null));
+        }
+
+        public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default)
+        {
+            CurrentCalls++;
+            return CurrentFails is not null ? throw CurrentFails : Task.FromResult(Current);
+        }
+
+        public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default)
+        {
+            CancelCalls.Add((shopId, requestId));
+            if (CancelFails is not null) throw CancelFails;
+            return Task.FromResult((Current = Current! with { Status = "cancelled", FinishedAt = Now })!);
+        }
+
         public void OpenUrl(string url) { }
     }
 
@@ -515,7 +549,7 @@ public sealed class MainViewModelProductManTests : IDisposable
     {
         var f = ShopDaGhep();
         var items = f.Sales[7].Items;
-        f.Sales[7] = new SellerShopSalesResponse(1, Cu.AddDays(-30), items, Now.AddDays(-9), Now.AddDays(-9),
+        f.Sales[7] = new SellerShopSalesResponse(1, Cu.AddDays(-30), items, Now, Now.AddDays(-9),          // đúng như màn lọc đợt 1: LongestGap có đoạn cuối tới bây giờ, KHÔNG trường nào của vòng sửa 2
             new SellerShopOrderGap(Now.AddDays(-9), Now), new SellerShopOrderMatch(40, 40, 10));
         var vm = await MoShop(NewVm(f), 7);
         Assert.False(vm.CoCanhBaoDuLieu);                          // lọc tắt: chưa có cờ
@@ -525,7 +559,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         var dong = vm.UnsoldWarning.Split('\n');
         Assert.Equal(3, dong.Length);
         Assert.StartsWith($"Shop check đơn chưa đẩy đơn lên Hub từ {MainViewModel.DayText(Now.AddDays(-9))}", dong[0]);
-        Assert.StartsWith($"Từ {Now.AddDays(-9).ToLocalTime():dd/MM/yyyy} đến {Now.ToLocalTime():dd/MM/yyyy} không có đơn nào trên Hub", dong[1]);
+        Assert.StartsWith($"Từ {Now.AddDays(-9).ToLocalTime():dd/MM/yyyy} đến {Now.ToLocalTime():dd/MM/yyyy} không có đơn nào trên Hub — có thể app check đơn đã ngừng chạy.", dong[1]);   // y như trước GĐ15 đợt 2
         Assert.Equal("Chỉ 25% đơn của shop check đơn khớp SP của shop này (10/40 đơn) — có thể ghép nhầm shop.", dong[2]);
         Assert.True(vm.CoCanhBaoDuLieu);
         Assert.Equal([1L, 3], vm.ShopeeProducts.Select(r => r.ItemId));   // đợt 1 chỉ hiện cảnh báo, không chặn
@@ -959,5 +993,741 @@ public sealed class MainViewModelProductManTests : IDisposable
     {
         for (var i = 0; i < 200 && !done(); i++) await Task.Delay(10);
         Assert.True(done(), "điều kiện chờ không đạt trong 2 giây");
+    }
+
+    // ═══════════════ GĐ15 đợt 2: chọn SP + yêu cầu xoá ═══════════════
+
+    /// <summary>Shop 7 đã ghép, lọc 30 ngày đang bật: kết quả lọc = SP 1 (chưa có đơn) và SP 3 (bán 45 ngày trước).</summary>
+    private async Task<(MainViewModel Vm, FakeShopee F)> LocSan(FakeShopee? f = null, bool confirm = true)
+    {
+        f ??= ShopDaGhep();
+        var vm = await MoShop(NewVm(f, confirm), 7);
+        vm.UnsoldFilterOn = true;
+        Assert.Equal([1L, 3], vm.ShopeeProducts.Select(r => r.ItemId));
+        return (vm, f);
+    }
+
+    private static void Tick(MainViewModel vm, params long[] ids)
+    {
+        foreach (var id in ids) vm.ShopeeProducts.Single(r => r.ItemId == id).IsSelected = true;
+    }
+
+    private static SellerShopSalesResponse CoKhoangTrongThoi(SellerShopSalesResponse goc) =>
+        goc with { LongestGap = new SellerShopOrderGap(Now.AddDays(-10), Now) };   // khoảng trống dài nhất 10 ngày (> 7): chỉ còn cảnh báo khoảng trống, đơn mới nhất tươi
+
+    // ─────────────── chọn SP ───────────────
+
+    [Fact]
+    public async Task CotTick_ChiHienKhiLocDangApDuoc_ThoiThiAn()
+    {
+        var f = ShopDaGhep();
+        var vm = await MoShop(NewVm(f), 7);
+        Assert.False(vm.ShowSelectColumn);                          // lọc tắt
+        Assert.Equal(0, vm.SelectColumnWidth);
+
+        vm.UnsoldFilterOn = true;
+        Assert.True(vm.ShowSelectColumn);
+        Assert.Equal(40, vm.SelectColumnWidth);
+
+        vm.UnsoldCustomDays = "abc";                                // chọn "Tự nhập" + ngày sai → lọc không áp được
+        vm.UnsoldPeriod = vm.UnsoldPeriods.Last();
+        Assert.False(vm.ShowSelectColumn);
+        Assert.Equal(0, vm.SelectColumnWidth);
+
+        vm.UnsoldFilterOn = false;
+        Assert.False(vm.ShowSelectColumn);
+    }
+
+    [Fact]
+    public async Task ChonSp_TickDanhDau_DemDung_TapChonSongQuaDungLaiLuoi()
+    {
+        var (vm, _) = await LocSan();
+        Assert.Equal("Đã chọn 0 SP", vm.SelectedCountText);
+
+        Tick(vm, 3);
+        Assert.Equal(1, vm.SelectedCount);
+        Assert.Equal("Đã chọn 1 SP", vm.SelectedCountText);
+
+        vm.IsShopeeTabLive = true;                                  // lưới dựng lại hoàn toàn (hai lần)
+        vm.IsShopeeTabAll = true;
+
+        Assert.Equal([1L, 3], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal([false, true], vm.ShopeeProducts.Select(r => r.IsSelected));   // SP 3 vẫn được tick trên dòng MỚI
+        Assert.Equal(1, vm.SelectedCount);
+        vm.ShopeeProducts.Single(r => r.ItemId == 3).IsSelected = false;
+        Assert.Equal(0, vm.SelectedCount);
+    }
+
+    [Fact]
+    public async Task ChonSp_SpKhongConTrongLuoi_TuBoKhoiTapChon()
+    {
+        var (vm, _) = await LocSan();
+        Tick(vm, 1, 3);
+
+        vm.ShopeeSearch = "SP 1";                                   // ô tìm che mất SP 3 khỏi lưới
+
+        Assert.Equal([1L], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal(1, vm.SelectedCount);
+        vm.ShopeeSearch = "";
+        Assert.Equal([true, false], vm.ShopeeProducts.Select(r => r.IsSelected));   // SP 3 không tự chọn lại
+        Assert.Equal(1, vm.SelectedCount);
+    }
+
+    [Fact]
+    public async Task ChonSp_DoiSoNgay_TatLoc_DoiShop_XoaTapChon()
+    {
+        var f = ShopDaGhep();
+        f.Shops.Add(Shop(8, "Shop Tám", ordersShop: 1));
+        f.Products[8] = [P(81, veApp: Cu)];
+        f.Sales[8] = TinCay([new(81, null, 0)]);
+        var (vm, _) = await LocSan(f);
+
+        Tick(vm, 1, 3);
+        vm.UnsoldPeriod = vm.UnsoldPeriods[1];                      // 2 tháng
+        Assert.Equal(0, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.False(r.IsSelected));
+
+        Tick(vm, 1);
+        vm.UnsoldFilterOn = false;                                  // tắt lọc
+        Assert.Equal(0, vm.SelectedCount);
+        vm.UnsoldFilterOn = true;                                   // bật lại: không sống lại
+        Assert.Equal(0, vm.SelectedCount);
+
+        Tick(vm, 1);
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 8);
+        Assert.Equal(0, vm.SelectedCount);
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 7);
+        Assert.Equal(0, vm.SelectedCount);                          // quay lại shop cũ cũng không còn
+    }
+
+    [Fact]
+    public async Task ChonTatCa_BoChon_DongTongVaNutTheoSoLuong()
+    {
+        var (vm, _) = await LocSan();
+        Assert.Equal("Chọn tất cả (2)", vm.SelectAllText);
+        Assert.True(vm.SelectAllUnsoldCommand.CanExecute(null));
+        Assert.False(vm.ClearUnsoldSelectionCommand.CanExecute(null));
+
+        vm.SelectAllUnsoldCommand.Execute(null);
+
+        Assert.Equal(2, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.True(r.IsSelected));
+        Assert.Equal("Yêu cầu xoá 2 SP khỏi Shopee", vm.DeleteButtonText);
+        Assert.True(vm.ClearUnsoldSelectionCommand.CanExecute(null));
+
+        vm.ClearUnsoldSelectionCommand.Execute(null);
+
+        Assert.Equal(0, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.False(r.IsSelected));
+        Assert.Equal("Yêu cầu xoá 0 SP khỏi Shopee", vm.DeleteButtonText);
+    }
+
+    // ─────────────── nút mờ / ngoại lệ shop bán chậm ───────────────
+
+    [Fact]
+    public async Task NutXoa_MoKhiChuaChon_BamDuocKhiCoChon_KemLyDo()
+    {
+        var (vm, _) = await LocSan();
+        Assert.False(vm.CanRequestDelete);
+        Assert.False(vm.RequestDeleteCommand.CanExecute(null));
+        Assert.Contains("Chưa chọn SP nào", vm.DeleteDisabledReason);
+
+        Tick(vm, 1);
+
+        Assert.True(vm.CanRequestDelete);
+        Assert.True(vm.RequestDeleteCommand.CanExecute(null));
+        Assert.Equal("", vm.DeleteDisabledReason);
+    }
+
+    [Fact]
+    public async Task NutXoa_CoCanhBaoDuLieuKhac_MoDu_KhongCoONgoaiLe()
+    {
+        var f = ShopDaGhep();
+        f.Sales[7] = f.Sales[7] with { LastPushAt = Now.AddDays(-9) };                // lâu không đẩy đơn: KHÔNG phải khoảng trống
+        var (vm, _) = await LocSan(f);
+        Tick(vm, 1);
+
+        Assert.True(vm.CoCanhBaoDuLieu);
+        Assert.False(vm.CanRequestDelete);
+        Assert.False(vm.RequestDeleteCommand.CanExecute(null));
+        Assert.Contains("không cho tạo yêu cầu xoá", vm.DeleteDisabledReason);
+
+    }
+
+    // ─────────────── bấm nút: đọc lại, xác nhận, tạo ───────────────
+
+    [Fact]
+    public async Task YeuCauXoa_DocLaiSoLieu_HoiXacNhanDayDu_TaoYeuCau_BoChon_HienKhoiPending()
+    {
+        var (vm, f) = await LocSan();
+        var truoc = f.SalesCalls.Count;
+        Tick(vm, 1, 3);
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Equal(truoc + 1, f.SalesCalls.Count);                // đọc lại ngay trước khi tạo
+        Assert.Equal((7L, (int?)30), f.SalesCalls.Last());
+        var hoi = Assert.Single(_confirms);
+        Assert.Contains("Shop Bảy", hoi);
+        Assert.Contains("shop_id 7", hoi);
+        Assert.Contains("2 SP", hoi);
+        Assert.Contains("B1, B3", hoi);
+        Assert.Contains("không hoàn tác được", hoi);
+        Assert.Contains("Xoá SP theo yêu cầu app", hoi);
+        var tao = Assert.Single(f.CreateCalls);
+        Assert.Equal((7L, 30), (tao.Shop, tao.Days));
+        Assert.Equal([1L, 3], tao.Ids);
+        Assert.Contains("Đã tạo yêu cầu xoá 2 SP", vm.DeleteMessage);
+        Assert.Equal(0, vm.SelectedCount);                          // tạo xong bỏ chọn
+        Assert.Equal($"Đang chờ extension xoá 2 SP (tạo {Now.ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.True(vm.HasDeleteStatus);
+        Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
+        Assert.False(vm.IsDeleteBusy);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_HoiXacNhan_LietKeNamSkuDau_ConLaGhiSoDu()
+    {
+        var f = new FakeShopee();
+        f.Shops.Add(Shop(7, "Shop Bảy", ordersShop: 1));
+        f.OrdersShops.Add(new SellerShopOrdersShop(1, "check-don-7", "cd7"));
+        f.Products[7] = Enumerable.Range(1, 8).Select(i => P(i, veApp: Cu)).ToList();
+        f.Sales[7] = TinCay(Enumerable.Range(1, 8).Select(i => new SellerShopSaleItem(i, null, 0)));
+        var vm = await MoShop(NewVm(f), 7);
+        vm.UnsoldFilterOn = true;
+        vm.SelectAllUnsoldCommand.Execute(null);
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        var hoi = Assert.Single(_confirms);
+        Assert.Contains("5 SKU đầu: B1, B2, B3, B4, B5 … (+3 SP nữa)", hoi);
+        Assert.Equal(8, f.CreateCalls.Single().Ids.Count);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_HubLoaiBotSp_BaoRequestedVaExcluded()
+    {
+        var (vm, f) = await LocSan();
+        f.HubExcludes.Add(3);
+        vm.SelectAllUnsoldCommand.Execute(null);
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("Đã tạo yêu cầu xoá 1 SP; Hub loại 1 SP", vm.DeleteMessage);
+        Assert.Equal("pending", f.Current!.Status);
+        Assert.StartsWith("Đang chờ extension xoá 1 SP", vm.DeleteStatusText);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_DocLaiLoaiSpVuaCoDon_BoChonKemThongBao_ChiGuiSpConDat()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1, 3);
+        f.Sales[7] = f.Sales[7] with { Items = [new(1, null, 0), new(2, Now.AddDays(-2), 4), new(3, Now.AddDays(-1), 2), new(4, null, 0, NoSku: true), new(5, null, 0)] };   // SP 3 vừa có đơn
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("1 SP vừa có đơn / không còn đạt — đã bỏ chọn", vm.DeleteMessage);
+        Assert.Equal([1L], f.CreateCalls.Single().Ids);
+        Assert.Contains("1 SP", Assert.Single(_confirms));          // hộp xác nhận chỉ nói SP còn lại
+        Assert.DoesNotContain("B3", _confirms[0]);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_DocLaiKhongConSpNaoDat_DungKhongHoiKhongTao()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1, 3);
+        f.Sales[7] = f.Sales[7] with { Items = [new(1, Now.AddDays(-1), 1), new(2, Now.AddDays(-2), 4), new(3, Now.AddDays(-1), 2), new(4, null, 0, NoSku: true), new(5, null, 0)] };
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("2 SP vừa có đơn / không còn đạt — đã bỏ chọn", vm.DeleteMessage);
+        Assert.Contains("Không còn SP nào đạt", vm.DeleteMessage);
+        Assert.Empty(_confirms);
+        Assert.Empty(f.CreateCalls);
+        Assert.Equal(0, vm.SelectedCount);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_DocLaiThayCanhBao_DungKhongHoiKhongTao_SpVanDuocChon()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1, 3);
+        f.Sales[7] = f.Sales[7] with { LastPushAt = Now.AddDays(-9) };                  // sau lúc chọn, shop check đơn ngừng đẩy đơn
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("Dữ liệu đơn có cảnh báo", vm.DeleteMessage);
+        Assert.Contains("chưa đẩy đơn lên Hub", vm.DeleteMessage);
+        Assert.Empty(_confirms);
+        Assert.Empty(f.CreateCalls);
+        Assert.True(vm.CoCanhBaoDuLieu);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_KhongXacNhan_KhongTao_VanGiuLuaChon()
+    {
+        var (vm, f) = await LocSan(confirm: false);
+        Tick(vm, 1, 3);
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Single(_confirms);
+        Assert.Empty(f.CreateCalls);
+        Assert.Contains("Đã huỷ", vm.DeleteMessage);
+        Assert.Equal(2, vm.SelectedCount);
+        Assert.False(vm.HasDeleteStatus);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_DocLaiLoi_KhongTao_KhongHoi()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1);
+        f.SalesFails = new HttpRequestException("503");
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("Không đọc lại được số liệu bán", vm.DeleteMessage);
+        Assert.Empty(_confirms);
+        Assert.Empty(f.CreateCalls);
+        Assert.Equal(1, vm.SelectedCount);
+        Assert.False(vm.IsDeleteBusy);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_HubTuChoiLucTao_BaoLoi_DocLaiTrangThai()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1);
+        f.CreateFails = new HttpRequestException("Hub từ chối tạo yêu cầu xoá (409 no-eligible-items).");
+        var docTruoc = f.CurrentCalls;
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("Hub lọc lại và loại hết SP", vm.DeleteMessage);
+        Assert.Single(f.CreateCalls);
+        Assert.Equal(docTruoc + 1, f.CurrentCalls);
+        Assert.False(vm.IsDeleteBusy);
+        Assert.False(vm.HasDeleteStatus);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_DoiShopTrongLucDocLai_HuyKhongTao()
+    {
+        var f = ShopDaGhep();
+        f.Shops.Add(Shop(8, "Shop Tám", ordersShop: 1));
+        f.Products[8] = [P(81, veApp: Cu)];
+        f.Sales[8] = TinCay([new(81, null, 0)]);
+        var (vm, _) = await LocSan(f);
+        Tick(vm, 1);
+        var docLai = false;
+        f.SalesHook = (shop, days) =>
+        {
+            if (docLai && shop == 7) vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 8);
+            return Task.FromResult<SellerShopSalesResponse?>(f.Sales[shop] with { WindowDays = days });
+        };
+        docLai = true;
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("đã đổi trong lúc đọc số liệu", vm.DeleteMessage);
+        Assert.Empty(_confirms);
+        Assert.Empty(f.CreateCalls);
+    }
+
+    // ─────────────── khối trạng thái ───────────────
+
+    private static SellerShopDeleteRequestInfo YC(string status, int req = 3, DateTimeOffset? finished = null, int? del = null, int? notDel = null,
+        bool? stopped = null, string? msg = null) =>
+        new(41, 7, status, Now.AddHours(-2), 30, req, 0, finished, del, notDel, stopped, msg);
+
+    [Fact]
+    public async Task KhoiTrangThai_BaKieuVaAn_DocKhiChonShopVaLamMoi()
+    {
+        var f = ShopDaGhep();
+        var vm = await MoShop(NewVm(f), 7);
+        Assert.False(vm.HasDeleteStatus);                           // 404 → ẩn khối
+        Assert.Equal("", vm.DeleteStatusText);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+        var docBanDau = f.CurrentCalls;
+        Assert.True(docBanDau >= 1);
+
+        f.Current = YC("pending");
+        await vm.RefreshSyncScreenCommand.ExecuteAsync(null);       // "Làm mới" đọc lại
+        Assert.True(f.CurrentCalls > docBanDau);
+        Assert.Equal($"Đang chờ extension xoá 3 SP (tạo {Now.AddHours(-2).ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
+
+        f.Current = YC("done", finished: Now.AddHours(-1), del: 2, notDel: 1);
+        await vm.RefreshSyncScreenCommand.ExecuteAsync(null);
+        Assert.Equal($"Lần xoá gần nhất {Now.AddHours(-1).ToLocalTime():dd/MM HH:mm}: đã xoá 2, không xoá 1", vm.DeleteStatusText);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+
+        f.Current = YC("done", finished: Now.AddHours(-1), del: 1, notDel: 0, stopped: true);
+        await vm.RefreshSyncScreenCommand.ExecuteAsync(null);
+        Assert.Equal($"Lần xoá gần nhất {Now.AddHours(-1).ToLocalTime():dd/MM HH:mm}: đã xoá 1, không xoá 0, đã dừng giữa chừng", vm.DeleteStatusText);
+
+        f.Current = YC("cancelled");
+        await vm.RefreshSyncScreenCommand.ExecuteAsync(null);
+        Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ", vm.DeleteStatusText);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+
+        f.Current = null;                                           // lại 404 → ẩn
+        await vm.RefreshSyncScreenCommand.ExecuteAsync(null);
+        Assert.False(vm.HasDeleteStatus);
+    }
+
+    [Fact]
+    public async Task KhoiTrangThai_DoiShop_ThayBangCuaShopMoi_LoiDocThiBaoLoi()
+    {
+        var f = ShopDaGhep();
+        f.Shops.Add(Shop(8, "Shop Tám", ordersShop: 1));
+        f.Products[8] = [P(81, veApp: Cu)];
+        f.Current = YC("pending");
+        var vm = await MoShop(NewVm(f), 7);
+        Assert.True(vm.HasDeleteStatus);
+
+        f.Current = null;
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 8);
+        await vm.RefreshShopeeProductsAsync();
+        Assert.False(vm.HasDeleteStatus);                           // không để lại khối của shop trước
+
+        f.CurrentFails = new HttpRequestException("Hub chết");
+        await vm.RefreshShopeeProductsAsync();
+        Assert.Contains("Không đọc được yêu cầu xoá từ Hub", vm.DeleteStatusError);
+        Assert.Contains("Hub chết", vm.DeleteStatusError);
+    }
+
+    [Fact]
+    public async Task DoiShop_BoThongBaoVaKhoiTrangThaiCuaShopTruoc_KhongChoDocXongMoiBo()
+    {
+        var f = ShopDaGhep();
+        f.Shops.Add(Shop(8, "Shop Tám", ordersShop: 1));
+        f.Products[8] = [P(81, veApp: Cu)];
+        f.Sales[8] = TinCay([new(81, null, 0)]);
+        f.Current = YC("pending");
+        var (vm, _) = await LocSan(f);
+        Tick(vm, 1);
+        await vm.RequestDeleteCommand.ExecuteAsync(null);               // có DeleteMessage + khối trạng thái của shop 7
+        Assert.NotEqual("", vm.DeleteMessage);
+        Assert.True(vm.HasDeleteStatus);
+
+        f.CurrentFails = new HttpRequestException("Hub chậm");           // đọc trạng thái shop 8 thất bại: khối của shop 7 cũng không được ở lại
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 8);
+
+        Assert.Equal("", vm.DeleteMessage);
+        Assert.False(vm.HasDeleteStatus);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+    }
+
+    // ─────────────── huỷ yêu cầu ───────────────
+
+    [Fact]
+    public async Task HuyYeuCau_KhongXacNhan_KhongGoiHub()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("pending");
+        var vm = await MoShop(NewVm(f, confirm: false), 7);
+
+        await vm.CancelDeleteRequestCommand.ExecuteAsync(null);
+
+        Assert.Empty(f.CancelCalls);
+        Assert.Contains("Huỷ yêu cầu xoá 3 SP", Assert.Single(_confirms));
+        Assert.StartsWith("Đang chờ extension", vm.DeleteStatusText);
+    }
+
+    [Fact]
+    public async Task HuyYeuCau_XacNhan_GoiHubDungId_KhoiThanhDaHuy()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("pending");
+        var vm = await MoShop(NewVm(f), 7);
+
+        await vm.CancelDeleteRequestCommand.ExecuteAsync(null);
+
+        Assert.Equal([(7L, 41L)], f.CancelCalls);
+        Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ", vm.DeleteStatusText);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+        Assert.Equal("Đã huỷ yêu cầu xoá.", vm.DeleteMessage);
+    }
+
+    [Fact]
+    public async Task HuyYeuCau_HubTuChoi409_BaoLoi_DocLaiTrangThaiThat()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("pending");
+        var vm = await MoShop(NewVm(f), 7);
+        f.CancelFails = new HttpRequestException("Hub từ chối huỷ yêu cầu xoá (409 delete-request-not-pending).");
+        f.Current = YC("done", finished: Now, del: 3, notDel: 0);     // trong lúc đó extension đã xoá xong
+
+        await vm.CancelDeleteRequestCommand.ExecuteAsync(null);
+
+        Assert.Contains("Không huỷ được", vm.DeleteMessage);
+        Assert.Contains("delete-request-not-pending", vm.DeleteMessage);
+        Assert.StartsWith("Lần xoá gần nhất", vm.DeleteStatusText);   // khối cập nhật đúng thực tế
+        Assert.False(vm.IsDeleteBusy);
+    }
+
+    // ═══════════════ Vòng sửa 1 (phản biện 2026-11-27): R2, R3, allowOrderGap đi theo yêu cầu, trạng thái unconfirmed ═══════════════
+
+    [Fact]
+    public async Task R2_KhongCoDonNaoTrongCuaSo_KhongHienOTickKhongMoNut_DuTickTay()
+    {
+        var f = ShopDaGhep();
+        f.Sales[7] = f.Sales[7] with { Match = new SellerShopOrderMatch(0, 0, 0), LongestGap = new SellerShopOrderGap(Now.AddDays(-30), Now) };   // Hub có đơn từ trước nhưng 0 đơn trong cửa sổ, vừa đẩy đơn
+        var (vm, _) = await LocSan(f);
+        Tick(vm, 1);
+
+        Assert.True(vm.CoCanhBaoDuLieu);
+        Assert.Contains("Không có đơn nào trong 30 ngày", vm.UnsoldWarning);
+        Assert.False(vm.CanRequestDelete);
+        Assert.Contains("không cho tạo yêu cầu xoá", vm.DeleteDisabledReason);
+    }
+
+    [Fact]
+    public async Task R3_HopXacNhanTao_NoiHetHan24Gio_VaHubTuKiemLai_KhongConCauHubSeLocLai()
+    {
+        var (vm, _) = await LocSan();
+        Tick(vm, 1);
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        var hoi = Assert.Single(_confirms);
+        Assert.Contains("hết hạn sau 24 giờ", hoi);
+        Assert.DoesNotContain("Hub sẽ lọc lại lần nữa", hoi);
+        Assert.Contains("không hoàn tác được", hoi);
+    }
+
+    [Fact]
+    public async Task R3_HopXacNhanHuy_NoiLoKeTiepVaKhongLayLaiDuoc()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("pending");
+        var vm = await MoShop(NewVm(f, confirm: false), 7);
+
+        await vm.CancelDeleteRequestCommand.ExecuteAsync(null);
+
+        var hoi = Assert.Single(_confirms);
+        Assert.Contains("Nếu extension đang xoá, lượt xoá dừng từ lô kế tiếp; SP đã xoá trước đó không lấy lại được.", hoi);
+        Assert.DoesNotContain("SP vẫn còn trên Shopee", hoi);
+    }
+
+    [Fact]
+    public async Task R3_TrangThaiCancelled_CoDeletedCount_HienDaXoaTruocKhiDung_HetHanNoiLyDo()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("cancelled", del: 4);
+        var vm = await MoShop(NewVm(f), 7);
+        Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ (đã xoá 4 SP trước khi dừng)", vm.DeleteStatusText);
+
+        f.Current = YC("cancelled");                                 // huỷ khi chưa xoá gì: không thêm ngoặc
+        await vm.RefreshShopeeProductsAsync();
+        Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ", vm.DeleteStatusText);
+
+        f.Current = YC("cancelled", msg: "hết hạn sau 24 giờ");      // R1c: Hub tự huỷ vì quá hạn
+        await vm.RefreshShopeeProductsAsync();
+        Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ — hết hạn sau 24 giờ", vm.DeleteStatusText);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task R4_TrangThaiUnconfirmed_HienDaGuiXoaXSpChuaXacNhan_KhongCoNutHuy()
+    {
+        var f = ShopDaGhep();
+        f.Current = YC("unconfirmed", req: 5) with { AttemptedCount = 3, Stopped = true };
+        var vm = await MoShop(NewVm(f), 7);
+
+        Assert.Equal("Đã gửi xoá 3 SP nhưng chưa xác nhận được — mở extension để xác nhận lại", vm.DeleteStatusText);
+        Assert.True(vm.HasDeleteStatus);
+        Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));     // chỉ pending mới huỷ được
+
+        f.Current = YC("unconfirmed", req: 5);                             // Hub không trả AttemptedCount → lùi về số SP của yêu cầu
+        await vm.RefreshShopeeProductsAsync();
+        Assert.StartsWith("Đã gửi xoá 5 SP nhưng chưa xác nhận được", vm.DeleteStatusText);
+    }
+
+    [Fact]
+    public async Task R1_HubTuChanSalesDataWarning_AppBaoLyDoKemChuCanhBao_KhongTaoYeuCau()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1);
+        f.CreateFails = new HttpRequestException("Hub từ chối tạo yêu cầu xoá (409 sales-data-warning). Shop check đơn chưa đẩy đơn lên Hub từ 10/11/2026.");
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Contains("Hub tự kiểm lại dữ liệu đơn và thấy cảnh báo", vm.DeleteMessage);
+        Assert.Contains("chưa đẩy đơn lên Hub từ 10/11/2026", vm.DeleteMessage);
+        Assert.False(vm.HasDeleteStatus);
+    }
+
+    // ═══════════════ Vòng sửa 2: S1 thu hẹp ngoại lệ "shop bán chậm" ═══════════════
+
+    // ═══════════════ Vòng sửa 3 (T1–T3): bỏ hẳn ngoại lệ "shop bán chậm" ═══════════════
+
+    /// <summary>Bật lọc với số liệu bán <paramref name="sales"/> cho cửa sổ <paramref name="days"/> (null = 1 tháng mặc định); trả VM đã chọn SP 1.</summary>
+    private async Task<(MainViewModel Vm, FakeShopee F)> LocVoiSoLieu(SellerShopSalesResponse sales, int? days = null)
+    {
+        var f = ShopDaGhep();
+        f.Sales[7] = f.Sales[7] with
+        {
+            OrdersFrom = sales.OrdersFrom, OrdersTo = sales.OrdersTo, LastPushAt = sales.LastPushAt, LongestGap = sales.LongestGap, Match = sales.Match,
+        };
+        var vm = await MoShop(NewVm(f), 7);
+        if (days is { } d)
+        {
+            vm.UnsoldPeriod = vm.UnsoldPeriods.Last();                  // "Tự nhập"
+            vm.UnsoldCustomDays = d.ToString();
+        }
+        vm.UnsoldFilterOn = true;
+        await Task.Delay(30);
+        Assert.True(vm.CanUseUnsoldFilter, vm.UnsoldDisabledHint + vm.UnsoldSummary);
+        if (vm.ShopeeProducts.Count > 0) vm.SelectAllUnsoldCommand.Execute(null);        // N = 180: SP mới về app 100 ngày trước chưa đủ tuổi → lưới rỗng, chỉ kiểm cảnh báo
+        return (vm, f);
+    }
+
+    private static SellerShopSalesResponse So(DateTimeOffset from, DateTimeOffset? to, SellerShopOrderGap? gap, SellerShopOrderMatch match) =>
+        new(1, from, [], to, Now.AddHours(-1), gap, match);
+
+    private async Task KiemChanHoanToan(MainViewModel vm, FakeShopee f, string kyVongTrongCanhBao)
+    {
+        Assert.True(vm.CoCanhBaoDuLieu);
+        Assert.Contains(kyVongTrongCanhBao, vm.UnsoldWarning);
+        Assert.False(vm.CanRequestDelete);
+        Assert.False(vm.RequestDeleteCommand.CanExecute(null));
+        Assert.Contains("không cho tạo yêu cầu xoá", vm.DeleteDisabledReason);
+        await vm.RequestDeleteCommand.ExecuteAsync(null);               // ép gọi: vẫn không được tạo
+        Assert.Empty(f.CreateCalls);
+        Assert.Empty(_confirms);
+    }
+
+    [Fact]
+    public async Task T_Probe1_HaiDotDonDon_N30_ChanKhongConONgoaiLe()
+    {
+        var (vm, f) = await LocVoiSoLieu(So(Now.AddDays(-60), Now.AddDays(-2), new SellerShopOrderGap(Now.AddDays(-30), Now.AddDays(-16)), new SellerShopOrderMatch(20, 20, 20)));
+        Assert.Contains("không có đơn nào trên Hub", vm.UnsoldWarning);
+        Assert.False(vm.CanRequestDelete);
+        Assert.Empty(f.CreateCalls);
+    }
+
+    [Fact]
+    public async Task T_Probe2_N180_MoiHaiMuoiBonNgayHaiDon_Chan()
+    {
+        var (vm, f) = await LocVoiSoLieu(So(Now.AddDays(-200), Now.AddDays(-2), new SellerShopOrderGap(Now.AddDays(-30), Now.AddDays(-16)), new SellerShopOrderMatch(100, 90, 80)), days: 180);
+        Assert.True(vm.CoCanhBaoDuLieu);
+        Assert.Contains("không có đơn nào trên Hub", vm.UnsoldWarning);
+        Assert.False(vm.CanRequestDelete);
+        Assert.Empty(f.CreateCalls);
+    }
+
+    [Fact]
+    public async Task T_Probe3_N10_HaiMuoiDonDonTrong1Ngay_Chan()
+    {
+        var (vm, f) = await LocVoiSoLieu(So(Now.AddDays(-20), Now.AddDays(-9), new SellerShopOrderGap(Now.AddDays(-9), Now), new SellerShopOrderMatch(20, 20, 20)), days: 10);
+        Assert.Contains("không có đơn nào trên Hub", vm.UnsoldWarning);
+        Assert.False(vm.CanRequestDelete);
+        Assert.Empty(f.CreateCalls);
+    }
+
+    [Fact]
+    public async Task T_Probe4_ChiConDonHuyDoVe_OrdersToLaDonKhongHuy_Chan()
+    {
+        var (vm, f) = await LocVoiSoLieu(So(Now.AddDays(-90), Now.AddDays(-21), new SellerShopOrderGap(Now.AddDays(-21), Now), new SellerShopOrderMatch(100, 90, 80)), days: 60);
+        await KiemChanHoanToan(vm, f, "Đơn (không huỷ) mới nhất trên Hub là ngày");
+    }
+
+    [Fact]
+    public async Task T_Probe5_CoDonGioTuongLai_OrdersToBoQuaDonDo_Chan()
+    {
+        var (vm, f) = await LocVoiSoLieu(So(Now.AddDays(-90), Now.AddDays(-20), new SellerShopOrderGap(Now.AddDays(-20), Now), new SellerShopOrderMatch(100, 90, 80)));
+        await KiemChanHoanToan(vm, f, "Đơn (không huỷ) mới nhất trên Hub là ngày");
+    }
+
+    [Fact]
+    public async Task T1_KhongConONgoaiLe_ChiCoKhoangTrong10Ngay_NutVanMo_KhongCoOTick()
+    {
+        // Ca trước đây "miễn được bằng ô tick": chỉ còn khoảng trống 10 ngày, đơn mới nhất tươi. Giờ chặn như mọi cảnh báo khác.
+        var f = ShopDaGhep();
+        f.Sales[7] = CoKhoangTrongThoi(f.Sales[7]);
+        var (vm, _) = await LocSan(f);
+        Tick(vm, 1);
+
+        Assert.True(vm.CoCanhBaoDuLieu);
+        Assert.False(vm.CanRequestDelete);
+        Assert.Contains("không cho tạo yêu cầu xoá", vm.DeleteDisabledReason);
+        Assert.DoesNotContain(typeof(MainViewModel).GetProperties(), p => p.Name.Contains("SlowShop"));
+        Assert.DoesNotContain(typeof(IShopeeShopsService).GetMethod(nameof(IShopeeShopsService.CreateDeleteRequestAsync))!.GetParameters(), p => p.Name!.Contains("allow", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ManLocDot1_VanHienCanhBaoKhoangTrong_KhongChanLoc()
+    {
+        // Màn lọc (đợt 1) không phụ thuộc đợt 2: khoảng trống > 7 ngày vẫn hiện cảnh báo và vẫn lọc ra SP như trước.
+        var f = ShopDaGhep();
+        f.Sales[7] = CoKhoangTrongThoi(f.Sales[7]);
+        var (vm, _) = await LocSan(f);
+
+        Assert.Equal(2, vm.ShopeeProducts.Count);
+        Assert.StartsWith($"Từ {Now.AddDays(-10).ToLocalTime():dd/MM/yyyy} đến {Now.ToLocalTime():dd/MM/yyyy} không có đơn nào trên Hub", vm.UnsoldWarning);
+        Assert.True(vm.CoCanhBaoDuLieu);
+    }
+
+    // ── T5: yêu cầu xoá cần số ngày đang lọc >= SellerShopLimits.MinDeleteDays (30); màn lọc vẫn nhận mọi số ngày ──
+
+    [Fact]
+    public async Task T5_LocDuoi30Ngay_NutXoaMoKemLyDo_NhungManLocVanLocBinhThuong()
+    {
+        var f = ShopDaGhep();
+        var vm = await MoShop(NewVm(f), 7);
+        vm.UnsoldPeriod = vm.UnsoldPeriods.Last();                    // "Tự nhập"
+        vm.UnsoldCustomDays = "29";
+        vm.UnsoldFilterOn = true;
+        await Task.Delay(30);
+
+        Assert.True(vm.CanUseUnsoldFilter);                           // màn lọc nhận 29 ngày như cũ
+        Assert.Equal([1L, 3], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.True(vm.ShowSelectColumn);                             // vẫn chọn được SP
+        vm.SelectAllUnsoldCommand.Execute(null);
+        Assert.Equal(2, vm.SelectedCount);
+
+        Assert.False(vm.CanRequestDelete);
+        Assert.False(vm.RequestDeleteCommand.CanExecute(null));
+        Assert.Contains("Chỉ xoá được khi lọc từ 30 ngày trở lên", vm.DeleteDisabledReason);
+        await vm.RequestDeleteCommand.ExecuteAsync(null);             // ép gọi: không đọc Hub, không hỏi, không tạo
+        Assert.Empty(f.CreateCalls);
+        Assert.Empty(_confirms);
+    }
+
+    [Fact]
+    public async Task T5_Loc1Ngay_VaBien29Va30_ChiTu30MoiBamDuoc()
+    {
+        var f = ShopDaGhep();
+        var vm = await MoShop(NewVm(f), 7);
+        vm.UnsoldPeriod = vm.UnsoldPeriods.Last();
+        vm.UnsoldFilterOn = true;
+
+        foreach (var (ngay, duoc) in new[] { ("1", false), ("29", false), ("30", true), ("31", true) })
+        {
+            vm.UnsoldCustomDays = ngay;
+            await Task.Delay(30);
+            Assert.True(vm.CanUseUnsoldFilter, ngay);
+            Assert.NotEmpty(vm.ShopeeProducts);
+            vm.ClearUnsoldSelectionCommand.Execute(null);
+            vm.SelectAllUnsoldCommand.Execute(null);
+            Assert.Equal(duoc, vm.CanRequestDelete);
+            Assert.Equal(duoc, vm.DeleteDisabledReason.Length == 0);
+        }
+    }
+
+    [Fact]
+    public async Task T5_MocMotThang_BamDuocBinhThuong()
+    {
+        var (vm, f) = await LocSan();                                  // "1 tháng" = 30 ngày
+        Tick(vm, 1);
+
+        Assert.True(vm.CanRequestDelete);
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+        Assert.Equal(30, Assert.Single(f.CreateCalls).Days);
     }
 }

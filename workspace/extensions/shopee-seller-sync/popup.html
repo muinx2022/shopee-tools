@@ -15,6 +15,12 @@
     #status { margin-top: 10px; white-space: pre-line; }
     #last { margin-top: 10px; padding-top: 8px; border-top: 1px solid #ebe7e3; color: #675f5a; white-space: pre-line; }
     .ok { color: #1f8a4c; } .bad { color: #c22b1e; }
+    .pub-zone { margin-top: 18px; padding: 10px; border: 1px solid #86efac; background: #f0fdf4; border-radius: 8px; }
+    .pz-title { font-weight: 700; color: #166534; margin-bottom: 6px; }
+    #pubBtn, #pubGo, #pubStopBtn { background: #15803d; color: #fff; width: 100%; }
+    #pubGo { width: auto; } #pubStopBtn { margin-top: 8px; }
+    #pubBtn:disabled, #pubGo:disabled, #pubStopBtn:disabled { opacity: .6; cursor: default; }
+    #pubPanel { margin-top: 8px; } #pubSummary, #pubStatus { white-space: pre-line; margin-bottom: 6px; } #pubStatus { margin-top: 8px; }
     .danger-zone { margin-top: 26px; padding: 10px; border: 1px solid #fca5a5; background: #fef2f2; border-radius: 8px; }
     .dz-title { font-weight: 700; color: #991b1b; margin-bottom: 6px; }
     #delBtn, #delGo, #stopBtn { background: #b91c1c; color: #fff; width: 100%; }
@@ -23,17 +29,37 @@
     #delPanel { margin-top: 8px; } #delSummary, #delStatus { white-space: pre-line; margin-bottom: 6px; } #delStatus { margin-top: 8px; }
     #delTyped { width: 110px; padding: 6px; margin-right: 6px; }
     .grey { background: #e5e1dd; color: #2c2724; }
+    .dl-zone { margin-top: 14px; padding-top: 10px; border-top: 1px solid #fca5a5; }
+    #dlView, #dlGo, #dlStop, #dlReconf { background: #b91c1c; color: #fff; width: 100%; }
+    #dlGo { width: auto; } #dlStop { margin-top: 8px; }
+    #dlView:disabled, #dlGo:disabled, #dlStop:disabled, #dlReconf:disabled { opacity: .6; cursor: default; }
+    #dlUnc { margin-bottom: 6px; white-space: pre-line; color: #991b1b; }
+    #dlPanel { margin-top: 8px; } #dlSummary, #dlStatus, #dlReq, #dlWarn { white-space: pre-line; margin-bottom: 6px; } #dlStatus { margin-top: 8px; }
+    #dlWarn { color: #991b1b; font-weight: 600; } #dlReq { color: #675f5a; }
+    #dlTyped { width: 110px; padding: 6px; margin-right: 6px; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <h1>Shopee Seller Sync</h1>
     <p>Mở Seller Centre của shop cần đồng bộ (banhang.shopee.vn), rồi bấm nút dưới. Đồng bộ chỉ ĐỌC danh sách SP (Đang hoạt động + Bản nháp)
-      và gửi lên Hub. Riêng nút đỏ "Xoá tất cả bản nháp" bên dưới là thao tác XOÁ thật trên Shopee.</p>
+      và gửi lên Hub. Nút xanh "Hiển thị tất cả bản nháp" ĐĂNG thật các bản nháp đủ điều kiện lên Shopee; nút đỏ "Xoá tất cả bản nháp" bên dưới là thao tác XOÁ thật. Khối "Xoá SP theo yêu cầu app" XOÁ SP ĐANG BÁN khỏi Shopee theo yêu cầu tạo trên app (không hoàn tác được).</p>
     <button id="syncBtn" type="button">Đồng bộ SP</button>
     <button id="optBtn" type="button">Cài đặt Hub</button>
     <div id="status"></div>
     <div id="last"></div>
+    <div class="pub-zone">
+      <div class="pz-title">Hiển thị bản nháp</div>
+      <button id="pubBtn" type="button">Hiển thị tất cả bản nháp</button>
+      <div id="pubPanel" hidden>
+        <div id="pubSummary"></div>
+        <button id="pubGo" type="button">Xác nhận</button>
+        <button id="pubCopy" type="button" class="grey" hidden>Chép SKU bỏ qua</button>
+        <button id="pubCancel" type="button" class="grey">Huỷ</button>
+      </div>
+      <div id="pubStatus"></div>
+      <button id="pubStopBtn" type="button" hidden>Dừng hiển thị</button>
+    </div>
     <div class="danger-zone">
       <div class="dz-title">Vùng nguy hiểm</div>
       <button id="delBtn" type="button">Xoá tất cả bản nháp</button>
@@ -45,6 +71,24 @@
       </div>
       <div id="delStatus"></div>
       <button id="stopBtn" type="button" hidden>Dừng xoá</button>
+      <div class="dl-zone">
+        <div class="dz-title">Xoá SP theo yêu cầu app</div>
+        <div id="dlReq">Đang hỏi Hub…</div>
+        <div id="dlWarn" hidden></div>
+        <button id="dlView" type="button" hidden>Xem &amp; xoá</button>
+        <div id="dlUnc" hidden>
+          <div id="dlUncText"></div>
+          <button id="dlReconf" type="button">Xác nhận lại lần xoá trước</button>
+        </div>
+        <div id="dlPanel" hidden>
+          <div id="dlSummary"></div>
+          <input id="dlTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng">
+          <button id="dlGo" type="button">Xoá SP</button>
+          <button id="dlCancel" type="button" class="grey">Huỷ</button>
+        </div>
+        <div id="dlStatus"></div>
+        <button id="dlStop" type="button" hidden>Dừng xoá SP</button>
+      </div>
     </div>
   </div>
   <script type="module" src="popup.js"></script>

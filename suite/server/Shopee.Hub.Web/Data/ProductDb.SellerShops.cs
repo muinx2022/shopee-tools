@@ -356,7 +356,16 @@ WHERE shop_id = $1 AND upper(btrim(parent_sku)) = ANY($2) ORDER BY item_id;";
     /// (<see cref="SellerShopSalesCalc"/>): SP chưa mất nhận số liệu bán, SP đã mất chỉ góp vào tỉ lệ khớp.</summary>
     public async Task<List<SellerShopSaleCandidate>> GetSellerShopSaleCandidatesAsync(long shopId, CancellationToken ct)
     {
-        const string sql = "SELECT item_id, name, parent_sku, gone_at IS NOT NULL FROM seller_shop_products WHERE shop_id = $1 ORDER BY item_id;";
+        // R7 (GĐ15 đợt 2): SP đã GỠ CỨNG sau khi xoá (outcome 'deleted' của yêu cầu xoá) vẫn góp SKU / tên vào tỉ lệ khớp như SP đã mất — không thì mỗi lần xoá
+        // làm tụt tỉ lệ khớp của shop và dần chặn luôn việc xoá tiếp. Chỉ lấy id không còn dòng thật (SP đồng bộ lại thì dòng thật thắng).
+        const string sql = @"
+SELECT item_id, name, parent_sku, gone_at IS NOT NULL FROM seller_shop_products WHERE shop_id = $1
+UNION ALL
+SELECT DISTINCT i.item_id, i.name, i.sku, true
+FROM seller_shop_delete_request_items i JOIN seller_shop_delete_requests r ON r.id = i.request_id
+WHERE r.shop_id = $1 AND i.outcome = 'deleted'
+  AND NOT EXISTS (SELECT 1 FROM seller_shop_products p WHERE p.shop_id = r.shop_id AND p.item_id = i.item_id)
+ORDER BY 1;";
         var list = new List<SellerShopSaleCandidate>();
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, conn);

@@ -293,6 +293,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var w in _pinnedWarnings.Concat(warnings)) Warnings.Add(Redact(w));
         OnPropertyChanged(nameof(HasErrors));
         OnPropertyChanged(nameof(HasWarnings));
+        OnPropertyChanged(nameof(ShowWarningsPanel));
     }
 
     private bool CanSave() => !LoadFailed;

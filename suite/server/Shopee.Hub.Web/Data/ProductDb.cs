@@ -242,6 +242,40 @@ WHERE p.item_id = x.item_id
 ALTER TABLE seller_shops ADD COLUMN IF NOT EXISTS orders_shop_id bigint;
 ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS first_seen_at timestamptz;
 UPDATE seller_shop_products SET first_seen_at = synced_at WHERE first_seen_at IS NULL;"),
+        // GĐ15 đợt 2: yêu cầu xoá SP đang hoạt động (app tạo → extension xoá trên Seller Centre → báo kết quả; xem ProductDb.SellerShopDeletes.cs).
+        // seller_shop_delete_requests = một yêu cầu (status pending / done / cancelled; excluded_count = số SP Hub loại lúc tạo);
+        // seller_shop_delete_request_items = các SP của yêu cầu (sku / name chụp lúc tạo, outcome = deleted / not-deleted khi extension báo,
+        // null = chưa biết). Unique index MỘT PHẦN: mỗi shop chỉ có một yêu cầu pending. Không khoá ngoại tới seller_shop_products (dòng SP bị
+        // gỡ hẳn sau khi xoá, yêu cầu vẫn phải giữ). Idempotent: IF NOT EXISTS.
+        (10, @"
+CREATE TABLE IF NOT EXISTS seller_shop_delete_requests (
+  id                bigserial PRIMARY KEY,
+  shop_id           bigint NOT NULL,
+  status            text NOT NULL,
+  days              int NOT NULL,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  finished_at       timestamptz,
+  deleted_count     int,
+  not_deleted_count int,
+  stopped           bool,
+  message           text,
+  excluded_count    int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_ssdr_shop_created ON seller_shop_delete_requests(shop_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ssdr_shop_pending ON seller_shop_delete_requests(shop_id) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS seller_shop_delete_request_items (
+  request_id bigint NOT NULL REFERENCES seller_shop_delete_requests(id) ON DELETE CASCADE,
+  item_id    bigint NOT NULL,
+  sku        text,
+  name       text,
+  outcome    text,
+  PRIMARY KEY (request_id, item_id)
+);"),
+        // GĐ15 đợt 2 vòng sửa 1: yêu cầu xoá nhớ shop check đơn đang ghép LÚC TẠO (orders_shop_id — ghép đổi sau đó thì pending trả 409 orders-shop-changed;
+        // null = không rõ → coi là đã đổi, phía an toàn) (vòng sửa 3 đã BỎ cột allow_order_gap cùng ngoại lệ "shop bán chậm" — migration chưa deploy nên sửa thẳng). Migration RIÊNG (không sửa 10)
+        // để DB đã áp bản 10 vẫn lên được. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (11, @"
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS orders_shop_id bigint;"),
     };
 
     public ProductDb(string connString)

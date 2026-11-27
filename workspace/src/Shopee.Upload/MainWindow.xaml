@@ -24,6 +24,8 @@
         <Style x:Key="field" TargetType="{x:Type StackPanel}">
             <Setter Property="Margin" Value="0,0,12,10" />
         </Style>
+        <!-- Cầu nối DataContext cho cột ô tick của lưới SP (GridViewColumn không nằm trong cây hiển thị). -->
+        <local:BindingProxy x:Key="vmProxy" Data="{Binding}" />
     </Window.Resources>
 
     <Grid Margin="16,14,16,16">
@@ -53,14 +55,32 @@
                     <Run Text="File cấu hình:" />
                     <Run Text="{Binding StorePath, Mode=OneWay}" />
                 </TextBlock>
-                <!-- GĐ10b: chọn màn. -->
-                <StackPanel Orientation="Horizontal" Margin="0,10,0,0"
-                            Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
-                    <RadioButton GroupName="screen" Content="Đồng bộ Shopee" IsChecked="{Binding IsSyncScreen}" Margin="0,0,16,0"
-                                 FontWeight="Medium" AutomationProperties.Name="Màn Đồng bộ Shopee" />
-                    <RadioButton GroupName="screen" Content="Cấu hình &amp; xuất Excel" IsChecked="{Binding IsConfigScreen}"
-                                 FontWeight="Medium" AutomationProperties.Name="Màn Cấu hình và xuất Excel" />
-                </StackPanel>
+                <!-- Thanh tab chọn màn (GĐ10b): Đồng bộ Shopee | Xuất Excel | Cấu hình. App còn phần trình duyệt (GĐ5) không có
+                     màn đồng bộ → ẩn tab đó, hai tab còn lại vẫn hiện để với tới proxy / nhịp chạy ở tab Cấu hình. -->
+                <Border Margin="0,10,0,0" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Style="{StaticResource screenTab}" GroupName="screen" Content="Đồng bộ Shopee" IsChecked="{Binding IsSyncScreen}"
+                                     AutomationProperties.Name="Màn Đồng bộ Shopee"
+                                     Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}" />
+                        <!-- Tab này là màn danh sách shop + thanh xuất; app còn phần trình duyệt thì không có thanh xuất → gọi là "Tài khoản". -->
+                        <RadioButton GroupName="screen" IsChecked="{Binding IsConfigScreen}">
+                            <RadioButton.Style>
+                                <Style TargetType="{x:Type RadioButton}" BasedOn="{StaticResource screenTab}">
+                                    <Setter Property="Content" Value="Xuất Excel" />
+                                    <Setter Property="AutomationProperties.Name" Value="Màn Xuất Excel" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowBrowserFeatures}" Value="True">
+                                            <Setter Property="Content" Value="Tài khoản" />
+                                            <Setter Property="AutomationProperties.Name" Value="Màn Tài khoản" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </RadioButton.Style>
+                        </RadioButton>
+                        <RadioButton Style="{StaticResource screenTab}" GroupName="screen" Content="Cấu hình" IsChecked="{Binding IsSettingsScreen}"
+                                     AutomationProperties.Name="Màn Cấu hình" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="● Có thay đổi chưa lưu" Foreground="{StaticResource WarningBrush}" VerticalAlignment="Center"
@@ -76,266 +96,280 @@
         </Grid>
 
         <!-- ══════════ LỖI / CẢNH BÁO (kiểm lại mỗi lần sửa ô) ══════════ -->
-        <ScrollViewer Grid.Row="1" MaxHeight="130" VerticalScrollBarVisibility="Auto" Margin="0,0,0,12"
-                      Visibility="{Binding HasErrors, Converter={StaticResource BoolToVis}}">
-            <Border Background="{StaticResource DangerBgBrush}" CornerRadius="6" Padding="14,8">
-                <StackPanel>
-                    <TextBlock Text="Lỗi — sửa xong mới lưu được:" FontWeight="Medium" Foreground="{StaticResource DangerBrush}" />
-                    <ItemsControl ItemsSource="{Binding Errors}" Margin="0,4,0,0">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding StringFormat='• {0}'}" Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" />
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </Border>
+        <ScrollViewer Grid.Row="1" MaxHeight="130" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <Border Background="{StaticResource DangerBgBrush}" CornerRadius="6" Padding="14,8" Margin="0,0,0,12"
+                        Visibility="{Binding HasErrors, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Lỗi — sửa xong mới lưu được:" FontWeight="Medium" Foreground="{StaticResource DangerBrush}" />
+                        <ItemsControl ItemsSource="{Binding Errors}" Margin="0,4,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding StringFormat='• {0}'}" Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+                <!-- Cảnh báo thường là về shop → hiện ở mọi tab trừ màn Đồng bộ Shopee (không nằm trong tab Cấu hình). -->
+                <Border Background="{StaticResource WarningBgBrush}" CornerRadius="6" Padding="14,8" Margin="0,0,0,12"
+                        Visibility="{Binding ShowWarningsPanel, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="Cảnh báo (vẫn lưu được):" FontWeight="Medium" Foreground="{StaticResource WarningBrush}" />
+                        <ItemsControl ItemsSource="{Binding Warnings}" Margin="0,4,0,0">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding StringFormat='• {0}'}" Foreground="{StaticResource WarningBrush}"
+                                               TextWrapping="Wrap" Margin="0,0,0,2" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </ScrollViewer>
 
-        <!-- ══════════ NỘI DUNG — MÀN "CẤU HÌNH & XUẤT EXCEL" ══════════ -->
+        <!-- ══════════ NỘI DUNG — MÀN "CẤU HÌNH" (cấu hình chung: proxy, nhịp chạy, xuất, Hub) ══════════ -->
+        <Grid Grid.Row="2" Visibility="{Binding IsSettingsScreen, Converter={StaticResource BoolToVis}}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <!-- Hai cột card cố định 480px, căn trái — không kéo giãn hết bề ngang màn hình rộng. -->
+                <Grid HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,0,4,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="480" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="480" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- ── Cột trái: proxy chung + nhịp chạy + cấu hình xuất ── -->
+                    <StackPanel Grid.Column="0">
+                        <Border Style="{StaticResource card}" DataContext="{Binding Settings}" Margin="0,0,0,12"
+                                Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource h2}" Text="Proxy chung" />
+                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10" TextWrapping="Wrap"
+                                           Text="Có key Kiot: mỗi lần mở shop đổi IP mới. Không có key: mọi shop đi proxy tĩnh, cùng một IP (chỉ dùng để thử)." />
+                                <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Key Kiot" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <local:RevealPasswordBox Password="{Binding KiotKey, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Key Kiot chung" />
+                                        <TextBlock Grid.Column="1" Text="{Binding KiotKeyMask}" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                   FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}"
+                                                   ToolTip="Chỉ hiện 4 ký tự cuối" />
+                                    </Grid>
+                                </StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Style="{StaticResource field}">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Vùng" />
+                                        <ComboBox ItemsSource="{x:Static f:KiotRegions.All}" SelectedItem="{Binding Region}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu" />
+                                        <ComboBox ItemsSource="{x:Static f:ProxySchemes.All}" SelectedItem="{Binding Type}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,0"
+                                           Visibility="{Binding IsRandomRegion, Converter={StaticResource BoolToVis}}"
+                                           Text="Vùng đang là random — nên chọn một vùng cố định (bac / trung / nam)." />
+                                <!-- GĐ5d: proxy tĩnh chung — chỉ dùng khi không có key Kiot. -->
+                                <StackPanel Style="{StaticResource field}" Margin="0,10,0,4">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Proxy tĩnh (dùng khi không có key Kiot)" />
+                                    <TextBox Style="{StaticResource mono}" Text="{Binding StaticProxy, UpdateSourceTrigger=PropertyChanged}"
+                                             AutomationProperties.Name="Proxy tĩnh chung"
+                                             ToolTip="host:port[:user:pass], hoặc IP &lt;tab&gt; cổng [&lt;tab&gt; user &lt;tab&gt; pass] chép từ danh sách proxy" />
+                                </StackPanel>
+                                <TextBlock Style="{StaticResource caption}" Margin="0,0,0,4" TextWrapping="Wrap" Text="{Binding StaticProxyPreview}" />
+                                <TextBlock FontWeight="Medium" Margin="0,2,0,0" Text="{Binding ProxyInUse}" AutomationProperties.Name="Proxy chung đang dùng" />
+                                <TextBlock Style="{StaticResource warnText}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding StaticIgnoredNote}"
+                                           Visibility="{Binding StaticIgnoredNote, Converter={x:Static local:NullToVisibility.WhenNotNull}}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
+                                Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource h2}" Text="Nhịp chạy" />
+                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10"
+                                           Text="Dùng khi chạy đăng SP (GĐ5). Nghỉ giữa 2 shop ≥ 5 phút để kịp đổi IP Kiot." />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <StackPanel Style="{StaticResource field}">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa file: từ" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMin, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMax, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1" Style="{StaticResource field}">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa shop: từ" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMin, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMax, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="2" Style="{StaticResource field}" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Chạy từ giờ (0–23)" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding ActiveFromHour, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="2" Grid.Column="1" Style="{StaticResource field}" Margin="0">
+                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến giờ (1–24)" />
+                                        <TextBox Style="{StaticResource num}" Text="{Binding ActiveToHour, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <!-- GĐ8: ảnh bảng size + thư mục xuất (cấu hình chung). -->
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
+                                Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource h2}" Text="Cấu hình xuất" />
+                                <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Ảnh bảng size dùng chung (cột O của mọi SP)" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Style="{StaticResource mono}" Text="{Binding SizeChartImagePath, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.Name="Ảnh bảng size" />
+                                        <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn ảnh bảng size"
+                                                Command="{Binding DataContext.PickSizeChartCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                    </Grid>
+                                </StackPanel>
+                                <StackPanel Style="{StaticResource field}" Margin="0">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Thư mục ghi file xuất" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Style="{StaticResource mono}" Text="{Binding ExportDirectory, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.Name="Thư mục xuất" />
+                                        <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn thư mục xuất"
+                                                Command="{Binding DataContext.PickExportFolderCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                    </Grid>
+                                </StackPanel>
+                                <!-- GĐ9: ảnh SP lấy link kho ảnh gốc trên Hub; ảnh Hub chưa có thì tải CDN (mặc định) hoặc bỏ SP. -->
+                                <TextBlock Style="{StaticResource fieldLabel}" Margin="0,10,0,4" Text="Ảnh chưa có trên Hub" />
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton GroupName="missingHub" Content="Tải từ CDN" AutomationProperties.Name="Ảnh chưa có trên Hub: tải từ CDN"
+                                                 IsChecked="{Binding DownloadMissingFromCdn}" />
+                                    <RadioButton GroupName="missingHub" Content="Bỏ SP" AutomationProperties.Name="Ảnh chưa có trên Hub: bỏ SP"
+                                                 IsChecked="{Binding SkipMissingHubImages}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ── Cột phải: Hub (ảnh tạm theo lượt + dung lượng) ── -->
+                    <StackPanel Grid.Column="2">
+                        <!-- GĐ8: ảnh tạm trên Hub theo lượt xuất. -->
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12"
+                                Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource h2}" Text="Ảnh tạm theo lượt" />
+                                <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,8" TextWrapping="Wrap" Text="{Binding ClearWarningText}" />
+                                <ListView ItemsSource="{Binding Batches}" SelectedItem="{Binding SelectedBatch}" MaxHeight="220" MinHeight="80"
+                                          AutomationProperties.Name="Danh sách lượt xuất" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                    <ListView.View>
+                                        <GridView>
+                                            <GridViewColumn Header="Ngày" Width="100" DisplayMemberBinding="{Binding When}" />
+                                            <GridViewColumn Header="Shop" Width="100" DisplayMemberBinding="{Binding Shop}" />
+                                            <GridViewColumn Header="Ảnh" Width="44" DisplayMemberBinding="{Binding Images}" />
+                                            <GridViewColumn Header="Đã xoá?" Width="62" DisplayMemberBinding="{Binding ClearedText}" />
+                                        </GridView>
+                                    </ListView.View>
+                                </ListView>
+                                <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextWrapping="Wrap"
+                                           Visibility="{Binding SelectedBatch, Converter={x:Static local:NullToVisibility.WhenNotNull}}">
+                                    <Run Text="{Binding SelectedBatch.State, Mode=OneWay}" />
+                                    <Run Text="·" />
+                                    <Run Text="{Binding SelectedBatch.Expiry, Mode=OneWay}" />
+                                </TextBlock>
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <Button Command="{Binding ClearBatchCommand}" Margin="0,0,6,0" AutomationProperties.Name="Xoá ảnh tạm của lượt"
+                                            ToolTip="Xoá trên Hub các ảnh của lượt đang chọn (không xoá ảnh lượt khác còn dùng). Chỉ bấm sau khi đã đẩy file lên Shopee.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
+                                            <TextBlock Text="Xoá ảnh tạm của lượt" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Command="{Binding RefreshBatchesCommand}" Content="Làm mới" />
+                                </StackPanel>
+                                <Button Command="{Binding MarkBatchNotPushedCommand}" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                        Content="Lượt này không đẩy lên Shopee" AutomationProperties.Name="Lượt này không đẩy lên Shopee"
+                                        ToolTip="Gỡ các SKU của lượt đang chọn khỏi sổ SKU đã xuất (sổ chặn xuất lại). Chỉ bấm khi file của lượt KHÔNG được đẩy lên Shopee." />
+                                <TextBlock Style="{StaticResource caption}" Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding BatchStatus}"
+                                           AutomationProperties.Name="Kết quả ảnh tạm theo lượt" />
+                            </StackPanel>
+                        </Border>
+                        <!-- GĐ9: dung lượng Hub + xoá sạch kho ảnh gốc Harvest. -->
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12"
+                                Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource h2}" Text="Dung lượng Hub" />
+                                <Grid Margin="0,-2,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Style="{StaticResource caption}" Text="Ổ đĩa" Margin="0,0,10,2" />
+                                    <TextBlock Grid.Column="1" Text="{Binding HubDiskText}" TextWrapping="Wrap" AutomationProperties.Name="Ổ đĩa Hub" />
+                                    <TextBlock Grid.Row="1" Style="{StaticResource caption}" Text="Kho ảnh gốc" Margin="0,0,10,2" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding HubSourceText}" TextWrapping="Wrap" AutomationProperties.Name="Kho ảnh gốc" />
+                                    <TextBlock Grid.Row="2" Style="{StaticResource caption}" Text="Kho tạm" Margin="0,0,10,2" />
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding HubMediaText}" TextWrapping="Wrap" AutomationProperties.Name="Kho tạm" />
+                                </Grid>
+                                <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextWrapping="Wrap" Text="{Binding HubStorageStatus}" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button Command="{Binding RefreshHubStorageCommand}" Content="Làm mới" Margin="0,0,6,6"
+                                            AutomationProperties.Name="Làm mới dung lượng Hub" />
+                                    <Button Command="{Binding DeleteAllSourceImagesCommand}" Margin="0,0,0,6" AutomationProperties.Name="Xoá ảnh gốc Harvest trên Hub"
+                                            ToolTip="Xoá SẠCH kho ảnh gốc do Harvest đẩy lên (có hỏi lại). File đã xuất mà chưa đẩy lên Shopee sẽ hỏng ảnh.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
+                                            <TextBlock Text="Xoá ảnh gốc Harvest trên Hub" />
+                                        </StackPanel>
+                                    </Button>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- ══════════ NỘI DUNG — MÀN "XUẤT EXCEL" (danh sách shop + chi tiết shop + thanh xuất) ══════════ -->
         <Grid Grid.Row="2" Visibility="{Binding IsConfigScreen, Converter={StaticResource BoolToVis}}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="370" />
-                <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="250" />
+                <ColumnDefinition Width="270" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- ── Cột trái: proxy chung + nhịp chạy + cảnh báo ── -->
-            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="0,0,4,0">
-                    <Border Style="{StaticResource card}" DataContext="{Binding Settings}" Margin="0,0,0,12"
-                            Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource h2}" Text="Proxy chung" />
-                            <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10" TextWrapping="Wrap"
-                                       Text="Có key Kiot: mỗi lần mở shop đổi IP mới. Không có key: mọi shop đi proxy tĩnh, cùng một IP (chỉ dùng để thử)." />
-                            <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="Key Kiot" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <local:RevealPasswordBox Password="{Binding KiotKey, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Key Kiot chung" />
-                                    <TextBlock Grid.Column="1" Text="{Binding KiotKeyMask}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                               FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}"
-                                               ToolTip="Chỉ hiện 4 ký tự cuối" />
-                                </Grid>
-                            </StackPanel>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Vùng" />
-                                    <ComboBox ItemsSource="{x:Static f:KiotRegions.All}" SelectedItem="{Binding Region}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu" />
-                                    <ComboBox ItemsSource="{x:Static f:ProxySchemes.All}" SelectedItem="{Binding Type}" />
-                                </StackPanel>
-                            </Grid>
-                            <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,0"
-                                       Visibility="{Binding IsRandomRegion, Converter={StaticResource BoolToVis}}"
-                                       Text="Vùng đang là random — nên chọn một vùng cố định (bac / trung / nam)." />
-                            <!-- GĐ5d: proxy tĩnh chung — chỉ dùng khi không có key Kiot. -->
-                            <StackPanel Style="{StaticResource field}" Margin="0,10,0,4">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="Proxy tĩnh (dùng khi không có key Kiot)" />
-                                <TextBox Style="{StaticResource mono}" Text="{Binding StaticProxy, UpdateSourceTrigger=PropertyChanged}"
-                                         AutomationProperties.Name="Proxy tĩnh chung"
-                                         ToolTip="host:port[:user:pass], hoặc IP &lt;tab&gt; cổng [&lt;tab&gt; user &lt;tab&gt; pass] chép từ danh sách proxy" />
-                            </StackPanel>
-                            <TextBlock Style="{StaticResource caption}" Margin="0,0,0,4" TextWrapping="Wrap" Text="{Binding StaticProxyPreview}" />
-                            <TextBlock FontWeight="Medium" Margin="0,2,0,0" Text="{Binding ProxyInUse}" AutomationProperties.Name="Proxy chung đang dùng" />
-                            <TextBlock Style="{StaticResource warnText}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding StaticIgnoredNote}"
-                                       Visibility="{Binding StaticIgnoredNote, Converter={x:Static local:NullToVisibility.WhenNotNull}}" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
-                            Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource h2}" Text="Nhịp chạy" />
-                            <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10"
-                                       Text="Dùng khi chạy đăng SP (GĐ5). Nghỉ giữa 2 shop ≥ 5 phút để kịp đổi IP Kiot." />
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <StackPanel Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa file: từ" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMin, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMax, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Row="1" Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa shop: từ" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMin, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMax, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Row="2" Style="{StaticResource field}" Margin="0,0,12,0">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Chạy từ giờ (0–23)" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding ActiveFromHour, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Row="2" Grid.Column="1" Style="{StaticResource field}" Margin="0">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="đến giờ (1–24)" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding ActiveToHour, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                            </Grid>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- GĐ8: ảnh bảng size + thư mục xuất (cấu hình chung). -->
-                    <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
-                            Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource h2}" Text="Cấu hình xuất" />
-                            <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="Ảnh bảng size dùng chung (cột O của mọi SP)" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Style="{StaticResource mono}" Text="{Binding SizeChartImagePath, UpdateSourceTrigger=PropertyChanged}"
-                                             AutomationProperties.Name="Ảnh bảng size" />
-                                    <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn ảnh bảng size"
-                                            Command="{Binding DataContext.PickSizeChartCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                </Grid>
-                            </StackPanel>
-                            <StackPanel Style="{StaticResource field}" Margin="0">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="Thư mục ghi file xuất" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox Style="{StaticResource mono}" Text="{Binding ExportDirectory, UpdateSourceTrigger=PropertyChanged}"
-                                             AutomationProperties.Name="Thư mục xuất" />
-                                    <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn thư mục xuất"
-                                            Command="{Binding DataContext.PickExportFolderCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                </Grid>
-                            </StackPanel>
-                            <!-- GĐ9: ảnh SP lấy link kho ảnh gốc trên Hub; ảnh Hub chưa có thì tải CDN (mặc định) hoặc bỏ SP. -->
-                            <TextBlock Style="{StaticResource fieldLabel}" Margin="0,10,0,4" Text="Ảnh chưa có trên Hub" />
-                            <StackPanel Orientation="Horizontal">
-                                <RadioButton GroupName="missingHub" Content="Tải từ CDN" AutomationProperties.Name="Ảnh chưa có trên Hub: tải từ CDN"
-                                             IsChecked="{Binding DownloadMissingFromCdn}" />
-                                <RadioButton GroupName="missingHub" Content="Bỏ SP" AutomationProperties.Name="Ảnh chưa có trên Hub: bỏ SP"
-                                             IsChecked="{Binding SkipMissingHubImages}" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- GĐ8: ảnh tạm trên Hub theo lượt xuất. -->
-                    <Border Style="{StaticResource card}" Margin="0,0,0,12"
-                            Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource h2}" Text="Ảnh tạm theo lượt" />
-                            <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,8" TextWrapping="Wrap" Text="{Binding ClearWarningText}" />
-                            <ListView ItemsSource="{Binding Batches}" SelectedItem="{Binding SelectedBatch}" MaxHeight="220" MinHeight="80"
-                                      AutomationProperties.Name="Danh sách lượt xuất" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                <ListView.View>
-                                    <GridView>
-                                        <GridViewColumn Header="Ngày" Width="100" DisplayMemberBinding="{Binding When}" />
-                                        <GridViewColumn Header="Shop" Width="100" DisplayMemberBinding="{Binding Shop}" />
-                                        <GridViewColumn Header="Ảnh" Width="44" DisplayMemberBinding="{Binding Images}" />
-                                        <GridViewColumn Header="Đã xoá?" Width="62" DisplayMemberBinding="{Binding ClearedText}" />
-                                    </GridView>
-                                </ListView.View>
-                            </ListView>
-                            <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextWrapping="Wrap"
-                                       Visibility="{Binding SelectedBatch, Converter={x:Static local:NullToVisibility.WhenNotNull}}">
-                                <Run Text="{Binding SelectedBatch.State, Mode=OneWay}" />
-                                <Run Text="·" />
-                                <Run Text="{Binding SelectedBatch.Expiry, Mode=OneWay}" />
-                            </TextBlock>
-                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                <Button Command="{Binding ClearBatchCommand}" Margin="0,0,6,0" AutomationProperties.Name="Xoá ảnh tạm của lượt"
-                                        ToolTip="Xoá trên Hub các ảnh của lượt đang chọn (không xoá ảnh lượt khác còn dùng). Chỉ bấm sau khi đã đẩy file lên Shopee.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
-                                        <TextBlock Text="Xoá ảnh tạm của lượt" />
-                                    </StackPanel>
-                                </Button>
-                                <Button Command="{Binding RefreshBatchesCommand}" Content="Làm mới" />
-                            </StackPanel>
-                            <Button Command="{Binding MarkBatchNotPushedCommand}" Margin="0,6,0,0" HorizontalAlignment="Left"
-                                    Content="Lượt này không đẩy lên Shopee" AutomationProperties.Name="Lượt này không đẩy lên Shopee"
-                                    ToolTip="Gỡ các SKU của lượt đang chọn khỏi sổ SKU đã xuất (sổ chặn xuất lại). Chỉ bấm khi file của lượt KHÔNG được đẩy lên Shopee." />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- GĐ9: dung lượng Hub + xoá sạch kho ảnh gốc Harvest. -->
-                    <Border Style="{StaticResource card}" Margin="0,0,0,12"
-                            Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource h2}" Text="Dung lượng Hub" />
-                            <Grid Margin="0,-2,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <TextBlock Style="{StaticResource caption}" Text="Ổ đĩa" Margin="0,0,10,2" />
-                                <TextBlock Grid.Column="1" Text="{Binding HubDiskText}" TextWrapping="Wrap" AutomationProperties.Name="Ổ đĩa Hub" />
-                                <TextBlock Grid.Row="1" Style="{StaticResource caption}" Text="Kho ảnh gốc" Margin="0,0,10,2" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding HubSourceText}" TextWrapping="Wrap" AutomationProperties.Name="Kho ảnh gốc" />
-                                <TextBlock Grid.Row="2" Style="{StaticResource caption}" Text="Kho tạm" Margin="0,0,10,2" />
-                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding HubMediaText}" TextWrapping="Wrap" AutomationProperties.Name="Kho tạm" />
-                            </Grid>
-                            <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextWrapping="Wrap" Text="{Binding HubStorageStatus}" />
-                            <WrapPanel Margin="0,8,0,0">
-                                <Button Command="{Binding RefreshHubStorageCommand}" Content="Làm mới" Margin="0,0,6,6"
-                                        AutomationProperties.Name="Làm mới dung lượng Hub" />
-                                <Button Command="{Binding DeleteAllSourceImagesCommand}" Margin="0,0,0,6" AutomationProperties.Name="Xoá ảnh gốc Harvest trên Hub"
-                                        ToolTip="Xoá SẠCH kho ảnh gốc do Harvest đẩy lên (có hỏi lại). File đã xuất mà chưa đẩy lên Shopee sẽ hỏng ảnh.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
-                                        <TextBlock Text="Xoá ảnh gốc Harvest trên Hub" />
-                                    </StackPanel>
-                                </Button>
-                            </WrapPanel>
-                        </StackPanel>
-                    </Border>
-
-                    <Border Background="{StaticResource WarningBgBrush}" CornerRadius="6" Padding="14,10" Margin="0"
-                            Visibility="{Binding HasWarnings, Converter={StaticResource BoolToVis}}">
-                        <StackPanel>
-                            <TextBlock Text="Cảnh báo (vẫn lưu được):" FontWeight="Medium" Foreground="{StaticResource WarningBrush}" />
-                            <ItemsControl ItemsSource="{Binding Warnings}" Margin="0,4,0,0">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding StringFormat='• {0}'}" Foreground="{StaticResource WarningBrush}"
-                                                   TextWrapping="Wrap" Margin="0,0,0,2" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </ScrollViewer>
-
             <!-- ── Cột giữa: danh sách tài khoản ── -->
-            <Border Grid.Column="2" Style="{StaticResource card}">
+            <Border Grid.Column="0" Style="{StaticResource card}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -416,7 +450,7 @@
             </Border>
 
             <!-- ── Cột phải: sửa tài khoản đang chọn ── -->
-            <Border Grid.Column="4" Style="{StaticResource card}" Padding="0">
+            <Border Grid.Column="2" Style="{StaticResource card}" Padding="0">
                 <Grid>
                     <TextBlock Style="{StaticResource caption}" Margin="16" Text="Chưa có shop nào — bấm Thêm."
                                Visibility="{Binding Selected, Converter={x:Static local:NullToVisibility.WhenNull}}" />
@@ -506,7 +540,7 @@
 
                             <TextBlock Style="{StaticResource caption}" Margin="0,0,0,6"
                                        Visibility="{Binding IsSharedProxy, Converter={StaticResource BoolToVis}}"
-                                       Text="Đi proxy chung ở cột trái: key Kiot (đổi IP mới mỗi lần mở), không có key thì proxy tĩnh chung." />
+                                       Text="Đi proxy chung (tab Cấu hình): key Kiot (đổi IP mới mỗi lần mở), không có key thì proxy tĩnh chung." />
 
                             <StackPanel Visibility="{Binding IsKiotOwnProxy, Converter={StaticResource BoolToVis}}">
                                 <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
@@ -833,6 +867,43 @@
                         <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldSummary}" />
                         <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,2,0,0" Foreground="{StaticResource WarningBrush}" Text="{Binding UnsoldWarning}"
                                    AutomationProperties.Name="Cảnh báo dữ liệu đơn" />
+
+                        <!-- GĐ15 đợt 2: chọn SP trong kết quả lọc → tạo yêu cầu xoá trên Hub (extension xoá thật). Chỉ hiện khi lọc đang áp được.
+                             Gọn một dải (lưới SP phía dưới cần chỗ): nút chọn / đếm / nút yêu cầu xoá trên một hàng WrapPanel. -->
+                        <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}"
+                                    AutomationProperties.Name="Chọn SP để yêu cầu xoá">
+                            <WrapPanel>
+                                <Button Padding="10,2" Margin="0,0,8,0" Content="{Binding SelectAllText}" Command="{Binding SelectAllUnsoldCommand}"
+                                        AutomationProperties.Name="Chọn tất cả SP đang hiện" />
+                                <Button Padding="10,2" Margin="0,0,10,0" Content="Bỏ chọn" Command="{Binding ClearUnsoldSelectionCommand}"
+                                        AutomationProperties.Name="Bỏ chọn tất cả" />
+                                <TextBlock VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
+                                           AutomationProperties.Name="Số SP đã chọn" />
+                                <Button Padding="12,2" Foreground="{StaticResource DangerBrush}" FontWeight="Medium"
+                                        Content="{Binding DeleteButtonText}" Command="{Binding RequestDeleteCommand}"
+                                        AutomationProperties.Name="Yêu cầu xoá SP đã chọn"
+                                        ToolTip="Tạo yêu cầu xoá trên Hub; extension trên Seller Centre của đúng shop sẽ xoá thật. Xoá trên Shopee không hoàn tác được." />
+                            </WrapPanel>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteDisabledReason}"
+                                       Visibility="{Binding DeleteDisabledReason, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Lý do chưa yêu cầu xoá được" />
+                        </StackPanel>
+                        <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding DeleteMessage}"
+                                   Visibility="{Binding DeleteMessage, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                   AutomationProperties.Name="Kết quả yêu cầu xoá" />
+
+                        <!-- Trạng thái yêu cầu xoá gần nhất của shop (ẩn khi chưa có yêu cầu nào): một dòng + nút Huỷ khi còn pending. -->
+                        <Border Margin="0,6,0,0" Padding="8,3" CornerRadius="6" Background="{StaticResource SubtleBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1" Visibility="{Binding HasDeleteStatus, Converter={StaticResource BoolToVis}}"
+                                AutomationProperties.Name="Trạng thái yêu cầu xoá">
+                            <DockPanel LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Margin="12,0,0,0" Padding="10,1" VerticalAlignment="Center" Content="Huỷ yêu cầu"
+                                        Command="{Binding CancelDeleteRequestCommand}" AutomationProperties.Name="Huỷ yêu cầu xoá" />
+                                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding DeleteStatusText}" />
+                            </DockPanel>
+                        </Border>
+                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,4,0,0"
+                                   Text="{Binding DeleteStatusError}" Visibility="{Binding DeleteStatusError, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
                     </StackPanel>
 
                     <WrapPanel Grid.Row="3" Margin="0,0,0,6">
@@ -871,6 +942,14 @@
                         </ListView.ItemContainerStyle>
                         <ListView.View>
                             <GridView>
+                                <!-- GĐ15 đợt 2: cột ô tick chọn SP — độ rộng 0 (ẩn) trừ khi lọc "không bán được" đang áp được. -->
+                                <GridViewColumn Header="" Width="{Binding Data.SelectColumnWidth, Source={StaticResource vmProxy}}">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox HorizontalAlignment="Center" IsChecked="{Binding IsSelected, Mode=TwoWay}" AutomationProperties.Name="Chọn SP để xoá" />
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
                                 <GridViewColumn Header="itemId mới" Width="105" DisplayMemberBinding="{Binding ItemId}" />
                                 <GridViewColumn Header="Tên" Width="230" DisplayMemberBinding="{Binding Name}" />
                                 <GridViewColumn Header="SKU" Width="80" DisplayMemberBinding="{Binding Sku}" />
@@ -943,7 +1022,7 @@
             </Grid>
         </Border>
 
-        <!-- ══════════ XUẤT XLSX (GĐ8) — chỉ ở màn cấu hình ══════════ -->
+        <!-- ══════════ XUẤT XLSX (GĐ8) — chỉ ở màn Xuất Excel ══════════ -->
         <Border Grid.Row="3" Style="{StaticResource card}" Margin="0,12,0,10" Padding="16,10"
                 Visibility="{Binding ShowExportPanel, Converter={StaticResource BoolToVis}}">
             <Grid>

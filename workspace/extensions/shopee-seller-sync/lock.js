@@ -1,4 +1,4 @@
-// Khoá DÙNG CHUNG giữa các tab Seller Centre cho thao tác xoá / đồng bộ (GĐ14): hai tab cùng chạy (đồng bộ đè lên xoá, hai lượt xoá cùng lúc) là nguy hiểm,
+// Khoá DÙNG CHUNG giữa các tab Seller Centre cho thao tác xoá / hiển thị bản nháp / đồng bộ (GĐ14): hai tab cùng chạy (đồng bộ đè lên xoá, hai lượt xoá cùng lúc) là nguy hiểm,
 // mà cờ `busy` trong content script chỉ khoá trong MỘT tab. Background giữ một khoá toàn cục có heartbeat: tab đang chạy gửi heartbeat đều; quá TTL không
 // có heartbeat (tab treo / đóng / extension nạp lại) thì khoá hết hạn, tab khác lấy được — không kẹt vĩnh viễn. Đóng tab thì nhả ngay (releaseOwner).
 // Không đụng chrome.* — kho lưu (store) và đồng hồ truyền vào được (test Node); background dùng chrome.storage.session để sống sót qua việc service worker

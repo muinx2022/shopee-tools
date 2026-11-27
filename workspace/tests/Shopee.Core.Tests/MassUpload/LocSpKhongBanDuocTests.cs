@@ -191,8 +191,8 @@ public sealed class LocSpKhongBanDuocTests
     // ─────────────── CanhBaoDuLieu: gom mọi cảnh báo ───────────────
 
     private static SellerShopSalesResponse Tra(DateTimeOffset? from = null, DateTimeOffset? lastPush = null, SellerShopOrderGap? gap = null,
-        SellerShopOrderMatch? match = null, int? window = N, string? username = null, List<SellerShopRef>? khac = null) =>
-        new(1, from ?? Moc.AddDays(-10), [], Now, lastPush ?? Now.AddHours(-1), gap, match, window, username, khac);
+        SellerShopOrderMatch? match = null, int? window = N, string? username = null, List<SellerShopRef>? khac = null, DateTimeOffset? ordersTo = null) =>
+        new(1, from ?? Moc.AddDays(-10), [], ordersTo ?? Now, lastPush ?? Now.AddHours(-1), gap, match, window, username, khac);
 
     private static IReadOnlyList<string> CB(SellerShopSalesResponse r, int n = N, string? ten = null) => LocSpKhongBanDuoc.CanhBaoDuLieu(r, n, Now, ten);
 
@@ -340,6 +340,138 @@ public sealed class LocSpKhongBanDuocTests
         Assert.Equal([1L], r.KhongBanDuoc.Select(p => p.ItemId));
         Assert.Equal((3, 1, 1), (r.DangHoatDong, r.KhongCoSku, r.TenKhongChuaDungSku));
         Assert.False(Ra(P(2, veApp: Cu), ban[2]));
+    }
+
+    // ─────────────── GĐ15 đợt 2: cảnh báo có loại (ngoại lệ "shop bán chậm" của yêu cầu xoá) ───────────────
+
+    // ── Vòng sửa 3 (T1–T3): bỏ hẳn ngoại lệ "shop bán chậm"; khoảng trống quay về LongestGap > 7 ngày; stale-orders từ đơn KHÔNG huỷ mới nhất giờ ≤ now ──
+    // Song song với SellerShopDataWarningsTests của Hub (ở đó dựng đơn thật rồi tính). Ở đây đầu vào là phản hồi Hub đúng như Hub tính ra cho từng ca probe.
+
+    private static readonly SellerShopOrderMatch Tot = new(100, 90, 80);
+
+    [Fact]
+    public void T_Probe1_HaiDotDonDon_N30_28Trong30NgayTrong_ChanBangOrderGap()
+    {
+        // 10 đơn ở −16, 10 đơn ở −2, 1 đơn ở −60: đầu cửa sổ (−30) → −16 = 14 ngày; −16 → −2 = 14 ngày. Trước đây miễn được vì mỗi đoạn ≤ 14.
+        var r = Tra(gap: new(Now.AddDays(-30), Now.AddDays(-16)), match: new(20, 20, 20), from: Now.AddDays(-60), ordersTo: Now.AddDays(-2));
+        var co = Assert.Single(CL(r));
+        Assert.Equal(LoaiCanhBaoDuLieu.KhoangTrongDon, co.Loai);
+    }
+
+    [Fact]
+    public void T_Probe2_N180_MoiHaiMuoiBonNgayHaiDon_ChanBangOrderGap()
+    {
+        var r = Tra(gap: new(Now.AddDays(-30), Now.AddDays(-16)), match: Tot, from: Now.AddDays(-200), ordersTo: Now.AddDays(-2), window: 180);   // khoảng trống dài nhất 14 ngày
+        Assert.Equal(LoaiCanhBaoDuLieu.KhoangTrongDon, Assert.Single(CL(r, 180)).Loai);
+    }
+
+    [Fact]
+    public void T_Probe3_N10_HaiMuoiDonDonTrong1Ngay_ChanKhiKhoangTrongTren7Ngay()
+    {
+        // 20 đơn dồn ở −9 trong cửa sổ 10 ngày: đoạn cuối −9 → bây giờ = 9 ngày > 7 (trước đây N ≤ 14 thì long-order-gap không bao giờ bật).
+        var r = Tra(gap: new(Now.AddDays(-9), Now), match: new(20, 20, 20), from: Now.AddDays(-20), ordersTo: Now.AddDays(-9), window: 10);
+        var kinds = CL(r, 10).Select(c => c.Loai).ToList();
+        Assert.Contains(LoaiCanhBaoDuLieu.KhoangTrongDon, kinds);
+        Assert.Contains(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, kinds);
+    }
+
+    [Fact]
+    public void T_Probe4_ChiConDonHuyDoVe20NgayNay_OrdersToTuDonKhongHuy_ChanVoiDonMoiNhatQuaCu()
+    {
+        // N = 60: đơn KHÔNG huỷ cuối cùng ở −21 (từ đó chỉ có đơn huỷ). Hub đặt OrdersTo = đơn không huỷ mới nhất = −21; LongestGap = −21 → bây giờ = 21 ngày.
+        var r = Tra(gap: new(Now.AddDays(-21), Now), match: Tot, from: Now.AddDays(-90), ordersTo: Now.AddDays(-21), window: 60);
+        var kinds = CL(r, 60).Select(c => c.Loai).ToList();
+        Assert.Contains(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, kinds);
+        Assert.Contains(LoaiCanhBaoDuLieu.KhoangTrongDon, kinds);
+    }
+
+    [Fact]
+    public void T_Probe5_CoMotDonGioTuongLai_OrdersToBoQuaDonDo_ChanVoiDonMoiNhatQuaCu()
+    {
+        // Đơn thật cuối cùng ở −20, thêm một đơn giờ +30 ngày: Hub bỏ đơn tương lai nên OrdersTo = −20 (không phải +30).
+        var r = Tra(gap: new(Now.AddDays(-20), Now), match: Tot, from: Now.AddDays(-90), ordersTo: Now.AddDays(-20));
+        var kinds = CL(r).Select(c => c.Loai).ToList();
+        Assert.Contains(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, kinds);
+        Assert.Contains(LoaiCanhBaoDuLieu.KhoangTrongDon, kinds);
+    }
+
+    [Fact]
+    public void T_KhongCoDonHopLeNaoDuDaCoDon_OrdersToNull_LaDonMoiNhatQuaCu()
+    {
+        // Hub có đơn (OrdersFrom) mà không đơn nào không huỷ / giờ ≤ now (OrdersTo null) → không biết máy check đơn còn chạy không → chặn.
+        var r = new SellerShopSalesResponse(1, Moc.AddDays(-10), [], null, Now.AddHours(-1), null, new SellerShopOrderMatch(25, 25, 25), N);
+        Assert.Equal(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, Assert.Single(CL(r)).Loai);
+    }
+
+    [Fact]
+    public void T_DonMoiNhatQuaCu_BienDung7Ngay_KhongCanhBao_QuaMotTick_CanhBao()
+    {
+        Assert.Empty(CL(Tra(ordersTo: Now.AddDays(-LocSpKhongBanDuoc.NguongNgayDonMoiNhatQuaCu), match: Tot)));
+        Assert.Equal(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu,
+            Assert.Single(CL(Tra(ordersTo: Now.AddDays(-LocSpKhongBanDuoc.NguongNgayDonMoiNhatQuaCu).AddTicks(-1), match: Tot))).Loai);
+    }
+
+    [Fact]
+    public void T_KhoangTrong_BienDung7Ngay_KhongCanhBao_QuaMotTick_CanhBao_MocLaLongestGap()
+    {
+        var tu = Now.AddDays(-25);
+        Assert.Empty(CL(Tra(gap: new(tu, tu.AddDays(7)), match: Tot)));
+        Assert.Equal(LoaiCanhBaoDuLieu.KhoangTrongDon, Assert.Single(CL(Tra(gap: new(tu, tu.AddDays(7).AddTicks(1)), match: Tot))).Loai);
+        Assert.Equal(LoaiCanhBaoDuLieu.KhoangTrongDon, Assert.Single(CL(Tra(gap: new(tu, tu.AddDays(30)), match: Tot))).Loai);        // dài tới đâu cũng chỉ là MỘT loại, đều chặn
+    }
+
+    [Fact]
+    public void T_HubCuKhongCoOrdersToHopLe_VanCoCanhBaoKhoangTrongTuLongestGap()
+    {
+        // "App mới + Hub cũ": Hub cũ chỉ trả LongestGap (không có trường nào của vòng sửa 2) — cảnh báo khoảng trống phải còn như trước GĐ15 đợt 2.
+        var hubCu = new SellerShopSalesResponse(1, Moc.AddDays(-10), [], Now, Now.AddHours(-1), new SellerShopOrderGap(Now.AddDays(-20), Now.AddDays(-10)), Tot, N);
+        Assert.Equal(["Từ " + Now.AddDays(-20).ToLocalTime().ToString("dd/MM/yyyy") + " đến " + Now.AddDays(-10).ToLocalTime().ToString("dd/MM/yyyy") +
+                      " không có đơn nào trên Hub — có thể app check đơn đã ngừng chạy."], CB(hubCu));
+    }
+
+    [Fact]
+    public void T_KhongCoDonTrongCuaSo_KhongChongThemDonMoiNhatQuaCu() =>
+        Assert.Equal(LoaiCanhBaoDuLieu.KhongCoDonTrongCuaSo, Assert.Single(CL(Tra(ordersTo: Now.AddDays(-50), match: new(0, 0, 0)))).Loai);
+
+    private static IReadOnlyList<CanhBaoDuLieuMuc> CL(SellerShopSalesResponse r, int n = N) => LocSpKhongBanDuoc.CanhBaoDuLieuCoLoai(r, n, Now, "Shop A");
+
+    [Fact]
+    public void CanhBaoCoLoai_CungChuVaThuTuVoiCanhBaoDuLieu_MoiLoaiDungMotCho()
+    {
+        // Gom đủ mọi loại cùng lúc: độ phủ, chưa đẩy đơn, khoảng trống, tỉ lệ khớp thấp, ghép chung.
+        var r = Tra(from: Moc.AddDays(5), lastPush: Now.AddDays(-9), gap: new(Now.AddDays(-20), Now.AddDays(-10)), match: new(40, 40, 10),
+            username: "u1", khac: [new SellerShopRef(8, "Shop B")]);
+
+        var co = CL(r);
+
+        Assert.Equal(CB(r, ten: "Shop A"), co.Select(c => c.Chu));            // chữ y hệt (chữ hiển thị cũ không đổi)
+        Assert.Equal([LoaiCanhBaoDuLieu.PhuDuLieu, LoaiCanhBaoDuLieu.ChuaDayDon, LoaiCanhBaoDuLieu.KhoangTrongDon, LoaiCanhBaoDuLieu.KhopThap,
+            LoaiCanhBaoDuLieu.GhepChung], co.Select(c => c.Loai));
+    }
+
+    [Fact]
+    public void CanhBaoCoLoai_CuaSoLech_LaChuaKiemDuoc_KhongPhaiKhoangTrong()
+    {
+        var co = Assert.Single(CL(Tra(window: 90)));
+        Assert.Equal(LoaiCanhBaoDuLieu.ChuaKiemDuoc, co.Loai);
+    }
+
+    [Fact]
+    public void CanhBaoCoLoai_KhongCoDonNaoTrongCuaSo_LaLoaiRieng()
+    {
+        var co = Assert.Single(CL(Tra(match: new(0, 0, 0))));
+        Assert.Equal(LoaiCanhBaoDuLieu.KhongCoDonTrongCuaSo, co.Loai);
+        Assert.StartsWith("Không có đơn nào trong 30 ngày gần nhất", co.Chu);
+        // Kể cả khi Hub cũng báo khoảng trống dài (cửa sổ trống trơn): vẫn chỉ MỘT cảnh báo, loại không miễn được.
+        Assert.Equal(LoaiCanhBaoDuLieu.KhongCoDonTrongCuaSo, Assert.Single(CL(Tra(gap: new(Moc, Now), match: new(0, 0, 0)))).Loai);
+    }
+
+    [Fact]
+    public void CanhBaoCoLoai_MoiCanhBaoKhopThap_DeuLaKhopThap()
+    {
+        Assert.Equal(LoaiCanhBaoDuLieu.KhopThap, Assert.Single(CL(Tra(match: new(40, 38, 19)))).Loai);                 // tỉ lệ thấp
+        Assert.Equal(LoaiCanhBaoDuLieu.KhopThap, Assert.Single(CL(Tra(match: new(10, 10, 8)))).Loai);                  // quá ít đơn
+        Assert.All(CL(Tra(match: new(3, 3, 0))), c => Assert.Equal(LoaiCanhBaoDuLieu.KhopThap, c.Loai));               // không đơn nào khớp (+ quá ít)
     }
 
     // ─────────────── gợi ý ghép shop ───────────────

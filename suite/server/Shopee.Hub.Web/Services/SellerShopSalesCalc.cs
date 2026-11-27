@@ -98,12 +98,16 @@ public static class SellerShopSalesCalc
         return ds;
     }
 
-    /// <summary>Giờ đơn MỚI nhất của shop (kể cả đơn huỷ); không có đơn nào / đều thiếu giờ → null.</summary>
-    public static DateTimeOffset? DonMoiNhat(IEnumerable<DonDeTinhBan> dons)
+    /// <summary>Giờ đơn KHÔNG huỷ MỚI nhất của shop mà giờ ≤ <paramref name="bayGio"/> (vòng sửa 3, <c>stale-orders</c>): đơn huỷ không tính (chỉ còn đơn huỷ đổ về thì
+    /// "đơn dừng từ lâu" vẫn lộ ra) và đơn mang giờ TƯƠNG LAI không tính (một đơn giờ sai không được che việc dừng thật). Không có đơn nào như vậy / đều thiếu giờ → null.</summary>
+    public static DateTimeOffset? DonKhongHuyMoiNhat(IEnumerable<DonDeTinhBan> dons, DateTimeOffset bayGio)
     {
         DateTimeOffset? max = null;
         foreach (var d in dons)
-            if (GioDon(d.FirstSeenAt, d.SyncedAt) is { } t && (max is null || t > max)) max = t;
+        {
+            if (ShopeeShippingNav.LaDonHuy(d.Status, d.StatusDescription, d.CancelReason)) continue;
+            if (GioDon(d.FirstSeenAt, d.SyncedAt) is { } t && t <= bayGio && (max is null || t > max)) max = t;
+        }
         return max;
     }
 
@@ -139,10 +143,10 @@ public static class SellerShopSalesCalc
         return dai;
     }
 
-    /// <summary>Tỉ lệ khớp đơn ↔ SP: trên đơn KHÔNG huỷ có giờ &gt;= <paramref name="tuLuc"/> (null = mọi đơn, kể cả đơn thiếu giờ). Khớp = SKU của
+    /// <summary>Tỉ lệ khớp đơn ↔ SP: trên đơn KHÔNG huỷ có giờ &gt;= <paramref name="tuLuc"/> (null = mọi đơn, kể cả đơn thiếu giờ). Nếu có <paramref name="denLuc"/> (Tinh truyền "bây giờ") thì đơn mang giờ TƯƠNG LAI (&gt; <paramref name="denLuc"/>) cũng bị bỏ — như cách <see cref="DonKhongHuyMoiNhat"/> và <see cref="KhoangTrongDaiNhat"/> lọc; không thì đơn giờ sai làm phồng số đơn "đã xét" và lách ngưỡng "quá ít đơn". Khớp = SKU của
     /// đơn trùng khoá của ít nhất một SP của shop bán, <b>kể cả SP đã mất</b> (SP đã xoá không được làm tụt tỉ lệ).</summary>
     public static SellerShopOrderMatch TiLeKhop(IEnumerable<DonDeTinhBan> dons, IEnumerable<SellerShopSaleCandidate> sanPham,
-        DateTimeOffset? tuLuc)
+        DateTimeOffset? tuLuc, DateTimeOffset? denLuc = null)
     {
         var khoa = sanPham.Select(sp => KhoaSanPham(sp.ParentSku, sp.Name)).Where(k => k is not null).ToHashSet(StringComparer.Ordinal);
         int xet = 0, coSku = 0, khop = 0;
@@ -150,6 +154,7 @@ public static class SellerShopSalesCalc
         {
             if (ShopeeShippingNav.LaDonHuy(d.Status, d.StatusDescription, d.CancelReason)) continue;
             if (tuLuc is { } tu && !(GioDon(d.FirstSeenAt, d.SyncedAt) is { } t && t >= tu)) continue;
+            if (denLuc is { } den && GioDon(d.FirstSeenAt, d.SyncedAt) is { } tg && tg > den) continue;
             xet++;
             var skus = SkuCuaDon(d.ItemsJson, d.Sku);
             if (skus.Count == 0) continue;
@@ -166,8 +171,8 @@ public static class SellerShopSalesCalc
     {
         var som = DonSomNhat(dons);
         return new SellerShopSalesResponse(ordersShopId, som, TinhChoSanPham(sanPham.Where(sp => !sp.Gone), GomTheoSku(dons)),
-            OrdersTo: DonMoiNhat(dons), LastPushAt: LanDayGanNhat(dons),
+            OrdersTo: DonKhongHuyMoiNhat(dons, bayGio), LastPushAt: LanDayGanNhat(dons),
             LongestGap: soNgay is { } n ? KhoangTrongDaiNhat(dons, bayGio, n, som) : null,
-            Match: soNgay is { } m ? TiLeKhop(dons, sanPham, bayGio.AddDays(-m)) : null, WindowDays: soNgay);
+            Match: soNgay is { } m ? TiLeKhop(dons, sanPham, bayGio.AddDays(-m), bayGio) : null, WindowDays: soNgay);
     }
 }

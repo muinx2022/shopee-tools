@@ -236,11 +236,34 @@ public sealed class SellerShopSalesCalcTests
     }
 
     [Fact]
-    public void DonMoiNhat_TinhCaDonHuy_ThieuGioDungSynced()
+    public void TiLeKhop_DonGioTuongLai_KhongTinh_KhiCoDenLuc()
     {
-        Assert.Null(SellerShopSalesCalc.DonMoiNhat([]));
-        Assert.Equal(T0.AddDays(7), SellerShopSalesCalc.DonMoiNhat([
-            Don("[]", first: T0.AddDays(1)), Don("[]", status: "Đã hủy", first: T0.AddDays(7)), Don("[]", first: null, synced: T0.AddDays(2))]));
+        var bay = T0.AddDays(10);
+        var dons = new[] { Don(Items("Áo B00001"), first: T0.AddDays(8)), Don(Items("Áo B00001"), first: bay.AddDays(0.5)), Don(Items("Áo B00001"), first: bay.AddDays(5)) };
+        Assert.Equal(new SellerShopOrderMatch(1, 1, 0), SellerShopSalesCalc.TiLeKhop(dons, [], T0.AddDays(5), bay));            // đơn tương lai bị bỏ
+        Assert.Equal(new SellerShopOrderMatch(3, 3, 0), SellerShopSalesCalc.TiLeKhop(dons, [], T0.AddDays(5)));                // không có denLuc: như cũ
+        Assert.Equal(new SellerShopOrderMatch(1, 1, 0), SellerShopSalesCalc.TiLeKhop(dons, [], null, bay));                    // tuLuc null + denLuc: vẫn bỏ đơn tương lai
+    }
+
+    [Fact]
+    public void DonKhongHuyMoiNhat_BoDonHuyVaDonGioTuongLai_ThieuGioDungSynced()
+    {
+        var bay = T0.AddDays(10);
+        Assert.Null(SellerShopSalesCalc.DonKhongHuyMoiNhat([], bay));
+        Assert.Equal(T0.AddDays(2), SellerShopSalesCalc.DonKhongHuyMoiNhat([
+            Don("[]", first: T0.AddDays(1)), Don("[]", status: "Đã hủy", first: T0.AddDays(7)), Don("[]", first: null, synced: T0.AddDays(2))], bay));      // đơn huỷ (T0+7) không tính
+        Assert.Equal(T0.AddDays(1), SellerShopSalesCalc.DonKhongHuyMoiNhat([Don("[]", first: T0.AddDays(1)), Don("[]", first: bay.AddDays(30))], bay));         // đơn giờ TƯƠNG LAI không tính
+        Assert.Equal(bay, SellerShopSalesCalc.DonKhongHuyMoiNhat([Don("[]", first: bay)], bay));                                                              // đúng bây giờ thì tính (≤)
+        Assert.Null(SellerShopSalesCalc.DonKhongHuyMoiNhat([Don("[]", status: "Đã hủy", first: T0.AddDays(1)), Don("[]", first: bay.AddDays(1))], bay));        // chỉ còn đơn huỷ + đơn tương lai → null
+    }
+
+    [Fact]
+    public void Tinh_OrdersToLaDonKhongHuyMoiNhat_KhongPhaiMoiDon()
+    {
+        var dons = new[] { Don("[]", first: T0.AddDays(1)), Don("[]", status: "Đã hủy", first: T0.AddDays(50)), Don("[]", first: T0.AddDays(90)) };
+        var r = SellerShopSalesCalc.Tinh(1, dons, [], T0.AddDays(60), 30);
+        Assert.Equal(T0.AddDays(1), r.OrdersTo);
+        Assert.Equal(T0.AddDays(1), r.OrdersFrom);                                // OrdersFrom vẫn tính mọi đơn (kể cả huỷ)
     }
 
     // ─────────────── KhoangTrongDaiNhat ───────────────

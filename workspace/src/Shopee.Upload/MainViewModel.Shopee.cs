@@ -9,10 +9,10 @@ using Shopee.Upload.Services;
 
 namespace Shopee.Upload;
 
-/// <summary>Hai màn của app (GĐ10b).</summary>
-public enum AppScreen { ShopeeSync, Config }
+/// <summary>Các màn (tab) của app (GĐ10b): đồng bộ Shopee, xuất Excel (tên <c>Config</c>), cấu hình chung (<c>Settings</c>).</summary>
+public enum AppScreen { ShopeeSync, Config, Settings }
 
-/// <summary>Một shop Shopee đã đồng bộ lên Hub: dòng ở cột trái màn "Đồng bộ Shopee" và mục của ô chọn gắn shop ở màn cấu hình.</summary>
+/// <summary>Một shop Shopee đã đồng bộ lên Hub: dòng ở cột trái màn "Đồng bộ Shopee" và mục của ô chọn gắn shop ở màn Xuất Excel.</summary>
 public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) : ObservableObject
 {
     /// <summary>Đồng bộ cuối cũ hơn chừng này thì cảnh báo.</summary>
@@ -24,7 +24,7 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
 
     public string Name => string.IsNullOrWhiteSpace(Info.Name) ? "(không tên)" : Info.Name!;
 
-    /// <summary>Tên + shop_id + lần đồng bộ (ô chọn ở màn cấu hình).</summary>
+    /// <summary>Tên + shop_id + lần đồng bộ (ô chọn ở màn Xuất Excel).</summary>
     public string Display => $"{Name} · {ShopId}" + (Info.LastSyncAt is { } at ? $" · đồng bộ {BatchRow.Short(at)}" : " · chưa chốt lượt nào");
 
     public string LastSyncText => Info.LastSyncAt is { } at ? $"Đồng bộ {BatchRow.Short(at)}" : "Chưa chốt lượt đồng bộ nào";
@@ -54,12 +54,37 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
 /// <summary>Tab trạng thái của màn "Đồng bộ Shopee". <see cref="All"/> = mọi SP CÒN trên shop.</summary>
 public enum ShopeeProductTab { All, Live, Draft, Gone }
 
-/// <summary>Một dòng của lưới SP trên Shopee.</summary>
-public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bool duplicateSku, SellerShopSaleItem? sale = null)
+/// <summary>Một dòng của lưới SP trên Shopee. <paramref name="selected"/> / <paramref name="onSelect"/> (GĐ15 đợt 2): ô tick chọn SP để yêu cầu xoá —
+/// lựa chọn thật nằm trong <c>HashSet</c> của <see cref="MainViewModel"/> (lưới dựng lại liên tục), dòng chỉ phản chiếu + báo ngược khi user tick.</summary>
+public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bool duplicateSku, SellerShopSaleItem? sale = null,
+    bool selected = false, Action<long, bool>? onSelect = null) : ObservableObject
 {
+    private bool _isSelected = selected;
+
     public SellerShopProduct Product { get; } = p;
 
     public long ItemId => Product.ItemId;
+
+    /// <summary>Ô tick chọn SP (chỉ hiện khi bộ lọc "không bán được" đang áp được). User tick → báo VM; VM đổi hàng loạt thì dùng <see cref="SetSelectedSilently"/>.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            OnPropertyChanged();
+            onSelect?.Invoke(ItemId, value);
+        }
+    }
+
+    /// <summary>Đổi trạng thái ô tick (hiện ra giao diện) mà KHÔNG báo ngược VM — VM tự cập nhật tập chọn của nó.</summary>
+    internal void SetSelectedSilently(bool value)
+    {
+        if (_isSelected == value) return;
+        _isSelected = value;
+        OnPropertyChanged(nameof(IsSelected));
+    }
 
     public string Name => Product.Name ?? "";
 
@@ -175,15 +200,22 @@ public sealed partial class MainViewModel
     // ─────────────── chọn màn ───────────────
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSyncScreen), nameof(IsConfigScreen), nameof(ShowExportPanel))]
+    [NotifyPropertyChangedFor(nameof(IsSyncScreen), nameof(IsConfigScreen), nameof(IsSettingsScreen), nameof(ShowExportPanel), nameof(ShowWarningsPanel))]
     private AppScreen _screen = AppScreen.Config;
 
-    /// <summary>Thanh "Xuất xlsx" chỉ hiện ở màn cấu hình (app GĐ8).</summary>
+    /// <summary>Thanh "Xuất xlsx" chỉ hiện ở màn Xuất Excel (app GĐ8).</summary>
     public bool ShowExportPanel => ShowExportFeatures && IsConfigScreen;
+
+    /// <summary>Khung cảnh báo (thường về shop) hiện ở mọi tab trừ màn "Đồng bộ Shopee".</summary>
+    public bool ShowWarningsPanel => HasWarnings && !IsSyncScreen;
 
     public bool IsSyncScreen { get => Screen == AppScreen.ShopeeSync; set { if (value) Screen = AppScreen.ShopeeSync; } }
 
+    /// <summary>Tab "Xuất Excel" (tên enum giữ <c>Config</c> để màn đã lưu "Config" vẫn nạp đúng).</summary>
     public bool IsConfigScreen { get => Screen == AppScreen.Config; set { if (value) Screen = AppScreen.Config; } }
+
+    /// <summary>Tab "Cấu hình": proxy chung, nhịp chạy, cấu hình xuất, ảnh tạm, dung lượng Hub.</summary>
+    public bool IsSettingsScreen { get => Screen == AppScreen.Settings; set { if (value) Screen = AppScreen.Settings; } }
 
     private bool _loadingScreen;
 
@@ -202,14 +234,14 @@ public sealed partial class MainViewModel
     /// <summary>Shop đang xem ở màn "Đồng bộ Shopee".</summary>
     [ObservableProperty] private HubShopRow? _selectedHubShop;
 
-    /// <summary>Chọn trong ô "shop đã đồng bộ" ở màn cấu hình → gắn shop_id đó cho shop đang chọn.</summary>
+    /// <summary>Chọn trong ô "shop đã đồng bộ" ở màn Xuất Excel → gắn shop_id đó cho shop đang chọn.</summary>
     [ObservableProperty] private HubShopRow? _pickedShopeeShop;
 
     [ObservableProperty] private string _shopeeShopsStatus = "";
     [ObservableProperty] private string _shopeeProductsStatus = "";
     [ObservableProperty] private string _shopeeLinkedText = "";
 
-    /// <summary>Dòng tóm tắt dưới ô shop_id (màn cấu hình): "Đã đồng bộ lúc …, N SP".</summary>
+    /// <summary>Dòng tóm tắt dưới ô shop_id (màn Xuất Excel): "Đã đồng bộ lúc …, N SP".</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ViewLinkedShopeeShopCommand))]
     private string _linkedSyncSummary = "";
@@ -339,6 +371,7 @@ public sealed partial class MainViewModel
 
     partial void OnUnsoldFilterOnChanged(bool value)
     {
+        ResetDeleteSelection();                              // tắt / bật lọc: tập chọn xoá không còn nghĩa
         OnPropertyChanged(nameof(UnsoldControlsEnabled));
         EnsureSalesForDays();
         ApplyShopeeFilter();
@@ -346,12 +379,14 @@ public sealed partial class MainViewModel
 
     partial void OnUnsoldPeriodChanged(UnsoldPeriodOption value)
     {
+        ResetDeleteSelection();                              // đổi số ngày: tập chọn cũ là của khoảng ngày khác
         EnsureSalesForDays();
         ApplyShopeeFilter();
     }
 
     partial void OnUnsoldCustomDaysChanged(string value)
     {
+        ResetDeleteSelection();
         EnsureSalesForDays(debounce: true);            // gõ ô "Tự nhập": đợi gõ xong rồi mới đọc
         ApplyShopeeFilter();
     }
@@ -369,6 +404,7 @@ public sealed partial class MainViewModel
 
     partial void OnSelectedHubShopChanged(HubShopRow? value)
     {
+        ResetDeleteState();                                  // đổi shop: bỏ chọn, bỏ tick, bỏ khối trạng thái yêu cầu xoá của shop trước
         _shopeeAll = [];
         _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
         _salesCts?.Cancel();
@@ -385,10 +421,15 @@ public sealed partial class MainViewModel
         _shopee = shopee ?? DisabledShopeeShopsService.Instance;
         _uiState = uiState ?? new UploadUiState(null);
         if (now is not null) _now = now;
-        // Nhớ màn đang mở; lần đầu (chưa lưu) mở màn cấu hình.
+        // Nhớ màn đang mở; lần đầu (chưa lưu) mở màn Xuất Excel.
         _loadingScreen = true;
-        // App còn phần trình duyệt (GĐ5) thì không có màn đồng bộ — luôn màn cấu hình.
-        try { Screen = ShowExportFeatures && Enum.TryParse<AppScreen>(_uiState.LoadScreen(), out var saved) ? saved : AppScreen.Config; }
+        // App còn phần trình duyệt (GĐ5) thì không có màn đồng bộ — màn đồng bộ đã lưu đổi về màn xuất; màn Cấu hình giữ nguyên.
+        try
+        {
+            // IsDefined: "3" hay "Config, Settings" (Enum.TryParse vẫn nhận) không phải màn nào → về màn Xuất Excel.
+            var saved = Enum.TryParse<AppScreen>(_uiState.LoadScreen(), out var s) && Enum.IsDefined(s) ? s : AppScreen.Config;
+            Screen = ShowExportFeatures || saved == AppScreen.Settings ? saved : AppScreen.Config;
+        }
         finally { _loadingScreen = false; }
         _ = RefreshShopeeShopsAsync();
     }
@@ -412,7 +453,7 @@ public sealed partial class MainViewModel
 
     private static string SkuKey(string sku) => sku.Trim().ToUpperInvariant();
 
-    // ─────────────── màn cấu hình: gắn shop ───────────────
+    // ─────────────── màn Xuất Excel: gắn shop ───────────────
 
     partial void OnPickedShopeeShopChanged(HubShopRow? value)
     {
@@ -528,6 +569,7 @@ public sealed partial class MainViewModel
             return;
         }
         ShopeeProductsStatus = "Đang đọc từ Hub…";
+        await LoadDeleteStatusAsync(shop);                   // khối trạng thái yêu cầu xoá (đọc `current` mỗi khi chọn shop / Làm mới)
         IReadOnlyList<SellerShopProduct> products;
         try { products = await _shopee.ListProductsAsync(shop.ShopId); }
         catch (Exception ex)
@@ -789,8 +831,14 @@ public sealed partial class MainViewModel
             else rows = [];
         }
         UpdateUnsoldTexts(unsold, block);
+        // GĐ15 đợt 2: tập chọn xoá chỉ có nghĩa khi lọc đang áp được; SP không còn trong lưới (hết đạt / bị ô tìm, tab che) tự bỏ khỏi tập.
+        var shown = rows.ToList();
+        if (UnsoldFilterOn && block is null) _selectedUnsold.IntersectWith(shown.Select(p => p.ItemId));
+        else _selectedUnsold.Clear();
         ShopeeProducts.Clear();
-        foreach (var p in rows) ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId)));
+        foreach (var p in shown)
+            ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged));
+        OnDeleteSelectionChanged();
         ShopeeTabAllText = $"Tất cả ({active.Count})";
         ShopeeTabLiveText = $"Đang hoạt động ({active.Count(p => p.Status == SellerShopStatuses.Live)})";
         ShopeeTabDraftText = $"Bản nháp ({active.Count(p => p.Status == SellerShopStatuses.Draft)})";
@@ -814,8 +862,8 @@ public sealed partial class MainViewModel
                       (r.KhongCoSku > 0 ? $" · {r.KhongCoSku:N0} SP không có SKU — không xét" : "") +
                       (r.CoDonKhongRoGio > 0 ? $" · {r.CoDonKhongRoGio:N0} SP có đơn nhưng không rõ giờ — không xét" : "") +
                       (r.TenKhongChuaDungSku > 0 ? $" · {r.TenKhongChuaDungSku:N0} SP tên không chứa đúng SKU — không xét" : "");
-            var ds = LocSpKhongBanDuoc.CanhBaoDuLieu(_salesInfo!, n, _now(), SelectedHubShop?.Name);
-            warning = string.Join("\n", ds);
+            var ds = LocSpKhongBanDuoc.CanhBaoDuLieuCoLoai(_salesInfo!, n, _now(), SelectedHubShop?.Name);
+            warning = string.Join("\n", ds.Select(c => c.Chu));
             co = ds.Count > 0;
         }
         UnsoldSummary = summary;

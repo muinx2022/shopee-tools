@@ -40,8 +40,11 @@ public static class LocSpKhongBanDuoc
     /// <summary>Shop check đơn lần cuối đẩy đơn lên Hub cách đây quá chừng này ngày thì cảnh báo "chưa đẩy đơn từ …".</summary>
     public const int NguongNgayChuaDayDon = 3;
 
-    /// <summary>Khoảng trống giữa hai đơn liên tiếp (trong cửa sổ N ngày) dài hơn chừng này ngày thì cảnh báo "không có đơn nào từ … đến …".</summary>
+    /// <summary>Khoảng trống dài nhất (<see cref="SellerShopSalesResponse.LongestGap"/>: đầu cửa sổ → đơn → … → bây giờ) dài hơn chừng này ngày thì cảnh báo "không có đơn nào từ … đến …".</summary>
     public const int NguongNgayKhoangTrongDon = 7;
+
+    /// <summary>Đơn KHÔNG huỷ mới nhất có giờ ≤ now (<see cref="SellerShopSalesResponse.OrdersTo"/>) cách bây giờ quá chừng này ngày → <see cref="LoaiCanhBaoDuLieu.DonMoiNhatQuaCu"/> (kể cả khi <c>LastPushAt</c> tươi vì đơn cũ được đẩy lại).</summary>
+    public const int NguongNgayDonMoiNhatQuaCu = 7;
 
     /// <summary>Tỉ lệ đơn khớp SP của shop thấp hơn mức này thì cảnh báo "có thể ghép nhầm shop" (50%).</summary>
     public const double NguongTiLeKhopDon = 0.5;
@@ -130,43 +133,66 @@ public static class LocSpKhongBanDuoc
     /// </list>
     /// <paramref name="tenShopBan"/> = tên shop bán đang xem (để liệt kê trong cảnh báo ghép chung).
     /// </summary>
-    public static IReadOnlyList<string> CanhBaoDuLieu(SellerShopSalesResponse r, int soNgay, DateTimeOffset bayGio, string? tenShopBan = null)
+    public static IReadOnlyList<string> CanhBaoDuLieu(SellerShopSalesResponse r, int soNgay, DateTimeOffset bayGio, string? tenShopBan = null) =>
+        CanhBaoDuLieuCoLoai(r, soNgay, bayGio, tenShopBan).Select(c => c.Chu).ToList();
+
+    /// <summary>Đúng các cảnh báo của <see cref="CanhBaoDuLieu"/> (cùng thứ tự, cùng chữ) nhưng kèm LOẠI của từng cảnh báo — để đợt 2 (xoá SP)
+    /// phân biệt "khoảng trống đơn" (<see cref="LoaiCanhBaoDuLieu.KhoangTrongDon"/>) với các cảnh báo khác mà không phải so chuỗi.</summary>
+    public static IReadOnlyList<CanhBaoDuLieuMuc> CanhBaoDuLieuCoLoai(SellerShopSalesResponse r, int soNgay, DateTimeOffset bayGio, string? tenShopBan = null)
     {
-        var ds = new List<string>();
-        if (CanhBaoPhuDuLieu(r.OrdersFrom, soNgay, bayGio) is { } phu) ds.Add(phu);
+        var ds = new List<CanhBaoDuLieuMuc>();
+        void Them(LoaiCanhBaoDuLieu loai, string chu) => ds.Add(new CanhBaoDuLieuMuc(loai, chu));
+        if (CanhBaoPhuDuLieu(r.OrdersFrom, soNgay, bayGio) is { } phu) Them(LoaiCanhBaoDuLieu.PhuDuLieu, phu);
         if (r.LastPushAt is { } day && bayGio - day > TimeSpan.FromDays(NguongNgayChuaDayDon))
-            ds.Add($"Shop check đơn chưa đẩy đơn lên Hub từ {day.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} — SP lọc ra có thể đã bán sau ngày đó.");
+            Them(LoaiCanhBaoDuLieu.ChuaDayDon, $"Shop check đơn chưa đẩy đơn lên Hub từ {day.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} — SP lọc ra có thể đã bán sau ngày đó.");
         if (r.WindowDays != soNgay)
         {
-            ds.Add($"Chưa kiểm được khoảng trống đơn / tỉ lệ khớp cho {soNgay} ngày (số liệu Hub tính cho {(r.WindowDays is { } w ? w + " ngày" : "khoảng không rõ")}).");
+            Them(LoaiCanhBaoDuLieu.ChuaKiemDuoc, $"Chưa kiểm được khoảng trống đơn / tỉ lệ khớp cho {soNgay} ngày (số liệu Hub tính cho {(r.WindowDays is { } w ? w + " ngày" : "khoảng không rõ")}).");
         }
         else
         {
             if (r.OrdersFrom is not null && r.Match is { OrdersConsidered: 0 })
-                ds.Add($"Không có đơn nào trong {soNgay} ngày gần nhất — kiểm tra app check đơn còn chạy không.");
-            else if (r.LongestGap is { } g && g.To - g.From > TimeSpan.FromDays(NguongNgayKhoangTrongDon))
-                ds.Add($"Từ {g.From.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} đến {g.To.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} không có đơn nào trên Hub — có thể app check đơn đã ngừng chạy.");
+                Them(LoaiCanhBaoDuLieu.KhongCoDonTrongCuaSo, $"Không có đơn nào trong {soNgay} ngày gần nhất — kiểm tra app check đơn còn chạy không.");
+            else
+            {
+                // Đoạn cuối "đơn mới nhất → bây giờ": LastPushAt có thể tươi giả (đơn cũ đẩy lại) nên xét thẳng đơn KHÔNG huỷ mới nhất có giờ ≤ now (OrdersTo của Hub, vòng sửa 3 / T3).
+                if (r.OrdersFrom is not null && r.OrdersTo is null)
+                    Them(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, "Hub không có đơn nào hợp lệ (không huỷ, giờ không ở tương lai) — không biết app check đơn có còn chạy không.");
+                else if (r.OrdersTo is { } to && bayGio - to > TimeSpan.FromDays(NguongNgayDonMoiNhatQuaCu))
+                    Them(LoaiCanhBaoDuLieu.DonMoiNhatQuaCu, $"Đơn (không huỷ) mới nhất trên Hub là ngày {to.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}, cách đây {(int)Math.Floor((bayGio - to).TotalDays)} ngày (> {NguongNgayDonMoiNhatQuaCu} ngày) — có thể app check đơn đã ngừng chạy, SP lọc ra có thể đã bán sau ngày đó.");
+                // Khoảng trống dài nhất LongestGap (đầu cửa sổ, giữa các đơn, và đoạn cuối tới bây giờ) > 7 ngày — y như trước GĐ15 đợt 2 (Hub cũ cũng có trường này).
+                if (r.LongestGap is { } g && g.To - g.From > TimeSpan.FromDays(NguongNgayKhoangTrongDon))
+                    Them(LoaiCanhBaoDuLieu.KhoangTrongDon, $"Từ {g.From.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} đến {g.To.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} không có đơn nào trên Hub — có thể app check đơn đã ngừng chạy.");
+            }
             if (r.Match is { OrdersConsidered: > 0 } m)
             {
                 if (m.OrdersMatched == 0 && m.OrdersConsidered >= NguongDonKhongKhopChacChanGhepNham)
-                    ds.Add($"Không đơn nào khớp SP của shop này (0/{m.OrdersConsidered} đơn) — gần như chắc ghép nhầm shop.");
+                    Them(LoaiCanhBaoDuLieu.KhopThap, $"Không đơn nào khớp SP của shop này (0/{m.OrdersConsidered} đơn) — gần như chắc ghép nhầm shop.");
                 else if (m.OrdersConsidered >= ToiThieuDonDeXetTiLeKhop && m.OrdersMatched < NguongTiLeKhopDon * m.OrdersConsidered)
-                    ds.Add($"Chỉ {(int)Math.Floor(100.0 * m.OrdersMatched / m.OrdersConsidered)}% đơn của shop check đơn khớp SP của shop này " +
+                    Them(LoaiCanhBaoDuLieu.KhopThap, $"Chỉ {(int)Math.Floor(100.0 * m.OrdersMatched / m.OrdersConsidered)}% đơn của shop check đơn khớp SP của shop này " +
                            $"({m.OrdersMatched}/{m.OrdersConsidered} đơn) — có thể ghép nhầm shop.");
                 if (m.OrdersConsidered < ToiThieuDonDeXetTiLeKhop)
-                    ds.Add($"Chỉ có {m.OrdersConsidered} đơn trong {soNgay} ngày — quá ít để xác nhận đã ghép đúng shop.");
+                    Them(LoaiCanhBaoDuLieu.KhopThap, $"Chỉ có {m.OrdersConsidered} đơn trong {soNgay} ngày — quá ít để xác nhận đã ghép đúng shop.");
             }
         }
         if (r.OtherLinkedShops is { Count: > 0 } khac)
         {
             var ten = new List<string> { string.IsNullOrWhiteSpace(tenShopBan) ? "shop đang xem" : tenShopBan.Trim() };
             ten.AddRange(khac.Select(k => string.IsNullOrWhiteSpace(k.Name) ? "shop " + k.ShopId : k.Name!.Trim()));
-            ds.Add($"Shop check đơn {(string.IsNullOrWhiteSpace(r.OrdersShopUsername) ? "id " + r.OrdersShopId : r.OrdersShopUsername)} đang ghép với " +
+            Them(LoaiCanhBaoDuLieu.GhepChung, $"Shop check đơn {(string.IsNullOrWhiteSpace(r.OrdersShopUsername) ? "id " + r.OrdersShopId : r.OrdersShopUsername)} đang ghép với " +
                    $"{ten.Count} shop bán ({string.Join(", ", ten)}) — có thể ghép nhầm.");
         }
         return ds;
     }
 }
+
+/// <summary>Loại cảnh báo của <see cref="LocSpKhongBanDuoc.CanhBaoDuLieuCoLoai"/> — MỌI loại đều chặn xoá SP (vòng sửa 3 bỏ ngoại lệ "shop bán chậm"). <see cref="KhoangTrongDon"/> = khoảng trống
+/// dài nhất (<c>LongestGap</c>, gồm đoạn cuối tới bây giờ) &gt; 7 ngày; <see cref="DonMoiNhatQuaCu"/> = đơn không huỷ mới nhất (giờ ≤ now) cách bây giờ &gt; 7 ngày; <see cref="KhongCoDonTrongCuaSo"/> = Hub có đơn từ
+/// trước mà KHÔNG có đơn không huỷ nào trong cả cửa sổ N ngày; <see cref="KhopThap"/> = mọi cảnh báo về tỉ lệ khớp đơn ↔ SP (không khớp, tỉ lệ thấp, quá ít đơn để xác nhận).</summary>
+public enum LoaiCanhBaoDuLieu { PhuDuLieu, ChuaDayDon, ChuaKiemDuoc, KhoangTrongDon, KhopThap, GhepChung, KhongCoDonTrongCuaSo, DonMoiNhatQuaCu }
+
+/// <summary>Một cảnh báo dữ liệu: <see cref="Loai"/> + <see cref="Chu"/> (chữ hiển thị cho user, y hệt <see cref="LocSpKhongBanDuoc.CanhBaoDuLieu"/>).</summary>
+public sealed record CanhBaoDuLieuMuc(LoaiCanhBaoDuLieu Loai, string Chu);
 
 /// <summary>GĐ15 — gợi ý shop check đơn cho shop bán chưa ghép: tên trùng (không phân biệt hoa thường, bỏ khoảng trắng thừa). HÀM THUẦN.
 /// Chỉ GỢI Ý, không tự lưu.</summary>

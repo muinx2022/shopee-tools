@@ -41,8 +41,12 @@ public sealed class MainViewModelExportTests : IDisposable
             return OnExport?.Invoke(request, progress, ct) ?? Task.FromResult(Result(request.BatchId, [Path.Combine(request.OutputDirectory, "a_1.xlsx")]));
         }
 
+        /// <summary>Khác null → ListBatchesAsync ném lỗi này (thử nút "Làm mới" của thẻ lượt).</summary>
+        public string? ListBatchesError;
+
         public Task<IReadOnlyList<ExportBatchInfo>> ListBatchesAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<ExportBatchInfo>>(Batches.ToList());
+            ListBatchesError is { } e ? Task.FromException<IReadOnlyList<ExportBatchInfo>>(new InvalidOperationException(e))
+                : Task.FromResult<IReadOnlyList<ExportBatchInfo>>(Batches.ToList());
 
         public Task<BatchClearResult> ClearBatchAsync(string batchId, CancellationToken ct = default)
         {
@@ -235,6 +239,15 @@ public sealed class MainViewModelExportTests : IDisposable
             if (SalesFails is not null) throw SalesFails;
             return Task.FromResult(Sales.TryGetValue(shopId, out var r) ? r with { WindowDays = days } : null);
         }
+
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
+            Task.FromResult<SellerShopDeleteRequestInfo?>(null);
+
+        public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
+            throw new NotSupportedException();
 
         public void OpenUrl(string url) => Opened.Add(url);
     }
@@ -432,8 +445,31 @@ public sealed class MainViewModelExportTests : IDisposable
         prompts.ConfirmResult = true;
         await vm.ClearBatchCommand.ExecuteAsync(null);
         Assert.Equal(["lot-1"], export.Cleared);
-        Assert.Contains("đã xoá 3 ảnh", vm.ExportStatus);
-        Assert.Contains("giữ 1 ảnh lượt khác còn dùng", vm.ExportStatus);
+        Assert.Contains("đã xoá 3 ảnh", vm.BatchStatus);        // kết quả hiện ngay trong thẻ "Ảnh tạm theo lượt" (tab Cấu hình)
+        Assert.Contains("giữ 1 ảnh lượt khác còn dùng", vm.BatchStatus);
+    }
+
+    [Fact]
+    public async Task LamMoiLuot_BaoKetQuaDuoiThe_LoiThiBaoLoi_KhongDeBaoCaoXoa()
+    {
+        var export = new FakeExport();
+        export.Batches.Add(new ExportBatchInfo("lot-1", "shop-1", "Shop Một", DateTimeOffset.Now, ExportBatchState.Done, 2, 1, null, null, null, 9));
+        var vm = NewVm(export, new FakePrompts());
+
+        await vm.RefreshBatchesCommand.ExecuteAsync(null);
+        Assert.StartsWith("Cập nhật lúc", vm.BatchStatus);
+
+        export.ListBatchesError = "upload.db khoá";
+        await vm.RefreshBatchesCommand.ExecuteAsync(null);
+        Assert.Contains("Không đọc được danh sách lượt", vm.BatchStatus);
+        Assert.Contains("upload.db khoá", vm.BatchStatus);
+
+        // Xoá ảnh xong tự nạp lại danh sách: kết quả xoá không bị chữ "Cập nhật lúc" đè.
+        export.ListBatchesError = null;
+        await vm.RefreshBatchesAsync();
+        vm.SelectedBatch = vm.Batches.Single();
+        await vm.ClearBatchCommand.ExecuteAsync(null);
+        Assert.Contains("đã xoá", vm.BatchStatus);
     }
 
     [Fact]
@@ -1039,11 +1075,12 @@ a_1.xlsx"]) with
         prompts.ConfirmResult = true;
         await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);
         Assert.Equal(["lot-9"], export.LedgerDeleted);
-        Assert.Contains("đã gỡ 12 SKU", vm.ExportStatus);
+        Assert.Contains("đã gỡ 12 SKU", vm.BatchStatus);
 
         await vm.MarkBatchNotPushedCommand.ExecuteAsync(null);      // sổ đã trống: không hỏi nữa
         Assert.Equal(2, prompts.Confirms.Count);
-        Assert.Contains("không có SKU nào", vm.ExportStatus);
+        Assert.Contains("không có SKU nào", vm.BatchStatus);        // không im lặng: có chữ trong thẻ + dòng log
+        Assert.Contains("không có SKU nào", vm.LogText);
     }
 
     [Fact]
@@ -1221,6 +1258,83 @@ a_1.xlsx"]) with
         Assert.Equal(AppScreen.ShopeeSync, NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: new UploadUiState(Path.Combine(_dir, "ui-state.json"))).Screen);
         vm.IsConfigScreen = true;
         Assert.Equal(AppScreen.Config, NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: new UploadUiState(Path.Combine(_dir, "ui-state.json"))).Screen);
+
+        // Tab "Cấu hình" cũng được nhớ; ShowExportPanel chỉ ở tab Xuất Excel.
+        vm.IsSettingsScreen = true;
+        Assert.Equal(AppScreen.Settings, vm.Screen);
+        Assert.False(vm.IsConfigScreen);
+        Assert.False(vm.ShowExportPanel);
+        var reopened = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee, ui: new UploadUiState(Path.Combine(_dir, "ui-state.json")));
+        Assert.Equal(AppScreen.Settings, reopened.Screen);
+        Assert.True(reopened.IsSettingsScreen);
+    }
+
+    [Fact]
+    public void BatPhanTrinhDuyet_NapManDaLuu_DongBoVeManXuat_CauHinhGiuNguyen()
+    {
+        WriteConfig();
+        var ui = new UploadUiState(Path.Combine(_dir, "ui-state.json"));
+        MainViewModel BrowserVm() => new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null,
+            new NoImportPrompts(), null, new FakeExport(), new FakePrompts(), showBrowserFeatures: true, uiState: ui);
+
+        ui.SaveScreen("ShopeeSync");
+        Assert.Equal(AppScreen.Config, BrowserVm().Screen);       // browser mode không có màn đồng bộ
+        ui.SaveScreen("Settings");
+        Assert.Equal(AppScreen.Settings, BrowserVm().Screen);     // còn tab Cấu hình để với tới proxy / nhịp chạy
+        ui.SaveScreen("Config");
+        Assert.Equal(AppScreen.Config, BrowserVm().Screen);
+    }
+
+    [Fact]
+    public void ManDaLuuKhongHopLe_VeManXuat()
+    {
+        var path = Path.Combine(_dir, "ui-state.json");
+        var ui = new UploadUiState(path);
+        foreach (var bad in new[] { "3", "99", "-1", "Config, Settings", "settings2", "" })
+        {
+            ui.SaveScreen(bad);
+            var vm = NewVm(new FakeExport(), new FakePrompts(), ui: ui);
+            Assert.Equal(AppScreen.Config, vm.Screen);
+            Assert.True(vm.IsConfigScreen);
+        }
+        ui.SaveScreen("Settings");
+        Assert.Equal(AppScreen.Settings, NewVm(new FakeExport(), new FakePrompts(), ui: ui).Screen);
+    }
+
+    [Fact]
+    public void KhungCanhBao_SuaOSinhCanhBaoMoi_BaoDoiShowWarningsPanel()
+    {
+        // Browser mode (còn kiểm proxy): có key Kiot chung mà vùng còn "random" → cảnh báo mới sau khi sửa ô.
+        var vm = new MainViewModel(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null,
+            new NoImportPrompts(), null, new FakeExport(), new FakePrompts(), showBrowserFeatures: true);
+        Assert.False(vm.ShowWarningsPanel);
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        vm.Settings.KiotKey = "key-kiot-abcdefgh1234";
+
+        Assert.True(vm.HasWarnings);
+        Assert.Contains(nameof(MainViewModel.ShowWarningsPanel), changed);
+        Assert.True(vm.ShowWarningsPanel);
+    }
+
+    [Fact]
+    public void KhungCanhBao_HienOMoiManTruManDongBo_VaBaoDoiKhiDoiMan()
+    {
+        File.WriteAllText(FilePath, "{ hỏng");     // file hỏng → đổi tên + cảnh báo ghim
+        var vm = NewVm(new FakeExport(), new FakePrompts());
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        Assert.True(vm.HasWarnings);
+        Assert.True(vm.ShowWarningsPanel);                 // màn Xuất Excel
+        vm.IsSettingsScreen = true;
+        Assert.True(vm.ShowWarningsPanel);                 // tab Cấu hình
+        vm.IsSyncScreen = true;
+        Assert.False(vm.ShowWarningsPanel);                // màn Đồng bộ Shopee thì ẩn
+        Assert.Contains(nameof(MainViewModel.ShowWarningsPanel), changed);
+        vm.IsConfigScreen = true;
+        Assert.True(vm.ShowWarningsPanel);
     }
 
     [Fact]

@@ -15,10 +15,23 @@
     shopInfo: "/api/selleraccount/shop_info/",
     live: "/api/v3/opt/mpsku/list/v2/search_product_list",
     draft: "/api/v3/mpsku/list/v2/get_draft_product_list",
-    // GĐ14: API GHI duy nhất của extension (xoá bản nháp theo lô). Chỉ đường dẫn này được POST (makePostJson).
+    // API GHI của extension: xoá bản nháp theo lô (GĐ14) và hiển thị (đăng) bản nháp theo lô. Chỉ hai đường dẫn này được POST, mỗi đường
+    // một hàm riêng (makePostJson / makePublishPostJson) — hàm của đường này chặn đường kia.
     deleteDraft: "/api/tool/mass_product/delete_product/",
+    publishDraft: "/api/tool/mass_product/publish_product/",
+    // GĐ15 đợt 2: xoá SP ĐANG BÁN theo yêu cầu của app — chỉ đi qua cầu nối main world (makeBridgePostJson với path này), id chỉ từ yêu cầu của Hub.
+    deleteLive: "/api/v3/product/delete_product/",
   });
+  /** Query phụ của API xoá SP đang bán (đứng trước SPC_CDS như request thật của Seller Centre). */
+  const DELETE_LIVE_QUERY = "version=3.1.0";
   const STATUS = Object.freeze({ live: "live", draft: "draft" });
+  /** Định danh tin nhắn giữa content script (isolated) và page-bridge.js (main world) — phải khớp hằng cùng tên trong page-bridge.js (có test). */
+  const BRIDGE_TAG = "shopee-seller-sync/bridge/v1";
+  const BRIDGE_TIMEOUT_MS = 65_000;       // content chờ trả lời; page-bridge tự huỷ fetch ở 60 giây
+  const BRIDGE_PING_TIMEOUT_MS = 3_000;   // bắt tay cầu nối trước lô 1: không có pong trong chừng này thì coi như page-bridge.js chưa nạp
+  const BRIDGE_MISSING_MSG = "Cầu nối trong trang chưa nạp — F5 tab Seller Centre rồi chạy lại";
+  const RATE_LIMIT_MSG = "Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút rồi chạy lại phần còn lại";
+  const FORBIDDEN_MSG = "Shopee chặn lệnh (403) — thử F5 tab Seller Centre rồi chạy lại";
   const LIMITS = Object.freeze({
     maxPages: 400,            // trần số trang mỗi danh sách (48 SP/trang → ~19.000 SP)
     pageSizes: [48, 12],      // live: thử 48, Shopee từ chối thì 12
@@ -30,10 +43,14 @@
     maxVariationsJson: 64 * 1024,
     maxBadRatio: 0.05,        // quá max(5 SP, 5%) thiếu KHOÁ SKU / không đọc được id → không chốt (có thể Shopee đổi tên trường)
     maxBadMin: 5,
-    deleteBatch: 20,          // GĐ14: số id bản nháp mỗi lô xoá
-    deleteDelayMinMs: 1000,   // nghỉ ngẫu nhiên giữa các lô xoá
+    deleteBatch: 20,          // GĐ14: số id bản nháp mỗi lô xoá (cũng là cỡ lô khi hiển thị bản nháp)
+    deleteDelayMinMs: 1000,   // nghỉ ngẫu nhiên giữa các lô xoá (cũng áp cho hiển thị)
     deleteDelayMaxMs: 2000,
-    previewNames: 5,          // số tên bản nháp hiện cho user trước khi xoá
+    earlyStopBatches: 2,      // hiển thị: chừng này lô LIÊN TIẾP không SP nào lên và cùng code ngoài khác 0 thì dừng sớm
+    maxLiveDelete: 1000,      // GĐ15 đợt 2: trần số SP một yêu cầu xoá SP đang bán (khớp SellerShopLimits.MaxDeleteItems của Hub) — Hub trả nhiều hơn thì từ chối
+    settleTries: 2,           // xoá SP đang bán: đọc lại xác nhận mà còn id đã gửi vẫn hiện → chờ rồi đọc lại tối đa chừng này lần (Shopee cập nhật danh sách chậm)
+    settleMs: 3000,
+    previewNames: 5,          // số tên bản nháp hiện cho user trước khi xoá / số SKU bị bỏ qua hiện khi hiển thị
   });
 
   class SyncError extends Error {}
@@ -41,6 +58,8 @@
   class ShortReadError extends SyncError {}
   /** Số user gõ không khớp số bản nháp — chưa xoá gì, kế hoạch còn nguyên để gõ lại. */
   class ConfirmMismatchError extends SyncError {}
+  /** Lớp chặn trước POST (vd id ngoài danh sách được phép) từ chối lô: CHƯA gửi gì — engine không tính lô đó là đã gửi. */
+  class GuardBlockedError extends SyncError {}
 
   /** Query chung của các API Seller Centre: SPC_CDS lấy từ cookie (chỉ đưa vào URL gọi chính Shopee). */
   const cdsQuery = (cds) => `SPC_CDS=${encodeURIComponent(cds)}&SPC_CDS_VER=2`;
@@ -379,19 +398,22 @@
     return { ok: pushed?.kind === "ok", error: pushed?.kind === "ok" ? null : pushed?.reason || "Hub không nhận", snapshot: r.snapshot, push: pushed, pushed: true };
   };
 
-  // ══ GĐ14: xoá TẤT CẢ bản nháp — thao tác GHI duy nhất của extension, KHÔNG hoàn tác được ═══════════════════════════════════════════════
+  // ══ GĐ14: xoá TẤT CẢ bản nháp — thao tác GHI của extension (cùng hiển thị bản nháp, ở dưới), KHÔNG hoàn tác được ═══════════════════════════════════════════════
   // Chốt an toàn (mỗi chốt có test): (1) đọc HẾT các trang bản nháp bằng đúng hàm đọc của GĐ10 (đủ chốt "đọc đủ" + thử lại) — đọc thiếu thì
   // KHÔNG xoá gì; (2) user phải gõ đúng số lượng N; (3) gọi lại shop_info ngay trước khi xoá, shop đổi thì huỷ; (4) chỉ gửi id lấy từ danh sách
   // bản nháp vừa đọc (buildDeleteBatches kiểm id), không bao giờ đọc / gửi id SP đang hoạt động; (5) lô lỗi thì dừng ngay; (6) xoá xong đọc lại
   // (cũng hết các trang) để xác nhận, id đã gửi mà còn thì liệt kê.
 
-  /** Hàm GHI duy nhất: POST JSON tới ĐÚNG API xoá bản nháp của Seller Centre (cùng origin, cookie của trang tự đi kèm). Kiểm origin + đường dẫn
-   * như fetchJson, chặn mọi URL khác. extraHeaders() = header phụ trang đang gửi (sc-fe-session / sc-fe-ver) nếu lấy được. Trả { status, json }
+  /** Hàm GHI duy nhất (chỉ MỘT chỗ gọi fetch bằng POST): POST JSON tới ĐÚNG MỘT API ghi của Seller Centre (cùng origin, cookie của trang tự đi kèm) —
+   * allowedPath. Kiểm origin + đường dẫn như fetchJson, chặn mọi URL khác (kể cả API ghi kia). extraHeaders() = header phụ trang đang gửi (sc-fe-session / sc-fe-ver) nếu lấy được. Trả { status, json }
    * (json = null nếu body không phải JSON). Ném lỗi mạng. */
-  const makePostJson = (fetchImpl, extraHeaders = () => ({})) => async (url, body) => {
+  const assertWriteUrl = (url, allowedPath, what) => {
     let u;
     try { u = new URL(url); } catch (_) { throw new Error("URL không hợp lệ"); }
-    if (u.origin !== ORIGIN || u.pathname !== API.deleteDraft) throw new Error("URL ngoài API xoá bản nháp của Seller Centre");
+    if (u.origin !== ORIGIN || u.pathname !== allowedPath) throw new Error(`URL ngoài API ${what} của Seller Centre`);
+  };
+  const makePostTo = (allowedPath, what) => (fetchImpl, extraHeaders = () => ({})) => async (url, body) => {
+    assertWriteUrl(url, allowedPath, what);
     const res = await fetchImpl(url, {
       method: "POST",
       credentials: "include",
@@ -405,18 +427,79 @@
     try { json = await res.json(); } catch (_) { /* body rỗng / không phải JSON */ }
     return { status: res.status, json };
   };
+  /** POST tới API xoá bản nháp — gửi thẳng từ content script (isolated world). Không POST được tới API hiển thị. */
+  const makePostJson = makePostTo(API.deleteDraft, "xoá bản nháp");
 
-  /** Chia id bản nháp thành các lô ≤ LIMITS.deleteBatch. Mỗi id PHẢI là số nguyên dương (kiểu number) — sai là ném, không lặng lẽ bỏ. Khử trùng,
-   * giữ thứ tự. Chỉ nhận id bản nháp; không có đường nào nhận id từ danh sách live. */
-  const buildDeleteBatches = (draftIds, size = LIMITS.deleteBatch) => {
-    if (!Array.isArray(draftIds)) throw new SyncError("danh sách id xoá không phải mảng");
+  let bridgeSeq = 0;
+  /**
+   * Bắt tay cầu nối trước lô đầu: gửi { tag, kind:"ping", id }, chờ { tag, kind:"pong", id } (cùng cửa sổ, cùng origin, đúng id) tối đa timeoutMs.
+   * Trả true (page-bridge.js đã nạp) / false (không có pong — script chưa nạp, vd tab chưa F5 sau khi cập nhật extension). Không ném.
+   */
+  const makeBridgePing = ({ win, setTimer, clearTimer, timeoutMs = BRIDGE_PING_TIMEOUT_MS }) => () => new Promise((resolve) => {
+    const id = `ping${++bridgeSeq}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+    let timer = null;
+    const finish = (v) => { win.removeEventListener("message", onMessage); clearTimer(timer); resolve(v); };
+    const onMessage = (ev) => {
+      if (ev.source !== win || ev.origin !== win.location.origin) return;
+      const d = ev.data;
+      if (isObj(d) && d.tag === BRIDGE_TAG && d.kind === "pong" && d.id === id) finish(true);
+    };
+    win.addEventListener("message", onMessage);
+    timer = setTimer(() => finish(false), timeoutMs);
+    try { win.postMessage({ tag: BRIDGE_TAG, kind: "ping", id }, win.location.origin); } catch (_) { finish(false); }
+  });
+  /** Hai API được phép đi qua cầu nối (page-bridge.js có danh sách y hệt): hiển thị bản nháp (mặc định) và xoá SP đang bán (phải nói rõ path). */
+  const BRIDGE_PATHS = Object.freeze({ [API.publishDraft]: "hiển thị bản nháp", [API.deleteLive]: "xoá SP đang bán" });
+  /**
+   * POST tới API HIỂN THỊ bản nháp qua CẦU NỐI sang main world của trang. Vì sao không POST thẳng từ content script như xoá: Shopee đòi header chống bot
+   * `Af-Ac-Enc-Sz-Token` do SDK trong trang tự gắn vào window.fetch của TRANG (isolated world không có) — thiếu thì HTTP 403.
+   * Cách làm: kiểm URL (đúng origin + đường dẫn publish_product — page-bridge.js kiểm lại lần nữa), gửi window.postMessage { tag, kind:"req", id, url, body }
+   * cho page-bridge.js; chỉ nhận trả lời { tag, kind:"res", id } khớp ĐÚNG id, đến từ chính cửa sổ này (event.source === win, cùng origin); hết hạn thì ném.
+   * Trả { status, json } như makePostTo (json = null nếu body không phải JSON). Ném lỗi mạng / hết hạn.
+   * deps: win (cửa sổ: addEventListener / removeEventListener / postMessage / location.origin), setTimer / clearTimer, timeoutMs,
+   * path (mặc định API hiển thị; API.deleteLive cho xoá SP đang bán — mỗi hàm tạo ra chỉ gửi được ĐÚNG MỘT path, path khác bị chặn trước khi gửi tin),
+   * extraHeaders() (header phụ trang đang gửi: sc-fe-session / sc-fe-ver; CHỈ dùng cho path xoá SP đang bán — tin gửi kèm `headers` = caller-source: local_pc, locale: vi + hai header này nếu có).
+   */
+  const makeBridgePostJson = ({ win, setTimer, clearTimer, timeoutMs = BRIDGE_TIMEOUT_MS, path = API.publishDraft, extraHeaders = () => ({}) }) => async (url, body) => {
+    if (!Object.hasOwn(BRIDGE_PATHS, path)) throw new Error("path không được phép đi qua cầu nối");
+    assertWriteUrl(url, path, BRIDGE_PATHS[path]);
+    const id = `b${++bridgeSeq}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const finish = (fn, v) => { win.removeEventListener("message", onMessage); clearTimer(timer); fn(v); };
+      const onMessage = (ev) => {
+        if (ev.source !== win || ev.origin !== win.location.origin) return;           // chỉ chính cửa sổ này, cùng origin
+        const d = ev.data;
+        if (!isObj(d) || d.tag !== BRIDGE_TAG || d.kind !== "res" || d.id !== id) return;   // tin lạ / trả lời của yêu cầu khác: bỏ qua
+        if (typeof d.error === "string") { finish(reject, new Error(d.error)); return; }
+        let json = null;
+        try { json = typeof d.text === "string" ? JSON.parse(d.text) : null; } catch (_) { /* body rỗng / không phải JSON */ }
+        finish(resolve, { status: d.status, json });
+      };
+      win.addEventListener("message", onMessage);
+      timer = setTimer(() => finish(reject, new Error(`trang không trả lời sau ${Math.round(timeoutMs / 1000)} giây — thử F5 tab Seller Centre`)), timeoutMs);
+      const msg = { tag: BRIDGE_TAG, kind: "req", id, url, body };
+      if (path === API.deleteLive) {
+        const extra = (() => { try { return extraHeaders() ?? {}; } catch (_) { return {}; } })();
+        msg.headers = { "caller-source": "local_pc", locale: "vi" };
+        for (const k of ["sc-fe-session", "sc-fe-ver"]) if (typeof extra[k] === "string" && extra[k]) msg.headers[k] = extra[k];
+      }
+      try { win.postMessage(msg, win.location.origin); } catch (e) { finish(reject, e); }
+    });
+  };
+
+  /** Chia id bản nháp thành các lô ≤ size. Mỗi id PHẢI là số nguyên dương (kiểu number) — sai là ném, không lặng lẽ bỏ. Khử trùng, giữ thứ tự.
+   * `what` = tên việc ("xoá" / "hiển thị") để báo lỗi. Chỉ nhận id bản nháp; không có đường nào nhận id từ danh sách live. */
+  const buildIdBatches = (draftIds, size = LIMITS.deleteBatch, what = "xoá") => {
+    if (!Array.isArray(draftIds)) throw new SyncError(`danh sách id ${what} không phải mảng`);
     const at = draftIds.findIndex((id) => !(typeof id === "number" && Number.isSafeInteger(id) && id > 0));
-    if (at >= 0) throw new SyncError(`id xoá không hợp lệ (cần số nguyên dương): ${String(JSON.stringify(draftIds[at]))}`);
+    if (at >= 0) throw new SyncError(`id ${what} không hợp lệ (cần số nguyên dương): ${String(JSON.stringify(draftIds[at]))}`);
     const ids = [...new Set(draftIds)];
     const batches = [];
     for (let i = 0; i < ids.length; i += size) batches.push(ids.slice(i, i + size));
     return batches;
   };
+  const buildDeleteBatches = (draftIds, size = LIMITS.deleteBatch) => buildIdBatches(draftIds, size, "xoá");
 
   /** Gõ đúng số lượng N (chỉ chữ số, bỏ khoảng trắng hai đầu) thì mới được xoá. */
   const confirmMatches = (typed, n) => typeof typed === "string" && /^\d+$/.test(typed.trim()) && Number(typed.trim()) === n && n > 0;
@@ -516,7 +599,12 @@
       if (id === null) { unreadable++; continue; }
       if (seen.has(id)) continue;
       seen.add(id);
-      items.push({ id, name: isObj(raw) ? (text(raw.name ?? raw.item_name) ?? "") : "" });
+      // sku / flag (validation_flag) chỉ để luồng hiển thị bản nháp chọn SP đăng được; luồng xoá không dùng.
+      items.push({
+        id, name: isObj(raw) ? (text(raw.name ?? raw.item_name) ?? "") : "",
+        sku: isObj(raw) && typeof raw.parent_sku === "string" && raw.parent_sku.trim() ? raw.parent_sku.trim() : null,
+        flag: isObj(raw) ? toInt(raw.validation_flag) : null,
+      });
     }
     return { shop, items, unreadable, rows: drafts.products.length, liveIds };
   };
@@ -556,95 +644,128 @@
   };
 
   /**
-   * Bước 2: xoá. `plan` = kết quả prepareDeleteDrafts; `typed` = chữ user gõ. Thứ tự: kiểm số gõ → đọc LẠI hết bản nháp + live (shop đổi → huỷ) và chỉ
-   * lấy phần giao giữa kế hoạch với bản nháp mới, trừ id đã lên live (ít hơn kế hoạch thì báo rõ nhưng vẫn xoá phần giao) → chia lô → gửi lần lượt
-   * (trước mỗi lô gọi shop_info: shop đổi → dừng; nghỉ 1–2 giây giữa các lô; dừng ở lô lỗi) → nghỉ → đọc lại HẾT các trang bản nháp để xác nhận. Đã gửi
-   * POST nào (kể cả lỗi) thì LUÔN đọc lại. Trả { ok, error?, sentAny (= đã gửi POST), postsIssued, sentBatches, sentIds, totalBatches, deleted,
-   * remainingIds, remainingTotal, failedIds, shrunk?, shopChanged?, skipSync? }. skipSync = đừng đồng bộ (shop đã đổi — dữ liệu shop khác).
-   * deps: fetchJson, postJson, cds, sleep, random, log, progress({done,total,text}), control.
+   * Bộ máy CHUNG của mọi thao tác GHI theo lô lên bản nháp (xoá — GĐ14; hiển thị). `spec` mô tả phần riêng của từng việc:
+   *   doneKey (tên khoá kết quả "đã làm được": deleted / published), api (đường dẫn), verb ("xoá" / "hiển thị") + did ("đã mất" / "đã hiển thị") cho câu báo,
+   *   logLabel (tên log response lô đầu), prepare(plan, typed, deps) (đồng bộ, ném khi kế hoạch / số gõ sai — chạy TRƯỚC mọi lần đọc), body(ids),
+   *   outcome(status, json, ids) → { ok, reason, failedIds }, collect?(outcome) (gom kết quả từng lô thành công), earlyStop?(outcome) → chuỗi lý do
+   *   hoặc null (gọi sau mỗi lô gửi được, còn lô sau: trả lý do thì dừng sớm), preflight?(deps) → chuỗi lỗi hoặc null (chạy trước mọi lần đọc / POST),
+   *   fresh(deps, plan) (đọc LẠI ngay trước lô đầu → { toSend, shrunk, total }; shop đổi thì ném),
+   *   query? (query phụ đứng trước SPC_CDS), noun? (tên đối tượng trong câu báo, mặc định "bản nháp"),
+   *   reread?(deps) → { shop, items:[{id}] } (đọc lại để xác nhận; mặc định đọc lại bản nháp — xoá SP đang bán đọc lại danh sách live).
+   *   beforeBatch?(deps, plan, i) → chuỗi lý do dừng (như bấm Dừng; chưa gửi lô nào thì huỷ gọn) hoặc null — gọi trước MỖI lô; ném cũng là dừng,
+   *   settleTries? / settleMs? (đọc lại xác nhận mà còn id đã gửi → chờ settleMs rồi đọc lại, tối đa settleTries lần — Shopee cập nhật danh sách chậm).
+   *   Kết quả luôn có attemptedIds (mọi id đã gửi POST) và, nếu bị beforeBatch dừng, stopReason.
+   *   Kết quả đọc lại thành công có thêm goneIds (id đã gửi mà không còn) — dùng để báo Hub; đọc lại lỗi / thiếu thì KHÔNG có goneIds.
+   * Thứ tự: prepare → đọc lại (fresh) → chia lô → gửi lần lượt (trước mỗi lô gọi shop_info: shop đổi → dừng; nghỉ 1–2 giây giữa các lô; dừng ở lô lỗi)
+   * → nghỉ → đọc lại HẾT các trang bản nháp để xác nhận. Đã gửi POST nào (kể cả lỗi) thì LUÔN đọc lại. Trả { ok, error?, sentAny (= đã gửi POST),
+   * postsIssued, sentBatches, sentIds, totalBatches, [doneKey], remainingIds, remainingTotal, failedIds, failedBatch?, shrunk?, shopChanged?, skipSync? }.
+   * skipSync = đừng đồng bộ (shop đã đổi — dữ liệu shop khác).
    */
-  const deleteDrafts = async (deps, plan, typed) => {
+  const runWriteBatches = async (deps, plan, spec, typed) => {
+    const attempted = new Set();   // id của MỌI POST đã gửi đi — kể cả POST lỗi (Shopee có thể đã làm rồi)
+    const r = await runWriteBatchesCore(deps, plan, spec, typed, attempted);
+    return { ...r, attemptedIds: [...attempted] };   // luôn kèm mọi id đã gửi (kể cả khi không đọc lại được) — báo Hub để xác nhận lại sau
+  };
+  const runWriteBatchesCore = async (deps, plan, spec, typed, attempted) => {
     const { cds, postJson, sleep, random = Math.random, log } = deps;
     const control = deps.control ?? makeStopControl();
-    const progress = (p) => { try { deps.progress?.(p); } catch (_) { /* lỗi giao diện không được làm hỏng lượt xoá */ } };
-    const base = { ok: false, sentAny: false, postsIssued: 0, sentBatches: 0, sentIds: 0, totalBatches: 0, deleted: null, remainingIds: [], remainingTotal: null, failedIds: [] };
+    const progress = (p) => { try { deps.progress?.(p); } catch (_) { /* lỗi giao diện không được làm hỏng lượt ghi */ } };
+    const done = spec.doneKey;
+    const base = { ok: false, sentAny: false, postsIssued: 0, sentBatches: 0, sentIds: 0, totalBatches: 0, [done]: null, remainingIds: [], remainingTotal: null, failedIds: [] };
     let postsIssued = 0;
-    const attempted = new Set();   // id của MỌI POST đã gửi đi — kể cả POST lỗi (Shopee có thể đã xoá rồi)
+    const explicitFailed = new Set();   // id của lô Shopee TỪ CHỐI RÕ RÀNG (outcome.definite: HTTP 200 + code / error là số khác 0, hoặc 429 / 403): chắc chắn chưa xoá. 5xx, body không phải JSON, 200 thiếu code, lỗi mạng / hết hạn cầu nối, lô báo thành công: KHÔNG nằm ở đây (có thể đã xoá).
     let batches = [];
     let stopped = false;
     let shrunk = null;
     let planned = new Set();
     const delay = () => LIMITS.deleteDelayMinMs + Math.floor(random() * (LIMITS.deleteDelayMaxMs - LIMITS.deleteDelayMinMs + 1));
+    const noun = spec.noun ?? "bản nháp";
 
     // Đọc lại để xác nhận (cũng hết các trang) — LUÔN làm khi đã gửi POST nào hoặc bị dừng. Không ném.
     const finalize = async (failure) => {
-      const failText = failure ? `Dừng do lỗi lô ${failure.i + 1}/${batches.length} (${failure.reason})` : null;
+      const failText = failure ? (failure.early ? failure.reason : `Dừng do lỗi lô ${failure.i + 1}/${batches.length} (${failure.reason})`) : null;
       const sentAny = postsIssued > 0;
       progress({ done: base.sentBatches, total: batches.length, stopping: stopped,
         text: `${failure ? `Dừng do lỗi lô ${failure.i + 1}/${batches.length}` : stopped ? `Đã dừng sau ${base.sentBatches}/${batches.length} lô` : "Đã gửi hết các lô"} — đang đọc lại để xác nhận… Đừng đóng hay F5 tab này.` });
+      const failedBatch = failure ? failure.i + 1 : null;
+      const remainingOf = (a) => a.items.map((i) => i.id).filter((id) => attempted.has(id));
       let after;
+      let remainingIds;
       try {
         await sleep(delay());
-        after = await readDrafts(deps);
+        after = await (spec.reread ?? readDrafts)(deps);
+        remainingIds = remainingOf(after);
+        // Shopee có thể cập nhật danh sách chậm: còn id đã gửi vẫn hiện thì chờ rồi đọc lại (tối đa spec.settleTries lần) trước khi kết luận "chưa xoá".
+        for (let k = 0; k < (spec.settleTries ?? 0) && remainingIds.length > 0 && after.shop.shopId === plan.shopId; k++) {
+          progress({ done: base.sentBatches, total: batches.length, stopping: stopped, text: `Còn ${remainingIds.length} ${noun} đã gửi ${spec.verb} vẫn hiện — chờ Shopee cập nhật rồi đọc lại (${k + 1}/${spec.settleTries})… Đừng đóng hay F5 tab này.` });
+          await sleep(spec.settleMs ?? 3000);
+          after = await (spec.reread ?? readDrafts)(deps);
+          remainingIds = remainingOf(after);
+        }
       } catch (e) {
-        return { ...base, sentAny, postsIssued, stopped, shrunk, error: `${failText ?? "Đã gửi"} — đã gửi ${postsIssued} POST nhưng KHÔNG đọc lại được danh sách để xác nhận: ${e instanceof SyncError ? e.message : e?.message || e}` };
+        return { ...base, sentAny, postsIssued, stopped, shrunk, failedBatch, error: `${failText ?? "Đã gửi"} — đã gửi ${postsIssued} POST nhưng KHÔNG đọc lại được danh sách để xác nhận: ${e instanceof SyncError ? e.message : e?.message || e}` };
       }
       if (after.shop.shopId !== plan.shopId) {
-        return { ...base, sentAny, postsIssued, stopped, shrunk, shopChanged: true, skipSync: true, error: `đã gửi ${postsIssued} POST nhưng khi đọc lại shop là ${after.shop.shopId} (khác ${plan.shopId}) — không xác nhận được, không đồng bộ` };
+        return { ...base, sentAny, postsIssued, stopped, shrunk, failedBatch, shopChanged: true, skipSync: true, error: `đã gửi ${postsIssued} POST nhưng khi đọc lại shop là ${after.shop.shopId} (khác ${plan.shopId}) — không xác nhận được, không đồng bộ` };
       }
-      const remainingIds = after.items.map((i) => i.id).filter((id) => attempted.has(id));
-      const deleted = attempted.size - remainingIds.length;
-      const result = { ...base, sentAny, postsIssued, stopped, shrunk, deleted, remainingIds, remainingTotal: after.items.length, requested: planned.size };
+      const remainingSet = new Set(remainingIds);
+      const goneIds = [...attempted].filter((id) => !remainingSet.has(id));   // đã gửi và đọc lại KHÔNG còn — chỉ có khi đọc lại thành công
+      const gone = attempted.size - remainingIds.length;
+      const result = {
+        ...base, sentAny, postsIssued, stopped, shrunk, [done]: gone, remainingIds, goneIds, remainingTotal: after.items.length, requested: planned.size,
+        // Còn hiện sau khi chờ mà KHÔNG phải lô Shopee trả lỗi (Shopee báo xoá xong, hoặc mất response): chưa kết luận được — có thể Shopee chỉ cập nhật chậm.
+        uncertainIds: remainingIds.filter((id) => !explicitFailed.has(id)),
+        failedBatch,
+      };
       if (failure) {
-        result.error = `${failText}: thực tế đã mất ${deleted}, còn ${after.items.length} bản nháp` +
-          (remainingIds.length > 0 ? `; id đã gửi xoá mà còn: ${idList(remainingIds)}` : "") + "; không gửi các lô sau";
+        result.error = `${failText}: thực tế ${spec.did} ${gone}, còn ${after.items.length} ${noun}` +
+          (remainingIds.length > 0 ? `; id đã gửi ${spec.verb} mà còn: ${idList(remainingIds)}` : "") + "; không gửi các lô sau";
         return result;
       }
       if (remainingIds.length > 0) {
-        result.error = `đã gửi xoá ${attempted.size} bản nháp nhưng đọc lại còn ${remainingIds.length} id: ${idList(remainingIds)}`;
+        result.error = `đã gửi ${spec.verb} ${attempted.size} ${noun} nhưng đọc lại còn ${remainingIds.length} id: ${idList(remainingIds)}`;
         return result;
       }
       return { ...result, ok: true };
     };
 
     try {
-      if (!plan || !Array.isArray(plan.items) || !Number.isSafeInteger(plan.shopId)) throw new SyncError("chưa có kế hoạch xoá — đọc danh sách bản nháp lại");
-      if (plan.items.length === 0) throw new SyncError("không có bản nháp nào để xoá");
-      if (!confirmMatches(typed, plan.items.length)) {
-        throw new ConfirmMismatchError(`số gõ vào (${JSON.stringify(String(typed ?? ""))}) không khớp số bản nháp (${plan.items.length}) của shop ${plan.shopName ?? ""} (shop_id ${plan.shopId}) — không xoá gì`);
-      }
-      if (typeof cds !== "string" || !cds) throw new SyncError("không đọc được cookie SPC_CDS — không xoá");
-      buildDeleteBatches(plan.items.map((i) => i.id));         // kiểm id của kế hoạch NGAY (kế hoạch bị tráo → ném, không gửi gì)
+      spec.prepare(plan, typed, deps);                          // kế hoạch / số gõ sai → ném; kế hoạch bị tráo id → ném, không gửi gì
       // Đã bấm Dừng ngay từ lúc bắt đầu (trước cả lần đọc lại): không làm gì.
-      if (control.stopped) return { ...base, ok: true, stopped: true, deleted: 0, requested: plan.items.length };
+      if (control.stopped) return { ...base, ok: true, stopped: true, [done]: 0, requested: plan.items.length };
 
-      // Ngay sau khi user xác nhận, trước lô đầu: đọc LẠI hết bản nháp + live. Chỉ gửi phần giao giữa kế hoạch và bản nháp mới, trừ id đã lên live.
-      const fresh = await readDrafts(deps, true);
-      if (fresh.shop.shopId !== plan.shopId) {
-        throw new SyncError(`shop đã đổi (lúc đọc ${plan.shopId}, bây giờ ${fresh.shop.shopId}) — huỷ, không xoá gì`);
+      // Kiểm tra điều kiện gửi (vd cầu nối trang đã nạp chưa) TRƯỚC mọi lần đọc / POST: lỗi thì không gửi gì, không tính là đã gửi POST.
+      if (spec.preflight) {
+        const problem = await spec.preflight(deps);
+        if (problem) return { ...base, error: problem };
       }
-      const freshDraft = new Set(fresh.items.map((i) => i.id));
-      const planIds = plan.items.map((i) => i.id);
-      const toSend = planIds.filter((id) => freshDraft.has(id) && !fresh.liveIds.has(id));
-      if (toSend.length < planIds.length) {
-        shrunk = {
-          planned: planIds.length, toSend: toSend.length,
-          notInDrafts: planIds.filter((id) => !freshDraft.has(id)).length, nowLive: planIds.filter((id) => fresh.liveIds.has(id)).length,
-        };
-        log?.(`xoá bản nháp: kế hoạch ${shrunk.planned} → chỉ gửi ${shrunk.toSend} (không còn trong bản nháp: ${shrunk.notInDrafts}, đã lên live: ${shrunk.nowLive})`);
-      }
-      batches = buildDeleteBatches(toSend);
-      planned = new Set(toSend);
+
+      // Ngay sau khi user xác nhận, trước lô đầu: đọc LẠI và chỉ gửi phần giao giữa kế hoạch với bản nháp mới (spec.fresh quyết định thế nào là "giao").
+      const fresh = await spec.fresh(deps, plan);
+      shrunk = fresh.shrunk;
+      batches = buildIdBatches(fresh.toSend, LIMITS.deleteBatch, spec.verb);
+      planned = new Set(fresh.toSend);
       base.totalBatches = batches.length;
-      if (toSend.length === 0) return { ...base, ok: true, shrunk, deleted: 0, requested: 0, remainingTotal: fresh.items.length };
+      if (fresh.toSend.length === 0) return { ...base, ok: true, shrunk, [done]: 0, requested: 0, remainingTotal: fresh.total };
 
-      const url = `${ORIGIN}${API.deleteDraft}?${cdsQuery(cds)}`;
+      const url = `${ORIGIN}${spec.api}?${spec.query ? `${spec.query}&` : ""}${cdsQuery(cds)}`;
       let failure = null;          // lô lỗi / chưa xác nhận / lỗi mạng: { i, reason }
       for (let i = 0; i < batches.length; i++) {
         if (control.stopped) { stopped = true; break; }
         if (i > 0) {
           await control.wait(sleep, delay());
           if (control.stopped) { stopped = true; break; }
+        }
+        // Trước MỖI lô: nơi giao việc (Hub) còn muốn lượt này chạy không? spec.beforeBatch(deps, plan, i) → chuỗi lý do (dừng như bấm Dừng) hoặc null. Ném / lỗi → dừng (phía an toàn).
+        if (spec.beforeBatch) {
+          let why = null;
+          try { why = await spec.beforeBatch(deps, plan, i); } catch (e) { why = `không kiểm được yêu cầu trước lô ${i + 1}: ${e?.message || e}`; }
+          if (why) {
+            if (postsIssued === 0) return { ...base, shrunk, stopReason: why, error: why };   // chưa gửi gì: huỷ gọn, không đọc lại
+            stopped = true;
+            base.stopReason = why;
+            break;
+          }
         }
         // Trước MỖI lô: shop vẫn là shop đã xác nhận? Đổi → dừng ngay, không gửi nữa, không đồng bộ (dữ liệu shop khác).
         try {
@@ -660,22 +781,31 @@
           failure = { i, reason: `không kiểm được shop trước lô: ${e?.message || e}` };
           break;
         }
-        progress({ done: i, total: batches.length, stopping: false, text: `Đang xoá lô ${i + 1}/${batches.length} (${batches[i].length} bản nháp)… Đừng đóng hay F5 tab này.` });
+        progress({ done: i, total: batches.length, stopping: false, text: `Đang ${spec.verb} lô ${i + 1}/${batches.length} (${batches[i].length} ${noun})… Đừng đóng hay F5 tab này.` });
         postsIssued++;
         for (const id of batches[i]) attempted.add(id);   // tính TRƯỚC khi chờ phản hồi
         let r;
         try {
-          r = await postJson(url, { unpublished_ids: batches[i] });
+          r = await postJson(url, spec.body(batches[i]));
         } catch (e) {
-          failure = { i, reason: `lỗi mạng: ${e?.message || e} — chưa rõ lô này đã xoá chưa` };
+          if (e instanceof GuardBlockedError) {   // bị chặn TRƯỚC khi gửi: không tính là đã gửi POST, id lô này không vào danh sách "đã gửi"
+            postsIssued--;
+            for (const id of batches[i]) attempted.delete(id);
+            failure = { i, reason: e.message };
+            break;
+          }
+          failure = { i, reason: `lỗi mạng: ${e?.message || e} — chưa rõ lô này đã ${spec.verb} chưa` };
           break;
         }
-        if (i === 0) log?.(`delete_product lô 1 response (HTTP ${r.status}): ${trunc(r.json)}`);
-        const o = deleteOutcome(r.status, r.json);
-        if (!o.ok) { failure = { i, reason: o.reason }; base.failedIds = o.failedIds; break; }
+        if (i === 0) log?.(`${spec.logLabel} lô 1 response (HTTP ${r.status}): ${trunc(r.json)}`);
+        const o = spec.outcome(r.status, r.json, batches[i]);
+        if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
+        spec.collect?.(o);
         base.sentBatches++;
         base.sentIds += batches[i].length;
         if (o.failedIds.length > 0) base.failedIds.push(...o.failedIds);
+        const early = i + 1 < batches.length ? spec.earlyStop?.(o) : null;     // dừng sớm khi các lô liền nhau đều thất bại y hệt
+        if (early) { failure = { i, reason: early, early: true }; break; }
       }
       // Chưa gửi POST nào và không bị dừng: không có gì để xác nhận.
       if (postsIssued === 0 && !stopped) return { ...base, shrunk, error: failure ? `Dừng do lỗi lô ${failure.i + 1}/${batches.length} (${failure.reason}) — chưa gửi POST nào` : "không gửi lô nào" };
@@ -693,11 +823,194 @@
     }
   };
 
-  /** Phiên xoá giữ TRẠNG THÁI ở nơi gọi (content script — không nằm trong popup, đóng / mở popup không mất): đang chạy không, tiến độ gần nhất, và
-   * stop() — chỉ có tác dụng khi đang có lượt xoá chạy (không thì không làm gì, trả false). Một phiên chỉ chạy một lượt xoá một lúc.
-   * begin() tạo cờ dừng NGAY (đồng bộ, trước mọi await của người gọi) → bấm Huỷ / Dừng ngay sau Xoá vẫn dừng được; handle.run() chạy lượt xoá,
-   * handle.release() nhả phiên nếu không chạy. */
-  const createDeleteSession = () => {
+  /**
+   * Bước 2 của xoá: `plan` = kết quả prepareDeleteDrafts; `typed` = chữ user gõ. Kiểm số gõ → đọc LẠI hết bản nháp + live (shop đổi → huỷ) và chỉ lấy phần
+   * giao giữa kế hoạch với bản nháp mới, trừ id đã lên live (ít hơn kế hoạch thì báo rõ nhưng vẫn xoá phần giao) → các bước còn lại ở runWriteBatches.
+   * Kết quả có thêm `deleted` (số id đã gửi mà đọc lại không còn). deps: fetchJson, postJson, cds, sleep, random, log, progress({done,total,text}), control.
+   */
+  const deleteSpec = {
+    doneKey: "deleted", api: API.deleteDraft, verb: "xoá", did: "đã mất", logLabel: "delete_product",
+    prepare: (plan, typed, deps) => {
+      if (!plan || !Array.isArray(plan.items) || !Number.isSafeInteger(plan.shopId)) throw new SyncError("chưa có kế hoạch xoá — đọc danh sách bản nháp lại");
+      if (plan.items.length === 0) throw new SyncError("không có bản nháp nào để xoá");
+      if (!confirmMatches(typed, plan.items.length)) {
+        throw new ConfirmMismatchError(`số gõ vào (${JSON.stringify(String(typed ?? ""))}) không khớp số bản nháp (${plan.items.length}) của shop ${plan.shopName ?? ""} (shop_id ${plan.shopId}) — không xoá gì`);
+      }
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — không xoá");
+      buildDeleteBatches(plan.items.map((i) => i.id));         // kiểm id của kế hoạch NGAY (kế hoạch bị tráo → ném, không gửi gì)
+    },
+    body: (ids) => ({ unpublished_ids: ids }),
+    outcome: (status, json) => deleteOutcome(status, json),
+    fresh: async (deps, plan) => {
+      const fresh = await readDrafts(deps, true);
+      if (fresh.shop.shopId !== plan.shopId) {
+        throw new SyncError(`shop đã đổi (lúc đọc ${plan.shopId}, bây giờ ${fresh.shop.shopId}) — huỷ, không xoá gì`);
+      }
+      const freshDraft = new Set(fresh.items.map((i) => i.id));
+      const planIds = plan.items.map((i) => i.id);
+      const toSend = planIds.filter((id) => freshDraft.has(id) && !fresh.liveIds.has(id));
+      let shrunk = null;
+      if (toSend.length < planIds.length) {
+        shrunk = {
+          planned: planIds.length, toSend: toSend.length,
+          notInDrafts: planIds.filter((id) => !freshDraft.has(id)).length, nowLive: planIds.filter((id) => fresh.liveIds.has(id)).length,
+        };
+        deps.log?.(`xoá bản nháp: kế hoạch ${shrunk.planned} → chỉ gửi ${shrunk.toSend} (không còn trong bản nháp: ${shrunk.notInDrafts}, đã lên live: ${shrunk.nowLive})`);
+      }
+      return { toSend, shrunk, total: fresh.items.length };
+    },
+  };
+  const deleteDrafts = (deps, plan, typed) => runWriteBatches(deps, plan, deleteSpec, typed);
+
+  // ══ Hiển thị (đăng) tất cả bản nháp ═══════════════════════════════════════════════════════════════════════════════════════════════════
+  // Cùng khuôn với xoá (đọc hết → kế hoạch có planId → user bấm Xác nhận → đọc lại trước lô đầu → lô 20 → đọc lại xác nhận), khác: không mất dữ liệu nên
+  // không bắt gõ số; chỉ đăng bản nháp có validation_flag bit 16 (link "Hiển thị" của Seller Centre không mờ — đã kiểm trên SP thật: bit tắt ↔ Shopee từ chối);
+  // lỗi theo TỪNG SP (data.result[].code) không dừng lượt, chỉ lỗi cả lô (HTTP / response sai dạng / lỗi mạng) mới dừng.
+
+  const PUBLISH_FLAG_BIT = 16;
+  /** validation_flag có bit 16 bật. Thiếu / không phải số → không đăng được (bỏ qua, không đoán). */
+  const publishableFlag = (flag) => typeof flag === "number" && Number.isFinite(flag) && flag >= 0 && Math.floor(flag / PUBLISH_FLAG_BIT) % 2 === 1;
+
+  /** Gộp lỗi theo thông báo: [{ message, count }] nhiều nhất trước. */
+  const groupErrors = (failed) => {
+    const m = new Map();
+    for (const f of failed) m.set(f.message, (m.get(f.message) ?? 0) + 1);
+    return [...m].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count);
+  };
+
+  /**
+   * Phản hồi API hiển thị. Cả lô lỗi (ok:false → dừng): HTTP 429 (Shopee giới hạn tần suất) / 403 (Shopee chặn lệnh) / khác 200, không phải JSON object,
+   * KHÔNG có kết quả theo SP dùng được: `data.result` không phải mảng, hoặc mảng RỖNG mà `code` / `error` cấp ngoài khác 0 (như deleteOutcome) — câu báo
+   * nêu code / error ngoài; không có `code` / `error` ngoài lỗi thì là "response sai dạng".
+   * Có `data.result` (mảng không rỗng) thì dùng kết quả TỪNG id dù `code` ngoài khác 0 (vd 1000100006 "all failed" hay thất bại một phần là lỗi theo SP, không
+   * phải lỗi lô): ok:true; data.result[].code === 0 → thành công; khác → lỗi, message = user_message || message. Id có trong lô mà response không nhắc tới → lỗi
+   * "response không có kết quả cho SP này" (kèm câu code / error ngoài nếu có; không tính là đã đăng). Entry của id ngoài lô bị bỏ qua; code / error ngoài khác 0
+   * mà không entry nào khớp id của lô → lỗi lô. Trả thêm outer (câu mô tả code / error ngoài hoặc null) và outerKey (để phát hiện các lô liền nhau lỗi y hệt).
+   */
+  const MISSING_RESULT = "response không có kết quả cho SP này";
+  const publishOutcome = (status, json, ids) => {
+    const bad = (reason) => ({ ok: false, reason, okIds: [], failed: [], failedIds: [] });
+    if (status === 429) return bad(RATE_LIMIT_MSG);
+    if (status === 403) return bad(FORBIDDEN_MSG);
+    if (status !== 200) return bad(`HTTP ${status}`);
+    if (!isObj(json)) return bad("response không phải JSON object");
+    const has = (v) => v !== undefined && v !== null && v !== "";
+    const msgOf = has(json.message) ? ` (${trunc(json.message, 120)})` : "";
+    const outer = has(json.code) && json.code !== 0 ? `code=${trunc(json.code, 40)}${msgOf}`
+      : has(json.error) && json.error !== 0 ? `error=${trunc(json.error, 40)}${msgOf}` : null;
+    const outerKey = outer === null ? null : has(json.code) && json.code !== 0 ? `code:${json.code}` : `error:${json.error}`;
+    const result = isObj(json.data) ? json.data.result : undefined;
+    if (!Array.isArray(result)) return bad(outer ?? `response sai dạng: thiếu data.result (${trunc(json, 120)})`);
+    const inBatch = new Set(ids);
+    const byId = new Map();
+    for (const e of result) {
+      const id = isObj(e) ? toId(e.unpublished_id) : null;
+      if (id !== null && inBatch.has(id) && !byId.has(id)) byId.set(id, e);
+    }
+    // code / error ngoài khác 0 mà result không có kết quả cho BẤT KỲ id nào của lô (rỗng, thiếu unpublished_id, id ngoài lô) → lỗi lô, giữ nguyên câu của Shopee.
+    if (outer !== null && byId.size === 0) return bad(outer);
+    const okIds = [];
+    const failed = [];
+    for (const id of ids) {
+      const e = byId.get(id);
+      if (e === undefined) { failed.push({ id, code: null, missing: true, message: outer === null ? MISSING_RESULT : `${MISSING_RESULT} — ${outer}` }); continue; }
+      if (e.code === 0) { okIds.push(id); continue; }
+      const msg = [e.user_message, e.message].find((m) => typeof m === "string" && m.trim());
+      failed.push({ id, code: has(e.code) ? e.code : null, message: msg ? trunc(msg.trim(), 120) : `code=${trunc(e.code, 40)}` });
+    }
+    return { ok: true, reason: null, okIds, failed, failedIds: failed.map((f) => f.id), outer, outerKey };
+  };
+
+  /** Nhãn cho user: SKU, không có thì tên, không có nữa thì id. */
+  const draftLabel = (i) => i.sku || i.name || `(id ${i.id})`;
+
+  /** Bước 1 của hiển thị: shop_info + đọc HẾT các trang bản nháp VÀ hết danh sách live (cùng chốt "đọc đủ" như xoá; live chỉ để loại id trùng) rồi chia theo bit 16.
+   * Trả { ok, empty (không có SP nào đăng được), plan: { planId, shopId, shopName, items (đăng được), skipped (chưa đủ điều kiện), skippedLabels,
+   * noFlag (dòng không có validation_flag), excludedLive (id bản nháp trùng SP đang hoạt động — loại như luồng xoá), unreadable } }. Chưa đăng gì. Đọc thiếu / lỗi → { ok:false, error }. */
+  const preparePublishDrafts = async (deps) => {
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+      const r = await readDrafts(deps, true);                  // đọc cả danh sách đang hoạt động: bản nháp trùng id SP đang bán bị LOẠI, như luồng xoá (GĐ14)
+      const excludedLive = r.items.filter((i) => r.liveIds.has(i.id)).map((i) => i.id);
+      const cand = r.items.filter((i) => !r.liveIds.has(i.id));
+      const items = cand.filter((i) => publishableFlag(i.flag)).map(({ id, name, sku }) => ({ id, name, sku }));
+      const skipped = cand.filter((i) => !publishableFlag(i.flag)).map(({ id, name, sku, flag }) => ({ id, name, sku, flag, label: draftLabel({ id, name, sku }) }));
+      const noFlag = cand.filter((i) => i.flag === null).length;
+      deps.log?.(`hiển thị bản nháp: đọc ${r.rows} dòng, ${r.items.length} bản nháp, ${r.liveIds.size} SP live; loại ${excludedLive.length} id trùng live; đăng được (bit ${PUBLISH_FLAG_BIT}) ${items.length}, bỏ qua ${skipped.length}` +
+        `${noFlag ? ` (trong đó ${noFlag} dòng không có validation_flag)` : ""} (shop_id ${r.shop.shopId})`);
+      if (excludedLive.length > 0) deps.log?.(`hiển thị bản nháp: id bản nháp trùng SP đang hoạt động (loại khỏi kế hoạch): ${idList(excludedLive)}`);
+      if (skipped.length > 0) deps.log?.(`hiển thị bản nháp: chưa đủ điều kiện (đủ danh sách): ${skipped.map((s) => s.label).join(", ")}`);
+      return {
+        ok: true,
+        empty: items.length === 0,
+        plan: {
+          planId: newPlanId(), shopId: r.shop.shopId, shopName: r.shop.name, items, skipped, skippedLabels: skipped.map((s) => s.label), noFlag, excludedLive, unreadable: r.unreadable,
+        },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}` };
+    }
+  };
+
+  /**
+   * Bước 2 của hiển thị: `plan` = kết quả preparePublishDrafts (planId do người gọi kiểm). Đọc LẠI hết bản nháp + live trước lô đầu (shop đổi → huỷ), chỉ gửi id có trong
+   * kế hoạch VÀ vẫn là bản nháp VÀ không trùng id SP đang bán VÀ vẫn có bit 16 → runWriteBatches. Kết quả có thêm: published (số id đã gửi mà đọc lại không còn trong bản nháp),
+   * okCount (số SP response báo code 0), failedItems [{ id, code, message }] (lỗi theo từng SP), errorGroups [{ message, count }].
+   */
+  const publishDrafts = async (deps, plan) => {
+    const okIds = [];
+    const failedItems = [];
+    let streak = { key: null, n: 0 };         // các lô liên tiếp không SP nào lên và cùng code ngoài khác 0
+    const spec = {
+      doneKey: "published", api: API.publishDraft, verb: "hiển thị", did: "đã hiển thị", logLabel: "publish_product",
+      prepare: (p, _typed, d) => {
+        if (!p || !Array.isArray(p.items) || !Number.isSafeInteger(p.shopId)) throw new SyncError("chưa có kế hoạch hiển thị — đọc danh sách bản nháp lại");
+        if (p.items.length === 0) throw new SyncError("không có bản nháp nào đủ điều kiện để hiển thị");
+        if (typeof d.cds !== "string" || !d.cds) throw new SyncError("không đọc được cookie SPC_CDS — không hiển thị");
+        buildIdBatches(p.items.map((i) => i.id), LIMITS.deleteBatch, "hiển thị");
+      },
+      body: (ids) => ({ unpublished_ids: ids, unlisted: false }),
+      outcome: publishOutcome,
+      collect: (o) => { okIds.push(...o.okIds); failedItems.push(...o.failed); },
+      preflight: async (d) => (d.bridgePing && !(await d.bridgePing()) ? BRIDGE_MISSING_MSG : null),
+      earlyStop: (o) => {
+        streak = o.okIds.length === 0 && o.outerKey !== null ? { key: o.outerKey, n: o.outerKey === streak.key ? streak.n + 1 : 1 } : { key: null, n: 0 };
+        return streak.n >= LIMITS.earlyStopBatches ? `Dừng sớm: ${streak.n} lô liền đều lỗi (${o.outer}) — kiểm lại các SP rồi chạy lại` : null;
+      },
+      fresh: async (d, p) => {
+        const fresh = await readDrafts(d, true);
+        if (fresh.shop.shopId !== p.shopId) {
+          throw new SyncError(`shop đã đổi (lúc đọc ${p.shopId}, bây giờ ${fresh.shop.shopId}) — huỷ, không hiển thị gì`);
+        }
+        const byId = new Map(fresh.items.map((i) => [i.id, i]));
+        const planIds = p.items.map((i) => i.id);
+        const toSend = planIds.filter((id) => byId.has(id) && !fresh.liveIds.has(id) && publishableFlag(byId.get(id).flag));
+        let shrunk = null;
+        if (toSend.length < planIds.length) {
+          shrunk = {
+            planned: planIds.length, toSend: toSend.length, notInDrafts: planIds.filter((id) => !byId.has(id)).length,
+            nowLive: planIds.filter((id) => byId.has(id) && fresh.liveIds.has(id)).length,
+            notEligible: planIds.filter((id) => byId.has(id) && !fresh.liveIds.has(id) && !publishableFlag(byId.get(id).flag)).length,
+          };
+          d.log?.(`hiển thị bản nháp: kế hoạch ${shrunk.planned} → chỉ gửi ${shrunk.toSend} (không còn trong bản nháp: ${shrunk.notInDrafts}, trùng SP đang bán: ${shrunk.nowLive}, không còn đủ điều kiện: ${shrunk.notEligible})`);
+        }
+        return { toSend, shrunk, total: fresh.items.length };
+      },
+    };
+    const r = await runWriteBatches(deps, plan, spec);
+    // "Thiếu kết quả" chỉ là nghi ngờ của response: đọc lại thấy id đã rời bản nháp thì SP đã lên → không báo lỗi (tránh "✓ 3/3 (1 lỗi …)"). Lỗi có code != 0 từ Shopee
+    // thì GIỮ NGUYÊN dù SP vẫn rời bản nháp. Chưa đọc lại được (remainingTotal null) thì giữ hết.
+    const stillDraft = new Set(r.remainingIds);
+    const failed = r.remainingTotal === null ? failedItems : failedItems.filter((f) => !f.missing || stillDraft.has(f.id));
+    const failedSet = new Set(failed.map((f) => f.id));
+    return { ...r, failedIds: r.failedIds.filter((id) => failedSet.has(id)), okCount: okIds.length, failedItems: failed, errorGroups: groupErrors(failed) };
+  };
+
+  /** Phiên ghi (xoá / hiển thị) giữ TRẠNG THÁI ở nơi gọi (content script — không nằm trong popup, đóng / mở popup không mất): đang chạy không, tiến độ gần
+   * nhất, và stop() — chỉ có tác dụng khi đang có lượt chạy (không thì không làm gì, trả false). Một phiên chỉ chạy một lượt một lúc.
+   * begin() tạo cờ dừng NGAY (đồng bộ, trước mọi await của người gọi) → bấm Huỷ / Dừng ngay sau Xác nhận vẫn dừng được; handle.run() chạy lượt,
+   * handle.release() nhả phiên nếu không chạy. `flow(deps, ...args)` = deleteDrafts / publishDrafts; `labels` = câu báo riêng của từng việc. */
+  const createWriteSession = (flow, labels) => {
     let control = null;
     let lastProgress = null;
     const release = () => { control = null; lastProgress = null; };
@@ -705,14 +1018,14 @@
       if (control !== null) return null;
       const mine = makeStopControl();
       control = mine;
-      lastProgress = { done: 0, total: 0, stopping: false, text: "Đang chuẩn bị xoá…" };
+      lastProgress = { done: 0, total: 0, stopping: false, text: labels.preparing };
       return {
-        async run(deps, plan, typed) {
+        async run(deps, ...args) {
           try {
-            return await deleteDrafts({
+            return await flow({
               ...deps, control: mine,
               progress: (p) => { lastProgress = mine.stopped ? { ...p, stopping: true } : p; deps.progress?.(lastProgress); },
-            }, plan, typed);
+            }, ...args);
           } finally {
             if (control === mine) release();
           }
@@ -731,18 +1044,379 @@
         if (lastProgress) lastProgress = { ...lastProgress, stopping: true, text: `Đang dừng… (lô đang gửi dở sẽ chạy xong) ${lastProgress.text ?? ""}`.trim() };
         return true;
       },
-      async run(deps, plan, typed) {
+      async run(deps, ...args) {
         const h = begin();
-        if (!h) return { ok: false, sentAny: false, error: "đang có lượt xoá chạy — chờ xong hoặc bấm Dừng xoá" };
-        return h.run(deps, plan, typed);
+        if (!h) return { ok: false, sentAny: false, error: labels.busy };
+        return h.run(deps, ...args);
       },
     };
   };
+  const createDeleteSession = () => createWriteSession(deleteDrafts, { preparing: "Đang chuẩn bị xoá…", busy: "đang có lượt xoá chạy — chờ xong hoặc bấm Dừng xoá" });
+  const createPublishSession = () => createWriteSession(publishDrafts, { preparing: "Đang chuẩn bị hiển thị…", busy: "đang có lượt hiển thị chạy — chờ xong hoặc bấm Dừng hiển thị" });
+
+  // ══ GĐ15 đợt 2: xoá SP ĐANG BÁN theo yêu cầu của app — thao tác GHI nguy hiểm nhất của extension, KHÔNG hoàn tác được ══════════════════════════════════════
+  // Chốt an toàn (mỗi chốt có test): (1) id CHỈ lấy từ yêu cầu `pending` của Hub (Hub đã lọc: đang bán, không có đơn gần đây) — danh sách live chỉ để LOẠI bớt,
+  // không bao giờ để THÊM id; (2) chỉ gửi id ∈ kế hoạch ∩ Items của Hub hỏi LẠI ngay trước lô 1 ∩ live đọc LẠI ngay trước lô 1 (kèm guard ngay trước POST);
+  // (3) yêu cầu của shop khác shop của tab → từ chối; yêu cầu bị huỷ / thay (requestId đổi) trước lô 1 → huỷ; (4) user gõ đúng số SP sẽ xoá; (5) mỗi lô kiểm lại shop_info;
+  // (6) kết luận "đã xoá" CHỈ lấy từ lần đọc lại HẾT danh sách live sau khi xoá — đọc lại lỗi / thiếu thì không báo id nào đã xoá; (7) lô lỗi / 429 / 403 / bấm Dừng → dừng ngay.
+
+  /** Đọc hết danh sách live (cùng chốt "đọc đủ" như đồng bộ; shop_info đầu và cuối phải cùng shop). Id live đọc "rộng tay" (id / item_id / product_id) — dùng để LOẠI. */
+  const liveAttempt = async (deps) => {
+    const shop = await readShopInfo(deps.fetchJson, deps.cds);
+    const live = await collectLive(deps);
+    checkReadableIds(live.products);
+    checkComplete("live_all", live);
+    const end = await readShopInfo(deps.fetchJson, deps.cds);
+    if (end.shopId !== shop.shopId) throw new SyncError(`shop đã đổi giữa lúc đọc danh sách SP đang bán (đầu ${shop.shopId}, cuối ${end.shopId}) — huỷ`);
+    const readable = live.products.map(rawId).filter((id) => id !== null);
+    return { shop, liveIds: new Set(readable), rows: live.products.length, unreadable: live.products.length - readable.length };
+  };
+  /** liveAttempt + thử lại cả lượt MỘT lần khi đọc thiếu (trang xáo) — cùng cơ chế với đồng bộ. */
+  const readLive = async (deps) => {
+    try {
+      return await liveAttempt(deps);
+    } catch (e) {
+      if (!(e instanceof ShortReadError)) throw e;
+      deps.log?.(`${e.message} — thử lại cả lượt một lần`);
+      return liveAttempt(deps);
+    }
+  };
+
+  /**
+   * Kiểm yêu cầu xoá Hub trả (GET delete-requests/pending, 200). Sai dạng → ném SyncError (không đoán). itemId PHẢI là số nguyên dương an toàn (kiểu number), không trùng.
+   * Trả { requestId, shopId, createdAt, days, items: [{ id, sku, name }], excluded: [{ id, reason }] }.
+   */
+  const parseDeletePending = (json) => {
+    const bad = (why) => new SyncError(`Hub trả yêu cầu xoá sai dạng: ${why}`);
+    if (!isObj(json)) throw bad("không phải object");
+    const requestId = toId(json.requestId);
+    const shopId = toId(json.shopId);
+    if (requestId === null) throw bad("thiếu requestId");
+    if (shopId === null) throw bad("thiếu shopId");
+    if (!Array.isArray(json.items)) throw bad("thiếu danh sách items");
+    if (json.items.length > LIMITS.maxLiveDelete) throw bad(`${json.items.length} SP, quá trần ${LIMITS.maxLiveDelete} SP một yêu cầu`);
+    const seen = new Set();
+    const items = [];
+    for (const e of json.items) {
+      const id = isObj(e) && typeof e.itemId === "number" ? toId(e.itemId) : null;
+      if (id === null) throw bad(`itemId không hợp lệ: ${trunc(isObj(e) ? e.itemId : e, 60)}`);
+      if (seen.has(id)) throw bad(`itemId trùng: ${id}`);
+      seen.add(id);
+      items.push({ id, sku: text(e.sku), name: text(e.name) });
+    }
+    const excluded = Array.isArray(json.excluded)
+      ? json.excluded.filter(isObj).map((e) => ({ id: toId(e.itemId), reason: typeof e.reason === "string" && e.reason ? e.reason : "?" })) : [];
+    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, days: toId(json.days), items, excluded };
+  };
+
+  /** Hỏi Hub yêu cầu xoá `pending` của shop (deps.getPending(shopId) → { ok:true, none:true } | { ok:true, pending } | { ok:false, reason }). Hub không có yêu cầu → null.
+   * Lỗi Hub / sai dạng / yêu cầu của shop khác → ném SyncError (kèm cả hai shop_id khi lệch). */
+  const fetchDeletePending = async (deps, shopId) => {
+    if (typeof deps.getPending !== "function") throw new SyncError("thiếu đường hỏi Hub — không xoá");
+    let r;
+    try { r = await deps.getPending(shopId); } catch (e) { throw new SyncError(`không hỏi được Hub: ${e?.message || e}`); }
+    if (!isObj(r)) throw new SyncError("không hỏi được Hub: background không trả lời");
+    if (r.ok !== true) throw new SyncError(`không hỏi được Hub: ${r.reason || r.error || "lỗi không rõ"}`);
+    if (r.none === true) return null;
+    const p = parseDeletePending(r.pending);
+    if (p.shopId !== shopId) throw new SyncError(`yêu cầu xoá này của shop_id ${p.shopId}, còn tab Seller Centre đang mở shop_id ${shopId} — từ chối, không xoá gì`);
+    return p;
+  };
+
+  /** Chỉ HỎI (không đọc live, không xoá): shop của tab có yêu cầu xoá đang chờ không. Dùng khi mở popup / vào trang. */
+  const checkDeleteLiveRequest = async (deps) => {
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+      const shop = await readShopInfo(deps.fetchJson, deps.cds);
+      const p = await fetchDeletePending(deps, shop.shopId);
+      if (p === null) return { ok: true, none: true, shopId: shop.shopId, shopName: shop.name };
+      return {
+        ok: true, none: false, shopId: shop.shopId, shopName: shop.name,
+        request: { requestId: p.requestId, createdAt: p.createdAt, days: p.days, count: p.items.length + p.excluded.length, itemCount: p.items.length, excludedCount: p.excluded.length },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${e?.message || e}` };
+    }
+  };
+
+  /** Gộp lý do Hub loại SP: [{ reason, count }] nhiều nhất trước. */
+  const groupReasons = (excluded) => {
+    const m = new Map();
+    for (const e of excluded) m.set(e.reason, (m.get(e.reason) ?? 0) + 1);
+    return [...m].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
+  };
+
+  /**
+   * Bước 1 của xoá SP đang bán: shop_info → hỏi Hub yêu cầu `pending` (shop lệch → từ chối) → đọc HẾT danh sách live → kế hoạch = Items của Hub ∩ live. Chưa xoá gì.
+   * Trả { ok:true, none:true } (Hub không có yêu cầu) | { ok:true, empty:true, plan } (không SP nào còn đang bán để xoá) | { ok:true, plan } | { ok:false, error }.
+   * plan = { planId, requestId, shopId, shopName, createdAt, days, items: [{ id, sku, name }] (SẼ xoá), requested (Items + bị Hub loại), notLive (Items không còn đang bán),
+   * excludedCount, excludedReasons, preview (≤ 5 SKU đầu sẽ xoá) }.
+   */
+  const prepareDeleteLive = async (deps) => {
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+      const shop = await readShopInfo(deps.fetchJson, deps.cds);
+      const hub = await fetchDeletePending(deps, shop.shopId);
+      if (hub === null) return { ok: true, none: true, shopId: shop.shopId, shopName: shop.name };
+      const live = await readLive(deps);
+      if (live.shop.shopId !== shop.shopId) throw new SyncError(`shop đã đổi giữa lúc đọc (đầu ${shop.shopId}, sau ${live.shop.shopId}) — huỷ`);
+      const items = hub.items.filter((i) => live.liveIds.has(i.id));
+      const notLive = hub.items.length - items.length;
+      deps.log?.(`xoá SP đang bán: yêu cầu #${hub.requestId} (shop_id ${shop.shopId}): ${hub.items.length} SP của Hub + ${hub.excluded.length} bị Hub loại; live ${live.liveIds.size}; ` +
+        `sẽ xoá ${items.length}, không còn đang bán ${notLive}`);
+      return {
+        ok: true,
+        empty: items.length === 0,
+        plan: {
+          planId: newPlanId(), requestId: hub.requestId, shopId: shop.shopId, shopName: shop.name, createdAt: hub.createdAt, days: hub.days, items,
+          requested: hub.items.length + hub.excluded.length, notLive, excludedCount: hub.excluded.length, excludedReasons: groupReasons(hub.excluded),
+          preview: items.slice(0, LIMITS.previewNames).map((i) => i.sku || i.name || `(id ${i.id})`),
+        },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${e?.message || e}` };
+    }
+  };
+
+  /** Phản hồi API xoá SP đang bán: như deleteOutcome (HTTP 200 + code === 0 / error === 0), riêng 429 / 403 dùng câu báo của hiển thị bản nháp (cùng cầu nối). */
+  const deleteLiveOutcome = (status, json, ids) => {
+    if (status === 429) return { ok: false, reason: RATE_LIMIT_MSG, failedIds: [], definite: true };
+    if (status === 403) return { ok: false, reason: FORBIDDEN_MSG, failedIds: [], definite: true };
+    const o = deleteOutcome(status, json, ids);
+    // definite = Shopee TỪ CHỐI RÕ (chắc chắn chưa xoá): chỉ HTTP 200 + `code` hoặc `error` là SỐ khác 0. Mọi lỗi khác (5xx, không phải JSON, 200 thiếu code — chưa có response mẫu —,
+    // code 0 nhưng kèm danh sách lỗi theo id) không chứng minh được "chưa xoá": lô có thể đã xoá rồi mà response hỏng — id còn hiện sau khi chờ thì CHƯA kết luận.
+    const definite = !o.ok && status === 200 && isObj(json) && [json.code, json.error].some((v) => typeof v === "number" && Number.isFinite(v) && v !== 0);
+    return { ...o, definite };
+  };
+
+  /**
+   * Từ kết quả runWriteBatches → nội dung báo Hub (POST …/result) hoặc null (chưa gửi POST nào → không có gì để báo; yêu cầu vẫn `pending`).
+   * LUÔN kèm attemptedItemIds (mọi id đã gửi POST). Đọc lại xác nhận được (verified:true): deletedItemIds = id đã gửi mà vắng ở CẢ live lẫn bản nháp,
+   * notDeletedItemIds = id đã gửi mà còn ở một trong hai (hai danh sách chia đúng attemptedItemIds). Đọc lại lỗi / thiếu / shop đã đổi (verified:false): KHÔNG báo id nào
+   * là đã xoá / chưa xoá — Hub giữ yêu cầu ở trạng thái "unconfirmed" để xác nhận lại sau, không gỡ dòng nào.
+   */
+  const buildDeleteLiveReport = (r) => {
+    if (!(r.postsIssued > 0)) return null;
+    const attemptedItemIds = [...(r.attemptedIds ?? [])];
+    const readOk = r.remainingTotal !== null && r.remainingTotal !== undefined && !r.shopChanged && Array.isArray(r.goneIds);
+    // S3: id thuộc lô Shopee báo xoá xong (hoặc mất response) mà sau khi chờ vẫn còn hiện → chưa kết luận (Shopee có thể chỉ cập nhật chậm): cả lượt verified:false để xác nhận lại sau.
+    const uncertain = readOk ? (r.uncertainIds ?? []).length : 0;
+    const verified = readOk && uncertain === 0;
+    const incomplete = Boolean(r.stopped) || r.failedBatch != null || r.sentBatches < r.totalBatches;   // gồm cả lượt bị cắt vì đổi shop giữa các lô
+    if (!verified) {
+      return {
+        deletedItemIds: [], notDeletedItemIds: [], attemptedItemIds, verified: false, stopped: incomplete,
+        message: trunc(uncertain > 0
+          ? `chưa kết luận: ${uncertain} SP Shopee báo đã xoá nhưng vẫn còn hiện sau khi chờ (đã gửi ${r.postsIssued} lô, ${attemptedItemIds.length} id)${r.stopReason ? `; dừng: ${r.stopReason}` : ""} — xác nhận lại sau vài phút`
+          : `chưa xác nhận được kết quả xoá (đã gửi ${r.postsIssued} lô, ${attemptedItemIds.length} id)${r.stopReason ? `; dừng: ${r.stopReason}` : ""}: ${r.error ?? "không đọc lại được danh sách"}`, 500),
+      };
+    }
+    const parts = [`đã xoá ${r.goneIds.length}/${r.requested}`, `còn ${r.remainingIds.length} chưa xoá`];
+    if (r.stopped) parts.push(r.stopReason ? `dừng: ${r.stopReason}` : "dừng giữa chừng");
+    if (r.failedBatch) parts.push(`lỗi ở lô ${r.failedBatch}`);
+    return {
+      deletedItemIds: [...r.goneIds], notDeletedItemIds: [...r.remainingIds], attemptedItemIds, verified: true, stopped: incomplete,
+      message: trunc(parts.join("; ") + (r.error && r.failedBatch ? ` — ${r.error}` : ""), 500),
+    };
+  };
+
+  /** Lớp chặn CUỐI trước mỗi POST xoá SP đang bán: body chỉ có khoá product_id_list (mảng không rỗng) và MỌI id ∈ `allowed` (Set; null = chưa được phép gửi gì). Sai → ném SyncError. */
+  const assertDeleteLiveBody = (body, allowed) => {
+    const ids = isObj(body) ? body.product_id_list : null;
+    if (!(allowed instanceof Set) || !isObj(body) || Object.keys(body).join() !== "product_id_list" || !Array.isArray(ids) || ids.length === 0 || ids.some((id) => !allowed.has(id))) {
+      throw new GuardBlockedError("chặn: lô xoá có id ngoài danh sách được phép (kế hoạch ∩ yêu cầu của Hub ∩ đang bán) — không gửi");
+    }
+  };
+
+  /** Đọc lại để XÁC NHẬN sau khi xoá: danh sách live + danh sách bản nháp, CẢ HAI phải đầy đủ (cùng chốt "đọc đủ", không dòng nào thiếu id, cùng shop). Id chỉ được coi là đã mất
+   * khi vắng ở cả hai (SP có thể chuyển sang bản nháp chứ không mất). Rủi ro còn lại: SP chuyển sang tab Vi phạm / Đã ẩn (đồng bộ không quét các tab đó). */
+  const rereadLiveAndDrafts = async (d) => {
+    const l = await readLive(d);
+    if (l.unreadable > 0) throw new SyncError(`danh sách đang bán có ${l.unreadable} dòng không đọc được id — không xác nhận được`);
+    const dr = await readDrafts(d, false);
+    if (dr.unreadable > 0) throw new SyncError(`bản nháp có ${dr.unreadable} dòng không đọc được id — không xác nhận được`);
+    if (dr.shop.shopId !== l.shop.shopId) throw new SyncError(`shop đã đổi giữa lúc đọc đang bán (${l.shop.shopId}) và bản nháp (${dr.shop.shopId}) — không xác nhận được`);
+    const ids = new Set([...l.liveIds, ...dr.items.map((i) => i.id)]);
+    return { shop: l.shop, items: [...ids].map((id) => ({ id })), liveCount: l.liveIds.size, draftCount: dr.items.length };
+  };
+
+  /** Phản hồi GET delete-requests/current của Hub (qua background) → { requestId, shopId, status }; sai dạng → ném. */
+  const parseDeleteCurrent = (json) => {
+    if (!isObj(json)) throw new SyncError("Hub trả trạng thái yêu cầu xoá sai dạng (không phải object)");
+    const requestId = typeof json.requestId === "number" ? toId(json.requestId) : null;   // số thật (hợp đồng JSON), không nhận chuỗi
+    const shopId = typeof json.shopId === "number" ? toId(json.shopId) : null;
+    if (requestId === null || shopId === null || typeof json.status !== "string") throw new SyncError("Hub trả trạng thái yêu cầu xoá sai dạng (thiếu requestId / shopId / status)");
+    return { requestId, shopId, status: json.status };
+  };
+
+  /**
+   * Trước MỖI lô: Hub còn muốn lượt xoá này chạy không? r = trả lời của deps.getCurrent(shopId) ({ ok:true, current } | { ok:true, none:true } | { ok:false, reason }).
+   * Trả null (cứ gửi) khi yêu cầu mới nhất của shop đúng là #plan.requestId và còn `pending`; còn lại trả câu lý do để DỪNG — gồm Hub lỗi tạm / trả sai dạng (phía an toàn).
+   */
+  const judgeDeleteCurrent = (r, plan, i) => {
+    if (!isObj(r)) return `không hỏi được Hub trước lô ${i + 1} (background không trả lời) — dừng`;
+    if (r.ok !== true) return `không hỏi được Hub trước lô ${i + 1} (${r.reason || r.error || "lỗi không rõ"}) — dừng`;
+    if (r.none === true) return "yêu cầu đã bị huỷ / thay trên app (Hub không còn yêu cầu nào của shop này)";
+    let cur;
+    try { cur = parseDeleteCurrent(r.current); } catch (e) { return `${e.message} — dừng`; }
+    if (cur.shopId !== plan.shopId) return `yêu cầu đã bị huỷ / thay trên app (Hub trả yêu cầu của shop_id ${cur.shopId}, lượt này của shop_id ${plan.shopId})`;
+    if (cur.requestId !== plan.requestId) return `yêu cầu đã bị huỷ / thay trên app (lượt này #${plan.requestId}, Hub đang có #${cur.requestId})`;
+    if (cur.status !== "pending") return `yêu cầu đã bị huỷ / thay trên app (trạng thái trên Hub: ${cur.status})`;
+    return null;
+  };
+
+  /**
+   * Bước 2 của xoá SP đang bán: `plan` = kết quả prepareDeleteLive; `typed` = chữ user gõ (phải đúng số SP sẽ xoá). Chạy trên runWriteBatches (lô 20, nghỉ 1–2 giây, Dừng,
+   * 429 / 403 / lỗi lô thì dừng, shop_info mỗi lô). Trước lô 1: đọc live LẠI + hỏi Hub LẠI (yêu cầu mất / requestId đổi / shop lệch → huỷ, không gửi gì); chỉ gửi
+   * id ∈ kế hoạch ∩ Items mới của Hub ∩ live mới. Sau khi xoá: đọc lại HẾT danh sách live → deleted / remainingIds / goneIds. Kết quả có thêm `report` (xem buildDeleteLiveReport).
+   * deps: fetchJson, postJson (cầu nối, path deleteLive), bridgePing, getPending(shopId), cds, sleep, random, log, progress, control.
+   */
+  const deleteLive = async (deps, plan, typed, opts = {}) => {
+    let allowed = null;   // id ĐƯỢC PHÉP gửi — do `fresh` đặt (kế hoạch ∩ Items mới của Hub ∩ live mới); chưa đặt thì không gửi được gì
+    const baseSpec = {
+      doneKey: "deleted", api: API.deleteLive, query: DELETE_LIVE_QUERY, verb: "xoá", did: "đã mất", noun: "SP đang bán", logLabel: "delete_product (live)",
+      prepare: (p, t, d) => {
+        if (!p || !Array.isArray(p.items) || !Number.isSafeInteger(p.shopId) || !Number.isSafeInteger(p.requestId)) throw new SyncError("chưa có kế hoạch xoá SP đang bán — đọc yêu cầu từ app lại");
+        if (p.items.length === 0) throw new SyncError("không có SP nào để xoá");
+        if (!confirmMatches(t, p.items.length)) {
+          throw new ConfirmMismatchError(`số gõ vào (${JSON.stringify(String(t ?? ""))}) không khớp số SP sẽ xoá (${p.items.length}) của shop ${p.shopName ?? ""} (shop_id ${p.shopId}) — không xoá gì`);
+        }
+        if (typeof d.cds !== "string" || !d.cds) throw new SyncError("không đọc được cookie SPC_CDS — không xoá");
+        if (typeof d.getPending !== "function" || typeof d.getCurrent !== "function") throw new SyncError("thiếu đường hỏi Hub — không xoá");
+        buildIdBatches(p.items.map((i) => i.id), LIMITS.deleteBatch, "xoá");   // kiểm id của kế hoạch NGAY (kế hoạch bị tráo → ném, không gửi gì)
+      },
+      preflight: async (d) => (typeof d.bridgePing === "function" && (await d.bridgePing()) ? null : BRIDGE_MISSING_MSG),
+      body: (ids) => ({ product_id_list: ids }),
+      outcome: deleteLiveOutcome,
+      reread: rereadLiveAndDrafts,
+      settleTries: LIMITS.settleTries, settleMs: LIMITS.settleMs,
+      beforeBatch: async (d, p, i) => {
+        let r;
+        try { r = await d.getCurrent(p.shopId); } catch (e) { return `không hỏi được Hub trước lô ${i + 1} (${e?.message || e}) — dừng`; }
+        return judgeDeleteCurrent(r, p, i);
+      },
+      fresh: async (d, p) => {
+        const live = await readLive(d);
+        if (live.shop.shopId !== p.shopId) throw new SyncError(`shop đã đổi (lúc đọc ${p.shopId}, bây giờ ${live.shop.shopId}) — huỷ, không xoá gì`);
+        // Hỏi Hub LẠI sau lần đọc live (dài) — ngay trước lô 1: yêu cầu còn không, còn là CÙNG yêu cầu không, Items hiện giờ là gì.
+        const hub = await fetchDeletePending(d, p.shopId);
+        if (hub === null) throw new SyncError("yêu cầu xoá đã bị huỷ hoặc không còn trên app — không xoá gì");
+        if (hub.requestId !== p.requestId) {
+          throw new SyncError(`yêu cầu xoá đã bị huỷ / thay trên app (lúc đọc #${p.requestId}, bây giờ #${hub.requestId}) — không xoá gì; đọc lại yêu cầu từ app`);
+        }
+        const hubIds = new Set(hub.items.map((i) => i.id));
+        const planIds = p.items.map((i) => i.id);
+        const toSend = planIds.filter((id) => hubIds.has(id) && live.liveIds.has(id));
+        allowed = new Set(toSend);
+        let shrunk = null;
+        if (toSend.length < planIds.length) {
+          shrunk = {
+            planned: planIds.length, toSend: toSend.length,
+            notLive: planIds.filter((id) => !live.liveIds.has(id)).length, droppedByHub: planIds.filter((id) => !hubIds.has(id)).length,
+          };
+          d.log?.(`xoá SP đang bán: kế hoạch ${shrunk.planned} → chỉ gửi ${shrunk.toSend} (không còn đang bán: ${shrunk.notLive}, Hub đã bỏ khỏi yêu cầu: ${shrunk.droppedByHub})`);
+        }
+        return { toSend, shrunk, total: live.liveIds.size };
+      },
+    };
+    // opts.patchSpec: CHỈ để test dây nối (cho test giả lập lỗi của engine / fresh rồi xem lớp chặn bên dưới còn giữ được không).
+    const spec = typeof opts.patchSpec === "function" ? opts.patchSpec(baseSpec, () => allowed) : baseSpec;
+    // Guard CUỐI, ngay trước POST: body chỉ có product_id_list, mọi id ∈ allowed (không thì ném, không gửi).
+    const guarded = {
+      ...deps,
+      postJson: async (url, body) => {
+        assertDeleteLiveBody(body, allowed);
+        return deps.postJson(url, body);
+      },
+    };
+    const r = await runWriteBatches(guarded, plan, spec, typed);
+    return { ...r, report: buildDeleteLiveReport(r) };
+  };
+  // ── "Xác nhận lại lần xoá trước": lần xoá đã gửi POST nhưng đọc lại lỗi / thiếu → Hub giữ yêu cầu ở trạng thái `unconfirmed` cùng danh sách id đã gửi. Luồng này KHÔNG gửi lệnh xoá nào:
+  // chỉ đọc lại HẾT live + bản nháp rồi báo kết quả thật (verified:true). Id vắng ở cả hai danh sách → deleted; còn ở một trong hai → notDeleted. ──
+
+  /** Kiểm yêu cầu `unconfirmed` Hub trả (GET delete-requests/unconfirmed, 200): { requestId, shopId, createdAt, attemptedItemIds } → { requestId, shopId, createdAt, attempted }. Sai dạng → ném. */
+  const parseDeleteUnconfirmed = (json) => {
+    const bad = (why) => new SyncError(`Hub trả yêu cầu cần xác nhận lại sai dạng: ${why}`);
+    if (!isObj(json)) throw bad("không phải object");
+    const requestId = toId(json.requestId);
+    const shopId = toId(json.shopId);
+    if (requestId === null) throw bad("thiếu requestId");
+    if (shopId === null) throw bad("thiếu shopId");
+    if (!Array.isArray(json.attemptedItemIds) || json.attemptedItemIds.length === 0) throw bad("thiếu danh sách id đã gửi xoá");
+    if (json.attemptedItemIds.length > LIMITS.maxLiveDelete * 5) throw bad(`${json.attemptedItemIds.length} id, quá nhiều`);
+    const seen = new Set();
+    for (const v of json.attemptedItemIds) {
+      const id = typeof v === "number" ? toId(v) : null;
+      if (id === null) throw bad(`id không hợp lệ: ${trunc(v, 60)}`);
+      seen.add(id);
+    }
+    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, attempted: [...seen] };
+  };
+
+  /** Hỏi Hub yêu cầu `unconfirmed` của shop (deps.getUnconfirmed(shopId) → { ok:true, none:true } | { ok:true, unconfirmed } | { ok:false, reason }). Không có → null; shop lệch → ném. */
+  const fetchDeleteUnconfirmed = async (deps, shopId) => {
+    if (typeof deps.getUnconfirmed !== "function") throw new SyncError("thiếu đường hỏi Hub — không xác nhận lại");
+    let r;
+    try { r = await deps.getUnconfirmed(shopId); } catch (e) { throw new SyncError(`không hỏi được Hub: ${e?.message || e}`); }
+    if (!isObj(r)) throw new SyncError("không hỏi được Hub: background không trả lời");
+    if (r.ok !== true) throw new SyncError(`không hỏi được Hub: ${r.reason || r.error || "lỗi không rõ"}`);
+    if (r.none === true) return null;
+    const u = parseDeleteUnconfirmed(r.unconfirmed);
+    if (u.shopId !== shopId) throw new SyncError(`yêu cầu cần xác nhận lại này của shop_id ${u.shopId}, còn tab Seller Centre đang mở shop_id ${shopId} — từ chối`);
+    return u;
+  };
+
+  /** Chỉ HỎI: shop của tab có lần xoá nào đang chờ xác nhận lại không. → { ok:true, none:true } | { ok:true, none:false, request:{ requestId, createdAt, count } } | { ok:false, error }. */
+  const checkUnconfirmedRequest = async (deps) => {
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS");
+      const shop = await readShopInfo(deps.fetchJson, deps.cds);
+      const u = await fetchDeleteUnconfirmed(deps, shop.shopId);
+      return u === null ? { ok: true, none: true } : { ok: true, none: false, request: { requestId: u.requestId, createdAt: u.createdAt, count: u.attempted.length } };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${e?.message || e}` };
+    }
+  };
+
+  /**
+   * Xác nhận lại lần xoá trước (KHÔNG gửi lệnh xoá nào): hỏi Hub yêu cầu unconfirmed (shop lệch → từ chối) → đọc hết live + bản nháp (cả hai phải đầy đủ) → chia id đã gửi.
+   * Trả { ok:true, none:true } | { ok:true, requestId, shopId, shopName, attempted, deleted, notDeleted, report } (report = body báo Hub, verified:true) | { ok:false, error } (đọc lỗi / thiếu → KHÔNG có báo cáo,
+   * yêu cầu vẫn unconfirmed để thử lại).
+   */
+  const reconfirmDeleteLive = async (deps) => {
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+      const shop = await readShopInfo(deps.fetchJson, deps.cds);
+      const u = await fetchDeleteUnconfirmed(deps, shop.shopId);
+      if (u === null) return { ok: true, none: true, shopId: shop.shopId, shopName: shop.name };
+      const after = await rereadLiveAndDrafts(deps);
+      if (after.shop.shopId !== shop.shopId) throw new SyncError(`shop đã đổi giữa lúc đọc (đầu ${shop.shopId}, sau ${after.shop.shopId}) — huỷ`);
+      const present = new Set(after.items.map((i) => i.id));
+      const notDeletedItemIds = u.attempted.filter((id) => present.has(id));
+      const deletedItemIds = u.attempted.filter((id) => !present.has(id));
+      deps.log?.(`xác nhận lại yêu cầu #${u.requestId} (shop_id ${shop.shopId}): đã gửi ${u.attempted.length}; đang bán ${after.liveCount}, bản nháp ${after.draftCount}; đã xoá ${deletedItemIds.length}, còn ${notDeletedItemIds.length}`);
+      return {
+        ok: true, requestId: u.requestId, shopId: shop.shopId, shopName: shop.name, attempted: u.attempted.length, deleted: deletedItemIds.length, notDeleted: notDeletedItemIds.length,
+        report: {
+          deletedItemIds, notDeletedItemIds, attemptedItemIds: [...u.attempted], verified: true, stopped: false,
+          message: trunc(`xác nhận lại: đã xoá ${deletedItemIds.length}/${u.attempted.length}, còn ${notDeletedItemIds.length} (vắng ở cả danh sách đang bán lẫn bản nháp mới tính là đã xoá)`, 500),
+        },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${e?.message || e}` };
+    }
+  };
+
+  const createDeleteLiveSession = () => createWriteSession(deleteLive, { preparing: "Đang chuẩn bị xoá SP đang bán…", busy: "đang có lượt xoá SP đang bán chạy — chờ xong hoặc bấm Dừng xoá" });
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
       ORIGIN, API, STATUS, LIMITS, SyncError, normalizeProduct, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
-      idList, draftId, makePostJson, buildDeleteBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts, makeStopControl, createDeleteSession,
+      idList, draftId, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
+      makeStopControl, createDeleteSession, publishableFlag, publishOutcome, groupErrors, preparePublishDrafts, publishDrafts, createPublishSession,
+      parseDeletePending, checkDeleteLiveRequest, prepareDeleteLive, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
+      judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
     }),
   });
 })();
