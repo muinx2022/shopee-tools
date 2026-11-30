@@ -357,6 +357,7 @@ public class TaiLaiPhieuThieuTests
 
             Assert.Equal("SN-THIEU", await NhanLenhTaiLaiAsync(rig));
             await rig.GuiAsync(new { action = "slipRedownloaded", slipBase64 = Base64Pdf() });
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Equal(new[] { "luuDon", "layDanhSach:shop1" }, thuTu);

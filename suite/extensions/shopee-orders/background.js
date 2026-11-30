@@ -55,6 +55,7 @@ import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doRea
 import { doSyncOrders, doSyncOrderFinals, doPrepareNextOrder, doRedownloadSlip } from "./flow-orders.js";
 import { doSetPickupAddress, doSetPickupAddressToOther } from "./flow-address.js";
 import { doReadReturnRequests, doReadReturnRequestsMore } from "./flow-returns.js";
+import { doReadProductCount } from "./flow-product.js";
 import { doDumpKm, doChayKm } from "./flow-km.js";
 import { doDumpCombo, doChayCombo } from "./flow-combo.js";
 import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
@@ -79,6 +80,7 @@ async function handleCommand(cmd) {
     case "redownloadSlip":   await doRedownloadSlip(String(cmd.orderSn || "")); return;
     case "readReturnRequests": await doReadReturnRequests(); return;
     case "readReturnRequestsMore": await doReadReturnRequestsMore(Number(cmd.maxPages) || 0); return;
+    case "readProductCount": await doReadProductCount(); return;
     case "closeShopTab":     await doCloseShopTab(cmd.direct === true, String(cmd.shopId || "")); return;
     case "detachDebugger":   await doDetachDebugger(); return;
     case "dumpKm":           await doDumpKm(); return;

@@ -603,7 +603,12 @@ public partial class AccountSession : ObservableObject, IAccountSession
                             _services.Results.SetTraHangConSot(_accountId, shopLabel, conSot, lyDo),
                         // Mốc shop đã check xong gần nhất: khi chạy lại bắt đầu từ shop kế tiếp thay vì từ đầu.
                         layShopDaCheckCuoi: () => _services.Accounts.GetLastCheckedShop(_accountId),
-                        luuShopDaCheckCuoi: shopLogin => _services.Accounts.SetLastCheckedShop(_accountId, shopLogin));
+                        luuShopDaCheckCuoi: shopLogin => _services.Accounts.SetLastCheckedShop(_accountId, shopLogin),
+                        onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
+                        {
+                            _services.Results.SaveProductCount(_accountId, shopLogin, tongSp, gioiHanSp);
+                            _services.RaiseProductCountChanged(_accountId, shopLogin, tongSp, gioiHanSp);
+                        });
                     // KHÔNG truyền layCauHinhHub: vòng nền KHÔNG nạp Product Man (chỉ "Mở list shop" nạp — xem OrdersBridgeSession.MoDenDanhSachShopAsync).
                     DungPhienChoTest?.Invoke(bridge);
                     _bridge = bridge;

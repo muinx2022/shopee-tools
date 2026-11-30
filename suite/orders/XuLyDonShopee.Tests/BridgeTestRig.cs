@@ -150,6 +150,18 @@ internal sealed class BridgeTestRig : IAsyncDisposable
         }
     }
 
+    /// <summary>Bước CUỐI mọi shop (<c>readProductCount</c>, đọc số sp / hạn mức): nhận đúng lệnh đó rồi trả số, để flow
+    /// kết thúc ngay thay vì ngồi chờ hết <c>ChoChang.ProductCount</c> (60s). Dùng ở test dựng kịch bản từng lệnh cho
+    /// <c>RunShopOrdersAsync</c>.</summary>
+    public async Task TraLoiSoSpAsync()
+    {
+        using (var lenh = await NhanLenhAsync(boQuaPing: true))
+        {
+            Assert.Equal("readProductCount", lenh.RootElement.GetProperty("action").GetString());
+        }
+        await GuiAsync(new { action = "pageData", kind = "productCount", data = """{"tongSp": 5, "gioiHanSp": 1000}""" });
+    }
+
     private async Task<JsonDocument> NhanMotLenhAsync(TimeSpan? timeout)
     {
         using var to = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);

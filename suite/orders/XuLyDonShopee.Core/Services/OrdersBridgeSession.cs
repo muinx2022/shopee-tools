@@ -624,7 +624,8 @@ public sealed class OrdersBridgeSession : IDisposable
         Action<LoaiChuongTrinh, string, bool, int?>? onShopChuongTrinh = null,
         Func<string?>? layShopDaCheckCuoi = null,
         Action<string?>? luuShopDaCheckCuoi = null,
-        Func<HubExtensionConfig?>? layCauHinhHub = null)
+        Func<HubExtensionConfig?>? layCauHinhHub = null,
+        Action<string, int?, int?>? onProductCountRead = null)
     {
         _userDataDir = userDataDir;
         _log = log;
@@ -639,7 +640,7 @@ public sealed class OrdersBridgeSession : IDisposable
 
         _taoFlow = kenh => new ShopFlowRunner(kenh, log, invoiceDir, _province, syncCallback, finalDoneSns,
             onOrderPrepared, returnCountLast, saveReturnCount, saveReturnCodes, layDonThieuPhieu,
-            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang);
+            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang, onProductCountRead);
         _channel = new OrdersBridgeChannel(log);
         _flow = _taoFlow(_channel);
     }

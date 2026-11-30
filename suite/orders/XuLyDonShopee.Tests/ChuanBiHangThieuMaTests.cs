@@ -55,6 +55,7 @@ public class ChuanBiHangThieuMaTests
             // DỪNG vòng: lệnh kế phải là bước trả địa chỉ, KHÔNG phải prepareNextOrder lần nữa.
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Empty(daDem); // không +1 đếm cho chuỗi rỗng
@@ -93,6 +94,7 @@ public class ChuanBiHangThieuMaTests
 
             await NhanLenhAsync(rig, "setPickupAddressToOther"); // flow vẫn đi tiếp, không đổ shop
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Empty(daDem);
@@ -127,6 +129,7 @@ public class ChuanBiHangThieuMaTests
             await rig.GuiAsync(new { action = "noOrder" });
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Equal("260811AAAA01", Assert.Single(daDem));

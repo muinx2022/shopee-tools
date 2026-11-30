@@ -81,6 +81,7 @@ public class ThuLaiDiaChiChoBannerTests
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
 
+            await rig.TraLoiSoSpAsync();
             var (_, slips) = await chay;
 
             Assert.Equal("shop1", flow.PickupOkShop);
@@ -118,6 +119,7 @@ public class ThuLaiDiaChiChoBannerTests
             await NhanLenhAsync(rig, "setPickupAddress");
             await rig.GuiAsync(new { action = "pickupDone", ok = false });
 
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Null(flow.PickupOkShop);
@@ -148,6 +150,7 @@ public class ThuLaiDiaChiChoBannerTests
 
             await NhanLenhAsync(rig, "syncOrders");
             await rig.GuiAsync(LoDonRong());
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.Null(flow.PickupOkShop);
@@ -176,6 +179,7 @@ public class ThuLaiDiaChiChoBannerTests
 
             await NhanLenhAsync(rig, "syncOrders");
             await rig.GuiAsync(LoDonRong());
+            await rig.TraLoiSoSpAsync();
             var (don, _) = await chay;
 
             Assert.Equal(0, don);
@@ -240,6 +244,7 @@ public class ThuLaiDiaChiChoBannerTests
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
 
+            await rig.TraLoiSoSpAsync();
             await chay;
             Assert.Equal("shop1", flow.PickupOkShop);
         }

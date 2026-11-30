@@ -863,6 +863,7 @@ public class TraHangKhongBoSotTests
         await rig.GuiAsync(TrangTraHang("7 Yêu cầu", dong:
             new object[] { new { headHtml = DongHtml("260731AAAAAA", ma), laTraHang = true } }));
 
+        await rig.TraLoiSoSpAsync();
         await chay;
         Assert.Equal(new YeuCauTraHang("260731AAAAAA", ma), Assert.Single(capDaLuu));
         Assert.Equal("shop1", flow.PickupFailedShop);   // vẫn báo đúng lỗi địa chỉ cho vòng ngoài
@@ -906,6 +907,7 @@ public class TraHangKhongBoSotTests
         }
         await rig.GuiAsync(TrangTraHang("0 Yêu cầu"));
 
+        await rig.TraLoiSoSpAsync();
         await chay;                                    // KHÔNG ném — shop không bị tính "hỏng giữa chừng"
         Assert.Equal("shop1", flow.PickupOkShop);      // tín hiệu "địa chỉ OK" giữ nguyên cho vòng ngoài
     }

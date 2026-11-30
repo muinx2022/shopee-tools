@@ -189,6 +189,7 @@ public class ThuLaiShopRoiViCauNoiTests
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
 
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.True(flow.DaGuiChuanBiHang);
@@ -217,6 +218,7 @@ public class ThuLaiShopRoiViCauNoiTests
 
             await NhanLenhAsync(rig, "syncOrders");
             await rig.GuiAsync(LoDonRong());
+            await rig.TraLoiSoSpAsync();
             await chay;
 
             Assert.False(flow.DaGuiChuanBiHang);
@@ -254,6 +256,7 @@ public class ThuLaiShopRoiViCauNoiTests
             await rig.GuiAsync(new { action = "noOrder" });
             await NhanLenhAsync(rig, "setPickupAddressToOther");
             await rig.GuiAsync(new { action = "pickupOtherDone", ok = true });
+            await rig.TraLoiSoSpAsync();
             await shop1;
             Assert.True(flow.DaGuiChuanBiHang);
 
@@ -261,6 +264,7 @@ public class ThuLaiShopRoiViCauNoiTests
             var shop2 = flow.RunShopOrdersAsync("shop-id-2", "shop2", toShip: 0, CancellationToken.None);
             await NhanLenhAsync(rig, "syncOrders");
             await rig.GuiAsync(LoDonRong());
+            await rig.TraLoiSoSpAsync();
             await shop2;
 
             Assert.False(flow.DaGuiChuanBiHang);

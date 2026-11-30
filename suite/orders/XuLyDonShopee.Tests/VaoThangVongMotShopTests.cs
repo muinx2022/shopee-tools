@@ -90,6 +90,8 @@ public class VaoThangVongMotShopTests
             // Vòng nền của AccountSession bật cả bước check đơn trả hàng (RunAllShopsAsync test thì không): trả trang rỗng, kẻo mỗi
             // shop ngồi chờ hết ChoChang.Returns (90s).
             "readReturnRequests" => _rig.GuiAsync(new { action = "pageData", kind = "returns", data = """{"soYeuCauText":"0","sortApplied":true,"tabTraHang":true,"list":[]}""" }),
+            // Bước CUỐI mọi shop (đọc số sp / hạn mức): trả số ngay, kẻo mỗi shop ngồi chờ hết ChoChang.ProductCount (60s).
+            "readProductCount" => _rig.GuiAsync(new { action = "pageData", kind = "productCount", data = """{"tongSp": 5, "gioiHanSp": 1000}""" }),
             "closeShopTab" => _rig.GuiAsync(new { action = "shopTabClosed", ok = true }),
             _ => Task.CompletedTask,
         };
@@ -119,6 +121,7 @@ public class VaoThangVongMotShopTests
         public List<string> BatDau { get; } = new();
         public List<string> Xong { get; } = new();
         public List<string?> LuuMoc { get; } = new();
+        public List<(string ShopLogin, int? Tong, int? GioiHan)> SoSpDoc { get; } = new();
 
         public static async Task<Ban> DungAsync(string? mocDaCheckCuoi = null, KieuDangNhap kieu = KieuDangNhap.VaoThang)
         {
@@ -145,7 +148,8 @@ public class VaoThangVongMotShopTests
                 onShopCheckStarted: l => b.BatDau.Add(l),
                 onShopCheckFinished: l => b.Xong.Add(l),
                 layShopDaCheckCuoi: () => mocDaCheckCuoi,
-                luuShopDaCheckCuoi: m => b.LuuMoc.Add(m));
+                luuShopDaCheckCuoi: m => b.LuuMoc.Add(m),
+                onProductCountRead: (shop, tong, gioiHan) => b.SoSpDoc.Add((shop, tong, gioiHan)));
             b.Phien.DungChoTest(b.Rig.Channel,
                 launcher: url => { b.UrlPhongTrinhDuyet.Add(url); _ = b.Rig.GuiAsync(new { action = "ready" }); return null; },
                 nghi: ct => { b.SoLanNghi++; return Task.CompletedTask; });
@@ -171,6 +175,23 @@ public class VaoThangVongMotShopTests
 
     // ═════════════ 1. Luồng chuẩn ═════════════
 
+    /// <summary>
+    /// ĐƯỜNG ĐẦY ĐỦ <c>OrdersBridgeSession</c> → <c>_taoFlow</c> (dựng lại sau <c>DungChoTest</c>) → <c>ShopFlowRunner</c>:
+    /// callback <c>onProductCountRead</c> rót ở ctor phiên phải tới được bước đọc số sp / hạn mức, kể cả ở chế độ vào thẳng.
+    /// </summary>
+    [Fact]
+    public async Task OrdersBridgeSession_DocSoSp_GoiOnProductCountRead_SauDungChoTest()
+    {
+        await using var b = await Ban.DungAsync();
+
+        var kq = await b.Phien.RunAllShopsAsync(Ban.Login());
+
+        Assert.Null(kq.Error);
+        Assert.Equal(1, kq.ShopsDone);
+        var doc = Assert.Single(b.SoSpDoc);
+        Assert.Equal(("tk.a", (int?)5, (int?)1000), doc); // vào thẳng: login shop = login tài khoản (shop không có login riêng)
+    }
+
     [Fact]
     public async Task LuongChuan_ThuTuGoi_DirectODungCho_MotShop_KhongNghi()
     {
@@ -182,9 +203,9 @@ public class VaoThangVongMotShopTests
         Assert.Equal(1, kq.ShopCount);
         Assert.Equal(1, kq.ShopsDone);
         Assert.False(kq.Captcha);
-        // Thứ tự gói: vào thẳng → đọc shop → mở shop → số Chờ lấy hàng → đọc đơn → đóng tab. KHÔNG gotoSellerCentre.
+        // Thứ tự gói: vào thẳng → đọc shop → mở shop → số Chờ lấy hàng → đọc đơn → đọc số sp/hạn mức → đóng tab. KHÔNG gotoSellerCentre.
         Assert.Equal(
-            new[] { "gotoSellerHome", "readShopList", "openShopDetail", "readToShip", "syncOrders", "closeShopTab" },
+            new[] { "gotoSellerHome", "readShopList", "openShopDetail", "readToShip", "syncOrders", "readProductCount", "closeShopTab" },
             b.Ext.Actions.ToArray());
         // Ba lệnh cấp shop MANG direct; openShopDetail kèm đúng shop_id đọc được.
         foreach (var goi in b.Ext.Goi.Where(g => g.Contains("\"readShopList\"") || g.Contains("\"openShopDetail\"") || g.Contains("\"closeShopTab\"")))
@@ -608,7 +629,7 @@ public class VaoThangVongMotShopTests
         var kq = await b.Phien.RunAllShopsAsync(new OrdersLoginParams("sub.a", "mk", null, null));
 
         Assert.Equal(1, kq.ShopsDone);
-        Assert.Equal(new[] { "gotoSellerCentre", "readShopList", "openShopDetail", "readToShip", "syncOrders", "closeShopTab" },
+        Assert.Equal(new[] { "gotoSellerCentre", "readShopList", "openShopDetail", "readToShip", "syncOrders", "readProductCount", "closeShopTab" },
             b.Ext.Actions.ToArray());
         Assert.DoesNotContain(b.Ext.Goi, g => g.Contains("direct"));
         Assert.Contains("""{"action":"closeShopTab"}""", b.Ext.Goi); // gói closeShopTab của subaccount KHÔNG đổi một byte (không shopId)
