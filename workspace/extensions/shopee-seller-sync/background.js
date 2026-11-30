@@ -2,7 +2,10 @@
 // (content script không gọi được Hub khác origin), kiểm kết nối Hub, nhớ kết quả lần đồng bộ gần nhất cho popup.
 // Cookie chỉ đi về content script để gọi CHÍNH Shopee — không bao giờ gửi lên Hub.
 import { pushSnapshot, testHub, getDeletePending, getDeleteCurrent, getDeleteUnconfirmed, reportDeleteResult, createResultQueue, PENDING_RESULTS_KEY } from "./hub-client.js";
-import { createLockManager, memoryStore } from "./lock.js";
+import { createLockManager, memoryStore, HEARTBEAT_MS } from "./lock.js";
+import { postVideoPlan, fetchVideoFile, APP_SETTINGS_KEY } from "./video-client.js";
+import { createVideoRunner } from "./video-run.js";
+import { createAppConfig, APP_CONFIG_FILE, appConfigPermissionPattern, missingHostPermissionReason } from "./app-config.js";
 
 const SETTINGS_KEY = "hubSettings";
 const LAST_KEY = "lastSync";
@@ -16,6 +19,26 @@ const lockStore = chrome.storage?.session
 const lock = createLockManager(lockStore);
 chrome.tabs.onRemoved.addListener((tabId) => { lock.releaseOwner(tabId).catch(() => {}); });
 
+// Lượt "Gắn video" (GĐ11b): đi qua NHIỀU lần chuyển trang của một tab nên do background giữ (video-run.js) — trạng thái lượt trong chrome.storage.session (sống sót khi service worker bị tắt),
+// khoá chung do background giữ và tự gia hạn suốt lượt. Gọi app Shopee Upload (127.0.0.1) cũng ở đây (content script không gọi được: CORS / quyền mạng cục bộ).
+const sessionKv = chrome.storage?.session
+  ? {
+    get: async (k) => (await chrome.storage.session.get(k))[k] ?? null,
+    set: async (k, v) => (v === null ? chrome.storage.session.remove(k) : chrome.storage.session.set({ [k]: v })),
+  }
+  : (() => { const m = new Map(); return { get: async (k) => m.get(k) ?? null, set: async (k, v) => { if (v === null) m.delete(k); else m.set(k, v); } }; })();
+const appSettings = async () => (await chrome.storage.local.get(APP_SETTINGS_KEY))[APP_SETTINGS_KEY] || {};
+const videoRunner = createVideoRunner({
+  store: sessionKv, lock,
+  app: { file: async (shopId, itemId) => fetchVideoFile(await hubSettings(), await appSettings(), shopId, itemId) },
+  navigate: (tabId, url) => chrome.tabs.update(tabId, { url }),
+  log: (line) => console.log("[seller-sync]", line),
+});
+chrome.tabs.onRemoved.addListener((tabId) => { videoRunner.tabClosed(tabId).catch(() => {}); });
+// Service worker vừa dậy: đọc tiếp lượt đang dở (hoặc kết thúc "bị ngắt" nếu đã im quá lâu). Nhịp 10 giây gia hạn khoá khi service worker còn sống (khi nó ngủ, nhịp do tin của content script).
+videoRunner.resume().catch(() => {});
+setInterval(() => { videoRunner.heartbeat().catch(() => {}); }, HEARTBEAT_MS)?.unref?.();
+
 // Kết quả xoá SP đang bán (GĐ15 đợt 2) chưa báo được Hub: giữ ở chrome.storage.local, gửi lại ở lần hỏi yêu cầu xoá / đồng bộ sau.
 const resultQueue = createResultQueue({
   get: async () => (await chrome.storage.local.get(PENDING_RESULTS_KEY))[PENDING_RESULTS_KEY],
@@ -23,7 +46,13 @@ const resultQueue = createResultQueue({
 });
 const fromSeller = (sender) => Boolean(sender?.tab?.url?.startsWith(SELLER_URL));
 
-const hubSettings = async () => (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY] || {};
+// MỌI chỗ cần cấu hình Hub đều đi qua hàm này: cấu hình người dùng tự nhập (storage) thắng; không có thì lấy cấu hình do app check đơn cấp (app-config.json) — xem app-config.js.
+const appConfig = createAppConfig({
+  readStored: async () => (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY],
+  readAppFile: async () => { const r = await fetch(chrome.runtime.getURL(APP_CONFIG_FILE)); return r.ok ? r.text() : null; },
+  log: (line) => console.warn("[seller-sync]", line),
+});
+const hubSettings = appConfig.hubSettings;
 
 const cookie = async (name) => {
   try { return (await chrome.cookies.get({ url: SELLER_URL, name }))?.value || null; } catch (_) { return null; }
@@ -100,8 +129,64 @@ const handle = async (msg, sender) => {
     }
     case "SELLER_LOCK_HEARTBEAT": return { ok: await lock.heartbeat(String(msg.token || "")) };
     case "SELLER_LOCK_RELEASE": return { ok: await lock.release(String(msg.token || "")) };
-    case "HUB_TEST":
-      return testHub(await hubSettings());
+    case "SELLER_VIDEO_PLAN": {
+      // Hỏi app Shopee Upload (cục bộ) kế hoạch video cho các SP đã đọc trên Seller Centre. Token = token Hub; cổng = Cài đặt.
+      if (!fromSeller(sender)) return { ok: false, reason: "Không phải trang Seller Centre." };
+      if (!Number.isSafeInteger(msg.shopId) || msg.shopId <= 0 || !Array.isArray(msg.items)) return { ok: false, reason: "Thiếu shop_id / danh sách SP." };
+      const r = await postVideoPlan(await hubSettings(), await appSettings(), msg.shopId, msg.items);
+      return r.ok ? { ok: true, items: r.items } : { ok: false, kind: r.kind, reason: r.reason };
+    }
+    case "SELLER_VIDEO_START":
+      if (!fromSeller(sender)) return { ok: false, error: "Không phải trang Seller Centre." };
+      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan });
+    case "SELLER_VIDEO_HELLO":
+      if (!fromSeller(sender)) return { action: "none" };
+      return videoRunner.hello({ tabId: sender.tab.id, url: sender.tab.url });
+    case "SELLER_VIDEO_PHASE":
+      if (!fromSeller(sender)) return { ok: false };
+      return videoRunner.phase({ tabId: sender.tab.id, index: msg.index, phase: msg.phase, savedProductId: msg.savedProductId });
+    case "SELLER_VIDEO_BEAT":
+      if (!fromSeller(sender)) return { ok: false };
+      return videoRunner.beat({ tabId: sender.tab.id, index: msg.index, sync: msg.sync });
+    case "SELLER_VIDEO_RESULT":
+      if (!fromSeller(sender)) return { ok: false };
+      return videoRunner.result({ tabId: sender.tab.id, index: msg.index, status: msg.status, reason: msg.reason, shopChanged: msg.shopChanged, clicked: msg.clicked });
+    case "SELLER_VIDEO_SYNCED":
+      if (!fromSeller(sender)) return { ok: false };
+      return videoRunner.synced({ tabId: sender.tab.id, ok: msg.ok === true, text: msg.text });
+    case "SELLER_VIDEO_FILE_INFO":
+      if (!fromSeller(sender)) return { ok: false, reason: "Không phải trang Seller Centre." };
+      return videoRunner.fileInfo({ tabId: sender.tab.id, index: msg.index });
+    case "SELLER_VIDEO_FILE_CHUNK":
+      if (!fromSeller(sender)) return { ok: false, reason: "Không phải trang Seller Centre." };
+      return videoRunner.fileChunk({ tabId: sender.tab.id, index: msg.index, n: msg.n });
+    case "SELLER_VIDEO_STOP":
+      if (!fromSeller(sender)) return { ok: false, text: "Không phải trang Seller Centre." };
+      return videoRunner.stop();
+    case "SELLER_VIDEO_GET":
+      if (!fromSeller(sender)) return { active: false, report: null };
+      return videoRunner.status();
+    case "SELLER_VIDEO_LABELS":
+      if (!fromSeller(sender)) return { ok: false, lines: [] };
+      return videoRunner.labels({ which: msg.which === "errors" || msg.which === "unverified" ? msg.which : "skipped" });
+    // Chế độ im lặng do app check đơn bật (app-config.json): content script không đọc được file trong gói extension nên hỏi ở đây. Chỉ đọc file cục bộ — không gọi mạng.
+    case "SELLER_APP_MODE":
+      {
+        const quiet = await appConfig.isQuiet();
+        let queued = null;                                           // queued: kết quả xoá chưa báo được Hub còn trong hàng đợi (storage cục bộ). Đếm lỗi KHÔNG được làm hỏng câu trả lời chế độ.
+        try { queued = await resultQueue.count(); } catch (_) { /* giữ null */ }
+        return { quiet, queued };
+      }
+    // Popup / trang Cài đặt: cấu hình Hub đang dùng có phải do app cấp không (không có token).
+    case "HUB_INFO":
+      return appConfig.info();
+    case "HUB_TEST": {
+      const cfg = await hubSettings();
+      // Cấu hình do app cấp mà URL ngoài quyền host của manifest: nói thẳng, đừng để fetch rớt thành "lỗi mạng" mơ hồ.
+      const pattern = appConfigPermissionPattern(cfg);
+      if (pattern && !(await chrome.permissions.contains({ origins: [pattern] }).catch(() => true))) return { kind: "bad", reason: missingHostPermissionReason(cfg) };
+      return testHub(cfg);
+    }
     case "OPEN_OPTIONS":
       await chrome.runtime.openOptionsPage();
       return { ok: true };

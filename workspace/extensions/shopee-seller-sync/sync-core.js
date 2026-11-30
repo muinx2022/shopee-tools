@@ -21,6 +21,8 @@
     publishDraft: "/api/tool/mass_product/publish_product/",
     // GĐ15 đợt 2: xoá SP ĐANG BÁN theo yêu cầu của app — chỉ đi qua cầu nối main world (makeBridgePostJson với path này), id chỉ từ yêu cầu của Hub.
     deleteLive: "/api/v3/product/delete_product/",
+    // GĐ11b: ĐỌC thông tin một SP (parent_sku + video_list) — để biết SP đã có video chưa và SKU trên trang đúng kế hoạch.
+    getProductInfo: "/api/v3/product/get_product_info",
   });
   /** Query phụ của API xoá SP đang bán (đứng trước SPC_CDS như request thật của Seller Centre). */
   const DELETE_LIVE_QUERY = "version=3.1.0";
@@ -585,11 +587,22 @@
     checkReadableIds(drafts.products, draftId);
     checkComplete("bản nháp", drafts, draftId);
     let liveIds = null;
+    let liveItems = null;
     if (withLive) {
       const live = await collectLive(deps);
       checkReadableIds(live.products);                       // id live đọc "rộng tay" (id / item_id / product_id): loại được nhiều hơn
       checkComplete("live_all", live);
       liveIds = new Set(live.products.map(rawId).filter((id) => id !== null));
+      // id + SKU + tên của SP đang bán (chỉ luồng gắn video dùng; xoá / hiển thị bản nháp chỉ cần liveIds).
+      liveItems = [];
+      const seenLive = new Set();
+      for (const raw of live.products) {
+        const id = rawId(raw);
+        if (id === null || seenLive.has(id)) continue;
+        seenLive.add(id);
+        const sku = typeof raw.parent_sku === "string" ? raw.parent_sku.trim() : (typeof raw.sku === "string" ? raw.sku.trim() : "");
+        liveItems.push({ id, name: text(raw.name ?? raw.item_name) ?? "", sku: sku || null });
+      }
     }
     const items = [];
     const seen = new Set();
@@ -606,7 +619,7 @@
         flag: isObj(raw) ? toInt(raw.validation_flag) : null,
       });
     }
-    return { shop, items, unreadable, rows: drafts.products.length, liveIds };
+    return { shop, items, unreadable, rows: drafts.products.length, liveIds, liveItems };
   };
 
   /** draftsAttempt + thử lại cả lượt MỘT lần khi đọc thiếu (trang xáo) — cùng cơ chế với đồng bộ. */
@@ -1495,6 +1508,613 @@
 
   const createDeleteLiveSession = () => createWriteSession(deleteLive, { preparing: "Đang chuẩn bị xoá SP đang bán…", busy: "đang có lượt xoá SP đang bán chạy — chờ xong hoặc bấm Dừng xoá" });
 
+  // ══ GĐ11b: gắn video cho SP — extension LÁI giao diện sửa SP của Seller Centre (gán file vào ô video, bấm Xác nhận ở hộp cắt, chờ xử lý, bấm Cập nhật / Hiển thị) ═════════
+  // Không tự dựng body lưu SP. Phần THUẦN ở đây: đọc kế hoạch (hỏi app qua deps.videoPlan), một bước một SP trên trang sửa (qua bộ chuyển DOM `ui` truyền vào), chuyển bytes theo mẩu,
+  // báo cáo. Điều phối nhiều lần chuyển trang nằm ở background (video-run.js); content.js chỉ nối dây. Chốt an toàn: KHÔNG BAO GIỜ gắn đè video (kiểm get_product_info ở kế hoạch, lại ở
+  // đầu bước, lại ở DOM); SKU trên trang phải đúng kế hoạch; shop phải đúng; xác nhận cuối cùng bằng get_product_info (video_list không rỗng), không tin riêng response lưu.
+
+  const VIDEO = Object.freeze({
+    chunkBytes: 1024 * 1024,           // bytes video chuyển background → content mỗi mẩu (tối đa)
+    maxBytes: 30 * 1024 * 1024,        // trần cỡ file (app đã kiểm "quá 30 MB"; extension kiểm lại)
+    planBatch: 1000,                   // số dòng mỗi lần hỏi POST /api/video/plan (app nhận tối đa 1000)
+    inputWaitMs: 45_000,               // chờ ô video xuất hiện
+    modalWaitMs: 20_000,               // chờ hộp "Chỉnh sửa Video"
+    processWaitMs: 180_000,            // chờ Shopee xử lý video xong
+    saveButtonWaitMs: 30_000,          // chờ nút Cập nhật / Hiển thị hiện + bật
+    resultWaitMs: 60_000,              // chờ response lưu sau khi bấm
+    pollMs: 500,
+    problemGraceMs: 3000,              // thấy lỗi (response code ≠ 0 / thông báo đỏ) mà chưa có tin tốt thì chờ chừng này rồi mới kết luận lỗi
+    stableChecks: 3,                   // trạng thái "xong xử lý" phải đúng liên tiếp chừng này lần kiểm …
+    stableGapMs: 1000,                 // … cách nhau ít nhất chừng này (đo bằng deps.now), rồi mới bấm lưu
+    verifyTries: 3,                    // đọc lại get_product_info sau khi lưu (Shopee có thể chậm)
+    verifyGapMs: 3000,
+    pauseMinMs: 3000,                  // background nghỉ giữa hai SP đã làm thật
+    pauseMaxMs: 6000,
+    maxConsecutiveFails: 3,            // chừng này SP lỗi liên tiếp thì tự dừng
+    fetchTimeoutMs: 30_000,            // mỗi lần đọc API Seller Centre trong bước gắn video (shop_info / get_product_info / kiểm lại) — quá hạn là lỗi có lý do, không treo mãi
+  });
+  /** Phần tử của trang sửa SP (đã kiểm trên shop thật 2026-11-27, trừ errorSelectors là ĐOÁN — chỉ để báo sớm; chốt chặn thật là các hạn chờ + get_product_info). */
+  const VIDEO_UI = Object.freeze({
+    input: ".video-manager input[type=file][accept=\"video/mp4\"]",
+    block: ".video-manager",
+    duration: ".video-manager .video-duration",
+    modal: ".eds-modal",
+    modalTitle: "Chỉnh sửa Video",
+    modalConfirm: "button.eds-button--primary",
+    confirmText: "Xác nhận",
+    processingText: "Đang xử lý",
+    emptyText: "Thêm video",
+    /** Dấu hiệu "còn đang tải / xử lý" ngoài chữ "Đang xử lý": phần tử tiến độ / quay / lớp phủ đang hiện TRONG khối video, hoặc chữ phần trăm. ĐOÁN (chưa kiểm trên shop thật, như errorSelectors) —
+     * thấy dấu hiệu nào thì lý do hết hạn ghi rõ dấu hiệu đó để sửa danh sách này. */
+    busySelectors: Object.freeze(["[class*=\"progress\"]", "[class*=\"loading\"]", "[class*=\"spinner\"]", "[class*=\"overlay\"]", "[class*=\"uploading\"]"]),
+    errorSelectors: Object.freeze(["[class*=\"toast\"][class*=\"error\"]", "[class*=\"notification\"][class*=\"error\"]", ".video-manager [class*=\"error\"]:not(.error-unactive)"]),
+  });
+  /** Nút lưu theo loại SP: SP đang bán → "Cập nhật" (update_product_info); bản nháp → "Hiển thị" (đăng luôn — trang nháp không có nút lưu nháp). */
+  const VIDEO_SAVE_LABEL = Object.freeze({ live: "Cập nhật", draft: "Hiển thị" });
+  const VIDEO_LIST_URL = `${ORIGIN}/portal/product/list/all`;
+  /** page-bridge.js (khi đang nghe) báo mọi POST tới `/api/…` của Seller Centre trừ path chứa một trong VIDEO_WATCH_SKIP (đọc / tìm / kiểm — không phải ghi). Path nút "Hiển thị" của bản nháp chưa biết nên nghe rộng. */
+  const VIDEO_WATCH_PREFIX = "/api/";
+  const VIDEO_WATCH_SKIP = Object.freeze(["/get_", "/search_", "/check_"]);
+  /** Đuôi path của lần lưu SP đang bán (nút "Cập nhật"). */
+  const VIDEO_LIVE_SAVE_SUFFIX = "update_product_info";
+
+  const VIDEO_DUP_SKU_REASON = "SKU trùng nhiều SP trên shop";
+  /** Bản nháp đã bấm "Hiển thị" nhưng chưa kiểm được video (path lưu chưa biết / SP mới có id khác): KHÔNG phải lỗi — chưa có bằng chứng lỗi. */
+  const VIDEO_UNVERIFIED_REASON = "đã bấm Hiển thị, chưa xác minh được video — xem console / kiểm lại trên Seller Centre";
+  const normText = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const videoEditPath = (job) => `/portal/product/${job.kind === "draft" ? "unpublished/" : ""}${job.productId}`;
+  const videoEditUrl = (job) => `${ORIGIN}${videoEditPath(job)}`;
+  /** URL hiện tại đúng là trang sửa của SP `job` (cùng origin, đúng đường dẫn; query / dấu "/" cuối bỏ qua). */
+  const videoUrlMatches = (job, url) => {
+    let u;
+    try { u = new URL(url); } catch (_) { return false; }
+    return u.origin === ORIGIN && u.pathname.replace(/\/+$/, "") === videoEditPath(job);
+  };
+  const isVideoListUrl = (url) => {
+    try { const u = new URL(url); return u.origin === ORIGIN && /^\/portal\/product\/list(\/|$)/.test(u.pathname); } catch (_) { return false; }
+  };
+
+  /** Một việc trong hàng đợi gắn video hợp lệ: id / SKU / loại / id gốc / cỡ file. */
+  const isVideoJob = (j) => isObj(j) && typeof j.productId === "number" && toId(j.productId) !== null && typeof j.sku === "string" && j.sku.trim() !== "" &&
+    (j.kind === "live" || j.kind === "draft") && typeof j.itemIdGoc === "number" && toId(j.itemIdGoc) !== null &&
+    Number.isInteger(j.bytes) && j.bytes > 0 && j.bytes <= VIDEO.maxBytes;
+
+  /** Khoá so SKU giữa các SP: trim + chữ hoa ("" nếu không có SKU). */
+  const videoSkuKey = (sku) => String(sku ?? "").trim().toUpperCase();
+
+  /**
+   * Chia SP đọc được (r = kết quả readDrafts(deps, true) có liveItems) thành ứng viên hỏi app và nhóm bỏ qua.
+   * Đang bán: không SKU → bỏ qua. Bản nháp: trùng id SP đang bán → bỏ qua; không có bit 16 (link "Hiển thị" mờ) → bỏ qua; không SKU → bỏ qua (cùng luật GĐ13).
+   */
+  const planVideoCandidates = (r) => {
+    const candidates = [];
+    const skipped = [];
+    const skip = (kind, i, reason) => skipped.push({ productId: i.id, sku: i.sku ?? null, name: i.name ?? "", kind, reason });
+    for (const i of r.liveItems ?? []) {
+      if (!i.sku) skip("live", i, "không có SKU");
+      else candidates.push({ id: i.id, sku: i.sku, name: i.name, kind: "live" });
+    }
+    for (const i of r.items) {
+      if (r.liveIds.has(i.id)) skip("draft", i, "trùng id SP đang bán");
+      else if (!publishableFlag(i.flag)) skip("draft", i, "chưa đủ điều kiện hiển thị");
+      else if (!i.sku) skip("draft", i, "không có SKU");
+      else candidates.push({ id: i.id, sku: i.sku, name: i.name, kind: "draft" });
+    }
+    // Nhiều SP của shop có CÙNG SKU: app ghép video theo SKU nên không biết video của SP nào → bỏ qua TẤT CẢ ứng viên mang SKU đó, không gắn cái nào. Đếm trên MỌI SP của shop — SP đang bán và MỌI bản nháp,
+    // kể cả bản nháp đã bị loại ở trên (thiếu bit 16, trùng id SP đang bán): nó vẫn là SP có thật mang SKU đó. So SKU sau trim, không phân biệt hoa thường (app: VideoService.cs dùng ToUpperInvariant).
+    const perSku = new Map();
+    // Đếm theo số ID KHÁC NHAU, không theo số dòng: bản nháp trùng id với SP đang bán là CÙNG MỘT SP (không phải hai SP trùng SKU).
+    for (const i of [...(r.liveItems ?? []), ...r.items]) {
+      const k = videoSkuKey(i.sku);
+      if (k) { if (!perSku.has(k)) perSku.set(k, new Set()); perSku.get(k).add(i.id); }
+    }
+    const unique = [];
+    for (const c of candidates) {
+      if (perSku.get(videoSkuKey(c.sku)).size > 1) skip(c.kind, { id: c.id, sku: c.sku, name: c.name }, VIDEO_DUP_SKU_REASON);
+      else unique.push(c);
+    }
+    return { candidates: unique, skipped };
+  };
+
+  /** Ghép trả lời của app với các ứng viên đã hỏi → { ready: [{...ứng viên, itemIdGoc, bytes, durationSec}], skipped: [{..., reason}] }. Thiếu / sai dạng → bỏ qua kèm lý do, không bao giờ coi là sẵn sàng. */
+  const matchVideoPlan = (asked, respItems) => {
+    const byKey = new Map();
+    for (const e of Array.isArray(respItems) ? respItems : []) {
+      if (isObj(e) && typeof e.productId === "number" && typeof e.sku === "string") byKey.set(`${e.productId}|${e.sku}`, e);
+    }
+    const ready = [];
+    const skipped = [];
+    for (const c of asked) {
+      const base = { productId: c.id, sku: c.sku, name: c.name, kind: c.kind };
+      const e = byKey.get(`${c.id}|${c.sku}`);
+      if (!e) { skipped.push({ ...base, reason: "app không trả kết quả cho SP này" }); continue; }
+      if (e.status === "skip") { skipped.push({ ...base, reason: typeof e.reason === "string" && e.reason.trim() ? trunc(e.reason.trim(), 200) : "app bỏ qua (không nêu lý do)" }); continue; }
+      if (e.status !== "ready") { skipped.push({ ...base, reason: `app trả trạng thái lạ (${trunc(e.status, 40)})` }); continue; }
+      const itemIdGoc = typeof e.itemIdGoc === "number" ? toId(e.itemIdGoc) : null;
+      if (itemIdGoc === null || !Number.isInteger(e.bytes) || e.bytes <= 0 || e.bytes > VIDEO.maxBytes) { skipped.push({ ...base, reason: "app trả dữ liệu video sai dạng (itemIdGoc / bytes)" }); continue; }
+      ready.push({ ...base, itemIdGoc, bytes: e.bytes, durationSec: typeof e.durationSec === "number" && Number.isFinite(e.durationSec) ? e.durationSec : null });
+    }
+    return { ready, skipped };
+  };
+
+  /** get_product_info → { sku (parent_sku đã trim, "" nếu thiếu), videoCount }. Thiếu product_info / video_list (không biết đã có video chưa) → ném: không đoán, KHÔNG gắn. */
+  const readProductInfo = async (fetchJson, cds, productId, isDraft) => {
+    const url = `${ORIGIN}${API.getProductInfo}?product_id=${encodeURIComponent(productId)}&is_draft=${isDraft ? "true" : "false"}&${cdsQuery(cds)}`;
+    const data = checkOk(await fetchJson(url), "get_product_info");
+    const info = data.product_info;
+    if (!isObj(info)) throw new SyncError("get_product_info: thiếu product_info");
+    if (!Array.isArray(info.video_list)) throw new SyncError("get_product_info: không có video_list — không biết SP đã có video chưa, không gắn");
+    return { sku: typeof info.parent_sku === "string" ? info.parent_sku.trim() : "", videoCount: info.video_list.length };
+  };
+
+  const videoLabel = (i) => i.sku || i.name || `(id ${i.productId})`;
+
+  /**
+   * Bước 1 của gắn video: shop_info + đọc HẾT SP đang bán và bản nháp (cùng hàm đọc / chốt "đọc đủ" như GĐ13) → chia ứng viên → hỏi app (deps.videoPlan(shopId, items) →
+   * { ok:true, items } | { ok:false, reason }; theo cụm VIDEO.planBatch) → với dòng "ready" gọi get_product_info (nghỉ 0,3–0,8 giây giữa các lần): video_list không rỗng → bỏ qua "đã có video".
+   * deps.progress({ text }), deps.cancelled() (bấm Huỷ trong lúc đọc → { ok:false, cancelled:true }). Chưa làm gì trên Shopee. App không trả lời → { ok:false, error }.
+   * Trả { ok:true, empty, plan: { planId, shopId, shopName, items (sẽ gắn), skipped, liveCount, draftCount, skipReasons } } | { ok:false, error }.
+   */
+  const prepareAttachVideo = async (deps) => {
+    const cancelled = () => Boolean(deps.cancelled?.());
+    try {
+      if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+      if (typeof deps.videoPlan !== "function") throw new SyncError("thiếu đường gọi app Shopee Upload — không gắn video");
+      deps.progress?.({ text: "Đang đọc toàn bộ SP đang bán và bản nháp (mọi trang)…" });
+      const r = await readDrafts(deps, true);
+      const { candidates, skipped } = planVideoCandidates(r);
+      deps.log?.(`gắn video: đọc ${r.liveItems.length} SP đang bán, ${r.items.length} bản nháp; ứng viên ${candidates.length}, bỏ qua ${skipped.length} (shop_id ${r.shop.shopId})`);
+      const ready = [];
+      for (let i = 0; i < candidates.length; i += VIDEO.planBatch) {
+        if (cancelled()) return { ok: false, cancelled: true, error: "đã huỷ trong lúc đọc" };
+        const chunk = candidates.slice(i, i + VIDEO.planBatch);
+        deps.progress?.({ text: `Đang hỏi app Shopee Upload về video của ${Math.min(i + VIDEO.planBatch, candidates.length)}/${candidates.length} SP…` });
+        let resp;
+        try { resp = await deps.videoPlan(r.shop.shopId, chunk.map((c) => ({ productId: c.id, sku: c.sku, kind: c.kind }))); } catch (e) { throw new SyncError(`không gọi được app Shopee Upload: ${e?.message || e}`); }
+        if (!isObj(resp) || resp.ok !== true) throw new SyncError(isObj(resp) && typeof resp.reason === "string" && resp.reason ? resp.reason : "Chưa mở app Shopee Upload / sai cổng");
+        const m = matchVideoPlan(chunk, resp.items);
+        ready.push(...m.ready);
+        skipped.push(...m.skipped);
+      }
+      const items = [];
+      for (let i = 0; i < ready.length; i++) {
+        if (cancelled()) return { ok: false, cancelled: true, error: "đã huỷ trong lúc đọc" };
+        if (i > 0) await pause(deps.sleep, deps.random ?? Math.random);
+        deps.progress?.({ text: `Đang kiểm SP đã có video chưa: ${i + 1}/${ready.length}…` });
+        const c = ready[i];
+        let info;
+        try {
+          info = await readProductInfo(deps.fetchJson, deps.cds, c.productId, c.kind === "draft");
+        } catch (e) {
+          if (e?.message === RATE_LIMIT_MSG) throw new SyncError(`${RATE_LIMIT_MSG} — dừng, chưa kiểm xong`);
+          skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: `không đọc được thông tin SP (${trunc(e?.message || e, 120)})` });
+          continue;
+        }
+        if (info.videoCount > 0) { skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" }); continue; }
+        items.push(c);
+      }
+      const end = await readShopInfo(deps.fetchJson, deps.cds);
+      if (end.shopId !== r.shop.shopId) throw new SyncError(`shop đã đổi giữa lượt (đầu ${r.shop.shopId}, cuối ${end.shopId}) — huỷ`);
+      deps.log?.(`gắn video: sẽ gắn ${items.length} SP (${items.filter((i) => i.kind === "live").length} đang bán, ${items.filter((i) => i.kind === "draft").length} bản nháp), bỏ qua ${skipped.length}`);
+      return {
+        ok: true,
+        empty: items.length === 0,
+        plan: {
+          planId: newPlanId(), shopId: r.shop.shopId, shopName: r.shop.name, items, skipped,
+          liveCount: items.filter((i) => i.kind === "live").length, draftCount: items.filter((i) => i.kind === "draft").length, skipReasons: groupReasons(skipped),
+        },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / app: ${e?.message || e}` };
+    }
+  };
+
+  /** Tóm tắt kế hoạch gắn video cho user (popup và nút nổi dùng chung `text`). */
+  const summarizeVideoPlan = (plan) => {
+    const s = {
+      planId: plan.planId, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, liveCount: plan.liveCount, draftCount: plan.draftCount,
+      skippedCount: plan.skipped.length, skipReasons: plan.skipReasons,
+    };
+    const lines = [
+      s.count === 0
+        ? `Không có SP nào đủ điều kiện để gắn video của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount}.`
+        : `Sẽ gắn video cho ${s.count} SP (${s.liveCount} đang bán, ${s.draftCount} bản nháp${s.draftCount > 0 ? " — bản nháp sẽ được HIỂN THỊ (đăng)" : ""}) của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount}.`,
+      ...(s.skipReasons.length > 0 ? [`Bỏ qua theo lý do: ${s.skipReasons.map((g) => `${g.reason} ×${g.count}`).join("; ")}`] : []),
+      ...(s.count > 0 ? ["Bấm Xác nhận để gắn video."] : []),
+    ];
+    return { ...s, text: lines.join("\n") };
+  };
+  /** Danh sách bỏ qua để chép: mỗi dòng "SKU<TAB>lý do" (không SKU thì tên / id). */
+  const videoSkipLines = (skipped) => skipped.map((i) => `${videoLabel(i)}\t${i.reason}`);
+
+  // ── Một bước một SP trên trang sửa ──
+  /** Chờ fn() trả giá trị thật (truthy) tối đa timeoutMs (đo bằng deps.now, nghỉ deps.sleep); hết hạn → null. deps.aborted() trả true (background không còn giao việc này) → null ngay. */
+  const waitUntil = async (fn, timeoutMs, deps) => {
+    const now = deps.now ?? Date.now;
+    const t0 = now();
+    for (;;) {
+      if (deps.aborted?.()) return null;
+      const v = await fn();
+      if (v) return v;
+      if (now() - t0 >= timeoutMs) return null;
+      await deps.sleep(VIDEO.pollMs);
+    }
+  };
+
+  /** Response lưu tốt: HTTP 200 + code === 0 (tin của page-bridge.js đã lọc bớt, chỉ có path / status / code / product_id). */
+  const isOkSaveEvent = (e) => e.status === 200 && e.code === 0;
+  /**
+   * Tin này có phải của lần LƯU SP `kind` không? SP đang bán: chỉ path kết thúc bằng update_product_info (nút "Cập nhật"). Bản nháp: path của nút "Hiển thị" CHƯA biết → nhận mọi path có chữ "product"
+   * (bridge đã bỏ get_ / search_ / check_); tin khác (tracking…) vẫn được log nhưng không quyết định gì.
+   */
+  const isSaveEventFor = (kind, e) => (kind === "live" ? e.path.endsWith(VIDEO_LIVE_SAVE_SUFFIX) : e.path.includes("product"));
+
+  /** Sau khi lưu: đọc lại get_product_info(productId, is_draft=false) tối đa VIDEO.verifyTries lần; video_list không rỗng mới là đã gắn. */
+  const verifyVideoSaved = async (deps, productId) => {
+    if (toId(productId) === null) return { status: "failed", reason: "đã lưu nhưng response không có product_id để kiểm lại video" };
+    let last = "đã lưu nhưng chưa thấy video";
+    for (let i = 0; i < VIDEO.verifyTries; i++) {
+      if (i > 0) await deps.sleep(VIDEO.verifyGapMs);
+      try {
+        const info = await deps.getInfo(productId, false);
+        if (info.videoCount > 0) return { status: "attached", productId };
+        last = "đã lưu nhưng chưa thấy video";
+      } catch (e) {
+        last = `đã lưu nhưng không đọc lại được SP để kiểm video: ${trunc(e?.message || e, 120)}`;
+      }
+    }
+    return { status: "failed", reason: last, productId };
+  };
+
+  /**
+   * Kiểm lại video sau khi lưu. SP đang bán: luôn theo job.productId (attached | failed). Bản nháp: response có product_id (savedProductId, SP mới) → kiểm theo id đó như SP đang bán; KHÔNG có product_id (hoặc không
+   * có response nào) → thử get_product_info(id nháp, is_draft=false): thấy video_list → attached; không kết luận được → "unverified" (trung tính, KHÔNG phải lỗi — chưa có bằng chứng lỗi).
+   */
+  const verifyAfterSave = async (deps, job, savedProductId) => {
+    if (job.kind === "live") return verifyVideoSaved(deps, job.productId);
+    if (toId(savedProductId) !== null) return verifyVideoSaved(deps, savedProductId);
+    const r = await verifyVideoSaved(deps, job.productId);
+    if (r.status === "attached") return r;
+    return { status: "unverified", reason: VIDEO_UNVERIFIED_REASON, productId: job.productId };
+  };
+
+  /**
+   * Làm MỘT SP trên trang sửa đang mở. job = { productId, sku, kind, itemIdGoc, bytes, shopId }. deps:
+   *   ui (xem makeVideoUi), readShop() → shop_id, getInfo(productId, isDraft) → { sku, videoCount }, fetchVideo(job) → Uint8Array,
+   *   getUrl() → URL trang hiện tại (kiểm lại ngay trước khi gán file và ngay trước khi bấm lưu; không có / lệch → failed, không động tới trang),
+   *   events { mark(), since(mark) } (tin của page-bridge), sleep, now, log(line), progress(text),
+   *   onPhase(phase) (báo background TRƯỚC khi bấm lưu; phải trả { ok:true } — không thì lượt đã kết thúc / mất khoá → không bấm), onSaved(productId),
+   *   aborted() (background không còn giao việc này — vd nhịp BEAT bị từ chối → dừng bước ngay, không gán file, không bấm).
+   * Trả { status: "attached" | "skipped" | "failed" | "unverified" (chỉ bản nháp), reason?, productId?, shopChanged?, clicked? }. Mọi hạn chờ khai ở VIDEO.
+   */
+  const attachVideoStep = async (deps, job) => {
+    const { ui, events } = deps;
+    const now = deps.now ?? Date.now;
+    const failed = (reason, extra = {}) => ({ status: "failed", reason, ...extra });
+    const skipped = (reason) => ({ status: "skipped", reason });
+    const say = (t) => { try { deps.progress?.(t); } catch (_) { /* lỗi giao diện không được làm hỏng bước */ } };
+    /** Background không còn giao việc này nữa → dừng, không làm gì thêm trên trang. */
+    const gone = () => (deps.aborted?.() ? failed("lượt đã kết thúc / mất khoá chung (background không còn giao SP này) — dừng, không làm tiếp", { aborted: true }) : null);
+    /** Trang hiện tại phải ĐÚNG trang sửa của SP này (kiểm lại ngay trước mỗi thao tác không hoàn tác được: gán file, bấm lưu). Không đọc được URL → coi như lệch. */
+    const wrongPage = () => {
+      let url = null;
+      try { url = deps.getUrl?.() ?? null; } catch (_) { /* coi như lệch */ }
+      if (url !== null && videoUrlMatches(job, url)) return null;
+      let where = String(url ?? "?");
+      try { where = new URL(url).pathname; } catch (_) { /* giữ nguyên */ }
+      return failed(`trang đã đổi sang SP khác (đang ở ${trunc(where, 100)}, cần ${videoEditPath(job)}) — không làm gì thêm`);
+    };
+
+    say("Đang chờ ô video…");
+    const input = await waitUntil(() => ui.fileInput(), VIDEO.inputWaitMs, deps);
+    { const g = gone(); if (g) return g; }
+    if (!input) return failed(`không thấy ô video sau ${VIDEO.inputWaitMs / 1000} giây — nghi giao diện Shopee đổi`);
+    if (deps.bridgePing && !(await deps.bridgePing())) return failed(BRIDGE_MISSING_MSG);   // cầu nối chưa nạp (tab chưa F5 sau khi cập nhật extension): không có tin response thì không xác nhận được lưu
+
+    let shopId;
+    try { shopId = await deps.readShop(); } catch (e) { return failed(`không kiểm được shop: ${trunc(e?.message || e, 120)}`); }
+    if (shopId !== job.shopId) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${shopId})`, { shopChanged: true });
+
+    let info;
+    try { info = await deps.getInfo(job.productId, job.kind === "draft"); } catch (e) { return failed(`không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`); }
+    if (info.sku !== job.sku) return skipped(`SKU trên Shopee (${info.sku || "trống"}) khác kế hoạch (${job.sku}) — bỏ SP này`);
+    if (info.videoCount > 0) return skipped("đã có video");
+    if (ui.hasVideo()) return skipped("đã có video");
+    { const g = gone() ?? wrongPage(); if (g) return g; }
+
+    say("Đang tải video từ app…");
+    let bytes;
+    try { bytes = await deps.fetchVideo(job); } catch (e) { return failed(`không tải được video từ app: ${trunc(e?.message || e, 160)}`); }
+    if (!bytes || bytes.length !== job.bytes) return failed(`video nhận về ${bytes?.length ?? 0} byte, kế hoạch ${job.bytes} byte`);
+
+    // Tải video có thể mất lâu: trang có thể đã đổi sang SP khác (hoặc lượt đã kết thúc) trong lúc đó → kiểm lại ngay trước khi gán file.
+    { const g = gone() ?? wrongPage(); if (g) return g; }
+    say("Đang gán video vào ô video…");
+    try { ui.assignFile(input, bytes, `${job.sku}.mp4`); } catch (e) { return failed(`không gán được file vào ô video: ${trunc(e?.message || e, 120)}`); }
+    const modal = await waitUntil(() => ui.editModal(), VIDEO.modalWaitMs, deps);
+    { const g = gone(); if (g) return g; }
+    if (!modal) return failed(`không thấy hộp "${VIDEO_UI.modalTitle}" sau ${VIDEO.modalWaitMs / 1000} giây`);
+    if (!ui.confirmModal(modal)) return failed(`không bấm được nút "${VIDEO_UI.confirmText}" trong hộp "${VIDEO_UI.modalTitle}"`);
+
+    say("Shopee đang xử lý video…");
+    let uploadProblemAt = null;
+    let stable = 0;                  // số lần kiểm liên tiếp thấy "xong xử lý"
+    let lastCheckAt = null;
+    let lastBusy = null;
+    const processed = await waitUntil(() => {
+      const busy = ui.processing() ? `chữ "${VIDEO_UI.processingText}"` : ui.busy();
+      lastBusy = busy || null;
+      // "Xong" = có thời lượng, không còn chữ "Đang xử lý", không còn tiến độ / lớp phủ / phần trăm trong khối video — và phải GIỮ NGUYÊN qua VIDEO.stableChecks lần kiểm cách nhau VIDEO.stableGapMs
+      // (một nhịp "thấy xong" thoáng qua trong lúc Shopee đang chuyển trạng thái không đủ để bấm lưu).
+      if (ui.duration() && !busy) {
+        const t = now();
+        if (lastCheckAt === null || t - lastCheckAt >= VIDEO.stableGapMs) { stable++; lastCheckAt = t; }
+        if (stable >= VIDEO.stableChecks) return { ok: true };
+        return null;
+      }
+      stable = 0;
+      lastCheckAt = null;
+      const e = ui.uploadError();
+      if (e) {
+        uploadProblemAt ??= now();
+        if (now() - uploadProblemAt >= VIDEO.problemGraceMs) return { error: e };
+      } else uploadProblemAt = null;
+      return null;
+    }, VIDEO.processWaitMs, deps);
+    { const g = gone(); if (g) return g; }
+    if (!processed) {
+      // chẩn đoán cho lần chạy thật: những phần tử nào còn khớp busySelectors (tag + class) — để sửa danh sách selector đoán
+      const left = (typeof ui.busyList === "function" ? ui.busyList() : []);
+      deps.log?.(`gắn video: hết hạn chờ xử lý (${VIDEO.processWaitMs / 1000} giây), còn thấy: ${left.length > 0 ? left.join("; ") : "(không phần tử nào khớp)"}`);
+      return failed(`video chưa xử lý xong sau ${VIDEO.processWaitMs / 1000} giây${lastBusy ? ` (còn thấy ${lastBusy})` : ""}`);
+    }
+    if (processed.error) return failed(`Shopee báo lỗi khi tải video: ${processed.error}`);
+
+    const label = VIDEO_SAVE_LABEL[job.kind];
+    const button = await waitUntil(() => ui.findButton(label), VIDEO.saveButtonWaitMs, deps);
+    { const g = gone(); if (g) return g; }
+    if (!button) return failed(`không thấy nút "${label}" (hiện và bật) sau ${VIDEO.saveButtonWaitMs / 1000} giây`);
+    { const g = wrongPage(); if (g) return g; }
+    // Báo background TRƯỚC khi bấm (trang chuyển đi giữa chừng thì background biết đã bấm lưu). Không trả ok:true = lượt đã kết thúc / mất khoá / SP này đã bị ghi lỗi → TUYỆT ĐỐI không bấm lưu.
+    let ph;
+    try { ph = await deps.onPhase?.("saving"); } catch (e) { return failed(`không báo được background trước khi lưu (${trunc(e?.message || e, 100)}) — không bấm lưu`); }
+    if (deps.onPhase && !(ph && ph.ok === true)) return failed("lượt đã kết thúc / mất khoá chung (background không nhận báo 'saving') — không bấm lưu");
+    { const g = gone() ?? wrongPage(); if (g) return g; }                                   // lần cuối, ngay trước khi bấm
+    const mark = events.mark();
+    say(`Đang bấm "${label}"…`);
+    ui.click(button);
+
+    const logged = new Set();
+    let problemAt = null;
+    const outcome = await waitUntil(() => {
+      const evs = events.since(mark);
+      for (const e of evs) if (!logged.has(e.seq)) { logged.add(e.seq); deps.log?.(`gắn video lưu: POST ${e.path} HTTP ${e.status ?? "?"} code ${e.code ?? "?"} product_id ${e.productId ?? "?"}`); }
+      const mine = evs.filter((e) => isSaveEventFor(job.kind, e));
+      const good = mine.find(isOkSaveEvent);
+      if (good) return { good };
+      const bad = mine.find((e) => !isOkSaveEvent(e));
+      const problem = bad ? `Shopee trả HTTP ${bad.status ?? "?"}, code ${bad.code ?? "?"} (${bad.path})` : ui.errorText();
+      if (problem) {
+        problemAt ??= now();
+        if (now() - problemAt >= VIDEO.problemGraceMs) return { problem };
+      } else problemAt = null;
+      return null;
+    }, VIDEO.resultWaitMs, deps);
+    if (!outcome) {
+      const g = gone();
+      if (g) return { ...g, clicked: true };
+      const hint = ui.errorText();
+      // Bản nháp: path của nút "Hiển thị" chưa biết nên "không thấy response" KHÔNG phải bằng chứng lỗi → thử kiểm lại theo id nháp; không kết luận được thì "chưa xác minh" (trung tính), không phải lỗi.
+      if (job.kind === "draft") {
+        say("Chưa thấy response lưu — thử kiểm lại video theo id bản nháp…");
+        deps.log?.(`gắn video lưu: không thấy response nào sau ${VIDEO.resultWaitMs / 1000} giây (bản nháp) — thử kiểm get_product_info(${job.productId}, is_draft=false)`);
+        return { ...(await verifyAfterSave(deps, job, null)), clicked: true };
+      }
+      return failed(`không thấy response lưu — xem console ("[seller-sync] gắn video lưu"; đã chờ ${VIDEO.resultWaitMs / 1000} giây)${hint ? ` (trang báo: ${hint})` : ""}`, { clicked: true });
+    }
+    if (outcome.problem) return failed(`lưu không thành công: ${outcome.problem}`, { clicked: true });
+
+    // Kiểm lại bằng get_product_info(is_draft=false). SP đang bán: LUÔN theo job.productId (id không đổi sau khi lưu). Bản nháp: theo product_id trong response (SP mới sau khi hiển thị), thiếu thì thử theo job.productId.
+    const savedId = job.kind === "live" ? job.productId : (outcome.good.productId ?? null);
+    try { await deps.onSaved?.(savedId); } catch (_) { /* báo background lỗi: vẫn kiểm video ở trang này */ }
+    say("Đã lưu — đang kiểm lại video trên Shopee…");
+    return { ...(await verifyAfterSave(deps, job, savedId)), clicked: true };
+  };
+
+  /** Bộ chuyển DOM của trang sửa SP (selector trong VIDEO_UI). env = { document, DataTransfer, File, Event } — truyền vào để test bằng DOM giả. */
+  const makeVideoUi = (env) => {
+    const doc = env.document;
+    const visible = (el) => (typeof el.getClientRects === "function" ? el.getClientRects().length > 0 : !el.hidden);
+    const all = (sel, root = doc) => [...root.querySelectorAll(sel)];
+    const block = () => doc.querySelector(VIDEO_UI.block);
+    const firstError = () => {
+      for (const sel of VIDEO_UI.errorSelectors) {
+        for (const el of all(sel)) {
+          const t = visible(el) ? normText(el.textContent) : "";
+          if (t) return t.length > 200 ? t.slice(0, 200) : t;
+        }
+      }
+      return null;
+    };
+    /** Phần tử còn HIỆN thật: có hộp hiển thị, và (nếu có getComputedStyle) chính nó + tổ tiên tới khối video không display:none / visibility:hidden / opacity 0 (lớp phủ "hiện khi rê chuột" thường opacity 0). */
+    const shown = (el, root) => {
+      if (!visible(el)) return false;
+      if (typeof env.getComputedStyle !== "function") return true;
+      for (let n = el; n && n !== root; n = n.parentElement) {
+        let st = null;
+        try { st = env.getComputedStyle(n); } catch (_) { st = null; }
+        if (!st) continue;
+        if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
+      }
+      return true;
+    };
+    const buttonsByText = (label, root = doc, selector = "button") =>
+      all(selector, root).filter((b) => normText(b.textContent) === label && visible(b) && !b.disabled && b.getAttribute?.("aria-disabled") !== "true");
+    return {
+      fileInput: () => doc.querySelector(VIDEO_UI.input),
+      /** Khối video đã có video: có thời lượng / thẻ video, hoặc có ảnh mà khối không còn chữ "Thêm video". */
+      hasVideo: () => {
+        const b = block();
+        if (!b) return false;
+        if (b.querySelector(".video-duration") || b.querySelector("video")) return true;
+        return Boolean(b.querySelector("img")) && !normText(b.textContent).includes(VIDEO_UI.emptyText);
+      },
+      editModal: () => all(VIDEO_UI.modal).find((m) => visible(m) && normText(m.textContent).includes(VIDEO_UI.modalTitle)) ?? null,
+      /** Bấm "Xác nhận" (button.eds-button--primary) TRONG đúng hộp đó bằng button.click(). */
+      confirmModal: (modal) => {
+        const btn = buttonsByText(VIDEO_UI.confirmText, modal, VIDEO_UI.modalConfirm)[0];
+        if (!btn) return false;
+        btn.click();
+        return true;
+      },
+      processing: () => normText(block()?.textContent).includes(VIDEO_UI.processingText),
+      /** Còn dấu hiệu đang tải / xử lý ngoài chữ "Đang xử lý" (chữ phần trăm, hoặc phần tử tiến độ / quay / lớp phủ ĐANG HIỆN trong khối video)? → mô tả dấu hiệu, hoặc null. */
+      busy: () => {
+        const b = block();
+        if (!b) return null;
+        if (/\d{1,3}\s*%/.test(normText(b.textContent))) return "chữ phần trăm";
+        for (const sel of VIDEO_UI.busySelectors) if (all(sel, b).some((el) => shown(el, b))) return `phần tử ${sel}`;
+        return null;
+      },
+      /** Mọi dấu hiệu "còn bận" đang khớp (log chẩn đoán khi hết hạn chờ xử lý): chữ "Đang xử lý" / phần trăm và từng phần tử đang hiện dạng `tag.class (selector)`. */
+      busyList: () => {
+        const b = block();
+        if (!b) return [];
+        const out = [];
+        if (normText(b.textContent).includes(VIDEO_UI.processingText)) out.push(`chữ "${VIDEO_UI.processingText}"`);
+        if (/\d{1,3}\s*%/.test(normText(b.textContent))) out.push("chữ phần trăm");
+        for (const sel of VIDEO_UI.busySelectors) for (const el of all(sel, b)) if (shown(el, b)) out.push(`${String(el.tagName ?? "?").toLowerCase()}.${normText(el.className).replace(/ /g, ".").slice(0, 80)} (${sel})`);
+        return out.slice(0, 20);
+      },
+      duration: () => normText(doc.querySelector(VIDEO_UI.duration)?.textContent) || null,
+      uploadError: firstError,
+      errorText: firstError,
+      /** Nút theo ĐÚNG chữ, đang hiện và không disabled (nhiều nút cùng chữ thì lấy nút đầu). */
+      findButton: (label) => buttonsByText(label)[0] ?? null,
+      click: (el) => el.click(),
+      /** Gán file vào ô video như người dùng chọn file: DataTransfer → input.files → change (bubbles). */
+      assignFile: (input, bytes, filename) => {
+        const file = new env.File([bytes], filename, { type: "video/mp4" });
+        const dt = new env.DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new env.Event("change", { bubbles: true }));
+      },
+    };
+  };
+
+  // ── Tin của page-bridge.js (phần NGHE): chỉ { path, status, code, product_id } của POST /api/… không phải get_ / search_ / check_ ──
+  /** Tin "evt" từ cầu nối → { path, status, code, productId } hoặc null (tin lạ / path ngoài tiền tố / path đọc get_ search_ check_). Không nhận gì khác. */
+  const parseBridgeEvent = (d) => {
+    if (!isObj(d) || d.tag !== BRIDGE_TAG || d.kind !== "evt") return null;
+    const path = typeof d.path === "string" ? d.path : "";
+    if (path.length > 200 || !path.startsWith(VIDEO_WATCH_PREFIX) || VIDEO_WATCH_SKIP.some((s) => path.includes(s))) return null;
+    return {
+      path, status: Number.isInteger(d.status) ? d.status : null, code: Number.isInteger(d.code) ? d.code : null,
+      productId: typeof d.product_id === "number" ? toId(d.product_id) : null,
+    };
+  };
+  /** Nghe các tin "evt" trên cửa sổ `win` (chỉ chính cửa sổ này, cùng origin). mark() = mốc hiện tại; since(mark) = các tin sau mốc; dispose() ngừng nghe. */
+  const makeBridgeEventLog = (win) => {
+    const events = [];
+    let seq = 0;
+    const onMessage = (ev) => {
+      if (ev.source !== win || ev.origin !== win.location.origin) return;
+      const e = parseBridgeEvent(ev.data);
+      if (!e) return;
+      events.push({ ...e, seq: ++seq });
+      if (events.length > 100) events.shift();
+    };
+    win.addEventListener("message", onMessage);
+    const watch = (on) => { try { win.postMessage({ tag: BRIDGE_TAG, kind: "watch", on }, win.location.origin); } catch (_) { /* cầu nối không nghe được: không có tin → bước báo lỗi hết hạn */ } };
+    watch(true);                                   // cầu nối chỉ báo tin khi được bật; tắt lại khi xong
+    return { mark: () => seq, since: (mark) => events.filter((e) => e.seq > mark), dispose: () => { watch(false); win.removeEventListener("message", onMessage); } };
+  };
+
+  // ── Chuyển bytes video background → content theo mẩu ≤ VIDEO.chunkBytes (tin nhắn extension chỉ mang JSON → base64) ──
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const B64_INDEX = (() => { const m = {}; for (let i = 0; i < 64; i++) m[B64[i]] = i; return m; })();
+  const bytesToBase64 = (u8) => {
+    const out = [];
+    for (let i = 0; i < u8.length; i += 3) {
+      const a = u8[i];
+      const b = i + 1 < u8.length ? u8[i + 1] : 0;
+      const c = i + 2 < u8.length ? u8[i + 2] : 0;
+      const n = (a << 16) | (b << 8) | c;
+      out.push(B64[(n >> 18) & 63], B64[(n >> 12) & 63], i + 1 < u8.length ? B64[(n >> 6) & 63] : "=", i + 2 < u8.length ? B64[n & 63] : "=");
+    }
+    return out.join("");
+  };
+  const base64ToBytes = (s) => {
+    if (typeof s !== "string" || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new Error("base64 sai dạng");
+    const pad = s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0;
+    const out = new Uint8Array((s.length / 4) * 3 - pad);
+    let o = 0;
+    for (let i = 0; i < s.length; i += 4) {
+      const n = (B64_INDEX[s[i]] << 18) | (B64_INDEX[s[i + 1]] << 12) | ((B64_INDEX[s[i + 2]] ?? 0) << 6) | (B64_INDEX[s[i + 3]] ?? 0);
+      if (o < out.length) out[o++] = (n >> 16) & 255;
+      if (o < out.length) out[o++] = (n >> 8) & 255;
+      if (o < out.length) out[o++] = n & 255;
+    }
+    return out;
+  };
+  /** Số mẩu để chuyển `total` byte. */
+  const chunkCount = (total, size = VIDEO.chunkBytes) => Math.ceil(total / size);
+  /** Ghép các mẩu (Uint8Array) lại; tổng phải đúng `expected` byte, không thì ném. */
+  const assembleChunks = (parts, expected) => {
+    const total = parts.reduce((n, p) => n + p.length, 0);
+    if (total !== expected) throw new Error(`ghép mẩu: ${total} byte, cần ${expected}`);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  /** Tải bytes video của việc `index` từ background theo mẩu (send = chrome.runtime.sendMessage). Ném khi thiếu / sai cỡ. */
+  const downloadVideoBytes = async (send, index, expected) => {
+    const info = await send({ type: "SELLER_VIDEO_FILE_INFO", index });
+    if (!isObj(info) || info.ok !== true) throw new Error(isObj(info) && info.reason ? info.reason : "không lấy được thông tin file video từ background");
+    if (info.bytes !== expected || !Number.isInteger(info.chunks) || info.chunks !== chunkCount(expected)) throw new Error(`background báo ${info.bytes} byte / ${info.chunks} mẩu, kế hoạch ${expected} byte`);
+    const parts = [];
+    for (let n = 0; n < info.chunks; n++) {
+      const r = await send({ type: "SELLER_VIDEO_FILE_CHUNK", index, n });
+      if (!isObj(r) || r.ok !== true) throw new Error(isObj(r) && r.reason ? r.reason : `không lấy được mẩu ${n + 1}/${info.chunks}`);
+      const bytes = base64ToBytes(r.data);
+      if (bytes.length > VIDEO.chunkBytes) throw new Error(`mẩu ${n + 1} lớn hơn ${VIDEO.chunkBytes} byte`);
+      parts.push(bytes);
+    }
+    return assembleChunks(parts, expected);
+  };
+
+  // ── Báo cáo lượt (background dựng từ trạng thái lượt) ──
+  /**
+   * run = { jobs, results: [{ index, sku, kind, status: "attached"|"skipped"|"failed", reason }], skippedPlan: [{ sku, name, kind, reason, productId }], stopReason, interrupted, syncText }.
+   * Trả { at, attached, failed, skipped, notDone, text, errors: [{ sku, kind, reason }], skippedList: [...], errorLines, skippedLines }.
+   */
+  const buildVideoReport = (run, at = Date.now()) => {
+    const res = run.results ?? [];
+    const attached = res.filter((r) => r.status === "attached").length;
+    const failedList = res.filter((r) => r.status === "failed");
+    const unverifiedList = res.filter((r) => r.status === "unverified");   // bản nháp đã bấm Hiển thị, chưa xác minh được video — KHÔNG phải lỗi
+    const skippedRun = res.filter((r) => r.status === "skipped");
+    const skippedList = [...(run.skippedPlan ?? []), ...skippedRun.map((r) => ({ productId: null, sku: r.sku, name: "", kind: r.kind, reason: r.reason }))];
+    const notDone = Math.max(0, (run.jobs?.length ?? 0) - res.length);
+    const reason = run.interrupted ?? run.stopReason ?? null;
+    const head = `${reason || failedList.length > 0 ? "✗" : unverifiedList.length > 0 ? "⚠" : "✓"} Đã gắn ${attached}, lỗi ${failedList.length}, bỏ qua ${skippedList.length}${unverifiedList.length > 0 ? `, chưa xác minh ${unverifiedList.length}` : ""}`;
+    const unverifiedLines = unverifiedList.map((r) => `${r.sku}	${r.reason}`);
+    const shownUnv = unverifiedList.slice(0, 10).map((r) => `• ${r.sku}`);
+    const errors = failedList.map((r) => ({ sku: r.sku, kind: r.kind, reason: r.reason }));
+    const errorLines = errors.map((e) => `${e.sku}\t${e.reason}`);
+    const shown = errors.slice(0, 10).map((e) => `• ${e.sku}: ${e.reason}`);
+    const text = [
+      head + (notDone > 0 ? `; chưa làm ${notDone} SP` : ""),
+      ...(reason ? [`Dừng: ${reason}`] : []),
+      ...shown, ...(errors.length > shown.length ? [`… và ${errors.length - shown.length} lỗi khác (bấm "Chép lỗi" để lấy đủ)`] : []),
+      ...(unverifiedList.length > 0 ? [`Chưa xác minh ${unverifiedList.length} SP (đã bấm Hiển thị, chưa kiểm được video — kiểm lại trên Seller Centre; nút "Chép chưa xác minh" lấy đủ danh sách):`, ...shownUnv, ...(unverifiedList.length > shownUnv.length ? [`… và ${unverifiedList.length - shownUnv.length} SP khác`] : [])] : []),
+      ...(run.syncText ? [run.syncText] : []),
+    ].join("\n");
+    return { at, attached, failed: failedList.length, unverified: unverifiedList.length, skipped: skippedList.length, notDone, text, errors, skippedList, errorLines, unverifiedLines, skippedLines: videoSkipLines(skippedList) };
+  };
+
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
       ORIGIN, API, STATUS, LIMITS, SyncError, normalizeProduct, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
@@ -1503,6 +2123,9 @@
       parseDeletePending, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
       shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
+      VIDEO_DUP_SKU_REASON, VIDEO_UNVERIFIED_REASON, verifyAfterSave, VIDEO, VIDEO_UI, VIDEO_SAVE_LABEL, VIDEO_LIST_URL, VIDEO_WATCH_PREFIX, VIDEO_WATCH_SKIP, VIDEO_LIVE_SAVE_SUFFIX, isSaveEventFor, videoSkuKey, normText, videoEditPath, videoEditUrl, videoUrlMatches, isVideoListUrl, isVideoJob, planVideoCandidates, matchVideoPlan,
+      readProductInfo, prepareAttachVideo, summarizeVideoPlan, videoSkipLines, videoLabel, waitUntil, isOkSaveEvent, verifyVideoSaved, attachVideoStep, makeVideoUi, parseBridgeEvent, makeBridgeEventLog,
+      bytesToBase64, base64ToBytes, chunkCount, assembleChunks, downloadVideoBytes, buildVideoReport,
     }),
   });
 })();

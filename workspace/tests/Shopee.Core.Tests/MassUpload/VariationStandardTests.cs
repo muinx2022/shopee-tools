@@ -30,59 +30,101 @@ public sealed class VariationStandardTests
     }
 
     [Fact]
-    public void RawThat_MauSacRaMa_NauTayGiuChu_SizeDaiVayGiuChu_AnhDungDong()
+    public void RawThat_MauSacGiuChu_SizeDaiVayGiuChu_AnhDungDong()
     {
         var listing = Raw(VayNhieuGiaTri);
         var plain = MassUploadMapper.Map(listing, Defaults, Schema.Value, id => ImageResolution.FromUrl(Resolve(id)), variationStandard: VariationStandard.Empty)
             as MassUploadProduct ?? throw new Xunit.Sdk.XunitException("bị bỏ");
         var p = MapOk(listing, Schema.Value);
 
-        Assert.All(p.Rows, r => Assert.Equal("101054", Cell(r, MassUploadMapper.ColTier1Name)));
+        // Nhóm màu KHÔNG đổi sang mã 101054 (2026-11-26, bản nháp mờ "Hiển thị"): tên nhóm và lựa chọn y như khi không chuẩn hoá.
+        Assert.Equal(plain.Rows.Select(r => Cell(r, MassUploadMapper.ColTier1Name)), p.Rows.Select(r => Cell(r, MassUploadMapper.ColTier1Name)));
+        Assert.DoesNotContain(p.Rows, r => Cell(r, MassUploadMapper.ColTier1Name) == "101054");
         // Size chỉ có "Dài váy …" (không giá trị nào ra mã) → tên nhóm giữ chữ.
         Assert.All(p.Rows, r => Assert.Equal("Size", Cell(r, MassUploadMapper.ColTier2Name)));
-        var expected = new Dictionary<string, string>
-        {
-            ["Đen"] = "6258", ["Trắng"] = "6252", ["Trắng kem"] = "9973", ["Nâu tây"] = "Nâu tây",
-            ["Dài váy 90cm"] = "Dài váy 90cm",   // không khớp gần đúng "90 cm"
-        };
         Assert.Equal(plain.Rows.Count, p.Rows.Count);
         for (var i = 0; i < p.Rows.Count; i++)
         {
-            // Cùng dòng: chữ cũ ↔ mã mới, ảnh phân loại và giá giữ nguyên.
-            var oldColor = Cell(plain.Rows[i], MassUploadMapper.ColTier1Option);
-            var oldSize = Cell(plain.Rows[i], MassUploadMapper.ColTier2Option);
-            if (expected.TryGetValue(oldColor, out var c)) Assert.Equal(c, Cell(p.Rows[i], MassUploadMapper.ColTier1Option));
-            if (expected.TryGetValue(oldSize, out var s)) Assert.Equal(s, Cell(p.Rows[i], MassUploadMapper.ColTier2Option));
+            // Cùng dòng: lựa chọn, ảnh phân loại và giá giữ nguyên.
+            Assert.Equal(Cell(plain.Rows[i], MassUploadMapper.ColTier1Option), Cell(p.Rows[i], MassUploadMapper.ColTier1Option));
+            Assert.Equal(Cell(plain.Rows[i], MassUploadMapper.ColTier2Option), Cell(p.Rows[i], MassUploadMapper.ColTier2Option));
             Assert.Equal(Cell(plain.Rows[i], MassUploadMapper.ColTier1Image), Cell(p.Rows[i], MassUploadMapper.ColTier1Image));
             Assert.Equal(Cell(plain.Rows[i], MassUploadMapper.ColPrice), Cell(p.Rows[i], MassUploadMapper.ColPrice));
             Assert.Equal(Cell(plain.Rows[i], MassUploadMapper.ColVariationGroup), Cell(p.Rows[i], MassUploadMapper.ColVariationGroup));
         }
-        Assert.Contains(p.Rows, r => Cell(r, MassUploadMapper.ColTier1Option) == "6258");
+        Assert.Contains(p.Rows, r => Cell(r, MassUploadMapper.ColTier1Option) == "Đen");
         Assert.Contains(p.Rows, r => Cell(r, MassUploadMapper.ColTier1Option) == "Nâu tây");
-        var note = Assert.Single(p.Notes!);
-        Assert.Matches(@"^phân loại chuẩn: \d+/11 giá trị đổi sang mã$", note);
-        Assert.DoesNotContain("phân loại chuẩn: 0/", note);
+        Assert.Contains(p.Rows, r => Cell(r, MassUploadMapper.ColTier2Option) == "Dài váy 90cm"); // không khớp gần đúng "90 cm"
+        Assert.Equal("phân loại chuẩn: 0/11 giá trị đổi sang mã", Assert.Single(p.Notes!));
     }
 
     [Fact]
-    public void TenNhomHoaThuongThuaKhoangTrang_SizeChuan_TrungNhieuNhomPhuGiuChu()
+    public void MauSacGiuChu_SizeChuan_TrungNhieuNhomPhuGiuChu()
     {
         var listing = TwoTier("màu SẮC ", ["Đen", "Nâu tây"], "Size", ["M", "Quốc Tế: Free Size", "16", "Dài váy 90cm"]);
 
         var p = MapOk(listing, Schema.Value);
 
-        Assert.All(p.Rows, r => Assert.Equal("101054", Cell(r, MassUploadMapper.ColTier1Name)));
+        Assert.All(p.Rows, r => Assert.Equal("màu SẮC", Cell(r, MassUploadMapper.ColTier1Name))); // chữ gốc (đã làm sạch), không phải 101054
         Assert.All(p.Rows, r => Assert.Equal("101056", Cell(r, MassUploadMapper.ColTier2Name)));
         var pairs = p.Rows.Select(r => (Cell(r, MassUploadMapper.ColTier1Option), Cell(r, MassUploadMapper.ColTier2Option),
             Cell(r, MassUploadMapper.ColTier1Image))).ToList();
         Assert.Equal(
         [
-            ("6258", "10301", ImageBase + "anh-mau-0"), ("6258", "6272", ImageBase + "anh-mau-0"),
-            ("6258", "16", ImageBase + "anh-mau-0"), ("6258", "Dài váy 90cm", ImageBase + "anh-mau-0"),
+            ("Đen", "10301", ImageBase + "anh-mau-0"), ("Đen", "6272", ImageBase + "anh-mau-0"),
+            ("Đen", "16", ImageBase + "anh-mau-0"), ("Đen", "Dài váy 90cm", ImageBase + "anh-mau-0"),
             ("Nâu tây", "10301", ImageBase + "anh-mau-1"), ("Nâu tây", "6272", ImageBase + "anh-mau-1"),
             ("Nâu tây", "16", ImageBase + "anh-mau-1"), ("Nâu tây", "Dài váy 90cm", ImageBase + "anh-mau-1"),
         ], pairs);
-        Assert.Equal("phân loại chuẩn: 3/6 giá trị đổi sang mã", Assert.Single(p.Notes!));
+        Assert.Equal("phân loại chuẩn: 2/6 giá trị đổi sang mã", Assert.Single(p.Notes!));
+    }
+
+    [Fact]
+    public void MauTrangBe_SizeSM_NhomMauGiuChu_NhomSizeRaMa()
+    {
+        // Ca đã xác nhận trên Shopee: nhóm 1 ghi chữ "Màu sắc" + tên màu, nhóm 2 vẫn là 101056 với mã size.
+        var p = MapOk(TwoTier("Màu sắc", ["Trắng", "Be"], "Size", ["S", "M"]), Schema.Value);
+
+        Assert.All(p.Rows, r => Assert.Equal("Màu sắc", Cell(r, MassUploadMapper.ColTier1Name)));
+        Assert.All(p.Rows, r => Assert.Equal("101056", Cell(r, MassUploadMapper.ColTier2Name)));
+        Assert.Equal([("Trắng", "10302"), ("Trắng", "10301"), ("Be", "10302"), ("Be", "10301")],
+            p.Rows.Select(r => (Cell(r, MassUploadMapper.ColTier1Option), Cell(r, MassUploadMapper.ColTier2Option))));
+        Assert.Equal("phân loại chuẩn: 2/4 giá trị đổi sang mã", Assert.Single(p.Notes!));
+    }
+
+    [Fact]
+    public void CaTronKieuB20331_NhomMauMotPhanMaMotPhanChu_GiuChuHet()
+    {
+        // Nhóm màu có lựa chọn là mã (Trắng → 6252 nếu chuẩn hoá) lẫn chữ tự đặt: cả nhóm giữ chữ, không ghi 101054.
+        var p = MapOk(TwoTier("Màu sắc", ["Trắng", "Xanh coban", "Be"], "Size", ["M"]), Schema.Value);
+
+        Assert.All(p.Rows, r => Assert.Equal("Màu sắc", Cell(r, MassUploadMapper.ColTier1Name)));
+        Assert.Equal(["Trắng", "Xanh coban", "Be"], p.Rows.Select(r => Cell(r, MassUploadMapper.ColTier1Option)));
+        Assert.Equal(["Màu sắc", "Màu sắc", "Màu sắc"], p.Rows.Select(r => Cell(r, MassUploadMapper.ColTier1Name)));
+        Assert.All(p.Rows, r => Assert.Equal("10301", Cell(r, MassUploadMapper.ColTier2Option)));
+        // Ảnh theo lựa chọn vẫn đúng dòng.
+        Assert.Equal([ImageBase + "anh-mau-0", ImageBase + "anh-mau-1", ImageBase + "anh-mau-2"],
+            p.Rows.Select(r => Cell(r, MassUploadMapper.ColTier1Image)));
+    }
+
+    [Fact]
+    public void NhomDanhDauConvertFalse_GiuChu_NhomKhacVanRaMa()
+    {
+        // Cơ chế chung: "convert": false trong JSON loại một nhóm khỏi chuẩn hoá, nhóm khác cùng ngành vẫn ra mã.
+        var standard = VariationStandard.Load(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""
+            {"topCategory":7,"groups":[
+              {"name":"Màu sắc","id":101054,"convert":false,"values":[["","Trắng",6252]]},
+              {"name":"Size","id":101056,"values":[["","M",10301]]}]}
+            """)));
+        var names = new List<string> { "Màu sắc", "Size" };
+        var options = new List<List<string>> { new() { "Trắng" }, new() { "M" } };
+
+        var st = standard.Apply(7, names, options);
+
+        Assert.Equal(["Màu sắc", "101056"], names);
+        Assert.Equal(["Trắng"], options[0]);
+        Assert.Equal(["10301"], options[1]);
+        Assert.Equal(new VariationStandardStats(1, 2), st);
     }
 
     [Fact]
@@ -130,10 +172,15 @@ public sealed class VariationStandardTests
     [Fact]
     public void HaiChuRaCungMa_HoacMaTrungChuKhac_GiuChu()
     {
+        // Nhóm "Màu sắc" của danh sách thật không đổi sang mã nữa nên luật chống trùng thử trên chuẩn dựng tay (nhóm chuyển đổi được).
+        var standard = VariationStandard.Load(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""
+            {"topCategory":7,"groups":[{"name":"Màu sắc","id":101054,"values":[
+              ["","Đen",6258],["","Trắng",6252],["","Hồng kem",9972]]}]}
+            """)));
         var names = new List<string> { "Màu sắc" };
         var options = new List<List<string>> { new() { "Đen", "ĐEN ", "Trắng", "6252", "Hồng kem" } };
 
-        var st = VariationStandard.Default.Apply(100017, names, options);
+        var st = standard.Apply(7, names, options);
 
         // "Đen" / "ĐEN " cùng ra 6258 → giữ chữ cả hai; "Trắng" ra 6252 trùng chữ "6252" của lựa chọn khác → giữ chữ.
         Assert.Equal(["Đen", "ĐEN ", "Trắng", "6252", "9972"], options[0]);

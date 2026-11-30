@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Threading;
 using Shopee.Core.Coordination;
+using Shopee.Core.Harvest;
 using Shopee.Core.MassUpload.Seller;
+using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Services;
 
 namespace Shopee.Upload;
@@ -9,6 +11,7 @@ namespace Shopee.Upload;
 public partial class App : Application
 {
     private MainViewModel? _vm;
+    private VideoServer? _videoServer;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -37,6 +40,7 @@ public partial class App : Application
             var window = new MainWindow(_vm);
             MainWindow = window;
             window.Show();
+            StartVideoServer(export);
         }
         catch (Exception ex)
         {
@@ -46,6 +50,38 @@ public partial class App : Application
             MessageBox.Show($"Không mở được Shopee Product Man: {ex.Message}", "Shopee Product Man — lỗi", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    /// <summary>GĐ11a: bật máy chủ video cục bộ cho extension (127.0.0.1:cổng). Chưa cấu hình Hub / cổng bị chiếm / lỗi gì khác thì chỉ báo ở dòng trạng
+    /// thái (màn "Đồng bộ Shopee") — không bao giờ làm app sập.</summary>
+    private void StartVideoServer(ExportService export)
+    {
+        VideoServerStatus status;
+        try
+        {
+            var (port, warning) = VideoServerSettings.Load(VideoServerSettings.DefaultPath());
+            if (warning is not null) _vm?.Log(warning);
+            Action<string> log = msg => Dispatcher.BeginInvoke(() => _vm?.Log(msg));
+            var service = new VideoService(export.Store, () => LocalMediaSettingsStore.Shared.Load(), FetchFromHubAsync, log);
+            (_videoServer, status) = VideoServerStarter.TryStart(service, () => CoordinationRuntime.HarvestHubAccess()?.ApiToken, port,
+                $"chưa cấu hình Hub nên không mở — cấu hình Hub ở app Harvest (file {ExportService.HarvestHubConfigPath}) rồi mở lại app.", log);
+        }
+        catch (Exception ex)
+        {
+            status = VideoServerStatus.Failed(VideoServer.DefaultPort, ex.Message);
+        }
+        _vm?.SetVideoServerStatus(status);
+    }
+
+    private static async Task<IReadOnlyList<HarvestedItemData>> FetchFromHubAsync(IReadOnlyList<long> itemIds, CancellationToken ct) =>
+        CoordinationRuntime.Client is { } hub
+            ? await hub.GetHarvestedByItemsAsync(itemIds, ct)
+            : throw new InvalidOperationException("Chưa nối Hub.");
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { _videoServer?.Dispose(); } catch { /* đang thoát */ }
+        base.OnExit(e);
     }
 
     /// <summary>Lỗi lọt ra UI: báo (đã che key/mật khẩu) và giữ app sống (Brave đang mở vẫn được đóng khi tắt app).</summary>

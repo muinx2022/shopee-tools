@@ -103,6 +103,9 @@ public sealed class ExportService : IExportService
         CoordinationRuntime.ClientStore = new HubClientConfigStore(HarvestHubConfigPath);
     }
 
+    /// <summary>Sổ <c>upload.db</c> của app (máy chủ video đọc sổ SKU đã xuất ở đây — GĐ11a).</summary>
+    public UploadStore Store => _store;
+
     public string? HubProblem => _hub() is null
         ? $"Chưa nối Hub — cấu hình Hub ở app Harvest (file {HarvestHubConfigPath}) rồi mở lại app."
           + (HubInitError is { } e ? $" Lỗi lúc nối: {e}" : "")

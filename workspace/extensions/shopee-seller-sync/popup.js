@@ -1,5 +1,5 @@
 // Popup: nút "Đồng bộ SP" cho tab Seller Centre đang mở (gửi lệnh tới content script của tab) + kết quả lần gần nhất.
-// Bố trí (khớp nút nổi trong content.js): 1 Đồng bộ + ô KẾT QUẢ CHUNG ngay dưới → 2 "Yêu cầu từ app" (ẩn khi không có việc) → 3 Bản nháp: Hiển thị (xanh) → 4 Vùng nguy hiểm: Xoá tất cả bản nháp (đỏ).
+// Bố trí (khớp nút nổi trong content.js): 1 Đồng bộ + ô KẾT QUẢ CHUNG ngay dưới → 2 "Yêu cầu từ app" (ẩn khi không có việc) → 3 Bản nháp: Hiển thị (xanh) → 3b Video: Gắn video (chàm) → 4 Vùng nguy hiểm: Xoá tất cả bản nháp (đỏ).
 // Mọi thao tác ghi kết quả vào MỘT ô duy nhất (#result) — không để chữ kết quả lẫn giữa các nút.
 const $ = (id) => document.getElementById(id);
 
@@ -88,8 +88,11 @@ let deleteRunning = false;
 let publishRunning = false;
 /** Đang xoá / đang hiển thị thì cả hai nút bắt đầu đều khoá (content cũng từ chối, đây chỉ để user thấy). */
 let liveRunning = false;
+/** Đang có lượt gắn video (lượt do background giữ, chạy qua nhiều trang — popup chỉ hỏi qua content script của tab đang mở). */
+let videoRunning = false;
 const updateStartButtons = () => {
-  const any = deleteRunning || publishRunning || liveRunning;
+  const any = deleteRunning || publishRunning || liveRunning || videoRunning;
+  $("vidBtn").disabled = any;
   $("delBtn").disabled = any;
   $("pubBtn").disabled = any;
   $("dlView").disabled = any;
@@ -252,11 +255,15 @@ const showDlPlan = (s) => {
   $("dlView").hidden = true;
 };
 
+/** Đang ở chế độ im lặng của app check đơn (HUB_INFO) — chỉ đổi câu cảnh báo hàng đợi kết quả xoá. */
+let quietUi = false;
 /** Dòng "App yêu cầu xoá N SP" + nút "Xem & xoá" theo lần hỏi Hub gần nhất của content script. */
 const showDlRequest = (st) => {
   const q = st.queuedResults > 0;
   $("dlWarn").hidden = !q;
-  if (q) $("dlWarn").textContent = `Còn ${st.queuedResults} kết quả xoá CHƯA báo được Hub — app vẫn thấy các SP đó; extension tự gửi lại ở lần mở popup / đồng bộ sau.`;
+  if (q) $("dlWarn").textContent = quietUi
+    ? `Còn ${st.queuedResults} kết quả xoá chưa gửi được lên Hub — đừng đóng cửa sổ; bấm Đồng bộ SP / Kiểm yêu cầu xoá để gửi lại.`   // bản chép extension của app check đơn mất cùng cửa sổ: đóng là mất hàng đợi
+    : `Còn ${st.queuedResults} kết quả xoá CHƯA báo được Hub — app vẫn thấy các SP đó; extension tự gửi lại ở lần mở popup / đồng bộ sau.`;
   // Lần xoá trước đã gửi POST mà chưa xác nhận được: nút đọc lại + báo Hub (không xoá thêm gì).
   const unc = st.unconfirmed ?? null;
   $("dlUnc").hidden = !unc || Boolean(st.running);
@@ -287,8 +294,35 @@ const refreshDeleteLive = async () => {
   else if (!st.pending && !$("dlPanel").hidden && dlPlanId) { $("dlPanel").hidden = true; dlPlanId = null; }   // kế hoạch hết hạn / đã huỷ ở nơi khác
 };
 setInterval(refreshDeleteLive, 1000);
-// Mở popup: hỏi Hub một lần (content script cũng hỏi khi vào trang) rồi hiện trạng thái.
-toTab({ type: "SELLER_DELLIVE_CHECK" }).catch(() => {}).finally(refreshDeleteLive);
+// Mở popup: hỏi Hub một lần (content script cũng hỏi khi vào trang) rồi hiện trạng thái. Chế độ im lặng (app check đơn bật, app-config.json): KHÔNG tự hỏi — hiện nút "Kiểm yêu cầu xoá";
+// cấu hình Hub do app cấp thì ghi rõ nguồn + URL (để khỏi tưởng chưa cấu hình). Hỏi background (HUB_INFO — chỉ đọc file cục bộ, không token); không trả lời → như cũ.
+(async () => {
+  let info = {};
+  try { info = (await chrome.runtime.sendMessage({ type: "HUB_INFO" })) ?? {}; } catch (_) { /* background không trả lời */ }
+  if (info.text) { $("hubSrc").textContent = info.text; $("hubSrc").hidden = false; }
+  if (info.quiet === true) { quietUi = true; $("dlCheck").hidden = false; refreshDeleteLive(); return; }
+  toTab({ type: "SELLER_DELLIVE_CHECK" }).catch(() => {}).finally(refreshDeleteLive);
+})();
+
+// Nút "Kiểm yêu cầu xoá" (chỉ hiện ở chế độ im lặng): hỏi Hub NGAY khi bấm. Có yêu cầu thì khối "Yêu cầu từ app" tự hiện (refreshDeleteLive).
+$("dlCheck").addEventListener("click", async () => {
+  $("dlCheck").disabled = true;
+  setStatus("Đang hỏi Hub có yêu cầu xoá SP của shop này không…");
+  try {
+    const r = await toTab({ type: "SELLER_DELLIVE_CHECK" });
+    const st = r?.request?.state;
+    if (r?.skipped) setStatus("Trang đang bận một thao tác khác — thử lại sau khi xong.", false);
+    else if (st === "pending") setStatus("Hub CÓ yêu cầu xoá SP của shop này — xem khối \"Yêu cầu từ app\" bên dưới.", true);
+    else if (st === "none") setStatus("Hub không có yêu cầu xoá SP nào cho shop này.", true);
+    else if (st === "error") setStatus(`Không hỏi được Hub: ${r.request.error}`, false);
+    else setStatus("Không rõ kết quả — thử lại.", false);
+  } catch (e) {
+    setStatus(`Không gọi được trang (${e?.message || e}) — mở Seller Centre của shop (banhang.shopee.vn) rồi bấm lại.`, false);
+  } finally {
+    $("dlCheck").disabled = false;
+    refreshDeleteLive();
+  }
+});
 
 $("dlView").addEventListener("click", async () => {
   $("dlView").disabled = true;
@@ -364,4 +398,98 @@ $("dlStop").addEventListener("click", async () => {
     setDl(r?.text || "", Boolean(r?.ok));
   } catch (e) { setDl(`Không gọi được trang: ${e?.message || e}`, false); }
   refreshDeleteLive();
+});
+
+// ── Gắn video (GĐ11b). Lượt do BACKGROUND giữ (qua nhiều lần chuyển trang); popup hỏi qua content script của tab đang mở (SELLER_VIDEO_STATUS) — đóng / mở popup vẫn thấy tiến độ và báo cáo. ──
+const setVid = setStatus;
+
+let vidPlanId = null;
+let shownReportAt = 0;
+let wasVideoRunning = false;
+/** Báo cáo lượt cuối chỉ tự hiện nếu còn mới (≤ 30 phút) hoặc vừa chạy xong lúc popup đang mở — không dán báo cáo cũ lên ô kết quả mỗi lần mở popup. */
+const REPORT_FRESH_MS = 30 * 60_000;
+const showVidPlan = (s) => {
+  vidPlanId = s.planId;
+  $("vidSummary").textContent = s.text;
+  $("vidGo").hidden = s.count === 0;
+  $("vidCopy").hidden = !(s.skippedCount > 0);
+  $("vidPanel").hidden = false;
+};
+
+const refreshVideo = async () => {
+  let st;
+  try { st = await toTab({ type: "SELLER_VIDEO_STATUS" }); } catch (_) { return; }
+  if (!st) return;
+  $("vidStopBtn").hidden = !st.running;
+  $("vidStopBtn").disabled = Boolean(st.stopping);
+  $("vidStopBtn").textContent = st.stopping ? "Đang dừng…" : "Dừng gắn video";
+  videoRunning = Boolean(st.running);
+  updateStartButtons();
+  $("vidErrBtn").hidden = Boolean(st.running) || !(st.report?.errorCount > 0);
+  $("vidUnvBtn").hidden = Boolean(st.running) || !(st.report?.unverified > 0);
+  if (st.running) { setVid(st.progress || "Đang gắn video… Đừng đóng tab Seller Centre."); $("vidPanel").hidden = true; }
+  else if (st.pending && (vidPlanId !== st.pending.planId || $("vidPanel").hidden)) showVidPlan(st.pending);
+  else if (!st.pending && !$("vidPanel").hidden && vidPlanId) { $("vidPanel").hidden = true; vidPlanId = null; }
+  if (!st.running && st.report && st.report.at !== shownReportAt) {
+    shownReportAt = st.report.at;
+    if (wasVideoRunning || Date.now() - st.report.at <= REPORT_FRESH_MS) setVid(st.report.text, st.report.failed === 0 && st.report.notDone === 0);
+  }
+  wasVideoRunning = Boolean(st.running);
+};
+setInterval(refreshVideo, 1000);
+refreshVideo();
+
+$("vidBtn").addEventListener("click", async () => {
+  $("vidBtn").disabled = true;
+  setVid("Đang đọc SP đang bán + bản nháp rồi hỏi app Shopee Upload về video…");
+  try {
+    const r = await toTab({ type: "SELLER_VIDEO_PREPARE" });
+    if (!r?.ok) setVid(`✗ ${r?.error || "Không lập được kế hoạch gắn video."}`, false);
+    else { setVid(""); showVidPlan(r.summary); }
+  } catch (e) {
+    setVid(`Không gọi được trang (${e?.message || e}) — tải lại trang Seller Centre (F5) rồi bấm lại.`, false);
+  } finally {
+    updateStartButtons();
+  }
+});
+
+$("vidGo").addEventListener("click", async () => {
+  $("vidGo").disabled = true;
+  try {
+    const r = await toTab({ type: "SELLER_VIDEO_CONFIRM", planId: vidPlanId });
+    setVid(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
+    if (r?.ok) { $("vidPanel").hidden = true; vidPlanId = null; }
+  } catch (e) {
+    setVid(`Không gọi được trang (${e?.message || e}) — tải lại trang Seller Centre (F5) rồi bấm lại.`, false);
+  } finally {
+    $("vidGo").disabled = false;
+    refreshVideo();
+  }
+});
+
+$("vidCancel").addEventListener("click", async () => {
+  try { await toTab({ type: "SELLER_VIDEO_CANCEL" }); } catch (_) {}
+  $("vidPanel").hidden = true;
+  vidPlanId = null;
+  setVid("Đã huỷ — không gắn video.");
+});
+
+const copyVid = async (which, what) => {
+  try {
+    const r = await toTab({ type: "SELLER_VIDEO_LABELS", which });
+    if (!r?.ok) { setVid(`✗ ${r?.error || "Không lấy được danh sách."}`, false); return; }
+    await navigator.clipboard.writeText(r.lines.join(String.fromCharCode(10)));
+    setVid(`Đã chép ${r.lines.length} dòng (${what}) vào clipboard.`, true);
+  } catch (e) { setVid(`✗ Không chép được: ${e?.message || e}`, false); }
+};
+$("vidCopy").addEventListener("click", () => copyVid("skipped", "SP bị bỏ qua"));
+$("vidErrBtn").addEventListener("click", () => copyVid("errors", "SP lỗi"));
+$("vidUnvBtn").addEventListener("click", () => copyVid("unverified", "SP chưa xác minh"));
+
+$("vidStopBtn").addEventListener("click", async () => {
+  try {
+    const r = await toTab({ type: "SELLER_VIDEO_STOP" });
+    setVid(r?.text || "", Boolean(r?.ok));
+  } catch (e) { setVid(`Không gọi được trang: ${e?.message || e}`, false); }
+  refreshVideo();
 });

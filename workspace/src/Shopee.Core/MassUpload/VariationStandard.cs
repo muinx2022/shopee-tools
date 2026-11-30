@@ -14,6 +14,8 @@ public readonly record struct VariationStandardStats(int Converted, int Total);
 /// <item>Tên nhóm không khớp nhóm chuẩn → cả nhóm giữ chữ. Tên nhóm khớp mà KHÔNG giá trị nào ra mã → tên nhóm cũng giữ chữ; chỉ
 /// ghi mã nhóm khi có ít nhất một giá trị ra mã.</item>
 /// <item>Tên giá trị có ở nhiều nhóm phụ với mã khác nhau ("16" ở cả US lẫn EU) → giữ chữ, không đoán.</item>
+/// <item>Nhóm đánh dấu <c>"convert": false</c> trong JSON KHÔNG bao giờ đổi sang mã (tên nhóm và lựa chọn giữ chữ gốc, đã cắt / chống
+/// trùng như thường). Hiện có nhóm "Màu sắc" 101054, xem ghi chú trong <c>VariationStandard.json</c>.</item>
 /// <item>Sau khi đổi các giá trị trong nhóm phải vẫn khác nhau: hai chữ khác nhau ra cùng một mã, hoặc mã trùng chữ của giá trị khác →
 /// giữ chữ cả hai.</item>
 /// </list>
@@ -26,7 +28,7 @@ public sealed class VariationStandard
     private static readonly Lazy<VariationStandard> LazyDefault = new(LoadEmbedded);
 
     /// <summary>Nhóm chuẩn: mã nhóm + tên giá trị (khoá đã chuẩn hoá) → mã; null = tên mơ hồ (trùng nhiều nhóm phụ, khác mã).</summary>
-    private sealed record Group(long Id, Dictionary<string, long?> Values);
+    private sealed record Group(long Id, Dictionary<string, long?> Values, bool Convert);
 
     /// <summary>Ngành cấp 1 → tên nhóm (khoá đã chuẩn hoá) → nhóm.</summary>
     private readonly Dictionary<long, Dictionary<string, Group>> _byTop;
@@ -54,7 +56,7 @@ public sealed class VariationStandard
         for (var t = 0; t < tierNames.Count && t < optionNames.Count; t++)
         {
             // Hai nhóm cùng khớp một nhóm chuẩn → nhóm sau giữ chữ (Shopee không nhận 2 nhóm cùng mã).
-            if (!groups.TryGetValue(Key(tierNames[t]), out var group) || usedGroups.Contains(group.Id)) continue;
+            if (!groups.TryGetValue(Key(tierNames[t]), out var group) || !group.Convert || usedGroups.Contains(group.Id)) continue;
             var options = optionNames[t];
             var codes = options.Select(o => group.Values.TryGetValue(Key(o), out var id) ? id : null).ToList();
             // Hai chữ khác nhau ra cùng một mã → giữ chữ cả hai.
@@ -87,7 +89,7 @@ public sealed class VariationStandard
     private static string Code(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Nạp JSON dạng <c>{"topCategory":100017,"groups":[{"name":"Màu sắc","id":101054,"values":[["nhóm phụ","Đen",6258]]}]}</c>
-    /// (một ngành) hoặc mảng các object đó. NÉM <see cref="FormatException"/> khi sai dạng.</summary>
+    /// (nhóm có thể thêm <c>"convert":false</c> = không đổi sang mã; một ngành) hoặc mảng các object đó. NÉM <see cref="FormatException"/> khi sai dạng.</summary>
     public static VariationStandard Load(Stream json)
     {
         try
@@ -113,7 +115,8 @@ public sealed class VariationStandard
                         // Cùng tên ở nhiều nhóm phụ: cùng mã thì giữ, khác mã thì đánh dấu mơ hồ (null).
                         values[key] = values.TryGetValue(key, out var old) && old != id ? null : id;
                     }
-                    groups[Key(name)] = new Group(g.GetProperty("id").GetInt64(), values);
+                    var convert = !(g.TryGetProperty("convert", out var cv) && cv.ValueKind == JsonValueKind.False);
+                    groups[Key(name)] = new Group(g.GetProperty("id").GetInt64(), values, convert);
                 }
             }
             return new VariationStandard(byTop);

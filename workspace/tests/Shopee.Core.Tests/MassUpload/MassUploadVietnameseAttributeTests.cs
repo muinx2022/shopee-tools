@@ -114,4 +114,127 @@ public sealed class MassUploadVietnameseAttributeTests
 
         Assert.NotEqual(longer, Cell(p.Rows[0], 100152));
     }
+
+    // ── Từ điển sinh từ get_attribute_tree trên mẫu thật (ngành lá 100102): cột tùy chỉnh có danh sách ánh xạ ───────────────
+
+    /// <summary>Raw của <c>VayDon</c> với các thuộc tính trong <paramref name="attrs"/> thay chỗ thuộc tính cùng mã (đặt LÊN ĐẦU).</summary>
+    private static ShopeeListing WithAttrs(params ListingAttribute[] attrs)
+    {
+        var l = Fixture(VayDon);
+        var ids = attrs.Select(a => a.Id).ToHashSet();
+        return l with { Attributes = attrs.Concat(l.Attributes.Where(a => !ids.Contains(a.Id))).ToList() };
+    }
+
+    [Fact]
+    public void TenVNRac_nan_KhongGhiOCungKhongVaoMoTa()
+    {
+        var sheep = new ListingAttribute(100134, "Material", "Sheepskin", 2100); // file sinh: 2100 và EN "Sheepskin" đều → "nan"
+        var p = MapOk(WithAttrs(sheep), Schema.Value);
+        Assert.Equal("", Cell(p.Rows[0], 100134));
+        Assert.Contains(p.Warnings, w => w.Contains("100134") && w.Contains("bỏ giá trị chưa có") && w.Contains("Sheepskin"));
+        Assert.Contains(new MissingAttributeValue(100134, "Material", "Sheepskin"), p.MissingAttributeValues);
+
+        var shortDesc = WithAttrs(sheep) with { Title = "Váy voan hoa nhí", Description = "Ngắn." };
+        var desc = MapOk(shortDesc, Schema.Value).Rows[0][MassUploadMapper.ColDescription].Text;
+        Assert.Contains("Chất liệu: Sheepskin", desc);
+        Assert.DoesNotContain("nan", desc);
+    }
+
+    [Fact]
+    public void XuatXu_Europe_America_175_BiLoai_KhongThanhNhatBan()
+    {
+        // Shopee đặt tên VN sai cho 175 "Europe & America" ("Nhật Bản"): loại đích danh khỏi file sinh.
+        var p = MapOk(WithAttrs(new ListingAttribute(100037, "Region of Origin", "Europe & America", 175)), Schema.Value);
+        Assert.Equal("", Cell(p.Rows[0], 100037));
+        Assert.Contains(new MissingAttributeValue(100037, "Region of Origin", "Europe & America"), p.MissingAttributeValues);
+        Assert.False(AttributeDictionary.Default.TryTranslateById(100037, 175, out _));
+
+        // Japan (value_id 1) và England/UK (142/167 → "Anh") không bị loại.
+        var jp = MapOk(WithAttrs(new ListingAttribute(100037, "Region of Origin", "Japan", 1)), Schema.Value);
+        Assert.Equal("Nhật Bản", Cell(jp.Rows[0], 100037));
+        Assert.True(AttributeDictionary.Default.TryTranslateById(100037, 142, out var uk));
+        Assert.Equal("Anh", uk);
+    }
+
+    [Fact]
+    public void CotTuyChinhNhieuPhan_ValIdKhac0_GiuPhanGiaiDuoc_BoPhanConLaiKemCanhBaoVaMissing()
+    {
+        var p = MapOk(WithAttrs(new ListingAttribute(100162, "Pattern", "Batik, Others, Plain, thêu, trái tim", 1428)), Schema.Value);
+        Assert.Equal("Họa tiết;Khác;Trơn", Cell(p.Rows[0], 100162));
+        Assert.Contains(p.Warnings, w => w.Contains("100162") && w.Contains("bỏ phần chưa có") && w.Contains("thêu, trái tim"));
+        Assert.Contains(new MissingAttributeValue(100162, "Pattern", "thêu"), p.MissingAttributeValues);
+        Assert.Contains(new MissingAttributeValue(100162, "Pattern", "trái tim"), p.MissingAttributeValues);
+
+        var q = MapOk(WithAttrs(new ListingAttribute(100162, "Pattern", "Plain, nơ", 1463)), Schema.Value);
+        Assert.Equal("Trơn", Cell(q.Rows[0], 100162));
+        Assert.Contains(new MissingAttributeValue(100162, "Pattern", "nơ"), q.MissingAttributeValues);
+
+        // Chữ tự gõ (val_id 0) giữ luật cũ: ghi nguyên cả chuỗi, không tách.
+        var typed = MapOk(WithAttrs(new ListingAttribute(100162, "Pattern", "Batik, thêu", 0)), Schema.Value);
+        Assert.Equal("Batik, thêu", Cell(typed.Rows[0], 100162));
+        Assert.Contains(typed.Warnings, w => w.Contains("tự gõ"));
+    }
+
+    [Fact]
+    public void ValIdThangChuEN_ChoGiaTriMotPhan()
+    {
+        // Style "Vintage" val_id 1625 = "Cổ điển" theo Shopee; cặp gõ tay Vintage → Retro chỉ còn dùng khi không có val_id.
+        var withId = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Vintage", 1625)), Schema.Value);
+        Assert.Equal("Cổ điển", Cell(withId.Rows[0], 100169));
+        var noId = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Vintage", 0)), Schema.Value);
+        Assert.Equal("Retro", Cell(noId.Rows[0], 100169));
+        // Khớp THẲNG danh sách của mẫu vẫn đứng trước val_id.
+        var direct = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "boho", 1625)), Schema.Value);
+        Assert.Equal("Boho", Cell(direct.Rows[0], 100169));
+    }
+
+    [Fact]
+    public void CotTuyChinh_ValId_NhanTenVNTuFileSinhKhongCanCoTrongDanhSachAnhXa()
+    {
+        // Style "Thermal" val_id 1643 → "Nhiệt đới" (file sinh) không có trong danh sách ánh xạ của ngành 100102: theo val_id vẫn ghi.
+        var byId = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Thermal", 1643)), Schema.Value);
+        Assert.Equal("Nhiệt đới", Cell(byId.Rows[0], 100169));
+        Assert.Empty(byId.MissingAttributeValues);
+        Assert.DoesNotContain(byId.Warnings, w => w.Contains("100169"));
+
+        // Có trong danh sách ánh xạ thì ghi đúng chuỗi của mẫu ("sexy" viết thường, val_id 1571).
+        var inList = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Sexy", 1571)), Schema.Value);
+        Assert.Equal("sexy", Cell(inList.Rows[0], 100169));
+    }
+
+    [Fact]
+    public void CotTuyChinh_TheoChuEN_TenVNTuFileSinhVanBiChanNeuKhongCoTrongDanhSachAnhXa()
+    {
+        // Cổng danh sách ánh xạ còn hiệu lực cho đường dịch chữ EN: "Thermal" có trong file sinh ("Nhiệt đới") nhưng val_id 99999 không
+        // có trong ids → rơi về chữ EN → bị chặn → chưa giải được (bỏ + missing).
+        var unknownId = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Thermal", 99999)), Schema.Value);
+        Assert.Equal("", Cell(unknownId.Rows[0], 100169));
+        Assert.Contains(new MissingAttributeValue(100169, "Style", "Thermal"), unknownId.MissingAttributeValues);
+
+        // val_id 0 = chữ tự gõ: luật cũ, ghi nguyên chữ — không phải "Nhiệt đới".
+        var typed = MapOk(WithAttrs(new ListingAttribute(100169, "Style", "Thermal", 0)), Schema.Value);
+        Assert.Equal("Thermal", Cell(typed.Rows[0], 100169));
+    }
+
+    [Fact]
+    public void Nganh100353_ValId_GhiTenVNCuaFileSinh()
+    {
+        Assert.True(Schema.Value.HasCategory(100353));
+        var l = WithAttrs(new ListingAttribute(100134, "Material", "Polyester", 1168),
+            new ListingAttribute(100037, "Region of Origin", "Hong Kong", 156)) with { LeafCategoryId = 100353 };
+        var p = MapOk(l, Schema.Value);
+        Assert.Equal("Polyester", Cell(p.Rows[0], 100134));
+        Assert.Equal("Hồng Kông", Cell(p.Rows[0], 100037));
+        Assert.DoesNotContain(p.Warnings, w => w.Contains("100134") || w.Contains("100037"));
+        Assert.Empty(p.MissingAttributeValues);
+    }
+
+    [Fact]
+    public void CotTuyChinh_NhieuPhanDichDuoc_KhongDungValIdChoCaChuoi()
+    {
+        // "Lace, Linen" val_id 1248 (= "Ren"): cả hai phần dịch theo EN và đều có trong danh sách ánh xạ.
+        var p = MapOk(WithAttrs(new ListingAttribute(100134, "Material", "Lace, Linen", 1248)), Schema.Value);
+        Assert.Equal("Ren;Lanh", Cell(p.Rows[0], 100134));
+        Assert.DoesNotContain(p.Warnings, w => w.Contains("100134"));
+    }
 }

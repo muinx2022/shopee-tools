@@ -3,7 +3,7 @@
   "name": "Shopee Seller Sync",
   "version": "1.0.0",
   "minimum_chrome_version": "111",
-  "description": "Đồng bộ danh sách SP của shop đang mở trên Seller Centre lên Hub (app Shopee Upload dùng để xem và chống xuất trùng); có nút hiển thị (đăng) tất cả bản nháp đủ điều kiện và nút xoá tất cả bản nháp (xác nhận bằng cách gõ số lượng); xoá SP đang bán theo yêu cầu của app (Hub), xác nhận bằng cách gõ số SP",
+  "description": "Đồng bộ danh sách SP của shop đang mở trên Seller Centre lên Hub (app Shopee Upload dùng để xem và chống xuất trùng); có nút hiển thị (đăng) tất cả bản nháp đủ điều kiện và nút xoá tất cả bản nháp (xác nhận bằng cách gõ số lượng); xoá SP đang bán theo yêu cầu của app (Hub), xác nhận bằng cách gõ số SP; gắn video cho SP đang bán / bản nháp (video lấy từ app Shopee Upload chạy cùng máy, lái giao diện sửa SP của Seller Centre)",
   "permissions": ["storage", "cookies", "tabs"],
   "host_permissions": [
     "https://banhang.shopee.vn/*",

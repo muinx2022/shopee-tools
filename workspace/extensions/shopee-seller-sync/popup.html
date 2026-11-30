@@ -15,7 +15,8 @@
     #syncBtn { background: #ee4d2d; color: #fff; width: 100%; }
     #syncBtn:disabled { opacity: .6; cursor: default; }
     .subrow { text-align: right; margin-top: 4px; }
-    #optBtn { background: none; color: #675f5a; padding: 2px 4px; font: 12px "Segoe UI", Arial, sans-serif; text-decoration: underline; }
+    #optBtn, #dlCheck { background: none; color: #675f5a; padding: 2px 4px; font: 12px "Segoe UI", Arial, sans-serif; text-decoration: underline; }
+    #hubSrc { margin-top: 6px; font-size: 12px; color: #675f5a; white-space: pre-line; }
     #result { margin-top: 6px; white-space: pre-line; }
     #result:empty { display: none; }
     #last { margin-top: 8px; padding-top: 8px; border-top: 1px solid #ebe7e3; color: #675f5a; white-space: pre-line; }
@@ -37,6 +38,13 @@
     #pubGo { width: auto; } #pubStopBtn { margin-top: 8px; }
     #pubBtn:disabled, #pubGo:disabled, #pubStopBtn:disabled { opacity: .6; cursor: default; }
     #pubPanel { margin-top: 8px; } #pubSummary { white-space: pre-line; margin-bottom: 6px; }
+    /* 3b. Video (chàm = gắn video lên SP; bản nháp được đăng luôn) */
+    .vid-zone { margin-top: 14px; padding: 10px; border: 1px solid #a5b4fc; background: #eef2ff; border-radius: 8px; }
+    .vz-title { font-weight: 700; color: #3730a3; margin-bottom: 6px; }
+    #vidBtn, #vidGo, #vidStopBtn { background: #4338ca; color: #fff; width: 100%; }
+    #vidGo { width: auto; } #vidStopBtn, #vidErrBtn, #vidUnvBtn { margin-top: 8px; }
+    #vidBtn:disabled, #vidGo:disabled, #vidStopBtn:disabled { opacity: .6; cursor: default; }
+    #vidPanel { margin-top: 8px; } #vidSummary { white-space: pre-line; margin-bottom: 6px; }
     /* 4. Vùng nguy hiểm (dưới cùng, viền đỏ) */
     .danger-zone { margin-top: 22px; padding: 10px; border: 1px solid #fca5a5; background: #fef2f2; border-radius: 8px; }
     .dz-title { font-weight: 700; color: #991b1b; margin-bottom: 6px; }
@@ -49,7 +57,8 @@
 
     <!-- 1. Đồng bộ + ô kết quả chung -->
     <button id="syncBtn" type="button">Đồng bộ SP</button>
-    <div class="subrow"><button id="optBtn" type="button">Cài đặt Hub</button></div>
+    <div class="subrow"><button id="dlCheck" type="button" hidden>Kiểm yêu cầu xoá</button><button id="optBtn" type="button">Cài đặt Hub</button></div>
+    <div id="hubSrc" hidden></div>
     <div id="result"></div>
     <div id="last"></div>
 
@@ -83,6 +92,21 @@
         <button id="pubCancel" type="button" class="grey">Huỷ</button>
       </div>
       <button id="pubStopBtn" type="button" hidden>Dừng hiển thị</button>
+    </div>
+
+    <!-- 3b. Video -->
+    <div class="vid-zone">
+      <div class="vz-title">Video</div>
+      <button id="vidBtn" type="button">Gắn video cho SP có video</button>
+      <div id="vidPanel" hidden>
+        <div id="vidSummary"></div>
+        <button id="vidGo" type="button">Xác nhận</button>
+        <button id="vidCopy" type="button" class="grey" hidden>Chép danh sách bỏ qua</button>
+        <button id="vidCancel" type="button" class="grey">Huỷ</button>
+      </div>
+      <button id="vidStopBtn" type="button" hidden>Dừng gắn video</button>
+      <button id="vidErrBtn" type="button" class="grey" hidden>Chép lỗi</button>
+      <button id="vidUnvBtn" type="button" class="grey" hidden>Chép chưa xác minh</button>
     </div>
 
     <!-- 4. Vùng nguy hiểm -->

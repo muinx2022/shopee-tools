@@ -759,10 +759,13 @@
 
         <!-- ══════════ MÀN "ĐỒNG BỘ SHOPEE" (GĐ10b, chỉ xem: dữ liệu extension đẩy lên Hub) ══════════ -->
         <Grid Grid.Row="2" Grid.RowSpan="2" Margin="0,0,0,10" Visibility="{Binding IsSyncScreen, Converter={StaticResource BoolToVis}}">
+            <!-- 3 cột: danh sách shop (hẹp) | điều khiển (cố định, cuộn dọc) | lưới SP (lấp phần còn lại). -->
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="330" />
+                <ColumnDefinition Width="270" />
                 <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="460" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" MinWidth="420" />
             </Grid.ColumnDefinitions>
 
             <!-- ── Trái: shop đã đồng bộ trên Hub ── -->
@@ -785,7 +788,7 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type local:HubShopRow}">
                                 <StackPanel>
-                                    <TextBlock FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis">
+                                    <TextBlock FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap">
                                         <Run Text="{Binding Name, Mode=OneWay}" />
                                         <Run Text="{Binding ShopId, Mode=OneWay}" Foreground="{StaticResource TextMutedBrush}" FontWeight="Normal" />
                                     </TextBlock>
@@ -793,142 +796,155 @@
                                         <Run Text="{Binding LastSyncText, Mode=OneWay}" />
                                         <Run Text="{Binding StaleText, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
                                     </TextBlock>
-                                    <TextBlock x:Name="counts" Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap" Text="{Binding CountsText}" />
-                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextTrimming="CharacterEllipsis" Text="{Binding LinkedText}" />
+                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap" Text="{Binding LinkedText}" />
                                 </StackPanel>
-                                <DataTemplate.Triggers>
-                                    <DataTrigger Binding="{Binding HasDuplicates}" Value="True">
-                                        <Setter TargetName="counts" Property="Foreground" Value="{StaticResource DangerBrush}" />
-                                    </DataTrigger>
-                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                     <Border Grid.Row="3" Background="{StaticResource BrandTintBrush}" BorderBrush="{StaticResource BrandTintBorderBrush}"
                             BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
-                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Text="{Binding SyncHintText}" />
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Text="{Binding SyncHintText}" />
+                            <!-- GĐ11a: máy chủ video cục bộ cho extension (cổng, hoặc lý do không mở được). -->
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,6,0,0" Text="{Binding VideoServerText}"
+                                       AutomationProperties.Name="Trạng thái máy chủ video" />
+                        </StackPanel>
                     </Border>
                 </Grid>
             </Border>
 
-            <!-- ── Phải: SP của shop đang chọn ── -->
+            <!-- ── Giữa: điều khiển của shop đang chọn (ghép, lọc, chọn/xoá, tab trạng thái, tìm kiếm) ── -->
             <Border Grid.Column="2" Style="{StaticResource card}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Style="{StaticResource h2}" Text="{Binding SelectedHubShop.Display, FallbackValue='Chọn shop bên trái', TargetNullValue='Chọn shop bên trái'}" />
+
+                        <!-- Thống kê SP của shop đang chọn (trước nằm trong thẻ shop ở cột trái); đỏ khi có SKU trùng; ẩn khi chưa chọn shop. -->
+                        <TextBlock FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" Text="{Binding SelectedHubShop.CountsText}"
+                                   Visibility="{Binding SelectedHubShop, Converter={x:Static local:NullToVisibility.WhenNotNull}}"
+                                   AutomationProperties.Name="Thống kê SP của shop đang chọn">
+                            <TextBlock.Style>
+                                <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource caption}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding SelectedHubShop.HasDuplicates}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+
+                        <!-- GĐ15: ghép shop bán ↔ shop bên app check đơn (lưu trên Hub, dùng chung mọi máy). Cột hẹp: nhãn, ô chọn, rồi hàng nút xuống dòng. -->
+                        <StackPanel Margin="0,2,0,8">
+                            <TextBlock Margin="0,0,0,4" Text="Shop bên check đơn:" />
+                            <ComboBox ItemsSource="{Binding OrdersShops}" SelectedItem="{Binding PickedOrdersShop}"
+                                      DisplayMemberPath="Display" AutomationProperties.Name="Shop bên check đơn"
+                                      ToolTip="Chọn shop bên app check đơn rồi bấm &quot;Ghép&quot; (chưa lưu cho tới khi bấm và xác nhận)" />
+                            <WrapPanel Margin="0,6,0,0">
+                                <Button Margin="0,0,8,0" Padding="10,2" Content="Ghép" Command="{Binding LinkOrdersShopCommand}"
+                                        ToolTip="Lưu ghép lên Hub — áp dụng cho mọi máy" AutomationProperties.Name="Ghép shop check đơn" />
+                                <Button Margin="0,0,8,0" Padding="10,2" Content="Dùng gợi ý" Command="{Binding UseSuggestedOrdersShopCommand}"
+                                        AutomationProperties.Name="Dùng gợi ý shop check đơn" />
+                                <Button Padding="10,2" Content="Bỏ ghép" Command="{Binding ClearOrdersShopCommand}"
+                                        AutomationProperties.Name="Bỏ ghép shop check đơn" />
+                            </WrapPanel>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding OrdersLinkText}" />
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Text="{Binding OrdersShopError}" />
+                        </StackPanel>
+
+                        <!-- GĐ15: lọc "SP đang hoạt động không bán được trong N ngày". Chưa ghép shop check đơn thì mờ. -->
+                        <StackPanel Margin="0,0,0,8">
+                            <WrapPanel IsEnabled="{Binding UnsoldControlsEnabled}">
+                                <CheckBox VerticalAlignment="Center" Margin="0,0,8,0" Content="Lọc SP không bán được trong" IsChecked="{Binding UnsoldFilterOn}"
+                                          AutomationProperties.Name="Bật lọc không bán được"
+                                          ToolTip="Chỉ hiện SP đang hoạt động, đăng đủ lâu, và không có đơn (không huỷ) trong khoảng này. 1 tháng = 30 ngày." />
+                                <ComboBox MinWidth="120" ItemsSource="{Binding UnsoldPeriods}" SelectedItem="{Binding UnsoldPeriod}"
+                                          AutomationProperties.Name="Khoảng không bán được" />
+                                <TextBox Style="{StaticResource num}" Width="64" Margin="8,0,0,0" Text="{Binding UnsoldCustomDays, UpdateSourceTrigger=PropertyChanged}"
+                                         Visibility="{Binding IsUnsoldCustom, Converter={StaticResource BoolToVis}}"
+                                         AutomationProperties.Name="Số ngày không bán được" ToolTip="{Binding UnsoldCustomDaysHint, Mode=OneWay}" />
+                            </WrapPanel>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldDisabledHint}"
+                                       Visibility="{Binding UnsoldDisabledHint, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                            <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldSummary}"
+                                       Visibility="{Binding UnsoldSummary, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                            <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,2,0,0" Foreground="{StaticResource WarningBrush}" Text="{Binding UnsoldWarning}"
+                                       Visibility="{Binding UnsoldWarning, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Cảnh báo dữ liệu đơn" />
+
+                            <!-- Lọc theo tab trạng thái + tìm kiếm (đặt ngay dưới ô lọc "không bán được", trước khối chọn/xoá). -->
+                            <WrapPanel Margin="0,6,0,6">
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabAllText}" IsChecked="{Binding IsShopeeTabAll}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabLiveText}" IsChecked="{Binding IsShopeeTabLive}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabDraftText}" IsChecked="{Binding IsShopeeTabDraft}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabGoneText}" IsChecked="{Binding IsShopeeTabGone}" Margin="0,0,16,4" />
+                            </WrapPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox Text="{Binding ShopeeSearch, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Tìm theo tên, SKU, itemId"
+                                         ToolTip="Tìm theo tên / SKU / itemId (mới hoặc gốc)" />
+                                <CheckBox Grid.Column="1" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
+                                          VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
+                                <Button Grid.Column="2" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
+                                        AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
+                            </Grid>
+
+                            <!-- GĐ15 đợt 2 / 2b: chọn SP → tạo yêu cầu xoá trên Hub (extension xoá thật). Hiện ở chế độ thủ công (lọc tắt, có shop) hoặc khi lọc "không bán được" đang áp được; lọc bật mà không áp được thì ẩn.
+                                 Gọn một dải (lưới SP phía dưới cần chỗ): nút chọn / đếm / nút yêu cầu xoá trên một hàng WrapPanel. -->
+                            <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}"
+                                        AutomationProperties.Name="Chọn SP để yêu cầu xoá">
+                                <WrapPanel>
+                                    <Button Padding="10,2" Margin="0,0,8,0" Content="{Binding SelectAllText}" Command="{Binding SelectAllUnsoldCommand}"
+                                            AutomationProperties.Name="Chọn tất cả SP đang hiện" />
+                                    <Button Padding="10,2" Margin="0,0,10,0" Content="Bỏ chọn" Command="{Binding ClearUnsoldSelectionCommand}"
+                                            AutomationProperties.Name="Bỏ chọn tất cả" />
+                                    <TextBlock VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
+                                               AutomationProperties.Name="Số SP đã chọn" />
+                                    <Button Padding="12,2" Foreground="{StaticResource DangerBrush}" FontWeight="Medium"
+                                            Content="{Binding DeleteButtonText}" Command="{Binding RequestDeleteCommand}"
+                                            AutomationProperties.Name="Yêu cầu xoá SP đã chọn"
+                                            ToolTip="Tạo yêu cầu xoá trên Hub; extension trên Seller Centre của đúng shop sẽ xoá thật. Xoá trên Shopee không hoàn tác được." />
+                                </WrapPanel>
+                                <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteModeText}"
+                                           AutomationProperties.Name="Chế độ xoá" />
+                                <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteDisabledReason}"
+                                           Visibility="{Binding DeleteDisabledReason, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                           AutomationProperties.Name="Lý do chưa yêu cầu xoá được" />
+                            </StackPanel>
+                            <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding DeleteMessage}"
+                                       Visibility="{Binding DeleteMessage, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Kết quả yêu cầu xoá" />
+
+                            <!-- Trạng thái yêu cầu xoá gần nhất của shop (ẩn khi chưa có yêu cầu nào): một dòng + nút Huỷ khi còn pending. -->
+                            <Border Margin="0,6,0,0" Padding="8,3" CornerRadius="6" Background="{StaticResource SubtleBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                    BorderThickness="1" Visibility="{Binding HasDeleteStatus, Converter={StaticResource BoolToVis}}"
+                                    AutomationProperties.Name="Trạng thái yêu cầu xoá">
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Margin="12,0,0,0" Padding="10,1" VerticalAlignment="Center" Content="Huỷ yêu cầu"
+                                            Command="{Binding CancelDeleteRequestCommand}" AutomationProperties.Name="Huỷ yêu cầu xoá" />
+                                    <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding DeleteStatusText}" />
+                                </DockPanel>
+                            </Border>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,4,0,0"
+                                       Text="{Binding DeleteStatusError}" Visibility="{Binding DeleteStatusError, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- ── Phải: lưới SP của shop đang chọn ── -->
+            <Border Grid.Column="4" Style="{StaticResource card}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Style="{StaticResource h2}" Text="{Binding SelectedHubShop.Display, FallbackValue='Chọn shop bên trái', TargetNullValue='Chọn shop bên trái'}" />
-
-                    <!-- GĐ15: ghép shop bán ↔ shop bên app check đơn (lưu trên Hub, dùng chung mọi máy). -->
-                    <StackPanel Grid.Row="1" Margin="0,2,0,8">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" MaxWidth="360" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock VerticalAlignment="Center" Margin="0,0,8,0" Text="Shop bên check đơn:" />
-                            <ComboBox Grid.Column="1" ItemsSource="{Binding OrdersShops}" SelectedItem="{Binding PickedOrdersShop}"
-                                      DisplayMemberPath="Display" AutomationProperties.Name="Shop bên check đơn"
-                                      ToolTip="Chọn shop bên app check đơn rồi bấm &quot;Ghép&quot; (chưa lưu cho tới khi bấm và xác nhận)" />
-                            <Button Grid.Column="2" Margin="8,0,0,0" Padding="10,2" Content="Ghép" Command="{Binding LinkOrdersShopCommand}"
-                                    ToolTip="Lưu ghép lên Hub — áp dụng cho mọi máy" AutomationProperties.Name="Ghép shop check đơn" />
-                            <Button Grid.Column="3" Margin="8,0,0,0" Padding="10,2" Content="Dùng gợi ý" Command="{Binding UseSuggestedOrdersShopCommand}"
-                                    AutomationProperties.Name="Dùng gợi ý shop check đơn" />
-                            <Button Grid.Column="4" Margin="8,0,0,0" Padding="10,2" Content="Bỏ ghép" Command="{Binding ClearOrdersShopCommand}"
-                                    AutomationProperties.Name="Bỏ ghép shop check đơn" />
-                        </Grid>
-                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding OrdersLinkText}" />
-                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Text="{Binding OrdersShopError}" />
-                    </StackPanel>
-
-                    <!-- GĐ15: lọc "SP đang hoạt động không bán được trong N ngày". Chưa ghép shop check đơn thì mờ. -->
-                    <StackPanel Grid.Row="2" Margin="0,0,0,8">
-                        <WrapPanel IsEnabled="{Binding UnsoldControlsEnabled}">
-                            <CheckBox VerticalAlignment="Center" Margin="0,0,8,0" Content="Lọc SP không bán được trong" IsChecked="{Binding UnsoldFilterOn}"
-                                      AutomationProperties.Name="Bật lọc không bán được"
-                                      ToolTip="Chỉ hiện SP đang hoạt động, đăng đủ lâu, và không có đơn (không huỷ) trong khoảng này. 1 tháng = 30 ngày." />
-                            <ComboBox MinWidth="120" ItemsSource="{Binding UnsoldPeriods}" SelectedItem="{Binding UnsoldPeriod}"
-                                      AutomationProperties.Name="Khoảng không bán được" />
-                            <TextBox Style="{StaticResource num}" Width="64" Margin="8,0,0,0" Text="{Binding UnsoldCustomDays, UpdateSourceTrigger=PropertyChanged}"
-                                     Visibility="{Binding IsUnsoldCustom, Converter={StaticResource BoolToVis}}"
-                                     AutomationProperties.Name="Số ngày không bán được" ToolTip="{Binding UnsoldCustomDaysHint, Mode=OneWay}" />
-                        </WrapPanel>
-                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldDisabledHint}" />
-                        <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldSummary}" />
-                        <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,2,0,0" Foreground="{StaticResource WarningBrush}" Text="{Binding UnsoldWarning}"
-                                   AutomationProperties.Name="Cảnh báo dữ liệu đơn" />
-
-                        <!-- GĐ15 đợt 2 / 2b: chọn SP → tạo yêu cầu xoá trên Hub (extension xoá thật). Hiện ở chế độ thủ công (lọc tắt, có shop) hoặc khi lọc "không bán được" đang áp được; lọc bật mà không áp được thì ẩn.
-                             Gọn một dải (lưới SP phía dưới cần chỗ): nút chọn / đếm / nút yêu cầu xoá trên một hàng WrapPanel. -->
-                        <StackPanel Margin="0,6,0,0" Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}"
-                                    AutomationProperties.Name="Chọn SP để yêu cầu xoá">
-                            <WrapPanel>
-                                <Button Padding="10,2" Margin="0,0,8,0" Content="{Binding SelectAllText}" Command="{Binding SelectAllUnsoldCommand}"
-                                        AutomationProperties.Name="Chọn tất cả SP đang hiện" />
-                                <Button Padding="10,2" Margin="0,0,10,0" Content="Bỏ chọn" Command="{Binding ClearUnsoldSelectionCommand}"
-                                        AutomationProperties.Name="Bỏ chọn tất cả" />
-                                <TextBlock VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
-                                           AutomationProperties.Name="Số SP đã chọn" />
-                                <Button Padding="12,2" Foreground="{StaticResource DangerBrush}" FontWeight="Medium"
-                                        Content="{Binding DeleteButtonText}" Command="{Binding RequestDeleteCommand}"
-                                        AutomationProperties.Name="Yêu cầu xoá SP đã chọn"
-                                        ToolTip="Tạo yêu cầu xoá trên Hub; extension trên Seller Centre của đúng shop sẽ xoá thật. Xoá trên Shopee không hoàn tác được." />
-                            </WrapPanel>
-                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteModeText}"
-                                       AutomationProperties.Name="Chế độ xoá" />
-                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,3,0,0" Text="{Binding DeleteDisabledReason}"
-                                       Visibility="{Binding DeleteDisabledReason, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
-                                       AutomationProperties.Name="Lý do chưa yêu cầu xoá được" />
-                        </StackPanel>
-                        <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding DeleteMessage}"
-                                   Visibility="{Binding DeleteMessage, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
-                                   AutomationProperties.Name="Kết quả yêu cầu xoá" />
-
-                        <!-- Trạng thái yêu cầu xoá gần nhất của shop (ẩn khi chưa có yêu cầu nào): một dòng + nút Huỷ khi còn pending. -->
-                        <Border Margin="0,6,0,0" Padding="8,3" CornerRadius="6" Background="{StaticResource SubtleBrush}" BorderBrush="{StaticResource BorderBrush}"
-                                BorderThickness="1" Visibility="{Binding HasDeleteStatus, Converter={StaticResource BoolToVis}}"
-                                AutomationProperties.Name="Trạng thái yêu cầu xoá">
-                            <DockPanel LastChildFill="True">
-                                <Button DockPanel.Dock="Right" Margin="12,0,0,0" Padding="10,1" VerticalAlignment="Center" Content="Huỷ yêu cầu"
-                                        Command="{Binding CancelDeleteRequestCommand}" AutomationProperties.Name="Huỷ yêu cầu xoá" />
-                                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding DeleteStatusText}" />
-                            </DockPanel>
-                        </Border>
-                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,4,0,0"
-                                   Text="{Binding DeleteStatusError}" Visibility="{Binding DeleteStatusError, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
-                    </StackPanel>
-
-                    <WrapPanel Grid.Row="3" Margin="0,0,0,6">
-                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabAllText}" IsChecked="{Binding IsShopeeTabAll}" Margin="0,0,10,4" />
-                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabLiveText}" IsChecked="{Binding IsShopeeTabLive}" Margin="0,0,10,4" />
-                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabDraftText}" IsChecked="{Binding IsShopeeTabDraft}" Margin="0,0,10,4" />
-                        <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabGoneText}" IsChecked="{Binding IsShopeeTabGone}" Margin="0,0,16,4" />
-                    </WrapPanel>
-                    <Grid Grid.Row="4" Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBox Text="{Binding ShopeeSearch, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Tìm theo tên, SKU, itemId"
-                                 ToolTip="Tìm theo tên / SKU / itemId (mới hoặc gốc)" />
-                        <CheckBox Grid.Column="1" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
-                                  VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
-                        <Button Grid.Column="2" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
-                                AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
-                    </Grid>
-                    <TextBlock Grid.Row="5" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeProductsStatus}" />
-                    <ListView Grid.Row="6" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
+                    <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeProductsStatus}" />
+                    <ListView Grid.Row="1" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="{x:Type ListViewItem}">
                                 <Style.Triggers>

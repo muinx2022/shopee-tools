@@ -89,6 +89,7 @@ public sealed class MainWindowScreensTests
                 Assert.Equal(AppScreen.Config, vm.Screen);
                 Assert.True(Visible(w, "Xuất xlsx"));
                 Assert.False(Visible(w, "SP trên Shopee"));
+                Assert.False(Visible(w, "Trạng thái máy chủ video"));   // GĐ11a: dòng trạng thái chỉ ở màn Đồng bộ Shopee
                 Assert.False(Visible(w, "Ảnh bảng size"));          // phần cấu hình đã chuyển sang tab Cấu hình
                 Assert.False(Visible(w, "Danh sách lượt xuất"));
                 Assert.True(Visible(w, "Màn Đồng bộ Shopee"));       // thanh tab đủ ba tab
@@ -100,6 +101,7 @@ public sealed class MainWindowScreensTests
                 Assert.Equal(AppScreen.ShopeeSync, vm.Screen);
                 Assert.Equal(7, vm.SelectedHubShop!.ShopId);
                 Assert.True(Visible(w, "SP trên Shopee"));
+                Assert.True(Visible(w, "Trạng thái máy chủ video"));
                 Assert.False(Visible(w, "Xuất xlsx"));
                 Assert.Equal(2, vm.ShopeeProducts.Count);   // tab Tất cả = SP còn (SP thứ 3 đã mất)
 

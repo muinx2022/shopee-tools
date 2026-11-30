@@ -275,11 +275,12 @@ public static class MassUploadMapper
             ? col.Title
             : a.Name.Trim();
 
-    /// <summary>Giá trị thuộc tính cho dòng bù mô tả: dịch qua từ điển (cả chuỗi, không thì từng phần ", "), phần chưa dịch
-    /// giữ EN.</summary>
+    /// <summary>Giá trị thuộc tính cho dòng bù mô tả: một giá trị có val_id → tên VN theo value_id (như cột thuộc tính); không thì dịch
+    /// qua từ điển (cả chuỗi, không thì từng phần ", "), phần chưa dịch giữ EN.</summary>
     private static string AttributeText(AttributeDictionary dictionary, ListingAttribute a)
     {
         var whole = a.Value.Trim();
+        if (SplitParts(whole).Count <= 1 && dictionary.TryTranslateById(a.Id, a.ValId, out var byId)) return MassUploadText.Clean(byId);
         if (dictionary.TryTranslate(a.Id, whole, out var all)) return all;
         return string.Join(", ", SplitParts(whole).Select(p => dictionary.TryTranslate(a.Id, p, out var vn) ? vn : p));
     }
@@ -756,37 +757,79 @@ public static class MassUploadMapper
                 return key.Length == 0 ? null : candidates.FirstOrDefault(v => AttributeKey(v) == key);
             }
 
-            // Kiểu danh sách: chỉ nhận giá trị có trong HiddenAttr (bản dịch, hoặc chính chữ EN nếu Shopee dùng y vậy).
-            // Tùy chỉnh: bản dịch từ điển.
-            string? Resolve(string part)
+            // Bản dịch từ điển → giá trị ghi ra. Kiểu danh sách: chỉ nhận giá trị có trong HiddenAttr, ghi đúng chuỗi của mẫu.
+            // Tùy chỉnh: cặp gõ tay / luật mẫu ghi thẳng. Tên VN lấy từ file sinh (get_attribute_tree) theo CHỮ EN có thể là rác hoặc
+            // khác nghĩa với giá trị của ngành này nên CHỈ nhận khi nằm trong danh sách ánh xạ của mẫu (không có → chưa giải được).
+            // Theo VAL_ID thì giá trị đúng là cái Shopee gắn cho value_id đó: nhận luôn, nằm trong danh sách ánh xạ thì ghi đúng chuỗi
+            // của mẫu, không thì ghi chính tên VN đã làm sạch.
+            string? Accept(string vietnamese, bool fromTree, bool byValId = false)
             {
-                if (Direct(part) is { } exact) return exact;
-                var translated = dictionary.TryTranslate(attrId, part, out var vn) ? MassUploadText.Clean(vn) : null;
-                if (!isList) return translated;
-                return allowed.FirstOrDefault(v => translated is not null && string.Equals(v, translated, StringComparison.OrdinalIgnoreCase))
-                       ?? allowed.FirstOrDefault(v => string.Equals(v, part, StringComparison.OrdinalIgnoreCase));
+                var cleaned = MassUploadText.Clean(vietnamese);
+                var key = AttributeKey(cleaned);
+                if (key.Length == 0) return isList || fromTree ? null : cleaned;
+                if (isList) return allowed.FirstOrDefault(v => AttributeKey(v) == key);
+                if (!fromTree) return cleaned;
+                return candidates.FirstOrDefault(v => AttributeKey(v) == key) ?? (byValId ? cleaned : null);
             }
+
+            // Dịch theo chữ EN của từ điển. Kiểu danh sách nhận thêm chính chữ EN nếu Shopee dùng y vậy.
+            string? ResolveEn(string part)
+            {
+                var translated = dictionary.TryTranslate(attrId, part, out var vn, out var fromTree) ? Accept(vn, fromTree) : null;
+                if (!isList) return translated;
+                var key = AttributeKey(part);
+                return translated ?? (key.Length == 0 ? null : allowed.FirstOrDefault(v => AttributeKey(v) == key));
+            }
+
+            // Tra theo val_id (trùng value_id của cây thuộc tính): chính xác hơn chữ EN vì Hub và Shopee có thể gọi cùng giá trị
+            // bằng chữ khác nhau ("China" / "Mainland China").
+            string? ResolveById() =>
+                src.ValId != 0 && dictionary.TryTranslateById(attrId, src.ValId, out var vn, out var fromTree) ? Accept(vn, fromTree, byValId: true) : null;
+
+            string? Resolve(string part) => Direct(part) ?? ResolveEn(part);
+
+            // Giá trị MỘT phần có val_id (chọn từ danh sách Shopee): khớp thẳng mẫu → val_id → dịch chữ EN. Giá trị nhiều phần thì
+            // val_id chỉ ứng với phần đầu ("Lace, Linen" → 1248 = Ren) nên không dùng ở đây (xem bên dưới).
+            var parts = SplitParts(whole);
+            var byIdFirst = parts.Count <= 1 && src.ValId != 0;
+            string? ResolveWhole() => byIdFirst ? Direct(whole) ?? ResolveById() ?? ResolveEn(whole) : Resolve(whole);
 
             // Cả chuỗi giải được → 1 giá trị. Không thì tách ", " — nhưng CHỈ dùng các phần khi MỌI phần đều giải được
             // (dấu phẩy có thể là một phần của giá trị: địa chỉ "Số 10, Đường ABC, Hà Nội").
             var values = new List<string>();
             var unresolved = new List<string>();
-            if (Resolve(whole) is { } single) values.Add(single);
+            var others = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // giá trị nguồn là "Others" → xếp cuối khi phải cắt
+            if (ResolveWhole() is { } single) values.Add(single);
             else
             {
-                var parts = SplitParts(whole);
                 var resolved = parts.Select(Resolve).ToList();
-                if (parts.Count > 1 && resolved.All(r => r is not null)) values.AddRange(resolved.Select(r => r!));
+                void AddResolved()
+                {
+                    for (var i = 0; i < parts.Count; i++)
+                    {
+                        if (resolved[i] is not { } r) continue;
+                        values.Add(r);
+                        if (string.Equals(parts[i], "Others", StringComparison.OrdinalIgnoreCase)) others.Add(r);
+                    }
+                }
+                if (parts.Count > 1 && resolved.All(r => r is not null)) AddResolved();
+                // Nhiều phần mà KHÔNG phần nào tự giải được: val_id (ứng với phần đầu) là chỗ dựa duy nhất.
+                else if (parts.Count > 1 && resolved.All(r => r is null) && ResolveById() is { } byId)
+                {
+                    values.Add(byId);
+                    warnings.Add($"thuộc tính {label}: giá trị nhiều phần \"{whole}\" chưa dịch được, lấy theo val_id {src.ValId} → \"{byId}\"");
+                }
                 else
                 {
                     unresolved.AddRange(parts.Where((_, i) => resolved[i] is null));
-                    // Có phần khớp THẲNG danh sách của mẫu ("voan, Ren" → "voan") → giữ phần khớp được, bỏ phần còn lại. Phần chỉ dịch
-                    // được qua từ điển không tính (thuộc tính tùy chỉnh chữ EN giữ luật cũ).
-                    var partlyMatched = parts.Any(p => Direct(p) is not null);
+                    // Giữ phần giải được, bỏ phần còn lại kèm cảnh báo khi: cột danh sách ("Hong Kong, China" → "Trung Quốc"); có phần
+                    // khớp THẲNG danh sách của mẫu ("voan, Ren" → "voan"); hoặc giá trị chọn từ danh sách Shopee (val_id khác 0) mà
+                    // có phần giải được ("Batik, Others, Plain, thêu" → bỏ "thêu"). Chữ tự gõ (val_id 0) ở cột tùy chỉnh không thuộc
+                    // các ca này: dấu phẩy có thể là một phần của giá trị nên giữ luật cũ bên dưới.
+                    var partlyMatched = parts.Any(p => Direct(p) is not null) || (src.ValId != 0 && resolved.Any(r => r is not null));
                     if (isList || partlyMatched)
                     {
-                        // Danh sách: ưu tiên phần khớp được ("Hong Kong, China" → "Trung Quốc").
-                        values.AddRange(resolved.Where(r => r is not null).Select(r => r!));
+                        AddResolved();
                         warnings.Add($"thuộc tính {label}: bỏ phần chưa có trong từ điển/danh sách: {string.Join(", ", unresolved)}");
                     }
                     else if (src.ValId == 0 || mandatory)
@@ -811,7 +854,8 @@ public static class MassUploadMapper
             if (values.Count > maxValues)
             {
                 warnings.Add($"thuộc tính {label}: {values.Count} giá trị → {maxValues}");
-                values = values.Take(maxValues).ToList();
+                // "Others"/"Khác" là giá trị chung chung: khi phải cắt thì xếp xuống cuối ("Others, Shorts" → "Shorts", không phải "Khác").
+                values = values.OrderBy(v => others.Contains(v) || AttributeKey(v) == "khác" ? 1 : 0).Take(maxValues).ToList();
             }
             if (values.Count == 0)
             {

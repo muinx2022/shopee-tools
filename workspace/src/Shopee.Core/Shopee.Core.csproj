@@ -31,6 +31,11 @@
   <ItemGroup>
     <!-- Từ điển thuộc tính EN → VN cho Đăng Hàng Loạt (bản mặc định của AttributeDictionary). -->
     <EmbeddedResource Include="MassUpload\AttributeDictionary.json" LogicalName="Shopee.Core.MassUpload.AttributeDictionary.json" />
+    <!-- Giá trị thuộc tính EN/value_id → VN của mọi ngành lá, sinh từ get_attribute_tree. Tra theo chữ EN: cặp gõ tay → luật mẫu gõ
+         tay → cặp file này. Giá trị một phần có val_id thì val_id (file này) thắng cặp gõ tay.
+         Sinh lại: plan 2026-11-17-app-dang-sp-shopee-mass-upload.md, mục "Từ điển thuộc tính từ get_attribute_tree".
+         WithCulture="false": MSBuild hiểu ".vi" trong tên file là culture tiếng Việt và đẩy vào satellite assembly. -->
+    <EmbeddedResource Include="MassUpload\AttributeTree.vi.json" WithCulture="false" LogicalName="Shopee.Core.MassUpload.AttributeTree.vi.json" />
     <!-- GĐ8b: danh sách phân loại chuẩn (nhóm + giá trị → mã) của Shopee theo ngành cấp 1 (VariationStandard). -->
     <EmbeddedResource Include="MassUpload\VariationStandard.json" LogicalName="Shopee.Core.MassUpload.VariationStandard.json" />
   </ItemGroup>

@@ -75,6 +75,7 @@ test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xo�
   assert.deepEqual(apis, [
     "/api/selleraccount/shop_info/", "/api/v3/opt/mpsku/list/v2/search_product_list", "/api/v3/mpsku/list/v2/get_draft_product_list",
     "/api/tool/mass_product/delete_product/", "/api/tool/mass_product/publish_product/", "/api/v3/product/delete_product/",
+    "/api/v3/product/get_product_info",                                                  // GĐ11b: ĐỌC (GET) parent_sku + video_list của một SP
   ]);
   // Chỉ MỘT chỗ POST (makePostTo, dùng cho cả hai API ghi) trong sync-core; không có PUT / DELETE / PATCH ở bất kỳ file nào.
   assert.equal([...core.matchAll(/method:\s*"POST"/g)].length, 1);
@@ -93,8 +94,13 @@ test("page-bridge.js: hằng ORIGIN / PATH / PATH_DELETE_LIVE / TAG khớp sync-
   assert.equal(pick(bridge, "PATH"), core.match(/publishDraft: "([^"]+)"/)[1]);
   assert.equal([...bridge.matchAll(/method:\s*"POST"/g)].length, 1);
   assert.equal(pick(bridge, "PATH_DELETE_LIVE"), core.match(/deleteLive: "([^"]+)"/)[1]);
-  // đường dẫn API trong cầu nối đúng hai hằng: hiển thị bản nháp + xoá SP đang bán; không có đường xoá bản nháp.
+  // đường dẫn API trong cầu nối: hai đường GHI (hiển thị bản nháp + xoá SP đang bán; không có đường xoá bản nháp) + tiền tố chỉ NGHE của GĐ11b (WATCH_PREFIX, không gửi gì tới đó).
   assert.deepEqual([...bridge.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]), [pick(bridge, "PATH"), pick(bridge, "PATH_DELETE_LIVE")]);
+  assert.equal(pick(bridge, "WATCH_PREFIX"), "/api/");
+  assert.equal(pick(bridge, "WATCH_PREFIX"), pick(core, "VIDEO_WATCH_PREFIX"));                                    // cùng tiền tố nghe với sync-core (parseBridgeEvent)
+  const skipList = (src, name) => src.match(new RegExp(`const ${name} = (?:Object\\.freeze\\()?\\[([^\\]]*)\\]`))?.[1].match(/"[^"]+"/g).join(",");
+  assert.equal(skipList(bridge, "WATCH_SKIP"), '"/get_","/search_","/check_"');
+  assert.equal(skipList(bridge, "WATCH_SKIP"), skipList(core, "VIDEO_WATCH_SKIP"));                                // cùng danh sách path đọc bị bỏ qua ở hai phía
   assert.equal(bridge.includes("/api/tool/mass_product/delete_product/"), false);
   const code = bridge.replace(/\/\*[\s\S]*?\*\//g, "");                                          // bỏ comment (có ghi URL ví dụ)
   assert.equal([...code.matchAll(/https?:\/\/[^\s"'`)]+/g)].filter((m) => m[0] !== "https://banhang.shopee.vn").length, 0);
@@ -111,7 +117,7 @@ test("nối dây: mọi id popup.js dùng có trong popup.html; mọi loại tin
   const caseTypes = (code) => new Set([...code.matchAll(/case "([A-Z_]+)"/g)].map((m) => m[1]));
   const sentTypes = (code) => new Set([...code.matchAll(/type: "([A-Z_]+)"/g)].map((m) => m[1]));
   const content = src("content.js");
-  const toContent = [...sentTypes(popupJs)].filter((t) => t !== "OPEN_OPTIONS");
+  const toContent = [...sentTypes(popupJs)].filter((t) => t !== "OPEN_OPTIONS" && t !== "HUB_INFO");   // HUB_INFO: hỏi background (cấu hình Hub do app cấp), không đi tới content
   assert.deepEqual(toContent.filter((t) => !caseTypes(content).has(t)), []);
   const bgTypes = caseTypes(src("background.js"));
   assert.deepEqual([...sentTypes(content)].filter((t) => !bgTypes.has(t)), []);

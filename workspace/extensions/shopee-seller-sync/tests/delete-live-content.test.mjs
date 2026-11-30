@@ -110,6 +110,7 @@ const setup = ({
         sendMessage: async (msg) => {
           state.sent.push(msg.type);
           switch (msg.type) {
+            case "SELLER_APP_MODE": return { quiet: false };                            // Brave thường: background trả đúng khuôn { quiet: boolean } (không đúng khuôn ⇒ content bỏ lượt tự kiểm)
             case "SELLER_SYNC_COOKIES": return { cds: "cds-abc", shopUserId: "5" };
             case "SELLER_SYNC_PUSH": state.syncs++; if (gates.push) await gates.push; return pushResult ?? { kind: "ok", response: { gone: 0, finalized: true } };
             case "SELLER_LOCK_ACQUIRE": state.lockKinds = [...(state.lockKinds ?? []), msg.kind]; return lock.acquire({ owner: tabId, kind: msg.kind });
@@ -823,26 +824,27 @@ test("2c: nút nổi 'Xác nhận lại lần xoá trước' xong cũng tải l�
   assert.equal(old.state.session.has(NOTE_KEY), false);
 });
 
-test("2c: bố trí nút nổi — thứ tự Đồng bộ → ô kết quả chung → 'Yêu cầu từ app' → Bản nháp (xanh) → Vùng nguy hiểm (đỏ); khối yêu cầu ẩn khi không có việc", async () => {
+test("2c: bố trí nút nổi (dock giữa đáy) — khối 'Yêu cầu từ app' + panel + ô kết quả xếp chồng PHÍA TRÊN, hàng nút Đồng bộ → Bản nháp → Video → (vạch) → Xoá ở ĐÁY; khối yêu cầu ẩn khi không có việc", async () => {
   const src = readSrc(fileURLToPath(new URL("../content.js", import.meta.url)));
-  const htmlAt = src.indexOf('<div class="box">');
+  const htmlAt = src.indexOf('<div class="dock">');
   const htmlEnd = src.indexOf('button = root.querySelector(".sync");');
   assert.ok(htmlAt >= 0 && htmlEnd > htmlAt, "không thấy khối HTML nút nổi trong content.js");
   const html = src.slice(htmlAt, htmlEnd);
   const at = (needle) => { const i = html.indexOf(needle); assert.ok(i >= 0, needle); return i; };
-  const sync = at('class="sync"');
-  const note = at('class="note"');
-  const lblock = at('class="lblock"');
+  const bar = at('class="bar"');
+  const lblock = at('lblock');
   const reqTitle = at("Yêu cầu từ app");
-  const pubTitle = at(">Bản nháp<");
+  const note = at('class="note"');
+  const sync = at('class="sync"');
   const pub = at('class="ok pub"');
-  const dz = at("Vùng nguy hiểm");
+  const vbtn = at('class="vid vbtn"');
+  const vsep = at('class="vsep"');
   const del = at('class="danger del"');
-  assert.ok(sync < note && note < lblock && lblock < reqTitle && reqTitle < pubTitle && pubTitle < pub && pub < dz && dz < del, "sai thứ tự khối");
-  for (const cls of ["lview", "lreconf", "lwarn", "lpanel", "lstop"]) assert.ok(html.indexOf(`"${cls}`) > lblock || html.indexOf(` ${cls}"`) > lblock, cls);
-  for (const cls of ["lview", "lreconf", "lwarn", "lstop"]) {
+  assert.ok(lblock < reqTitle && reqTitle < note && note < bar, "khối yêu cầu + ô kết quả phải nằm TRÊN hàng nút");
+  assert.ok(bar < sync && sync < pub && pub < vbtn && vbtn < vsep && vsep < del, "sai thứ tự hàng nút");
+  for (const cls of ["lview", "lreconf", "lwarn", "lpanel", "lstop"]) {
     const i = html.indexOf(cls);
-    assert.ok(i > lblock && i < pubTitle, `${cls} phải nằm trong khối Yêu cầu từ app`);
+    assert.ok(i > lblock && i < bar, `${cls} phải nằm trong khối Yêu cầu từ app, phía trên hàng nút`);
   }
   const idle = setup({ live: ids(3), hub: { requestId: 5, shopId: 7, items: ids(3), excluded: [], none: true } });
   await settle();

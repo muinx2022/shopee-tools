@@ -339,17 +339,17 @@ public class MassUploadMapperTests
         {
             new ListingAttribute(100022, "Gender", "Female", 652),       // cột "Giới tính", từ điển → Nữ
             new ListingAttribute(999999, "Weird Thing", "Bar", 0),        // không cột, không từ điển → giữ EN
-            new ListingAttribute(100134, "Material", "Plastic, Gold", 0), // cột "Chất liệu", dịch được 1 phần
+            new ListingAttribute(100134, "Material", "Unobtainium, Gold", 0), // cột "Chất liệu", dịch được 1 phần
             new ListingAttribute(100155, "Occasion", "Birthday", 0),      // đã đủ 100 ký tự trước dòng này → không thêm
         };
         const string title = "Vòng tay bạc nữ đính đá phong cách Hàn Quốc";
         var adv = MapOk(OneTier([10_000], description: "Ngắn.", attributes: attrs), AdvancedSchema);
-        Assert.Equal($"Ngắn.\n{title}\nGiới tính: Nữ\nWeird Thing: Bar\nChất liệu: Plastic, Vàng",
+        Assert.Equal($"Ngắn.\n{title}\nGiới tính: Nữ\nWeird Thing: Bar\nChất liệu: Unobtainium, Vàng",
             Cell(adv.Rows[0], MassUploadMapper.ColDescription));
 
         // Bản basic không có cột thuộc tính → tên EN, giá trị vẫn dịch qua từ điển.
         var basic = MapOk(OneTier([10_000], description: "Ngắn.", attributes: attrs), BasicSchema);
-        Assert.Equal($"Ngắn.\n{title}\nGender: Nữ\nWeird Thing: Bar\nMaterial: Plastic, Vàng",
+        Assert.Equal($"Ngắn.\n{title}\nGender: Nữ\nWeird Thing: Bar\nMaterial: Unobtainium, Vàng",
             Cell(basic.Rows[0], MassUploadMapper.ColDescription));
     }
 
@@ -470,7 +470,7 @@ public class MassUploadMapperTests
     public void Mandatory_danh_sach_khong_dich_duoc_thi_NeedsFix_va_liet_ke_cap_thieu()
     {
         var l = Fixture("pdp-2tang-8model.json");
-        var attrs = l.Attributes.Select(a => a.Id == 100022 ? a with { Value = "Kids" } : a).ToList();
+        var attrs = l.Attributes.Select(a => a.Id == 100022 ? a with { Value = "Kids", ValId = 0 } : a).ToList();
         var p = MapOk(l with { Attributes = attrs }, AdvancedSchema);
         Assert.True(p.NeedsFix);
         Assert.Contains(p.NeedsFixReasons, r => r.Contains("100022") && r.Contains("Kids"));
@@ -514,20 +514,20 @@ public class MassUploadMapperTests
             [
                 new ListingAttribute(100022, "Gender", "Female", 652),
                 new ListingAttribute(100037, "Country of Origin", "Atlantis", 77),  // EN có sẵn của Shopee, MANDATORY
-                new ListingAttribute(100134, "Material", "Plastic, Gold", 0),        // tự gõ, OPTIONAL, dịch được 1 phần
-                new ListingAttribute(100155, "Occasion", "Party", 1400),             // EN có sẵn, OPTIONAL, không dịch được
+                new ListingAttribute(100134, "Material", "Unobtainium, Gold", 0),        // tự gõ, OPTIONAL, dịch được 1 phần
+                new ListingAttribute(100155, "Occasion", "Moonlight Gala", 1400),    // EN có sẵn, OPTIONAL, không dịch được
             ]);
             var p = MapOk(l, schema);
             Assert.Equal("Atlantis", Cell(p.Rows[0], Origin));
             Assert.Contains(p.Warnings, w => w.Contains("ghi nguyên cả chuỗi EN \"Atlantis\""));
             Assert.Contains(new MissingAttributeValue(100037, "Country of Origin", "Atlantis"), p.MissingAttributeValues);
             // Không dịch được HẾT → không tách: ghi nguyên cả chuỗi (không còn "Vàng" lẻ).
-            Assert.Equal("Plastic, Gold", Cell(p.Rows[0], Material));
-            Assert.Contains(p.Warnings, w => w.Contains("tự gõ") && w.Contains("\"Plastic, Gold\""));
+            Assert.Equal("Unobtainium, Gold", Cell(p.Rows[0], Material));
+            Assert.Contains(p.Warnings, w => w.Contains("tự gõ") && w.Contains("\"Unobtainium, Gold\""));
             Assert.DoesNotContain(p.MissingAttributeValues, m => m.AttrId == 100134); // chữ tự gõ không cần từ điển
             Assert.False(p.Rows[0].ContainsKey(Occasion));
-            Assert.Contains(p.Warnings, w => w.Contains("bỏ giá trị chưa có trong từ điển: \"Party\""));
-            Assert.Contains(new MissingAttributeValue(100155, "Occasion", "Party"), p.MissingAttributeValues);
+            Assert.Contains(p.Warnings, w => w.Contains("bỏ giá trị chưa có trong từ điển: \"Moonlight Gala\""));
+            Assert.Contains(new MissingAttributeValue(100155, "Occasion", "Moonlight Gala"), p.MissingAttributeValues);
             Assert.False(p.NeedsFix);
         }
         finally { HarvestTestData.TryDelete(dir); }
@@ -541,12 +541,12 @@ public class MassUploadMapperTests
             new ListingAttribute(100022, "Gender", "Female", 652),
             new ListingAttribute(101067, "Manufacturer/trader name", "Công ty A; chi nhánh B", 0),
             new ListingAttribute(101068, "Manufacturer/trader address", "Số 10, Đường ABC, Hà Nội", 0),
-            new ListingAttribute(100037, "Country of Origin", "Hong Kong, China", 0),
+            new ListingAttribute(100037, "Country of Origin", "Atlantis, China", 0),
         ]);
         var p = MapOk(l, AdvancedSchema);
         Assert.Equal("Công ty A, chi nhánh B", Cell(p.Rows[0], "ps_product_global_attribute.101067")); // ";" → ","
         Assert.Equal("Số 10, Đường ABC, Hà Nội", Cell(p.Rows[0], "ps_product_global_attribute.101068"));
-        Assert.Equal("Hong Kong, China", Cell(p.Rows[0], Origin)); // cột tùy chỉnh: không tách lấy "Trung Quốc" lẻ
+        Assert.Equal("Atlantis, China", Cell(p.Rows[0], Origin)); // cột tùy chỉnh: không tách lấy "Trung Quốc" lẻ
         Assert.Contains(p.Warnings, w => w.Contains("\"Số 10, Đường ABC, Hà Nội\""));
         Assert.Empty(p.MissingAttributeValues);
     }
@@ -572,6 +572,156 @@ public class MassUploadMapperTests
             Assert.Contains(new MissingAttributeValue(100037, "Country of Origin", "Hong Kong"), p.MissingAttributeValues);
             Assert.Contains(new MissingAttributeValue(100022, "Gender", "Alien"), p.MissingAttributeValues);
             Assert.False(p.NeedsFix);
+        }
+        finally { HarvestTestData.TryDelete(dir); }
+    }
+
+    // ── Tra theo val_id (dự phòng sau Direct + dịch EN) ───────────────────────────────────────────────────────────────
+
+    private static AttributeDictionary Dict(string json) =>
+        AttributeDictionary.Load(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json)));
+
+    [Fact]
+    public void Val_id_cot_danh_sach_ghi_dung_chuoi_cua_mau_khong_canh_bao_khong_missing()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var schema = TemplateSchema.Load(AddHiddenAttr(dir, Origin, 100026, "Trung Quốc", "Việt Nam"));
+            // Mặc định: "China" dịch được bằng chữ EN, ra cùng kết quả.
+            var l = OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "China", 35)]);
+            var p = MapOk(l, schema);
+            Assert.Equal("Trung Quốc", Cell(p.Rows[0], Origin));
+            Assert.DoesNotContain(p.Warnings, w => w.Contains("100037"));
+            Assert.Empty(p.MissingAttributeValues);
+
+            // Từ điển chỉ có value_id (chữ EN không dịch được): ghi đúng chuỗi của mẫu (khác hoa thường) nhờ val_id.
+            var idOnly = Dict("""{"attributes":{"100037":{"ids":{"35":"TRUNG quốc"}}}}""");
+            var q = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Zhongguo", 35)]),
+                schema, dictionary: idOnly);
+            Assert.Equal("Trung Quốc", Cell(q.Rows[0], Origin));
+            Assert.DoesNotContain(q.Warnings, w => w.Contains("100037"));
+            Assert.Empty(q.MissingAttributeValues);
+            Assert.DoesNotContain(q.NeedsFixReasons, x => x.Contains("100037"));
+
+            // Tên VN theo val_id không nằm trong danh sách của mẫu → vẫn bỏ + cảnh báo + missing như cũ.
+            var other = TemplateSchema.Load(AddHiddenAttr(dir, Origin, 100026, "Việt Nam", "Nhật Bản"));
+            var r = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Zhongguo", 35)]),
+                other, dictionary: idOnly);
+            Assert.False(r.Rows[0].ContainsKey(Origin));
+            Assert.Contains(r.Warnings, w => w.Contains("bỏ phần chưa có") && w.Contains("Zhongguo"));
+            Assert.Contains(new MissingAttributeValue(100037, "Country of Origin", "Zhongguo"), r.MissingAttributeValues);
+        }
+        finally { HarvestTestData.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void Val_id_cot_tuy_chinh_va_val_id_0_hoac_la_thi_khong_dung()
+    {
+        var idOnly = Dict("""{"attributes":{"100037":{"ids":{"35":"Trung Quốc"}}}}""");
+        // Cột tùy chỉnh (Xuất xứ của 100026): giá trị một phần chưa dịch được → lấy theo val_id.
+        var p = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Zhongguo", 35)]),
+            AdvancedSchema, dictionary: idOnly);
+        Assert.Equal("Trung Quốc", Cell(p.Rows[0], Origin));
+        Assert.DoesNotContain(p.Warnings, w => w.Contains("100037"));
+        Assert.Empty(p.MissingAttributeValues);
+
+        // val_id 0 (tự gõ) → ghi nguyên chuỗi tự gõ (luật cũ); val_id không có trong từ điển → bỏ giá trị lạ như cũ.
+        var typed = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Zhongguo", 0)]),
+            AdvancedSchema, dictionary: idOnly);
+        Assert.Equal("Zhongguo", Cell(typed.Rows[0], Origin));
+        var unknown = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Zhongguo", 77)]),
+            AdvancedSchema, dictionary: idOnly);
+        Assert.False(unknown.Rows[0].ContainsKey(Origin));
+        Assert.Contains(unknown.Warnings, w => w.Contains("bỏ giá trị chưa có") && w.Contains("Zhongguo"));
+        Assert.Contains(new MissingAttributeValue(100037, "Country of Origin", "Zhongguo"), unknown.MissingAttributeValues);
+    }
+
+    [Fact]
+    public void Val_id_chi_ung_voi_phan_dau_nen_gia_tri_nhieu_phan_chi_dung_khi_khong_phan_nao_giai_duoc()
+    {
+        // "Lace, Linen" val_id 1248 (= "Ren"). Cột tùy chỉnh của ngành 100026 không có danh sách ánh xạ nên cổng EN chặn "Ren"/"Lanh"
+        // của file sinh: không phần nào tự giải được → dự phòng theo val_id (ứng với phần đầu) = "Ren", kèm cảnh báo. Ca cả hai phần
+        // dịch được ("Ren;Lanh") ở MassUploadVietnameseAttributeTests.
+        var l = OneTier([10_000], attributes: [new ListingAttribute(100134, "Material", "Lace, Linen", 1248)]);
+        var p = MapOk(l, AdvancedSchema);
+        Assert.Equal("Ren", Cell(p.Rows[0], Material));
+        Assert.Contains(p.Warnings, w => w.Contains("100134") && w.Contains("val_id 1248"));
+
+        // Cột danh sách 1 giá trị: giữ giá trị đầu của các phần dịch được.
+        var dir = NewTempDir();
+        try
+        {
+            var schema = TemplateSchema.Load(AddHiddenAttr(dir, Material, 100026, "Ren", "Lanh"));
+            var q = MapOk(l, schema);
+            Assert.Equal("Ren", Cell(q.Rows[0], Material));
+            Assert.Contains(q.Warnings, w => w.Contains("2 giá trị → 1"));
+            Assert.Empty(q.MissingAttributeValues);
+        }
+        finally { HarvestTestData.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void Val_id_gia_tri_nhieu_phan_khong_phan_nao_giai_duoc_thi_lay_theo_val_id_va_ghi_canh_bao()
+    {
+        var idOnly = Dict("""{"attributes":{"100037":{"ids":{"35":"Trung Quốc"}}}}""");
+        var p = MapOk(OneTier([10_000], attributes: [new ListingAttribute(100037, "Country of Origin", "Foo, Bar", 35)]),
+            AdvancedSchema, dictionary: idOnly);
+        Assert.Equal("Trung Quốc", Cell(p.Rows[0], Origin));
+        Assert.Contains(p.Warnings, w => w.Contains("100037") && w.Contains("val_id 35"));
+        Assert.DoesNotContain(p.Warnings, w => w.Contains("bỏ"));
+    }
+
+    [Fact]
+    public void Gia_tri_nhieu_phan_co_phan_tu_go_giu_phan_dich_duoc_bo_phan_la_va_khong_dung_val_id()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            // Cột danh sách. val_id 1248 (= "Ren", có trong danh sách) KHÔNG được dùng cho cả chuỗi vì có phần tự dịch được.
+            var schema = TemplateSchema.Load(AddHiddenAttr(dir, Material, 100026, "Vàng", "Bạc", "Ren"));
+            var l = OneTier([10_000], attributes: [new ListingAttribute(100134, "Material", "Gold, thêu, Silver", 1248)]);
+            var p = MapOk(l, schema);
+            Assert.Equal("Vàng", Cell(p.Rows[0], Material));
+            Assert.Contains(p.Warnings, w => w.Contains("100134") && w.Contains("bỏ phần chưa có") && w.Contains("thêu"));
+            Assert.Equal([new MissingAttributeValue(100134, "Material", "thêu")], p.MissingAttributeValues);
+        }
+        finally { HarvestTestData.TryDelete(dir); }
+    }
+
+    [Fact]
+    public void Mo_ta_bu_dung_val_id_cho_gia_tri_mot_phan_chua_dich_theo_EN()
+    {
+        var idOnly = Dict("""{"attributes":{"100037":{"ids":{"35":"Trung Quốc"}}}}""");
+        var attrs = new[]
+        {
+            new ListingAttribute(100022, "Gender", "Female", 652),
+            new ListingAttribute(100037, "Country of Origin", "Zhongguo", 35),
+            new ListingAttribute(100134, "Material", "Gold", 0),
+            new ListingAttribute(100155, "Occasion", "Birthday", 0), // cho đủ 100 ký tự
+        };
+        var p = MapOk(OneTier([10_000], description: "Ngắn.", attributes: attrs), AdvancedSchema, dictionary: idOnly);
+        var desc = Cell(p.Rows[0], MassUploadMapper.ColDescription);
+        Assert.Contains(": Trung Quốc", desc);
+        Assert.DoesNotContain("Zhongguo", desc);
+    }
+
+    [Fact]
+    public void Cot_danh_sach_phai_cat_thi_Others_xuong_cuoi()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var schema = TemplateSchema.Load(AddHiddenAttr(dir, Material, 100026, "Khác", "Ren"));
+            string Run(string value)
+            {
+                var l = OneTier([10_000], attributes: [new ListingAttribute(100134, "Material", value, 0)]);
+                var p = MapOk(l, schema);
+                return Cell(p.Rows[0], Material);
+            }
+            Assert.Equal("Ren", Run("Others, Lace"));   // trước đây ra "Khác" (giá trị đầu)
+            Assert.Equal("Ren", Run("Lace, Others"));
+            Assert.Equal("Khác", Run("Others"));         // chỉ có Others thì vẫn ghi
         }
         finally { HarvestTestData.TryDelete(dir); }
     }

@@ -19,6 +19,7 @@
     #testBtn { background: #e5e1dd; color: #2c2724; }
     #status { margin-top: 14px; white-space: pre-line; }
     .ok { color: #1f8a4c; } .bad { color: #c22b1e; }
+    #appCfg { margin: 0 0 16px; padding: 8px 10px; border-radius: 8px; background: #eef7f1; color: #1f6b3d; white-space: pre-line; }
   </style>
 </head>
 <body>
@@ -27,6 +28,8 @@
     <p>Extension gửi danh sách SP của shop (đọc trên Seller Centre) lên Hub để app Shopee Upload xem và chống xuất trùng. Thông tin dưới đây
       chỉ lưu trong trình duyệt này (chrome.storage.local). Extension không bao giờ gửi cookie / phiên đăng nhập Shopee lên Hub.</p>
 
+    <p id="appCfg" hidden></p>
+
     <label for="url">URL Hub</label>
     <input id="url" type="url" placeholder="https://api.schedra.net" autocomplete="off">
     <div class="hint">https://… hoặc http://localhost:cổng (máy này là Hub).</div>
@@ -34,6 +37,10 @@
     <label for="token">Token (X-Api-Token)</label>
     <input id="token" type="password" autocomplete="off">
     <div class="hint">Token chung các app đang dùng — hỏi người quản lý Hub.</div>
+
+    <label for="appPort">Cổng app Shopee Upload</label>
+    <input id="appPort" type="number" min="1024" max="65535" step="1" placeholder="17890" autocomplete="off">
+    <div class="hint">Cổng máy chủ video cục bộ của app Shopee Upload (127.0.0.1) — dùng cho nút "Gắn video". Để trống = 17890. Gọi app bằng chính token ở trên.</div>
 
     <div class="actions">
       <button id="saveBtn" type="button">Lưu</button>

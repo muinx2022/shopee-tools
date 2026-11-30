@@ -1,0 +1,770 @@
+// Gắn video (GĐ11b) — phần THUẦN trong sync-core.js: lập kế hoạch (phân nhóm bản nháp / SP đang bán, hỏi app, kiểm "đã có video"), MỘT bước một SP trên trang sửa với DOM giả
+// (thứ tự gán file → Xác nhận → chờ xử lý → bấm đúng nút theo loại SP → xác nhận bằng tin của cầu nối + get_product_info), timeout từng bước, không gắn đè, SKU lệch, chuyển bytes theo mẩu,
+// tin của page-bridge, báo cáo.
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { readSrc } from "./read-src.mjs";
+
+const SRC = readSrc(fileURLToPath(new URL("../sync-core.js", import.meta.url)));
+const loadCore = () => {
+  const ctx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console });
+  vm.runInContext(SRC, ctx);
+  return ctx.__shopeeSellerSyncCore;
+};
+const core = loadCore();
+const { VIDEO, VIDEO_UI } = core;
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const ok = (data) => ({ code: 0, message: "succ", data });
+const same = (a, b) => assert.equal(Buffer.compare(Buffer.from(a), Buffer.from(b)), 0);
+
+// ══ Kế hoạch ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Seller Centre giả cho bước lập kế hoạch. live: [{ id, sku }] (sku "" = ô SKU rỗng); drafts: [{ id, sku, flag }]; infoOf(id, isDraft) → { sku, videos } | "novideolist" | "throw" | "429";
+ * shopIds: dãy shop_id trả lần lượt (đổi giữa chừng).
+ */
+const world = ({ live = [], drafts = [], infoOf = (id) => ({ sku: null, videos: 0 }), shopIds = [7] } = {}) => {
+  const st = { infoCalls: [], shopCalls: 0 };
+  const skuOfLive = (id) => live.find((l) => l.id === id)?.sku;
+  const skuOfDraft = (id) => drafts.find((d) => d.id === id)?.sku;
+  const fetchJson = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: shopIds[Math.min(st.shopCalls++, shopIds.length - 1)], name: "shopA" });
+    if (u.pathname.endsWith("/get_draft_product_list")) {
+      const n = Number(u.searchParams.get("page_number"));
+      const size = Math.min(Number(u.searchParams.get("page_size")), 48);
+      return ok({ products: drafts.slice((n - 1) * size, n * size).map((d) => ({ id: d.id, name: `Nháp ${d.id}`, parent_sku: d.sku, validation_flag: d.flag })), page_info: { total: drafts.length } });
+    }
+    if (u.pathname.endsWith("/search_product_list")) return ok({ products: live.map((l) => ({ id: l.id, name: `Live ${l.id}`, parent_sku: l.sku })), page_info: { cursor: "", total: live.length } });
+    if (u.pathname === "/api/v3/product/get_product_info") {
+      const id = Number(u.searchParams.get("product_id"));
+      const isDraft = u.searchParams.get("is_draft") === "true";
+      st.infoCalls.push({ id, isDraft, url: url });
+      const spec = infoOf(id, isDraft);
+      if (spec === "429") throw new Error(core.RATE_LIMIT_MSG);
+      if (spec === "throw") throw new Error("HTTP 500");
+      if (spec === "novideolist") return ok({ product_info: { parent_sku: "x" } });
+      return ok({ product_info: { parent_sku: spec.sku ?? (isDraft ? skuOfDraft(id) : skuOfLive(id)), video_list: Array.from({ length: spec.videos }, (_, i) => ({ vid: `v${i}` })) } });
+    }
+    throw new Error("URL lạ " + url);
+  };
+  return { st, fetchJson };
+};
+
+/** App giả: planOf(item) → { status, reason?, itemIdGoc?, bytes? }. Ghi lại các cụm đã hỏi. */
+const fakeApp = (planOf) => {
+  const asked = [];
+  const videoPlan = async (shopId, items) => {
+    asked.push({ shopId, items: plain(items) });
+    return { ok: true, items: items.map((it) => ({ productId: it.productId, sku: it.sku, durationSec: 12, ...planOf(it) })) };
+  };
+  return { asked, videoPlan };
+};
+const READY = (it) => ({ status: "ready", reason: "", itemIdGoc: 500000 + it.productId, bytes: 1_000_000 });
+const mkDeps = (w, videoPlan, extra = {}) => {
+  const waits = [];
+  return { waits, deps: { fetchJson: w.fetchJson, cds: "cds-abc", sleep: async (ms) => { waits.push(ms); }, random: () => 0, log: () => {}, videoPlan, ...extra } };
+};
+
+test("kế hoạch: phân nhóm — đang bán không SKU bỏ qua; bản nháp: trùng id SP đang bán / bit 16 tắt / không SKU bỏ qua; chỉ ứng viên còn lại được hỏi app (kind đúng); app skip + đã có video bỏ qua; còn lại là SẼ GẮN", async () => {
+  const w = world({
+    live: [{ id: 1, sku: "A1" }, { id: 2, sku: "" }, { id: 3, sku: "A3" }, { id: 4, sku: "A4" }],
+    drafts: [{ id: 10, sku: "B10", flag: 31 }, { id: 11, sku: "B11", flag: 15 }, { id: 3, sku: "B3-trung-id-live", flag: 31 }, { id: 13, sku: "", flag: 31 }, { id: 14, sku: "B14", flag: 16 }, { id: 15, sku: "B15" }],
+    infoOf: (id, isDraft) => ({ sku: undefined, videos: !isDraft && id === 4 ? 1 : 0 }),
+  });
+  const app = fakeApp((it) => (it.sku === "A3" ? { status: "skip", reason: "chưa có video trên ổ" } : READY(it)));
+  const { deps } = mkDeps(w, app.videoPlan);
+  const r = await core.prepareAttachVideo(deps);
+  assert.equal(r.ok, true, r.error);
+  // chỉ ứng viên hợp lệ được hỏi app: live A1, A3, A4 + draft B10, B14 (flag 16 = chỉ bit 16)
+  assert.deepEqual(app.asked.map((a) => a.shopId), [7]);
+  assert.deepEqual(app.asked[0].items, [
+    { productId: 1, sku: "A1", kind: "live" }, { productId: 3, sku: "A3", kind: "live" }, { productId: 4, sku: "A4", kind: "live" },
+    { productId: 10, sku: "B10", kind: "draft" }, { productId: 14, sku: "B14", kind: "draft" },
+  ]);
+  const reasons = Object.fromEntries(r.plan.skipped.map((s) => [s.sku ?? `#${s.productId}`, s.reason]));
+  assert.equal(reasons["#2"] ?? reasons[""], "không có SKU");
+  assert.equal(reasons.B11, "chưa đủ điều kiện hiển thị");
+  assert.equal(reasons["B3-trung-id-live"], "trùng id SP đang bán");
+  assert.equal(reasons.B15, "chưa đủ điều kiện hiển thị");                               // thiếu validation_flag = không đoán
+  assert.equal(r.plan.skipped.find((s) => s.productId === 13).reason, "không có SKU");
+  assert.equal(reasons.A3, "chưa có video trên ổ");                                      // lý do app nêu, giữ nguyên
+  assert.equal(reasons.A4, "đã có video");                                               // get_product_info có video_list
+  assert.deepEqual(plain(r.plan.items.map((i) => [i.productId, i.sku, i.kind])), [[1, "A1", "live"], [10, "B10", "draft"], [14, "B14", "draft"]]);
+  assert.deepEqual([r.plan.liveCount, r.plan.draftCount, r.plan.skipped.length, r.empty], [1, 2, 7, false]);
+  assert.equal(r.plan.items[0].itemIdGoc, 500001);
+  assert.deepEqual(plain(r.plan.skipReasons).map((g) => g.reason).sort(), ["chưa có video trên ổ", "chưa đủ điều kiện hiển thị", "không có SKU", "trùng id SP đang bán", "đã có video"].sort());
+  // get_product_info chỉ cho dòng app báo ready: đúng id và đúng is_draft
+  assert.deepEqual(w.st.infoCalls.map((c) => [c.id, c.isDraft]), [[1, false], [4, false], [10, true], [14, true]]);
+});
+
+test("kế hoạch: tóm tắt 'Sẽ gắn video cho X SP (A đang bán, B bản nháp — bản nháp sẽ được HIỂN THỊ (đăng)) của <shop> (shop_id N); bỏ qua Y' + lý do; kế hoạch rỗng không có 'Bấm Xác nhận'", async () => {
+  const w = world({ live: [{ id: 1, sku: "A1" }, { id: 2, sku: "" }], drafts: [{ id: 10, sku: "B10", flag: 31 }, { id: 11, sku: "B11", flag: 0 }] });
+  const r = await core.prepareAttachVideo(mkDeps(w, fakeApp(READY).videoPlan).deps);
+  const s = core.summarizeVideoPlan(r.plan);
+  assert.equal(s.text.split("\n")[0], "Sẽ gắn video cho 2 SP (1 đang bán, 1 bản nháp — bản nháp sẽ được HIỂN THỊ (đăng)) của shopA (shop_id 7); bỏ qua 2.");
+  assert.match(s.text, /Bỏ qua theo lý do: .*không có SKU ×1.*chưa đủ điều kiện hiển thị ×1/);
+  assert.match(s.text, /Bấm Xác nhận để gắn video\.$/);
+  assert.deepEqual([s.count, s.liveCount, s.draftCount, s.skippedCount, s.planId === r.plan.planId], [2, 1, 1, 2, true]);
+  const onlyLive = core.summarizeVideoPlan({ ...r.plan, items: r.plan.items.filter((i) => i.kind === "live"), draftCount: 0 });
+  assert.doesNotMatch(onlyLive.text, /HIỂN THỊ/);                                           // không có bản nháp thì không nhắc đăng
+  const none = await core.prepareAttachVideo(mkDeps(world({ live: [{ id: 1, sku: "" }] }), fakeApp(READY).videoPlan).deps);
+  assert.equal(none.empty, true);
+  const t = core.summarizeVideoPlan(none.plan).text;
+  assert.match(t, /^Không có SP nào đủ điều kiện để gắn video của shopA \(shop_id 7\); bỏ qua 1\./);
+  assert.doesNotMatch(t, /Bấm Xác nhận/);
+  assert.deepEqual(core.videoSkipLines([{ productId: 2, sku: null, name: "SP không SKU", reason: "không có SKU" }, { productId: 3, sku: "A3", name: "", reason: "đã có video" }]), ["SP không SKU\tkhông có SKU", "A3\tđã có video"]);
+});
+
+test("kế hoạch: app không trả lời / từ chối → ok:false 'Chưa mở app Shopee Upload / sai cổng', KHÔNG gọi get_product_info; app thiếu kết quả / sai dạng / trạng thái lạ → bỏ qua kèm lý do (không bao giờ coi là sẵn sàng)", async () => {
+  const w = world({ live: [{ id: 1, sku: "A1" }] });
+  const down = await core.prepareAttachVideo(mkDeps(w, async () => ({ ok: false, kind: "unreachable", reason: "Chưa mở app Shopee Upload / sai cổng (127.0.0.1:17890)" })).deps);
+  assert.deepEqual([down.ok, /Chưa mở app Shopee Upload \/ sai cổng/.test(down.error)], [false, true]);
+  const thrown = await core.prepareAttachVideo(mkDeps(w, async () => { throw new Error("boom"); }).deps);
+  assert.match(thrown.error, /không gọi được app Shopee Upload: boom/);
+  const noReason = await core.prepareAttachVideo(mkDeps(w, async () => ({ ok: false })).deps);
+  assert.match(noReason.error, /Chưa mở app Shopee Upload \/ sai cổng/);
+  assert.equal(w.st.infoCalls.length, 0);
+  const cases = [
+    ["app không trả dòng nào", () => null, /app không trả kết quả cho SP này/],
+    ["trạng thái lạ", () => ({ status: "maybe" }), /app trả trạng thái lạ \(maybe\)/],
+    ["ready thiếu itemIdGoc", () => ({ status: "ready", bytes: 5 }), /sai dạng/],
+    ["ready bytes 0", () => ({ status: "ready", itemIdGoc: 9, bytes: 0 }), /sai dạng/],
+    ["ready bytes quá 30 MB", () => ({ status: "ready", itemIdGoc: 9, bytes: VIDEO.maxBytes + 1 }), /sai dạng/],
+    ["skip không lý do", () => ({ status: "skip" }), /app bỏ qua \(không nêu lý do\)/],
+  ];
+  for (const [name, spec, want] of cases) {
+    const w2 = world({ live: [{ id: 1, sku: "A1" }] });
+    const app = { videoPlan: async (_s, items) => ({ ok: true, items: spec() === null ? [] : items.map((it) => ({ productId: it.productId, sku: it.sku, ...spec() })) }) };
+    const r = await core.prepareAttachVideo(mkDeps(w2, app.videoPlan).deps);
+    assert.equal(r.ok, true, name);
+    assert.deepEqual([r.plan.items.length, r.plan.skipped.length], [0, 1], name);
+    assert.match(r.plan.skipped[0].reason, want, name);
+    assert.equal(w2.st.infoCalls.length, 0, name);                                          // chưa "ready" thì không đọc thông tin SP
+  }
+});
+
+test("kế hoạch: hỏi app theo cụm 1000 dòng; get_product_info nghỉ 0,3–0,8 giây giữa các lần (không nghỉ trước lần đầu)", async () => {
+  const live = Array.from({ length: 2300 }, (_, i) => ({ id: i + 1, sku: `S${i + 1}` }));
+  const w = world({ live });
+  const app = fakeApp((it) => (it.productId <= 3 ? READY(it) : { status: "skip", reason: "chưa có video trên ổ" }));
+  const { deps, waits } = mkDeps(w, app.videoPlan);
+  const r = await core.prepareAttachVideo(deps);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(app.asked.map((a) => a.items.length), [1000, 1000, 300]);
+  assert.equal(r.plan.items.length, 3);
+  const pauses = waits.filter((ms) => ms >= 300 && ms <= 800);
+  assert.equal(pauses.length >= 2, true);
+  assert.equal(w.st.infoCalls.length, 3);
+  const w2 = world({ live: [{ id: 1, sku: "A" }, { id: 2, sku: "B" }, { id: 3, sku: "C" }] });
+  const m = mkDeps(w2, fakeApp(READY).videoPlan, { random: () => 0.5 });
+  await core.prepareAttachVideo(m.deps);
+  assert.equal(m.waits.filter((ms) => ms === 300 + Math.floor(0.5 * 501)).length, 2);       // 3 lần đọc → 2 lần nghỉ
+});
+
+test("kế hoạch: thiếu video_list / lỗi đọc SP → bỏ qua (không đoán là chưa có video); HTTP 429 → dừng cả kế hoạch; shop đổi giữa chừng → huỷ; không cookie → lỗi", async () => {
+  const noList = await core.prepareAttachVideo(mkDeps(world({ live: [{ id: 1, sku: "A1" }], infoOf: () => "novideolist" }), fakeApp(READY).videoPlan).deps);
+  assert.equal(noList.plan.items.length, 0);
+  assert.match(noList.plan.skipped[0].reason, /không đọc được thông tin SP.*video_list/);
+  const thrown = await core.prepareAttachVideo(mkDeps(world({ live: [{ id: 1, sku: "A1" }, { id: 2, sku: "A2" }], infoOf: (id) => (id === 1 ? "throw" : { sku: undefined, videos: 0 }) }), fakeApp(READY).videoPlan).deps);
+  assert.deepEqual(plain([thrown.plan.items.map((i) => i.sku), thrown.plan.skipped.map((s) => s.sku)]), [["A2"], ["A1"]]);
+  const limited = await core.prepareAttachVideo(mkDeps(world({ live: [{ id: 1, sku: "A1" }], infoOf: () => "429" }), fakeApp(READY).videoPlan).deps);
+  assert.equal(limited.ok, false);
+  assert.match(limited.error, /429/);
+  const changed = await core.prepareAttachVideo(mkDeps(world({ live: [{ id: 1, sku: "A1" }], shopIds: [7, 8] }), fakeApp(READY).videoPlan).deps);
+  assert.equal(changed.ok, false);
+  assert.match(changed.error, /shop đã đổi giữa lượt/);
+  const nocds = await core.prepareAttachVideo({ ...mkDeps(world(), fakeApp(READY).videoPlan).deps, cds: "" });
+  assert.equal(nocds.ok, false);
+});
+
+test("kế hoạch: bấm Huỷ trong lúc đọc → { ok:false, cancelled:true }, không đọc thêm get_product_info nào", async () => {
+  const w = world({ live: [{ id: 1, sku: "A1" }, { id: 2, sku: "A2" }, { id: 3, sku: "A3" }] });
+  let cancelled = false;
+  const { deps } = mkDeps(w, fakeApp(READY).videoPlan, { cancelled: () => cancelled, progress: (p) => { if (/Đang kiểm SP đã có video chưa: 1\//.test(p.text)) cancelled = true; } });
+  const r = await core.prepareAttachVideo(deps);
+  assert.deepEqual([r.ok, r.cancelled], [false, true]);
+  assert.equal(w.st.infoCalls.length, 1);
+});
+
+test("SKU trùng: nhiều SP trong kế hoạch có CÙNG SKU (đang bán + đang bán, đang bán + bản nháp, bản nháp + bản nháp) → bỏ qua TẤT CẢ các SP đó 'SKU trùng nhiều SP trên shop', không hỏi app, không gắn cái nào; SKU duy nhất vẫn chạy", async () => {
+  const w = world({
+    live: [{ id: 1, sku: "DUP1" }, { id: 2, sku: "DUP1" }, { id: 3, sku: "DUP2" }, { id: 4, sku: "OK4" }, { id: 5, sku: "DUP4" }],
+    drafts: [{ id: 10, sku: "DUP2", flag: 31 }, { id: 11, sku: "DUP3", flag: 31 }, { id: 12, sku: "DUP3", flag: 31 }, { id: 13, sku: "OK13", flag: 31 },
+      { id: 14, sku: "DUP4", flag: 15 }],                                   // bản nháp bit 16 tắt bị loại với lý do riêng, NHƯNG vẫn là SP có thật mang SKU DUP4 → SP đang bán DUP4 cũng thành "trùng" (không gắn)
+  });
+  const app = fakeApp(READY);
+  const r = await core.prepareAttachVideo(mkDeps(w, app.videoPlan).deps);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(plain(app.asked.flatMap((a) => a.items.map((i) => i.sku))).sort(), ["OK13", "OK4"]);   // SP trùng SKU không được hỏi app
+  assert.deepEqual(plain(r.plan.items.map((i) => i.sku)).sort(), ["OK13", "OK4"]);
+  const dups = r.plan.skipped.filter((s) => s.reason === "SKU trùng nhiều SP trên shop");
+  assert.deepEqual(plain(dups.map((s) => [s.productId, s.sku, s.kind])).sort((a, b) => a[0] - b[0]), [
+    [1, "DUP1", "live"], [2, "DUP1", "live"], [3, "DUP2", "live"], [5, "DUP4", "live"], [10, "DUP2", "draft"], [11, "DUP3", "draft"], [12, "DUP3", "draft"]]);
+  assert.equal(core.VIDEO_DUP_SKU_REASON, "SKU trùng nhiều SP trên shop");
+  assert.deepEqual(w.st.infoCalls.map((c) => c.id).sort((a, b) => a - b), [4, 13]);                                 // cũng không đọc thông tin SP của các SP trùng SKU
+  assert.match(core.summarizeVideoPlan(r.plan).text, /SKU trùng nhiều SP trên shop ×7/);
+  const d14 = r.plan.skipped.find((x) => x.productId === 14);
+  assert.equal(d14.reason, "chưa đủ điều kiện hiển thị");                                                            // bản nháp bị loại giữ lý do riêng (không ghi hai lần)
+});
+
+test("isVideoJob + URL trang sửa: live /portal/product/<id>, bản nháp /portal/product/unpublished/<id>; chỉ cùng origin, bỏ query và dấu / cuối; trang khác không khớp", () => {
+  const live = { productId: 46522, sku: "B1", kind: "live", itemIdGoc: 9, bytes: 10 };
+  const draft = { ...live, productId: 99, kind: "draft" };
+  assert.equal(core.videoEditUrl(live), "https://banhang.shopee.vn/portal/product/46522");
+  assert.equal(core.videoEditUrl(draft), "https://banhang.shopee.vn/portal/product/unpublished/99");
+  assert.equal(core.videoUrlMatches(live, "https://banhang.shopee.vn/portal/product/46522?x=1#y"), true);
+  assert.equal(core.videoUrlMatches(live, "https://banhang.shopee.vn/portal/product/46522/"), true);
+  for (const bad of ["https://banhang.shopee.vn/portal/product/46523", "https://banhang.shopee.vn/portal/product/unpublished/46522", "https://banhang.shopee.vn/portal/product/list/all",
+    "https://evil.example/portal/product/46522", "http://banhang.shopee.vn/portal/product/46522", "không phải url", ""]) assert.equal(core.videoUrlMatches(live, bad), false, bad);
+  assert.equal(core.videoUrlMatches(draft, "https://banhang.shopee.vn/portal/product/unpublished/99"), true);
+  assert.equal(core.videoUrlMatches(draft, "https://banhang.shopee.vn/portal/product/99"), false);
+  assert.equal(core.isVideoListUrl("https://banhang.shopee.vn/portal/product/list/all"), true);
+  assert.equal(core.isVideoListUrl("https://banhang.shopee.vn/portal/product/46522"), false);
+  assert.equal(core.isVideoJob(live), true);
+  for (const bad of [{ ...live, sku: " " }, { ...live, kind: "hidden" }, { ...live, itemIdGoc: "9" }, { ...live, bytes: 0 }, { ...live, bytes: VIDEO.maxBytes + 1 }, { ...live, productId: -1 }, null, "x"]) assert.equal(core.isVideoJob(bad), false, JSON.stringify(bad));
+});
+
+// ══ Một bước một SP trên DOM giả ════════════════════════════════════════════════════════════════════════════════════════════════════
+
+const makeClock = () => {
+  const c = { t: 1_000_000 };
+  c.now = () => c.t;
+  c.sleep = async (ms) => { c.t += ms; };
+  return c;
+};
+class FakeFile { constructor(parts, name, opts) { this.parts = parts; this.name = name; this.type = opts?.type; } }
+class FakeDataTransfer { constructor() { this.files = []; this.items = { add: (f) => { this.files = [f]; } }; } }
+class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = init?.bubbles === true; } }
+
+/**
+ * Trang sửa SP giả, trạng thái theo đồng hồ giả. Tuỳ chọn (null = không bao giờ): inputAfter (ms sau khi bắt đầu mới có ô video), modalDelay (sau khi gán file), processMs (sau khi bấm Xác nhận
+ * ở hộp), saveReadyMs (sau khi xử lý xong nút lưu mới bật), emit (tin cầu nối khi bấm nút lưu hoặc null = không có response), existing (khối đã có video), pageSku, videoAppearsAfterSave.
+ */
+const makePage = (clk, kind, o = {}) => {
+  const opt = { inputAfter: 0, modalDelay: 1000, processMs: 5000, saveReadyMs: 0, emit: { path: "/api/v3/product/update_product_info", status: 200, code: 0, productId: null }, existing: false, videoAppearsAfterSave: true, uploadError: null, ...o };
+  const t0 = clk.t;
+  const s = { log: [], infoCalls: [], events: [], seq: 0, saved: false, assigned: null, changeEvent: null, modalAt: null, confirmedAt: null };
+  const visible = () => [{}];
+  const el = (extra) => Object.defineProperties({ disabled: false, textContent: "", getClientRects: visible, getAttribute: () => null }, Object.getOwnPropertyDescriptors(extra));   // giữ cả getter (disabled theo đồng hồ giả)
+  const input = el({ files: null, dispatchEvent: (e) => { s.log.push("change"); s.changeEvent = e; if (opt.modalDelay !== null) s.modalAt = clk.t + opt.modalDelay; } });
+  const modalOpen = () => s.modalAt !== null && clk.t >= s.modalAt && s.confirmedAt === null;
+  const done = () => opt.existing || (s.confirmedAt !== null && opt.processMs !== null && clk.t >= s.confirmedAt + opt.processMs);
+  const confirmBtn = el({ textContent: " Xác nhận ", click: () => { s.log.push("modal-confirm"); s.confirmedAt = clk.t; } });
+  const cancelBtn = el({ textContent: "Huỷ", click: () => s.log.push("WRONG:modal-cancel") });
+  const modal = el({ textContent: "Chỉnh sửa Video  Xác nhận Huỷ", querySelectorAll: (sel) => (sel === VIDEO_UI.modalConfirm ? [confirmBtn] : [cancelBtn, confirmBtn]) });
+  const outsideConfirm = el({ textContent: "Xác nhận", click: () => s.log.push("WRONG:outside-confirm") });       // "Xác nhận" ở chỗ khác của trang
+  const saveReady = () => done() && opt.saveReadyMs !== null && clk.t >= (s.confirmedAt ?? t0) + (opt.processMs ?? 0) + opt.saveReadyMs;
+  const mkSave = (label, right) => el({
+    textContent: label,
+    get disabled() { return !(opt.existing ? true : saveReady()); },
+    click: () => {
+      s.log.push(`${right ? "" : "WRONG:"}click:${label}`);
+      s.clickAt ??= clk.t;
+      if (right) {
+        s.saved = true;
+        for (const em of [opt.emit ?? []].flat()) s.events.push({ ...em, seq: ++s.seq });                // emit: một tin, mảng tin, hoặc null (không có response)
+      }
+    },
+  });
+  const updateBtn = mkSave("Cập nhật", kind === "live");
+  const showBtn = mkSave("Hiển thị", kind === "draft");
+  const hiddenBtn = el({ textContent: kind === "live" ? "Hiển thị" : "Cập nhật", getClientRects: () => [], click: () => s.log.push("WRONG:hidden-btn") });
+  const saveHide = el({ textContent: "Lưu & Ẩn", click: () => s.log.push("WRONG:luu-an") });
+  const durationEl = el({ textContent: " 00:18 " });
+  const progressParent = { parentElement: null, tag: "parent" };
+  const progressEl = el({ textContent: "", tagName: "DIV", className: "progress-bar  big", parentElement: progressParent });
+  const block = {
+    // blockExtra(t): chữ thêm vào khối video theo đồng hồ giả (vd "Đang xử lý" còn sót cạnh thời lượng, "45%"); progressAt(t): có phần tử tiến độ / lớp phủ đang hiện không.
+    get textContent() { return (done() ? "00:18" : s.confirmedAt !== null ? "Đang xử lý" : "Thêm video") + (opt.blockExtra ? ` ${opt.blockExtra(clk.t, s)}` : ""); },
+    querySelector: (sel) => (sel === ".video-duration" && done() ? durationEl : null),
+    querySelectorAll: (sel) => (opt.progressAt && VIDEO_UI.busySelectors.includes(sel) && opt.progressAt(clk.t, s) ? [progressEl] : []),
+  };
+  const errEl = el({ textContent: "Video không hợp lệ" });
+  const document = {
+    querySelector: (sel) => {
+      if (sel === VIDEO_UI.input) return opt.inputAfter !== null && clk.t - t0 >= opt.inputAfter ? input : null;
+      if (sel === VIDEO_UI.block) return block;
+      if (sel === VIDEO_UI.duration) return done() ? durationEl : null;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === VIDEO_UI.modal) return modalOpen() ? [modal] : [];
+      if (sel === "button") return [outsideConfirm, hiddenBtn, saveHide, kind === "live" ? showBtn : updateBtn, kind === "live" ? updateBtn : showBtn];
+      if (VIDEO_UI.errorSelectors.includes(sel)) return opt.uploadError !== null && s.confirmedAt !== null && !done() && sel === VIDEO_UI.errorSelectors[0] ? [errEl] : [];
+      return [];
+    },
+  };
+  const events = { mark: () => s.seq, since: (m) => s.events.filter((e) => e.seq > m) };
+  const job = { productId: 777, sku: "B77", kind, itemIdGoc: 5, bytes: 1234, shopId: 7 };
+  const deps = {
+    ui: core.makeVideoUi({ document, DataTransfer: FakeDataTransfer, File: FakeFile, Event: FakeEvent, getComputedStyle: o.style }), events, sleep: clk.sleep, now: clk.now,
+    log: (l) => s.log.push(`log:${l}`), progress: () => {},
+    readShop: async () => (o.shopNow ?? 7),
+    getInfo: async (id, isDraft) => { s.infoCalls.push([id, isDraft]); return { sku: o.pageSku ?? job.sku, videoCount: o.infoVideos ?? (s.saved && opt.videoAppearsAfterSave ? 1 : 0) }; },
+    fetchVideo: async () => { s.log.push("fetch-video"); return new Uint8Array(job.bytes); },
+    onPhase: async (p) => { s.log.push(`phase:${p}`); return { ok: true }; },
+    getUrl: () => (o.urlAt ? o.urlAt(clk.t, s) : core.videoEditUrl(job)),
+    onSaved: async (pid) => { s.log.push(`saved:${pid}`); },
+    ...(o.deps ?? {}),
+  };
+  const origAssign = deps.ui.assignFile;
+  deps.ui.assignFile = (inp, bytes, name) => { s.log.push("assign"); s.assigned = { name, len: bytes.length }; origAssign(inp, bytes, name); };
+  return { s, deps, job, opt, input };
+};
+const runStep = async (kind, o) => {
+  const clk = makeClock();
+  const p = makePage(clk, kind, o);
+  const t0 = clk.t;
+  const r = await core.attachVideoStep(p.deps, p.job);
+  return { r, ...p, elapsed: clk.t - t0 };
+};
+
+test("bước một SP: ĐÚNG THỨ TỰ tải video → gán file → hộp Chỉnh sửa Video → Xác nhận → chờ xử lý → báo 'saving' → bấm nút lưu → tin cầu nối code 0 → kiểm video; SP đang bán bấm 'Cập nhật' (không động tới 'Hiển thị' ẩn / 'Lưu & Ẩn' / 'Xác nhận' ngoài hộp)", async () => {
+  const x = await runStep("live");
+  assert.equal(x.r.status, "attached", x.r.reason);
+  assert.deepEqual([x.r.status, x.r.productId], ["attached", 777]);                         // SP đang bán, response không có product_id → dùng id của chính SP
+  assert.deepEqual(x.s.log.filter((l) => !l.startsWith("log:")), ["fetch-video", "assign", "change", "modal-confirm", "phase:saving", "click:Cập nhật", "saved:777"]);
+  assert.equal(x.s.log.some((l) => l.startsWith("WRONG")), false, x.s.log.join(" | "));
+  assert.deepEqual(x.s.assigned, { name: "B77.mp4", len: 1234 });                          // tên file theo SKU
+  assert.equal(x.s.changeEvent.type, "change");
+  assert.equal(x.s.changeEvent.bubbles, true);
+  assert.deepEqual(x.s.infoCalls.map((c) => c[1]), [false, false]);                         // kiểm đầu bước (is_draft=false cho SP đang bán) + kiểm sau lưu (luôn false)
+  assert.ok(x.s.log.some((l) => l.startsWith("log:gắn video lưu: POST /api/v3/product/update_product_info HTTP 200 code 0")), "log path response lưu");
+});
+
+test("bước một SP: BẢN NHÁP bấm 'Hiển thị' (không bấm 'Cập nhật'); response có product_id MỚI thì kiểm video bằng id đó với is_draft=false; thiếu product_id ở bản nháp → lỗi, không đoán", async () => {
+  const x = await runStep("draft", { emit: { path: "/api/v3/product/publish_x", status: 200, code: 0, productId: 46522326147 } });
+  assert.deepEqual([x.r.status, x.r.productId], ["attached", 46522326147]);
+  assert.deepEqual(x.s.log.filter((l) => l.startsWith("click:") || l.startsWith("WRONG")), ["click:Hiển thị"]);
+  assert.deepEqual(x.s.infoCalls, [[777, true], [46522326147, false]]);                    // đầu bước: bản nháp (is_draft=true) rồi kiểm sau lưu theo id mới
+  // response không có product_id: thử kiểm lại theo id đang làm (job.productId) với is_draft=false — không đoán id khác
+  const noId = await runStep("draft");
+  assert.deepEqual([noId.r.status, noId.r.productId], ["attached", 777]);
+  assert.deepEqual(noId.s.infoCalls, [[777, true], [777, false]]);
+  // và kiểm lại không thấy video → KHÔNG kết luận được (id nháp có thể không còn): "chưa xác minh" trung tính, không phải lỗi
+  const noIdGap = await runStep("draft", { videoAppearsAfterSave: false });
+  assert.deepEqual([noIdGap.r.status, noIdGap.r.reason, noIdGap.r.clicked], ["unverified", core.VIDEO_UNVERIFIED_REASON, true]);
+  assert.equal(noIdGap.s.infoCalls.length, 1 + VIDEO.verifyTries);
+  // response CÓ product_id mới mà video vẫn không thấy → giữ như cũ: lỗi (có bằng chứng: SP mới đã tạo mà không có video)
+  const withIdGap = await runStep("draft", { emit: { path: "/api/v3/product/publish_x", status: 200, code: 0, productId: 4444 }, videoAppearsAfterSave: false });
+  assert.deepEqual([withIdGap.r.status, withIdGap.r.reason], ["failed", "đã lưu nhưng chưa thấy video"]);
+});
+
+test("đã có video thì KHÔNG gán file: get_product_info có video_list / DOM đã có video → bỏ qua 'đã có video', không tải video, không bấm gì; SKU trên trang lệch kế hoạch → bỏ qua, không gán", async () => {
+  for (const [name, o] of [["get_product_info", { infoVideos: 1 }], ["DOM", { existing: true }]]) {
+    const x = await runStep("live", o);
+    assert.deepEqual([x.r.status, x.r.reason], ["skipped", "đã có video"], name);
+    assert.deepEqual(x.s.log.filter((l) => !l.startsWith("log:")), [], name);                // không fetch-video / assign / click
+  }
+  const skuX = await runStep("live", { pageSku: "B99" });
+  assert.equal(skuX.r.status, "skipped");
+  assert.match(skuX.r.reason, /SKU trên Shopee \(B99\) khác kế hoạch \(B77\)/);
+  assert.deepEqual(skuX.s.log.filter((l) => !l.startsWith("log:")), []);
+  const emptySku = await runStep("live", { pageSku: "" });
+  assert.match(emptySku.r.reason, /SKU trên Shopee \(trống\)/);
+  const shop = await runStep("live", { shopNow: 8 });
+  assert.deepEqual([shop.r.status, shop.r.shopChanged], ["failed", true]);
+  assert.match(shop.r.reason, /shop đã đổi giữa lượt/);
+  assert.deepEqual(shop.s.log.filter((l) => !l.startsWith("log:")), []);
+  const nobridge = await runStep("live", { deps: { bridgePing: async () => false } });
+  assert.equal(nobridge.r.status, "failed");
+  assert.equal(nobridge.r.reason, core.BRIDGE_MISSING_MSG);
+  assert.deepEqual(nobridge.s.log.filter((l) => !l.startsWith("log:")), []);
+});
+
+test("timeout từng bước ra ĐÚNG lý do: không ô video 45 giây; không hộp Chỉnh sửa Video 20 giây; chưa xử lý xong 180 giây; nút lưu không bật 30 giây; không response lưu 60 giây", async () => {
+  const noInput = await runStep("live", { inputAfter: null });
+  assert.match(noInput.r.reason, /không thấy ô video sau 45 giây/);
+  assert.ok(noInput.elapsed >= 45_000 && noInput.elapsed < 46_000, String(noInput.elapsed));
+  assert.deepEqual(noInput.s.log.filter((l) => !l.startsWith("log:")), []);
+
+  const noModal = await runStep("live", { modalDelay: null });
+  assert.match(noModal.r.reason, /không thấy hộp "Chỉnh sửa Video" sau 20 giây/);
+  assert.ok(noModal.elapsed >= 20_000 && noModal.elapsed < 21_000, String(noModal.elapsed));
+  assert.deepEqual(noModal.s.log.filter((l) => !l.startsWith("log:")), ["fetch-video", "assign", "change"]);
+
+  const stuck = await runStep("live", { processMs: null });
+  assert.match(stuck.r.reason, /video chưa xử lý xong sau 180 giây/);
+  assert.ok(stuck.elapsed >= 180_000 && stuck.elapsed < 190_000, String(stuck.elapsed));
+  assert.equal(stuck.s.log.some((l) => l.startsWith("click:")), false);                    // chưa xử lý xong thì không bấm lưu
+
+  const noBtn = await runStep("live", { saveReadyMs: null });
+  assert.match(noBtn.r.reason, /không thấy nút "Cập nhật" \(hiện và bật\) sau 30 giây/);
+  assert.equal(noBtn.s.log.includes("phase:saving"), false);
+  const noBtnDraft = await runStep("draft", { saveReadyMs: null });
+  assert.match(noBtnDraft.r.reason, /không thấy nút "Hiển thị"/);
+
+  const noResp = await runStep("live", { emit: null });
+  assert.match(noResp.r.reason, /^không thấy response lưu — xem console /);
+  assert.match(noResp.r.reason, /đã chờ 60 giây/);
+  assert.equal(noResp.r.noSaveResponse, undefined);                                         // SP đang bán: lỗi tính bình thường (path update_product_info đã biết)
+  assert.equal(noResp.r.clicked, true);
+  assert.ok(noResp.elapsed >= 60_000, String(noResp.elapsed));
+  assert.deepEqual(noResp.s.log.filter((l) => l.startsWith("phase:") || l.startsWith("click:")), ["phase:saving", "click:Cập nhật"]);
+  assert.equal(noResp.s.infoCalls.length, 1);                                               // không có response → không "kiểm sau lưu"
+});
+
+test("thông báo lỗi khi Shopee xử lý video (đỏ, kéo dài ≥ 3 giây) → SP lỗi kèm chữ lỗi, KHÔNG bấm lưu", async () => {
+  const x = await runStep("live", { uploadError: "x", processMs: 60_000 });
+  assert.equal(x.r.status, "failed");
+  assert.match(x.r.reason, /Shopee báo lỗi khi tải video: Video không hợp lệ/);
+  assert.equal(x.s.log.some((l) => l.startsWith("click:")), false);
+});
+
+test("xác nhận kết quả bằng tin của cầu nối: code ≠ 0 / HTTP ≠ 200 là LỖI (không kiểm video); không có tin là lỗi; response tốt nhưng video_list vẫn rỗng → 'đã lưu nhưng chưa thấy video'", async () => {
+  const bad = await runStep("live", { emit: { path: "/api/v3/product/update_product_info", status: 200, code: 1000100, productId: null } });
+  assert.equal(bad.r.status, "failed");
+  assert.match(bad.r.reason, /lưu không thành công: Shopee trả HTTP 200, code 1000100 \(\/api\/v3\/product\/update_product_info\)/);
+  assert.equal(bad.r.clicked, true);
+  assert.equal(bad.s.infoCalls.length, 1);                                                 // không kiểm video sau lưu khi lưu lỗi
+  assert.equal(bad.s.log.some((l) => l.startsWith("saved:")), false);
+  const http = await runStep("live", { emit: { path: "/api/v3/product/update_product_info", status: 500, code: null, productId: null } });
+  assert.match(http.r.reason, /HTTP 500/);
+  const gap = await runStep("live", { videoAppearsAfterSave: false });
+  assert.equal(gap.r.status, "failed");
+  assert.equal(gap.r.reason, "đã lưu nhưng chưa thấy video");
+  assert.equal(gap.s.infoCalls.length, 1 + VIDEO.verifyTries);                              // kiểm lại tối đa verifyTries lần
+  // response tốt đến cùng lúc với một tin lỗi lặt vặt (POST khác của trang): tin tốt thắng, get_product_info vẫn là chốt cuối
+  const clk = makeClock();
+  const p = makePage(clk, "live");
+  const origClick = p.deps.ui.click;
+  p.deps.ui.click = (b) => { p.s.events.push({ path: "/api/v3/product/other", status: 200, code: 5, productId: null, seq: ++p.s.seq }); origClick(b); };
+  const mixed = await core.attachVideoStep(p.deps, p.job);
+  assert.equal(mixed.status, "attached");
+});
+
+test("verifyVideoSaved: không có product_id → lỗi; lỗi đọc → thử lại rồi báo; thấy video ở lần sau → attached", async () => {
+  let n = 0;
+  const calls = [];
+  const sleeps = [];
+  const deps = { sleep: async (ms) => { sleeps.push(ms); }, getInfo: async (id, isDraft) => { calls.push([id, isDraft]); n++; if (n === 1) throw new Error("mạng"); return { sku: "x", videoCount: n === 2 ? 0 : 1 }; } };
+  assert.deepEqual(plain(await core.verifyVideoSaved(deps, 55)), { status: "attached", productId: 55 });
+  assert.deepEqual(calls, [[55, false], [55, false], [55, false]]);
+  assert.deepEqual(sleeps, [VIDEO.verifyGapMs, VIDEO.verifyGapMs]);
+  assert.match((await core.verifyVideoSaved(deps, null)).reason, /không có product_id/);
+  const errOnly = await core.verifyVideoSaved({ sleep: async () => {}, getInfo: async () => { throw new Error("HTTP 500"); } }, 5);
+  assert.match(errOnly.reason, /đã lưu nhưng không đọc lại được SP để kiểm video: HTTP 500/);
+});
+
+test("makeVideoUi trên DOM giả: nút lưu theo ĐÚNG chữ, phải hiện và không disabled; 'Xác nhận' chỉ bấm TRONG hộp; không có nút thì false / null", () => {
+  const clk = makeClock();
+  const p = makePage(clk, "live");
+  const ui = p.deps.ui;
+  assert.equal(ui.findButton("Cập nhật"), null);                                           // chưa xử lý xong → nút disabled
+  assert.equal(ui.confirmModal({ querySelectorAll: () => [] }), false);
+  p.s.confirmedAt = clk.t - 10_000;                                                         // xử lý xong
+  const btn = ui.findButton("Cập nhật");
+  assert.equal(btn.textContent, "Cập nhật");
+  assert.equal(ui.findButton("Hiển thị").getClientRects().length, 1, "nút 'Hiển thị' ẩn đứng trước trong DOM — phải bị bỏ qua");
+  assert.equal(ui.findButton("cập nhật"), null);                                           // đúng chữ, không gần đúng
+  assert.equal(ui.hasVideo(), true);
+  assert.equal(ui.duration(), "00:18");
+  assert.equal(ui.processing(), false);
+});
+
+// ══ Cầu nối: tin 'evt' và nghe cửa sổ ═════════════════════════════════════════════════════════════════════════════════════════════
+
+test("parseBridgeEvent: chỉ nhận { path, status, code, product_id } của /api/… (path nút 'Hiển thị' bản nháp chưa biết nên nghe rộng) trừ path chứa /get_ /search_ /check_; bỏ qua tag / kind lạ, path ngoài /api/, trường lạ bị cắt", () => {
+  const good = { tag: core.BRIDGE_TAG, kind: "evt", path: "/api/v3/product/update_product_info", status: 200, code: 0, product_id: 46522326147 };
+  assert.deepEqual(plain(core.parseBridgeEvent(good)), { path: "/api/v3/product/update_product_info", status: 200, code: 0, productId: 46522326147 });
+  assert.equal(core.parseBridgeEvent({ ...good, path: "/api/tool/mass_product/publish_product/" }).path, "/api/tool/mass_product/publish_product/");   // nghe rộng (path nút Hiển thị chưa biết)
+  assert.equal(core.parseBridgeEvent({ ...good, path: "/api/v3/other/update" }).path, "/api/v3/other/update");
+  assert.deepEqual(plain(core.parseBridgeEvent({ ...good, cookie: "SECRET", body: "x", headers: { a: 1 } })), { path: good.path, status: 200, code: 0, productId: 46522326147 });   // trường lạ không lọt
+  assert.deepEqual(plain(core.parseBridgeEvent({ ...good, code: "0", status: "200", product_id: "5" })), { path: good.path, status: null, code: null, productId: null });
+  for (const bad of [{ ...good, path: "/api/v3/product/get_product_info" }, { ...good, path: "/api/v3/product/get_x" }, { ...good, path: "/api/v3/other/search_x" }, { ...good, path: "/api/v3/other/check_x" },
+    { ...good, path: "/shopee/api/v3/product/update_product_info" }, { ...good, path: "/portal/product/1" }, { ...good, path: "/api/v3/product/" + "x".repeat(300) }, { ...good, kind: "res" }, { ...good, tag: "khac" }, { ...good, path: 5 }, null, "x", []]) assert.equal(core.parseBridgeEvent(bad), null, JSON.stringify(bad)?.slice(0, 60));
+});
+
+test("makeBridgeEventLog: bật cầu nối (watch on) khi tạo, tắt khi dispose; chỉ nhận tin từ chính cửa sổ cùng origin; mark / since theo thứ tự", () => {
+  const ls = new Set();
+  const out = [];
+  const win = { location: { origin: "https://banhang.shopee.vn" }, addEventListener: (t, f) => ls.add(f), removeEventListener: (t, f) => ls.delete(f), postMessage: (d, o) => out.push([d, o]) };
+  const log = core.makeBridgeEventLog(win);
+  assert.deepEqual(out.map((x) => [x[0].kind, x[0].on, x[1]]), [["watch", true, "https://banhang.shopee.vn"]]);
+  const deliver = (data, source = win, origin = "https://banhang.shopee.vn") => { for (const f of [...ls]) f({ source, origin, data }); };
+  const evt = (code) => ({ tag: core.BRIDGE_TAG, kind: "evt", path: "/api/v3/product/update_product_info", status: 200, code, product_id: 1 });
+  deliver(evt(0), {});                                                                         // cửa sổ khác
+  deliver(evt(0), win, "https://evil.example");                                               // origin khác
+  assert.equal(log.since(0).length, 0);
+  const m = log.mark();
+  deliver(evt(0));
+  deliver({ ...evt(0), path: "/api/v3/product/get_product_info" });
+  deliver(evt(7));
+  assert.deepEqual(plain(log.since(m)).map((e) => [e.code, e.seq]), [[0, 1], [7, 2]]);
+  assert.deepEqual(plain(log.since(1)).map((e) => e.code), [7]);
+  log.dispose();
+  assert.equal(ls.size, 0);
+  assert.deepEqual(out.map((x) => x[0].on), [true, false]);
+});
+
+// ══ Chuyển bytes theo mẩu ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+test("base64: mã hoá / giải mã khớp Buffer cho mọi độ dài lẻ; sai dạng thì ném", () => {
+  for (const n of [0, 1, 2, 3, 4, 5, 255, 256, 1000]) {
+    const a = new Uint8Array(n).map((_, i) => (i * 37 + 11) & 255);
+    assert.equal(core.bytesToBase64(a), Buffer.from(a).toString("base64"), String(n));
+    same(core.base64ToBytes(core.bytesToBase64(a)), a);
+  }
+  for (const bad of ["abc", "ab=c", "a b=", "@@@@", 5, null]) assert.throws(() => core.base64ToBytes(bad), /base64/, String(bad));
+});
+
+test("chuyển bytes video background → content theo mẩu ≤ 1 MB: ghép lại đúng từng byte; thiếu / sai cỡ / mẩu quá lớn → ném", async () => {
+  const total = 2 * VIDEO.chunkBytes + 12345;
+  const src = new Uint8Array(total).map((_, i) => (i * 131 + (i >> 8)) & 255);
+  const asked = [];
+  const bg = (over = {}) => async (msg) => {
+    asked.push(msg);
+    if (msg.type === "SELLER_VIDEO_FILE_INFO") return { ok: true, bytes: total, chunks: core.chunkCount(total), ...over.info };
+    const n = msg.n;
+    const part = src.subarray(n * VIDEO.chunkBytes, (n + 1) * VIDEO.chunkBytes);
+    return over.chunk ? over.chunk(n, part) : { ok: true, data: core.bytesToBase64(part) };
+  };
+  const out = await core.downloadVideoBytes(bg(), 3, total);
+  same(out, src);
+  assert.deepEqual(asked.map((m) => [m.type, m.index, m.n]), [["SELLER_VIDEO_FILE_INFO", 3, undefined], ["SELLER_VIDEO_FILE_CHUNK", 3, 0], ["SELLER_VIDEO_FILE_CHUNK", 3, 1], ["SELLER_VIDEO_FILE_CHUNK", 3, 2]]);
+  assert.equal(core.chunkCount(VIDEO.chunkBytes), 1);
+  assert.equal(core.chunkCount(VIDEO.chunkBytes + 1), 2);
+  await assert.rejects(() => core.downloadVideoBytes(bg({ info: { bytes: total - 1 } }), 0, total), /kế hoạch/);
+  await assert.rejects(() => core.downloadVideoBytes(bg({ info: { chunks: 99 } }), 0, total), /kế hoạch/);
+  await assert.rejects(() => core.downloadVideoBytes(bg({ info: { ok: false, reason: "app đóng" } }), 0, total), /app đóng/);
+  await assert.rejects(() => core.downloadVideoBytes(bg({ chunk: (n, p) => (n === 1 ? { ok: false, reason: "mất mẩu 2" } : { ok: true, data: core.bytesToBase64(p) }) }), 0, total), /mất mẩu 2/);
+  await assert.rejects(() => core.downloadVideoBytes(bg({ chunk: (n, p) => ({ ok: true, data: core.bytesToBase64(n === 0 ? p.subarray(0, 10) : p) }) }), 0, total), /ghép mẩu/);   // mẩu ngắn → tổng sai
+  await assert.rejects(() => core.downloadVideoBytes(bg({ chunk: () => ({ ok: true, data: core.bytesToBase64(new Uint8Array(VIDEO.chunkBytes + 1)) }) }), 0, total), /lớn hơn/);
+  await assert.rejects(() => core.downloadVideoBytes(async () => undefined, 0, total), /không lấy được thông tin file/);
+});
+
+// ══ Báo cáo ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+test("buildVideoReport: 'Đã gắn X, lỗi Y, bỏ qua Z' (bỏ qua = lúc lập kế hoạch + lúc chạy), danh sách lỗi (SKU + lý do) cắt 10 dòng, dòng chép đủ; lý do dừng + chưa làm", () => {
+  const run = {
+    jobs: Array.from({ length: 20 }, (_, i) => ({ sku: `B${i}` })),
+    results: [
+      { index: 0, sku: "B0", kind: "live", status: "attached", reason: null },
+      ...Array.from({ length: 12 }, (_, i) => ({ index: i + 1, sku: `B${i + 1}`, kind: "live", status: "failed", reason: `lỗi ${i + 1}` })),
+      { index: 13, sku: "B13", kind: "draft", status: "skipped", reason: "đã có video" },
+    ],
+    skippedPlan: [{ productId: 1, sku: "S1", name: "", kind: "live", reason: "không có SKU" }, { productId: 2, sku: null, name: "SP không SKU", kind: "live", reason: "không có SKU" }],
+    stopReason: "3 SP lỗi liên tiếp — nghi giao diện Shopee đổi", syncText: "✓ Đã đồng bộ shopA",
+  };
+  const r = core.buildVideoReport(run, 123);
+  assert.deepEqual(plain([r.attached, r.failed, r.skipped, r.notDone, r.at]), [1, 12, 3, 6, 123]);
+  const lines = r.text.split("\n");
+  assert.equal(lines[0], "✗ Đã gắn 1, lỗi 12, bỏ qua 3; chưa làm 6 SP");
+  assert.equal(lines[1], "Dừng: 3 SP lỗi liên tiếp — nghi giao diện Shopee đổi");
+  assert.equal(lines.filter((l) => l.startsWith("• ")).length, 10);
+  assert.match(r.text, /… và 2 lỗi khác \(bấm "Chép lỗi" để lấy đủ\)/);
+  assert.equal(lines.at(-1), "✓ Đã đồng bộ shopA");
+  assert.equal(r.errorLines.length, 12);
+  assert.equal(r.errorLines[0], "B1\tlỗi 1");
+  assert.deepEqual(plain(r.skippedLines), ["S1\tkhông có SKU", "SP không SKU\tkhông có SKU", "B13\tđã có video"]);
+  const clean = core.buildVideoReport({ jobs: [{ sku: "A" }], results: [{ index: 0, sku: "A", kind: "live", status: "attached" }], skippedPlan: [] }, 1);
+  assert.equal(clean.text, "✓ Đã gắn 1, lỗi 0, bỏ qua 0");
+  assert.equal(core.buildVideoReport({ jobs: [{ sku: "A" }], results: [], interrupted: "tab đã đóng" }, 1).text.split("\n")[1], "Dừng: tab đã đóng");
+});
+
+// ══ Sửa sau nghiệm thu / phản biện GĐ11b ═════════════════════════════════════════════════════════════════════════════════════════════
+
+const stepLog = (x) => x.s.log.filter((l) => !l.startsWith("log:"));
+const nowhere = "https://banhang.shopee.vn/portal/product/list/all";
+
+test("CHỐT 'Đang xử lý': khối video có CẢ thời lượng LẪN chữ 'Đang xử lý' (Shopee chưa xử lý xong) → KHÔNG bấm nút lưu (hết hạn 'chưa xử lý xong', lý do nêu dấu hiệu còn thấy)", async () => {
+  const x = await runStep("live", { blockExtra: () => "Đang xử lý" });          // duration có (done), chữ "Đang xử lý" vẫn còn
+  assert.equal(x.r.status, "failed");
+  assert.match(x.r.reason, /^video chưa xử lý xong sau 180 giây \(còn thấy chữ "Đang xử lý"\)$/);
+  assert.equal(stepLog(x).some((l) => l.startsWith("click:") || l === "phase:saving"), false, "không được bấm lưu / báo saving");
+  assert.ok(x.elapsed >= 180_000, String(x.elapsed));
+});
+
+test("CHỐT tiến độ: còn phần tử tiến độ / lớp phủ đang hiện hoặc chữ phần trăm trong khối video (dù đã có thời lượng, hết chữ 'Đang xử lý') → KHÔNG bấm lưu", async () => {
+  const bar = await runStep("live", { progressAt: () => true });
+  assert.match(bar.r.reason, /^video chưa xử lý xong sau 180 giây \(còn thấy phần tử \[class\*="progress"\]\)$/);
+  assert.equal(stepLog(bar).some((l) => l.startsWith("click:")), false);
+  const pct = await runStep("live", { blockExtra: () => "45%" });
+  assert.match(pct.r.reason, /còn thấy chữ phần trăm/);
+  assert.equal(stepLog(pct).some((l) => l.startsWith("click:")), false);
+  const hidden = await runStep("live", { progressAt: () => false });                              // không có phần tử → bình thường
+  assert.equal(hidden.r.status, "attached", hidden.r.reason);
+});
+
+test("'xong xử lý' phải GIỮ ỔN ĐỊNH qua VIDEO.stableChecks (3) lần kiểm cách nhau ≥ stableGapMs (1 giây) rồi mới bấm: xong sạch → bấm sau ≥ 2 giây; chữ 'Đang xử lý' nháy lại giữa chừng → đếm lại từ đầu", async () => {
+  assert.deepEqual([VIDEO.stableChecks, VIDEO.stableGapMs], [3, 1000]);
+  const clean = await runStep("live");
+  const doneAt = clean.s.confirmedAt + 5000;
+  assert.equal(clean.r.status, "attached", clean.r.reason);
+  assert.ok(clean.s.clickAt - doneAt >= 2 * VIDEO.stableGapMs, `bấm sau ${clean.s.clickAt - doneAt} ms kể từ lúc 'xong' (cần ≥ 2000)`);
+  assert.ok(clean.s.clickAt - doneAt < 4000, String(clean.s.clickAt - doneAt));
+  // nháy: ngay sau lúc xong 0,5 giây, chữ 'Đang xử lý' hiện lại ~0,7 giây rồi mất → trạng thái xong ổn định thật chỉ tính từ SAU lần nháy
+  const flick = await runStep("live", { blockExtra: (t, s) => { if (s.confirmedAt === null) return ""; const d = s.confirmedAt + 5000; return t >= d + 500 && t < d + 1200 ? "Đang xử lý" : ""; } });
+  assert.equal(flick.r.status, "attached", flick.r.reason);
+  const flickDone = flick.s.confirmedAt + 5000;
+  assert.ok(flick.s.clickAt - (flickDone + 1200) >= 2 * VIDEO.stableGapMs, `bấm sau ${flick.s.clickAt - (flickDone + 1200)} ms kể từ cuối lần nháy`);
+});
+
+test("kiểm lại TRANG ngay trước khi gán file: trang đã đổi sang SP khác trong lúc tải video → failed 'trang đã đổi sang SP khác', KHÔNG gán file, KHÔNG bấm gì; không có getUrl cũng không gán (an toàn trước)", async () => {
+  const other = core.videoEditUrl({ kind: "live", productId: 888 });
+  const x = await runStep("live", { urlAt: (t, s) => (s.log.includes("fetch-video") ? other : core.videoEditUrl({ kind: "live", productId: 777 })) });
+  assert.equal(x.r.status, "failed");
+  assert.match(x.r.reason, /^trang đã đổi sang SP khác \(đang ở \/portal\/product\/888, cần \/portal\/product\/777\)/);
+  assert.deepEqual(stepLog(x), ["fetch-video"]);                                                   // đã tải video nhưng không assign / change / click
+  const draftOnLive = await runStep("draft", { urlAt: () => core.videoEditUrl({ kind: "live", productId: 777 }) });   // đúng id nhưng sai loại trang (đang bán ≠ bản nháp)
+  assert.match(draftOnLive.r.reason, /trang đã đổi sang SP khác/);
+  assert.deepEqual(stepLog(draftOnLive), []);
+  const list = await runStep("live", { urlAt: () => nowhere });
+  assert.match(list.r.reason, /trang đã đổi sang SP khác \(đang ở \/portal\/product\/list\/all/);
+  const noGetUrl = await runStep("live", { deps: { getUrl: undefined } });
+  assert.equal(noGetUrl.r.status, "failed");
+  assert.deepEqual(stepLog(noGetUrl), []);
+  const withQuery = await runStep("live", { urlAt: () => `${core.videoEditUrl({ kind: "live", productId: 777 })}/?tab=2#x` });   // query / dấu / cuối bỏ qua
+  assert.equal(withQuery.r.status, "attached", withQuery.r.reason);
+});
+
+test("kiểm lại TRANG ngay trước khi bấm lưu: trang đổi sau khi xử lý xong → failed, KHÔNG báo 'saving', KHÔNG bấm nút lưu (kể cả nút trùng chữ trên trang SP khác)", async () => {
+  const x = await runStep("live", { urlAt: (t, s) => (s.log.includes("modal-confirm") ? nowhere : core.videoEditUrl({ kind: "live", productId: 777 })) });
+  assert.equal(x.r.status, "failed");
+  assert.match(x.r.reason, /trang đã đổi sang SP khác/);
+  assert.deepEqual(stepLog(x), ["fetch-video", "assign", "change", "modal-confirm"]);
+  assert.equal(x.r.clicked, undefined);
+  // đổi đúng lúc báo 'saving' (giữa onPhase và click): vẫn không bấm
+  const late = await runStep("live", { urlAt: (t, s) => (s.log.includes("phase:saving") ? nowhere : core.videoEditUrl({ kind: "live", productId: 777 })) });
+  assert.match(late.r.reason, /trang đã đổi sang SP khác/);
+  assert.equal(stepLog(late).some((l) => l.startsWith("click:")), false);
+});
+
+test("onPhase('saving') KHÔNG trả { ok:true } (lượt đã kết thúc / mất khoá / SP đã bị ghi lỗi) hoặc ném → failed, KHÔNG bấm nút lưu; trả ok:true thì bấm", async () => {
+  for (const [name, onPhase] of [["ok:false", async () => ({ ok: false })], ["undefined", async () => undefined], ["null", async () => null], ["ok:'true'", async () => ({ ok: "true" })], ["ném", async () => { throw new Error("Extension context invalidated"); }]]) {
+    const x = await runStep("live", { deps: { onPhase } });
+    assert.equal(x.r.status, "failed", name);
+    assert.match(x.r.reason, /không bấm lưu/, name);
+    assert.equal(stepLog(x).some((l) => l.startsWith("click:")), false, name);
+  }
+  const ok = await runStep("live", { deps: { onPhase: async () => ({ ok: true }) } });
+  assert.equal(ok.r.status, "attached");
+});
+
+test("aborted() (BEAT bị background từ chối): bước dừng NGAY — trước khi tải / gán file, trong lúc chờ xử lý, trong lúc chờ response; không gán file, không bấm lưu, không ôm chờ hết hạn", async () => {
+  const holder = {};
+  const run = async (when) => {
+    const clk = makeClock();
+    const p = makePage(clk, "live", { deps: { aborted: () => holder.s.log.some((l) => l === when) } });
+    holder.s = p.s;
+    const t0 = clk.t;
+    return { r: await core.attachVideoStep(p.deps, p.job), s: p.s, elapsed: clk.t - t0 };
+  };
+  const beforeAssign = await run("fetch-video");                                                   // mất lượt trong lúc tải video
+  assert.match(beforeAssign.r.reason, /^lượt đã kết thúc \/ mất khoá chung/);
+  assert.equal(beforeAssign.s.log.includes("assign"), false);
+  const inProcess = await run("modal-confirm");                                                    // mất lượt khi Shopee đang xử lý
+  assert.match(inProcess.r.reason, /^lượt đã kết thúc/);
+  assert.equal(inProcess.s.log.some((l) => l.startsWith("click:") || l === "phase:saving"), false);
+  assert.ok(inProcess.elapsed < 10_000, `phải dừng ngay, không chờ 180 giây (${inProcess.elapsed} ms)`);
+  const afterClick = await run("click:Cập nhật");                                                  // mất lượt sau khi đã bấm: báo clicked, không ôm chờ 60 giây
+  assert.match(afterClick.r.reason, /^lượt đã kết thúc/);
+  assert.equal(afterClick.r.clicked, true);
+  assert.ok(afterClick.elapsed < 10_000, String(afterClick.elapsed));
+  const never = await run("không-bao-giờ");
+  assert.equal(never.r.status, "attached");
+});
+
+test("xác nhận lưu SP ĐANG BÁN: chỉ tin có path KẾT THÚC bằng update_product_info; tin code 0 ở path khác (kể cả có chữ product) không đủ; kiểm lại LUÔN theo job.productId dù response nêu id khác", async () => {
+  const other = await runStep("live", { emit: { path: "/api/v3/product/other_save", status: 200, code: 0, productId: 777 } });
+  assert.equal(other.r.status, "failed");
+  assert.match(other.r.reason, /^không thấy response lưu — xem console/);
+  assert.equal(other.r.noSaveResponse, undefined);                                                 // SP đang bán: lỗi tính bình thường
+  assert.equal(other.s.infoCalls.length, 1, "không kiểm lại sau lưu khi không có tin đúng");
+  const nested = await runStep("live", { emit: { path: "/api/v3/shop/xx/update_product_info", status: 200, code: 0, productId: null } });   // "kết thúc bằng" — thư mục trước không quan trọng
+  assert.equal(nested.r.status, "attached", nested.r.reason);
+  const idOther = await runStep("live", { emit: { path: "/api/v3/product/update_product_info", status: 200, code: 0, productId: 999 } });
+  assert.deepEqual([idOther.r.status, idOther.r.productId], ["attached", 777]);
+  assert.deepEqual(idOther.s.infoCalls, [[777, false], [777, false]]);                             // sau lưu: id của chính SP (777), không phải 999 trong response
+  assert.ok(idOther.s.log.includes("saved:777"));
+  // tin lạ code ≠ 0 ở path KHÁC không làm hỏng lần lưu tốt, và không bị coi là "vấn đề"
+  const noise = await runStep("live", { emit: [{ path: "/api/v3/product/track", status: 200, code: 5, productId: null }, { path: "/api/v3/product/update_product_info", status: 200, code: 0, productId: null }] });
+  assert.equal(noise.r.status, "attached", noise.r.reason);
+  const onlyNoise = await runStep("live", { emit: { path: "/api/v3/product/track", status: 200, code: 5, productId: null } });
+  assert.match(onlyNoise.r.reason, /^không thấy response lưu/);                                    // tin lỗi ở path không liên quan không thành "lưu không thành công"
+});
+
+test("xác nhận lưu BẢN NHÁP: nghe rộng — path có chữ 'product' và code 0 là lưu tốt (path nút 'Hiển thị' chưa biết); product_id lấy từ response, thiếu thì kiểm lại theo job.productId; tin nào cũng được LOG (tiền tố 'gắn video lưu')", async () => {
+  const good = await runStep("draft", { emit: [{ path: "/api/v3/shop/track_event", status: 200, code: 0, productId: null }, { path: "/api/tool/mass_product/publish_product/", status: 200, code: 0, productId: 46522326147 }] });
+  assert.deepEqual([good.r.status, good.r.productId], ["attached", 46522326147]);
+  assert.deepEqual(good.s.infoCalls, [[777, true], [46522326147, false]]);
+  const logs = good.s.log.filter((l) => l.startsWith("log:gắn video lưu: POST "));
+  assert.deepEqual(logs, ["log:gắn video lưu: POST /api/v3/shop/track_event HTTP 200 code 0 product_id ?", "log:gắn video lưu: POST /api/tool/mass_product/publish_product/ HTTP 200 code 0 product_id 46522326147"]);
+  const noId = await runStep("draft", { emit: { path: "/api/v3/draft/product_publish", status: 200, code: 0, productId: null } });
+  assert.deepEqual([noId.r.status, noId.r.productId], ["attached", 777]);
+  assert.deepEqual(noId.s.infoCalls, [[777, true], [777, false]]);
+  // path không có chữ 'product' (dù code 0) KHÔNG đủ → không thấy response lưu
+  const noProduct = await runStep("draft", { emit: { path: "/api/v3/shop/publish", status: 200, code: 0, productId: 5 } });
+  assert.deepEqual([noProduct.r.status, noProduct.r.productId], ["attached", 777]);                  // draft: không có tin đúng → thử kiểm lại theo id nháp (is_draft=false)
+  const noProductGap = await runStep("draft", { emit: { path: "/api/v3/shop/publish", status: 200, code: 0, productId: 5 }, videoAppearsAfterSave: false });
+  assert.deepEqual([noProductGap.r.status, noProductGap.r.reason], ["unverified", core.VIDEO_UNVERIFIED_REASON]);
+  // path có 'product' mà code ≠ 0 → lưu không thành công (lỗi thường, KHÔNG phải noSaveResponse)
+  const bad = await runStep("draft", { emit: { path: "/api/tool/mass_product/publish_product/", status: 200, code: 1000100, productId: null } });
+  assert.match(bad.r.reason, /lưu không thành công: Shopee trả HTTP 200, code 1000100/);
+  assert.equal(bad.r.status, "failed");                                                                       // có bằng chứng lỗi (code ≠ 0) → lỗi, không phải "chưa xác minh"
+  // tin lỗi ở path không liên quan không làm hỏng lần lưu tốt
+  const noise = await runStep("draft", { emit: [{ path: "/api/v3/shop/log", status: 200, code: 5, productId: null }, { path: "/api/tool/mass_product/publish_product/", status: 200, code: 0, productId: 4 }] });
+  assert.equal(noise.r.status, "attached", noise.r.reason);
+});
+
+test("bản nháp bấm Hiển thị mà KHÔNG có tin nào: thử kiểm get_product_info(id nháp, is_draft=false) — thấy video → attached; không kết luận được → unverified (KHÔNG phải lỗi, chưa có bằng chứng lỗi) kèm lý do + log; SP đang bán thì vẫn là lỗi", async () => {
+  const seen = await runStep("draft", { emit: null });
+  assert.deepEqual([seen.r.status, seen.r.productId, seen.r.clicked], ["attached", 777, true]);
+  assert.deepEqual(seen.s.infoCalls, [[777, true], [777, false]]);
+  assert.ok(seen.s.log.some((l) => l.startsWith("log:gắn video lưu: không thấy response nào sau 60 giây (bản nháp)")), "log để lần ra path");
+  const unv = await runStep("draft", { emit: null, videoAppearsAfterSave: false });
+  assert.deepEqual([unv.r.status, unv.r.reason, unv.r.clicked], ["unverified", "đã bấm Hiển thị, chưa xác minh được video — xem console / kiểm lại trên Seller Centre", true]);
+  assert.equal(unv.r.noSaveResponse, undefined);
+  assert.deepEqual(stepLog(unv).filter((l) => l.startsWith("phase:") || l.startsWith("click:")), ["phase:saving", "click:Hiển thị"]);
+  assert.equal(unv.s.infoCalls.length, 1 + VIDEO.verifyTries);
+  const errored = await runStep("draft", { emit: null, deps: { getInfo: async (id, isDraft) => { if (isDraft) return { sku: "B77", videoCount: 0 }; throw new Error("không tìm thấy SP"); } } });   // đọc lại lỗi (id nháp không còn) → vẫn chưa xác minh, không phải lỗi
+  assert.equal(errored.r.status, "unverified");
+  const live = await runStep("live", { emit: null });
+  assert.equal(live.r.status, "failed");
+  assert.match(live.r.reason, /^không thấy response lưu — xem console/);
+});
+
+test("SKU trùng: đếm trên MỌI SP của shop — bản nháp bị loại (thiếu bit 16 / trùng id SP đang bán) cũng làm SKU của SP đang bán thành 'trùng'; so sau trim, không phân biệt hoa thường; không SKU thì không coi là trùng", async () => {
+  const w = world({
+    live: [{ id: 1, sku: "abc-1" }, { id: 2, sku: "Z3" }, { id: 3, sku: " Q4 " }, { id: 4, sku: "K5" }, { id: 5, sku: "" }, { id: 6, sku: "" }, { id: 7, sku: "OK7" }],
+    drafts: [{ id: 10, sku: "ABC-1 ", flag: 31 },        // bản nháp ĐƯỢC hiển thị, khác hoa thường + khoảng trắng → trùng live id 1
+      { id: 2, sku: "Z3", flag: 31 },                    // bản nháp TRÙNG ID live 2 = CÙNG MỘT SP (đã bị loại 'trùng id SP đang bán'): đếm theo id nên KHÔNG làm Z3 thành trùng
+      { id: 12, sku: "q4", flag: 15 },                   // bản nháp THIẾU bit 16 (bị loại) mang SKU q4 → live 3 trùng
+      { id: 13, sku: "K5-khac", flag: 15 }],             // SKU khác hẳn → không ảnh hưởng
+  });
+  const app = fakeApp(READY);
+  const r = await core.prepareAttachVideo(mkDeps(w, app.videoPlan).deps);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(plain(app.asked.flatMap((a) => a.items.map((i) => i.sku))).sort(), ["K5", "OK7", "Z3"]);   // chỉ SKU duy nhất (theo số ID khác nhau) mới được hỏi app
+  const dups = r.plan.skipped.filter((s) => s.reason === core.VIDEO_DUP_SKU_REASON).map((s) => [s.kind, s.productId]).sort();
+  assert.deepEqual(plain(dups), [["draft", 10], ["live", 1], ["live", 3]]);     // Z3: live 2 + bản nháp CÙNG id 2 = MỘT SP → không phải trùng
+  const reasonOf = (kind, id, sku) => r.plan.skipped.find((s) => s.kind === kind && s.productId === id && s.sku === sku)?.reason;
+  assert.equal(reasonOf("draft", 2, "Z3"), "trùng id SP đang bán");                                              // bản nháp bị loại giữ lý do riêng
+  assert.equal(reasonOf("draft", 12, "q4"), "chưa đủ điều kiện hiển thị");
+  assert.deepEqual(plain(r.plan.skipped.filter((s) => !s.sku).map((s) => s.reason)), ["không có SKU", "không có SKU"]);   // SKU rỗng không bị coi là trùng nhau
+  assert.deepEqual(plain(r.plan.items.map((i) => i.sku)).sort(), ["K5", "OK7", "Z3"]);
+  assert.equal(core.videoSkuKey("  aBc-1 "), "ABC-1");
+});
+
+test("busySelectors chỉ tính phần tử HIỆN thật: display:none / visibility:hidden / opacity 0 (của chính nó hoặc tổ tiên trong khối video) coi là không hiện → bấm lưu được; hiện thật thì chặn và log tag + class ra console khi hết hạn", async () => {
+  const styleOf = (own, parent = {}) => (el) => ({ display: "block", visibility: "visible", opacity: "1", ...(el.tag === "parent" ? parent : own) });
+  for (const [name, own, parent] of [["display:none", { display: "none" }, {}], ["visibility:hidden", { visibility: "hidden" }, {}], ["opacity 0", { opacity: "0" }, {}], ["tổ tiên opacity 0 (lớp phủ hiện khi rê chuột)", {}, { opacity: "0" }]]) {
+    const x = await runStep("live", { progressAt: () => true, style: styleOf(own, parent) });
+    assert.equal(x.r.status, "attached", `${name}: ${x.r.reason}`);
+  }
+  const shownEl = await runStep("live", { progressAt: () => true, style: styleOf({ opacity: "0.5" }) });             // opacity > 0: vẫn hiện → chặn
+  assert.equal(shownEl.r.status, "failed");
+  assert.match(shownEl.r.reason, /còn thấy phần tử \[class\*="progress"\]/);
+  assert.equal(stepLog(shownEl).some((l) => l.startsWith("click:")), false);
+  const logged = shownEl.s.log.filter((l) => l.startsWith("log:gắn video: hết hạn chờ xử lý"));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /còn thấy: div\.progress-bar\.big \(\[class\*="progress"\]\)/);          // tag + class + selector khớp
+  const textLeft = await runStep("live", { blockExtra: () => "Đang xử lý 45%" });
+  assert.match(textLeft.s.log.find((l) => l.startsWith("log:gắn video: hết hạn chờ xử lý")), /chữ "Đang xử lý"; chữ phần trăm/);
+  const noStyleApi = await runStep("live", { progressAt: () => true });                                               // không có getComputedStyle (DOM giả cũ): chỉ xét hộp hiển thị như trước
+  assert.equal(noStyleApi.r.status, "failed");
+});
