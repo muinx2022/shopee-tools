@@ -164,6 +164,12 @@ internal sealed class OrdersBridgeChannel : IDisposable
     /// <see cref="OrdersBridgeSession.NenThuLaiShopRoiOan"/> vẫn xét <c>DaGuiChuanBiHang</c> TRƯỚC mọi thứ.</para></summary>
     internal const string MocLoiKhongMoDuocTabShop = "chưa thấy tab shop mở";
 
+    /// <summary>Mốc chuỗi nhận diện lỗi "về trang chủ nhưng SHOP ĐANG ĐĂNG NHẬP KHÁC shop đang chạy" mà extension báo khi
+    /// <c>closeShopTab</c> direct (PHẢI là một phần của câu lỗi trong <c>doCloseShopTabDirect</c> ở
+    /// <c>extensions/shopee-orders/flow-shop.js</c> — có test khoá khớp). <see cref="ShopFlowRunner.DongTabShopAsync"/> nhận ra nó
+    /// và trả <see cref="KetQuaVePicker.KhacShop"/>: KHÔNG gửi lại, vòng dừng hẳn như đường đọc shop.</summary>
+    internal const string MocLoiKhacShopKhiDongTab = "khác shop đang chạy";
+
     /// <summary>
     /// TRẦN CHỜ của từng chặng cầu nối. Gom về đây (lớp sở hữu các chặng) vì trước đây là số trần rải khắp
     /// <see cref="OrdersBridgeSession"/> + <see cref="ShopFlowRunner"/> — sửa hạn một chặng phải đi tìm, và
@@ -179,7 +185,32 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// trong nhóm điều hướng.</summary>
         internal static readonly TimeSpan AtSeller = TimeSpan.FromSeconds(120);
 
-        /// <summary>Đọc bảng shop ở <c>/portal/shop</c> (chỉ quét DOM trang đang mở).</summary>
+        /// <summary>
+        /// Tài khoản "vào thẳng banhang": TỔNG thời gian ĐỨNG CHỜ người dùng tự đăng nhập (mật khẩu, mã xác minh,
+        /// captcha) trên banhang.shopee.vn. App không điền gì hộ nên hạn phải đủ cho người ngồi gõ mã; 15 phút khớp
+        /// hạn chờ nhập mã bên đường subaccount. Hết hạn mà chưa vào được ⇒ báo lỗi, người dùng bấm Chạy lại.
+        /// <para>Hạn này KHÔNG phải một chặng chờ liền mạch: <see cref="OrdersBridgeSession.VaoThangQuaCauNoiAsync"/>
+        /// cắt nó thành các lát <see cref="LatChoDangNhapTay"/> — xem lý do ở hằng đó.</para>
+        /// </summary>
+        internal static readonly TimeSpan DangNhapTay = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// Một LÁT của <see cref="DangNhapTay"/>: mỗi lệnh <c>gotoSellerHome</c> chỉ nhờ extension dò đăng nhập
+        /// trong chừng này, hết lát C# gửi lại.
+        /// <para><b>Vì sao cắt lát thay vì một chặng 15 phút:</b> cầu nối đứt đều đặn (~240s/lần, nối lại sau 1–10s)
+        /// và MỖI lần đứt giữa chặng, <c>StageWaiter.RutNganHanKhiDut</c> kéo hạn chặng đang chờ xuống còn
+        /// <see cref="ChoNoiLai"/> (90s) — kể cả khi extension nối lại ngay. Một chặng 15 phút sẽ chết oan ở lần đứt
+        /// đầu tiên, giữa lúc người dùng đang gõ mã. Cắt lát thì lần đứt chỉ làm hỏng MỘT lát (≤ 60s) và vòng gửi
+        /// lại tiếp tục từ đúng chỗ đó (lệnh <c>gotoSellerHome</c> idempotent, bên extension lệnh mới thay lệnh cũ).</para>
+        /// </summary>
+        internal static readonly TimeSpan LatChoDangNhapTay = TimeSpan.FromSeconds(60);
+
+        /// <summary>Biên cộng vào hạn chặng của MỘT lát <see cref="LatChoDangNhapTay"/> (extension dò đủ lát rồi mới
+        /// im; cộng biên để phản hồi thành công ở sát cuối lát vẫn tới kịp, không bị tính là hết lát).</summary>
+        internal static readonly TimeSpan BienLatChoDangNhapTay = TimeSpan.FromSeconds(20);
+
+        /// <summary>Đọc bảng shop ở <c>/portal/shop</c> (chỉ quét DOM trang đang mở). Ở chế độ vào thẳng, lệnh
+        /// <c>readShopList</c> có <c>direct:true</c> và đọc API <c>shop_info</c> (poll ≤15s) — vẫn nằm trong hạn này.</summary>
         internal static readonly TimeSpan ShopList = TimeSpan.FromSeconds(30);
 
         /// <summary>Mở "Chi tiết" một shop (trusted click + chờ tab shop lên).</summary>
@@ -395,6 +426,11 @@ internal sealed class OrdersBridgeChannel : IDisposable
     /// <summary>Extension đã báo rơi vào trang verify/captcha trong phiên này. Đặt được từ ngoài để bước PHỤ
     /// (check đơn trả hàng) trả cờ về đúng như trước bước — xem <see cref="ShopFlowRunner"/>.</summary>
     public bool CaptchaSeen { get; set; }
+
+    /// <summary>Lý do <c>shop_info</c> chưa đọc được ở lần dò GẦN NHẤT trong lúc CHỜ ĐĂNG NHẬP TAY (kiểu vào thẳng) —
+    /// extension gửi gói <c>loginWait</c> mỗi lát. Chỉ để câu lỗi cuối "chưa đăng nhập xong trong 15 phút" nói được
+    /// VÌ SAO (vd <c>code=… tài khoản bị khoá</c>), không quyết định gì. Xoá ở <see cref="ResetStages"/>.</summary>
+    public string? LyDoChoDangNhap { get; private set; }
 
     /// <summary>Extension báo <c>prepareBlocked</c>: card CÓ nút "Chuẩn bị hàng" nhưng KHÔNG đọc được mã đơn
     /// (<c>.order-sn</c> đổi markup?) nên nó DỪNG bước chuẩn bị hàng thay vì thao tác mù (T3, review 11/08).
@@ -681,6 +717,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
         _flashChayToken = null;
         CaptchaSeen = false;
         PrepareBlockedSeen = false;
+        LyDoChoDangNhap = null;
     }
 
     // Xử lý ĐỒNG BỘ: rút mọi giá trị (chuỗi) ra khỏi doc NGAY, rồi mới hoàn tất TCS. Dispose doc ở cuối.
@@ -795,6 +832,18 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     // base64 phiếu ("" khi không thấy đơn / chưa có nút In phiếu). Rút chuỗi ra ngay (không giữ doc).
                     var b64 = root.TryGetProperty("slipBase64", out var sb) ? sb.GetString() : null;
                     _redownloadTcs.TrySetResult(b64);
+                    break;
+                }
+
+                case "loginWait":
+                {
+                    // Không hoàn tất chặng nào — chỉ ghi nhớ lý do mới nhất (xem LyDoChoDangNhap).
+                    var reason = root.TryGetProperty("reason", out var rs) && rs.ValueKind == JsonValueKind.String ? rs.GetString() : null;
+                    var url = root.TryGetProperty("url", out var us) && us.ValueKind == JsonValueKind.String ? us.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(reason))
+                    {
+                        LyDoChoDangNhap = string.IsNullOrWhiteSpace(url) ? reason : $"{reason} · tab: {url}";
+                    }
                     break;
                 }
 

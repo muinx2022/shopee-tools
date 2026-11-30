@@ -352,6 +352,15 @@
                                      (khi đang chạy) chấm xanh & "Chờ lấy: N". -->
                                 <StackPanel Grid.Column="3" Orientation="Horizontal"
                                             VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <!-- Nhãn nhỏ "Vào thẳng": tài khoản kiểu vào thẳng banhang (tự đăng nhập, 1 shop). -->
+                                    <Border VerticalAlignment="Center" Margin="0,0,6,0"
+                                            Visibility="{Binding LaVaoThang, Converter={StaticResource BoolToVis}}"
+                                            BorderBrush="{StaticResource InfoBrush}" BorderThickness="1"
+                                            CornerRadius="4" Padding="6,1"
+                                            ToolTip="Kiểu đăng nhập: vào thẳng banhang.shopee.vn (shop riêng, tự đăng nhập)">
+                                        <TextBlock Text="Vào thẳng" FontSize="10"
+                                                   Foreground="{StaticResource InfoBrush}" VerticalAlignment="Center" />
+                                    </Border>
                                     <!-- Nhãn đỏ: đỏ nền hồng nhạt, chữ đậm — không phá layout dòng.
                                          Màu lấy TOKEN DangerSoft* (Styles/Colors.xaml), không ghi cứng hex. -->
                                     <Border VerticalAlignment="Center"
@@ -453,6 +462,34 @@
                                         <TextBlock Style="{StaticResource section}" Text="THÔNG TIN ĐĂNG NHẬP"
                                                    Margin="0,0,0,12" />
 
+                                        <!-- Kiểu đăng nhập: Subaccount (mặc định) | Vào thẳng banhang (shop riêng, người dùng TỰ đăng nhập).
+                                             Đổi kiểu của tài khoản ĐÃ CÓ sẽ dọn hồ sơ Brave và bị từ chối khi phiên đang chạy. -->
+                                        <StackPanel Margin="0,0,0,12">
+                                            <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu đăng nhập" />
+                                            <ComboBox Style="{StaticResource fieldCombo}" HorizontalAlignment="Stretch"
+                                                      ItemsSource="{x:Static vm:AccountsViewModel.KieuDangNhapOptions}"
+                                                      DisplayMemberPath="Nhan"
+                                                      SelectedValuePath="Kieu"
+                                                      SelectedValue="{Binding EditKieuDangNhap}" />
+                                            <TextBlock Foreground="{StaticResource TextMuted}" FontSize="11"
+                                                       TextWrapping="Wrap" Margin="0,8,0,0"
+                                                       Visibility="{Binding EditLaVaoThang, Converter={StaticResource BoolToVis}}"
+                                                       Text="App mở Brave tại banhang.shopee.vn rồi ĐỨNG CHỜ: bạn tự đăng nhập (mật khẩu, mã xác minh, captcha), vào được shop là app tự chạy check đơn. App không điền gì hộ nên không cần mật khẩu. Tên đăng nhập chỉ là nhãn shop. Chưa hỗ trợ KM / Combo / Flash Sale." />
+                                            <!-- Shop đã ghim của tài khoản vào thẳng + nút "Quên shop đã lưu" (lối thoát khi ghim nhầm lần đầu:
+                                                 phiên dừng vì "khác shop đã lưu" thì chỉ có nút này gỡ được). Chỉ hiện cho tài khoản vào thẳng đã lưu. -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                                        Visibility="{Binding CoTheQuenShop, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock Foreground="{StaticResource TextMuted}" FontSize="12" VerticalAlignment="Center"
+                                                           Text="Shop đã lưu: " />
+                                                <TextBlock FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                           Text="{Binding ShopDaLuuText}" />
+                                                <Button Style="{StaticResource secondary}" Margin="12,0,0,0" Padding="10,3"
+                                                        Content="Quên shop đã lưu"
+                                                        Command="{Binding QuenShopDaLuuCommand}"
+                                                        ToolTip="Xoá shop đã ghim — lần chạy kế coi là lần đầu và ghim shop đang đăng nhập" />
+                                            </StackPanel>
+                                        </StackPanel>
+
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -472,8 +509,9 @@
                                                 </Border>
                                             </StackPanel>
                                             <!-- Mật khẩu: PasswordBox (che) chồng TextBox (hiện) — WPF không có
-                                                 PasswordChar/RevealPassword trên TextBox. -->
-                                            <StackPanel Grid.Column="2">
+                                                 PasswordChar/RevealPassword trên TextBox. Ẩn ở kiểu "vào thẳng banhang" (người dùng tự đăng nhập). -->
+                                            <StackPanel Grid.Column="2"
+                                                        Visibility="{Binding EditLaSubaccount, Converter={StaticResource BoolToVis}}">
                                                 <TextBlock Style="{StaticResource fieldLabel}" Text="Mật khẩu" />
                                                 <Border Style="{StaticResource field}">
                                                     <Grid>
@@ -525,8 +563,10 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Card: Email xác minh (hộp thư Hotmail/Outlook nhận mail verify của Shopee). -->
-                                <Border Style="{StaticResource card}" Padding="20,16" Margin="0,12,0,0">
+                                <!-- Card: Email xác minh (hộp thư Hotmail/Outlook nhận mail verify của Shopee).
+                                     Ẩn ở kiểu "vào thẳng banhang": app không mở Hotmail, người dùng tự xử mã. -->
+                                <Border Style="{StaticResource card}" Padding="20,16" Margin="0,12,0,0"
+                                        Visibility="{Binding EditLaSubaccount, Converter={StaticResource BoolToVis}}">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource section}" Text="EMAIL XÁC MINH"
                                                    Margin="0,0,0,12" />

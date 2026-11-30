@@ -33,6 +33,10 @@ public partial class AccountRowViewModel : ObservableObject
     /// <summary>Trạng thái tài khoản — cho chấm màu status cũ.</summary>
     public AccountStatus Status => Account.Status;
 
+    /// <summary>True khi tài khoản là kiểu "vào thẳng banhang" (shop riêng, tự đăng nhập) — hiện nhãn nhỏ trên dòng để
+    /// người dùng phân biệt với tài khoản subaccount.</summary>
+    public bool LaVaoThang => Account.KieuDangNhap == KieuDangNhap.VaoThang;
+
     /// <summary>
     /// True khi tài khoản đang mang cờ "TK chưa xác nhận" (<see cref="Account.VerifyFailedAt"/> != null) — dùng
     /// bật nhãn đỏ + nút "Truy cập TK" trên dòng. Getter thuần: danh sách được DỰNG LẠI mỗi lần cờ đổi

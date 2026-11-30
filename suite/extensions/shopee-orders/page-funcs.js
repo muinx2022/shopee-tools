@@ -870,6 +870,47 @@ export function pageCheckboxCount() {
   return null;
 }
 
+// ĐỌC shop đang đăng nhập qua API `GET /api/selleraccount/shop_info/?SPC_CDS=<cookie>&SPC_CDS_VER=2` (cách gọi chép từ
+// sync-core.js của extension shopee-seller-sync: `checkOk` = code 0 + data là object, rồi lấy data.shop_id + data.name).
+// Dùng cho kiểu tài khoản "VÀO THẲNG banhang": trang banhang chỉ trả code 0 khi ĐÃ đăng nhập, nên đây vừa là phép
+// thử "đã vào chưa" vừa là nguồn shop_id + tên shop. KHÔNG ném: mọi hỏng hóc → { ok:false, reason } (reason chỉ để log).
+// `cdsTuSW`: SPC_CDS do service worker đọc bằng chrome.cookies (chắc chắn hơn document.cookie nếu cookie HttpOnly);
+// rỗng/null → tự đọc document.cookie. Cả hai đều không có thì VẪN thử gọi không kèm SPC_CDS (đằng nào cũng chỉ
+// ok khi code 0 — thà thử còn hơn kẹt vĩnh viễn ở "chưa đăng nhập" nếu hoá ra không cần tham số này).
+export async function pageReadShopInfo(cdsTuSW) {
+  try {
+    if (location.hostname !== "banhang.shopee.vn") {
+      return { ok: false, reason: "tab đang ở " + location.hostname + ", chưa phải banhang.shopee.vn" };
+    }
+    let cds = typeof cdsTuSW === "string" ? cdsTuSW : "";
+    if (!cds) {
+      const m = (document.cookie || "").match(/(?:^|;\s*)SPC_CDS=([^;]*)/);
+      if (m) { try { cds = decodeURIComponent(m[1]); } catch (e) { cds = m[1]; } }
+    }
+    const url = location.origin + "/api/selleraccount/shop_info/?" +
+      (cds ? "SPC_CDS=" + encodeURIComponent(cds) + "&" : "") + "SPC_CDS_VER=2";
+    const res = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers: { accept: "application/json, text/plain, */*", "caller-source": "local_pc", locale: "vi" },
+    });
+    if (!res.ok) return { ok: false, reason: "HTTP " + res.status + (cds ? "" : " (chưa có cookie SPC_CDS)") };
+    const json = await res.json();
+    if (!json || typeof json !== "object" || Array.isArray(json)) return { ok: false, reason: "phản hồi không phải JSON object" };
+    if (json.code !== 0) return { ok: false, reason: "code=" + JSON.stringify(json.code) + (json.message ? " (" + json.message + ")" : "") };
+    const d = json.data;
+    if (!d || typeof d !== "object" || Array.isArray(d)) return { ok: false, reason: "thiếu data" };
+    const raw = d.shop_id;
+    const sid = typeof raw === "number" ? (Number.isSafeInteger(raw) && raw > 0 ? String(raw) : "")
+      : (typeof raw === "string" ? raw.trim() : "");
+    if (!/^[1-9]\d*$/.test(sid)) return { ok: false, reason: "thiếu shop_id" };
+    const name = typeof d.name === "string" ? d.name.replace(/\s+/g, " ").trim() : "";
+    return { ok: true, shopId: sid, name: name };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
 // Số dòng shop trong picker (tr[data-row-key]) — chờ trang chọn shop render sau SSO.
 export function pageShopRowCount() {
   return document.querySelectorAll("tr[data-row-key]").length;

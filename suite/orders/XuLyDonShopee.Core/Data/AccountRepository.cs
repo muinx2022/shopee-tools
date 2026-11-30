@@ -17,7 +17,7 @@ public class AccountRepository
         var list = new List<Account>();
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT Id, Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, CreatedAt, UpdatedAt, verify_failed_at
+        cmd.CommandText = @"SELECT Id, Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, CreatedAt, UpdatedAt, verify_failed_at, login_type
                             FROM accounts ORDER BY Id;";
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -31,7 +31,7 @@ public class AccountRepository
     {
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"SELECT Id, Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, CreatedAt, UpdatedAt, verify_failed_at
+        cmd.CommandText = @"SELECT Id, Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, CreatedAt, UpdatedAt, verify_failed_at, login_type
                             FROM accounts WHERE Id = $id;";
         cmd.Parameters.AddWithValue("$id", id);
         using var reader = cmd.ExecuteReader();
@@ -47,8 +47,8 @@ public class AccountRepository
 
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"INSERT INTO accounts (Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, CreatedAt, UpdatedAt)
-                            VALUES ($email, $password, $phone, $cookie, $note, $proxyKey, $pickupAddress, $verifyEmail, $verifyEmailPassword, $status, $createdAt, $updatedAt);
+        cmd.CommandText = @"INSERT INTO accounts (Email, Password, Phone, Cookie, Note, ProxyKey, PickupAddress, VerifyEmail, VerifyEmailPassword, Status, login_type, CreatedAt, UpdatedAt)
+                            VALUES ($email, $password, $phone, $cookie, $note, $proxyKey, $pickupAddress, $verifyEmail, $verifyEmailPassword, $status, $loginType, $createdAt, $updatedAt);
                             SELECT last_insert_rowid();";
         BindWritableFields(cmd, account);
         cmd.Parameters.AddWithValue("$createdAt", DbSerialization.FormatDate(account.CreatedAt));
@@ -70,7 +70,7 @@ public class AccountRepository
                             SET Email = $email, Password = $password, Phone = $phone, Cookie = $cookie,
                                 Note = $note, ProxyKey = $proxyKey, PickupAddress = $pickupAddress,
                                 VerifyEmail = $verifyEmail, VerifyEmailPassword = $verifyEmailPassword,
-                                Status = $status, UpdatedAt = $updatedAt
+                                Status = $status, login_type = $loginType, UpdatedAt = $updatedAt
                             WHERE Id = $id;";
         BindWritableFields(cmd, account);
         cmd.Parameters.AddWithValue("$updatedAt", DbSerialization.FormatDate(account.UpdatedAt));
@@ -155,6 +155,7 @@ public class AccountRepository
         cmd.Parameters.AddWithValue("$verifyEmail", a.VerifyEmail ?? "");
         cmd.Parameters.AddWithValue("$verifyEmailPassword", a.VerifyEmailPassword ?? "");
         cmd.Parameters.AddWithValue("$status", a.Status.ToString());
+        cmd.Parameters.AddWithValue("$loginType", KieuDangNhapDb.ToDb(a.KieuDangNhap));
     }
 
     private static Account Map(SqliteDataReader r) => new()
@@ -172,6 +173,8 @@ public class AccountRepository
         Status = DbSerialization.ParseEnum<AccountStatus>(r.GetString(10)),
         CreatedAt = DbSerialization.ParseDate(r.GetString(11)),
         UpdatedAt = DbSerialization.ParseDate(r.GetString(12)),
-        VerifyFailedAt = r.IsDBNull(13) ? null : DbSerialization.ParseDate(r.GetString(13))
+        VerifyFailedAt = r.IsDBNull(13) ? null : DbSerialization.ParseDate(r.GetString(13)),
+        // Cột CUỐI của SELECT (Map đọc THEO VỊ TRÍ): cột thêm sau này đi tiếp ở chỉ số 15, đừng chen vào giữa.
+        KieuDangNhap = KieuDangNhapDb.TuDb(r.IsDBNull(14) ? null : r.GetString(14))
     };
 }

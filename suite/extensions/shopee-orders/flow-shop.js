@@ -1,11 +1,15 @@
 // Lệnh cấp SHOP: SSO sang Seller Centre → trang chọn shop → mở "Chi tiết" một shop → đọc "Chờ Lấy Hàng"
 // → đóng tab shop về picker. Chạy TRƯỚC mọi việc cấp đơn (flow-orders/flow-address/flow-returns).
+//
+// Kiểu tài khoản "VÀO THẲNG banhang" (cuối file): KHÔNG có subaccount/picker. Ba lệnh cấp shop nhận cờ `direct`
+// (đi KÈM TỪNG LỆNH do C# gửi — KHÔNG giữ trong ctx vì service worker MV3 chết/dựng lại giữa chừng là mất) và rẽ
+// sang nhánh `*Direct` ở cuối file; nhánh KHÔNG direct không đổi một dòng hành vi.
 import { ctx, send, ensureListTab, LOI_MAT_TAB_SHOP } from "./core.js";
 import { execInTab } from "./exec.js";
-import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL } from "./constants.js";
+import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL, SELLER_HOME_URL, SELLER_LOGIN_HOSTS } from "./constants.js";
 import {
   pageIsLoginForm, pageLocateByText, pageDumpClickables, pageShopRowCount,
-  pageScanShopList, pageReadToShip, pageScrollDetailIntoView, pageLocateDetailRect,
+  pageScanShopList, pageReadToShip, pageScrollDetailIntoView, pageLocateDetailRect, pageReadShopInfo,
 } from "./page-funcs.js";
 import { sleep } from "./shared/util.js";
 import { waitForTabComplete } from "./shared/tab-wait.js";
@@ -53,7 +57,8 @@ async function donTabShopMoCoi() {
 // GĐ4: đóng tab shop hiện tại rồi VỀ picker /portal/shop (giữa các shop). Shop thường mở ở TAB RIÊNG (shopTabId
 // khác listTabId) → chỉ đóng tab đó, picker (listTabId) còn nguyên. Nếu shop mở CÙNG tab picker → điều hướng
 // listTabId về /portal/shop. Cuối cùng poll tr[data-row-key] để chắc chắn picker sẵn sàng cho shop kế.
-export async function doCloseShopTab() {
+export async function doCloseShopTab(direct, shopId) {
+  if (direct === true) { await doCloseShopTabDirect(shopId); return; }
   if (ctx.shopTabId != null && ctx.shopTabId !== ctx.listTabId) {
     try { await chrome.tabs.remove(ctx.shopTabId); } catch (e) {}
     nhoTabShop(null);
@@ -185,7 +190,8 @@ async function ensureShopPicker(tabId) {
 }
 
 // Đọc danh sách shop.
-export async function doReadShopList() {
+export async function doReadShopList(direct) {
+  if (direct === true) { await doReadShopListDirect(); return; }
   if (!(await ensureListTab(BANHANG_HOSTS))) { send({ action: "error", message: "chưa thấy tab /portal/shop — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" }); return; }
   // Poll chờ bảng shop render (tr[data-row-key]) — production chờ tới ~20s; ở đây 15s. Đọc một phát dễ trúng lúc
   // bảng CHƯA render → 0 shop.
@@ -236,7 +242,8 @@ export async function doReadToShip() {
 }
 
 // GĐ1: mở "Chi tiết" shop đầu bằng trusted click, theo tab shop mới.
-export async function openShopDetail(shopId) {
+export async function openShopDetail(shopId, direct) {
+  if (direct === true) { await openShopDetailDirect(shopId); return; }
   if (!(await ensureListTab(BANHANG_HOSTS))) { send({ action: "error", message: "chưa thấy tab /portal/shop — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" }); return; }
 
   // Sau thời gian NGHỈ giữa shop (3–5'), picker có thể đã drift: sticky-redirect về trang đơn của shop trước,
@@ -307,4 +314,250 @@ export async function openShopDetail(shopId) {
 
   if (/\/verify/i.test(url)) { send({ action: "captcha", message: url }); return; }
   send({ action: "shopOpened" });
+}
+
+// ===== Kiểu tài khoản "VÀO THẲNG banhang" (`direct:true`) =====================================================
+// Người dùng TỰ đăng nhập trên banhang.shopee.vn (app không điền gì); đăng nhập xong thì tab đó ĐÃ là trang của
+// shop — không có trang chọn shop. Nên: danh sách shop = 1 shop đọc từ API shop_info; "mở shop" = dùng luôn tab đang
+// đứng (listTabId == shopTabId, hợp lệ theo `orderTabIdStrict`); "đóng tab shop" = điều hướng về trang chủ (tab này là
+// tab DUY NHẤT — đóng nó là mất trình duyệt). Mọi lệnh cấp đơn phía sau (prepare/pickup/returns…) chạy y như cũ trên
+// ctx.shopTabId.
+//
+// ⚠ Việc kiểm "shop đang đăng nhập có ĐÚNG shop của tài khoản không" KHÔNG nằm ở đây: extension không biết shop_id đã
+// lưu, và `shopId` C# gửi xuống `openShopDetail` lấy từ chính lần đọc shop_info vừa rồi nên so nó ở đây là so một thứ
+// với chính nó. C# đối chiếu với `account_shops.shop_id` ngay sau `readShopList` (VaoThangBanHang.QuyetDinhShopVaoThang).
+
+/// Các nhịp/hạn của nhánh direct (ms), gom về MỘT object để test rút ngắn được mà không đụng hằng production.
+/// ⚠ Giá trị production phải NHỎ HƠN hạn chặng tương ứng phía C# (OrdersBridgeChannel.ChoChang): docShopListMs 15s <
+/// ShopList 30s · moShopMs 12s + điều hướng 15s < Detail 45s · dongShopMs 10s + điều hướng 12s < CloseShop 30s.
+export const NHIP_DIRECT = {
+  doDangNhapMs: 3000,        // nhịp dò shop_info trong lúc CHỜ ĐĂNG NHẬP — API nhẹ, chính Seller Centre cũng tự gọi nó
+  baoChoMs: 30000,           // giãn cách hai gói `progress`/`loginWait` "đang chờ đăng nhập" (chỉ để log + lý do cuối)
+  toiThieuLatMs: 5000,       // kẹp dưới của `waitMs` (lệnh gotoSellerHome)
+  toiDaLatMs: 20 * 60 * 1000, // kẹp trên — dây bảo hiểm; C# gửi lát 60s nên không bao giờ chạm
+  docShopListMs: 15000, docShopListNhipMs: 1500,
+  moShopMs: 12000, moShopNhipMs: 2000, moShopDieuHuongMs: 15000,
+  dongShopMs: 10000, dongShopNhipMs: 2000, dongShopDieuHuongMs: 12000,
+};
+
+/// THẾ HỆ của lệnh gotoSellerHome: C# gửi lại lệnh mỗi lát (xem OrdersBridgeChannel.ChoChang.LatChoDangNhapTay) nên
+/// lệnh mới phải THAY lệnh cũ, nếu không hai vòng dò chạy song song và cùng gửi `atSellerCentre`.
+let theHeChoDangNhap = 0;
+let lanBaoChoCuoi = 0;
+
+/// SPC_CDS đọc bằng chrome.cookies (chắc hơn document.cookie nếu cookie HttpOnly). Không có quyền/không đọc được → ""
+/// (page-func tự lùi về document.cookie).
+async function docSpcCds() {
+  try {
+    if (!chrome.cookies) return "";
+    const c = await chrome.cookies.get({ url: SELLER_HOME_URL, name: "SPC_CDS" });
+    return (c && c.value) || "";
+  } catch (e) { return ""; }
+}
+
+/// MỘT lượt đọc shop_info trên `tabId` → { ok, shopId, name } | { ok:false, reason }. Không ném.
+async function docShopInfo(tabId) {
+  const cds = await docSpcCds();
+  try {
+    const r = await execInTab(tabId, pageReadShopInfo, [cds]);
+    return r && typeof r === "object" ? r : { ok: false, reason: "trang không trả kết quả" };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+/// Dò shop_info tới khi ok hoặc hết `tongMs`. Luôn thử ít nhất MỘT lần.
+async function doShopInfoDenKhiDuoc(tabId, tongMs, nhipMs) {
+  const dl = Date.now() + tongMs;
+  let r = await docShopInfo(tabId);
+  while (!r.ok && Date.now() + nhipMs < dl) {
+    await sleep(nhipMs);
+    r = await docShopInfo(tabId);
+  }
+  return r;
+}
+
+async function urlCuaTab(tabId) {
+  try { return (await chrome.tabs.get(tabId)).url || ""; } catch (e) { return ""; }
+}
+
+/// NHẢ chrome.debugger khỏi tab đang gắn VÀ xoá trí nhớ `_dbgTab` của dbg-input.js (hàm `dbgDetach` trần không xoá, và
+/// onDetach không bắn cho lượt nhả chủ động — để sót thì `ensureDbg(tab)` lần sau tưởng còn attach và cú click trusted
+/// trượt). `ensureDbg(null)` làm đúng cả hai: detach tab cũ, attach tab null thất bại (nuốt), ghi nhớ null.
+async function nhaDebugger() { await ensureDbg(null); }
+
+/// Trang chủ Seller Centre (dashboard có to-do box "Chờ lấy hàng") = banhang.shopee.vn, path "/".
+function laTrangChuSeller(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname === "banhang.shopee.vn" && (u.pathname === "/" || u.pathname === "");
+  } catch (e) { return false; }
+}
+
+/// URL của một trang mà NGƯỜI DÙNG CÒN ĐANG LÀM VIỆC: xác minh (/verify…), đăng nhập (/login, /signin). `shop_info` có thể
+/// đã trả code 0 (phiên có cookie) trong lúc trang vẫn đứng ở đây — vd captcha/xác minh còn phải giải. Coi là "chưa xong".
+function laTrangDangXacMinhHoacDangNhap(url) {
+  try { return /\/(verify|login|signin|sign-in)(\/|$)/i.test(new URL(url).pathname); }
+  catch (e) { return /\/(verify|login|signin)/i.test(String(url || "")); }
+}
+
+/// Tìm MỌI tab có URL thuộc banhang/accounts/subaccount, thử `shop_info` lần lượt (tab đang giữ vai listTabId đứng đầu) và lấy
+/// tab ĐẦU TIÊN đã đăng nhập xong. Không bám một tab duy nhất: người dùng có thể đăng nhập ở một tab banhang KHÁC tab app mở
+/// (mở link mới, "mở trong tab mới" ở trang đăng nhập…) — bám tab đầu là chờ uổng cả 15 phút.
+/// Trả { tabId, info, url }: đã vào → info.ok; chưa → tabId = null và info = lý do của tab đáng nói nhất (ưu tiên tab
+/// banhang, nơi `shop_info` mới có nghĩa).
+async function timTabDaDangNhap() {
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({}); } catch (e) { tabs = []; }
+  ctx.lastTabUrls = tabs.map((t) => t.url || t.pendingUrl || "").filter(Boolean);
+  const ungVien = tabs.filter((t) => {
+    const u = t.url || t.pendingUrl || "";
+    return SELLER_LOGIN_HOSTS.some((h) => u.indexOf(h) >= 0);
+  });
+  // tab đang giữ vai listTabId trước, rồi tab banhang, rồi phần còn lại — thứ tự chỉ ảnh hưởng LÝ DO hiển thị và tab thắng khi nhiều tab cùng ok.
+  const diem = (t) => (t.id === ctx.listTabId ? 2 : 0) + ((t.url || t.pendingUrl || "").indexOf("banhang.shopee.vn") >= 0 ? 1 : 0);
+  ungVien.sort((a, b) => diem(b) - diem(a));
+
+  let lyDo = { ok: false, reason: "chưa thấy tab banhang/đăng nhập" };
+  let urlLyDo = "";
+  for (const t of ungVien) {
+    const url = t.url || t.pendingUrl || "";
+    let info = await docShopInfo(t.id);
+    if (info.ok && laTrangDangXacMinhHoacDangNhap(url)) {
+      info = { ok: false, reason: "shop_info đã ok nhưng tab còn ở trang xác minh/đăng nhập — chờ bạn làm xong" };
+    }
+    if (info.ok) return { tabId: t.id, info, url };
+    if (urlLyDo === "") { lyDo = info; urlLyDo = url; }
+  }
+  return { tabId: null, info: lyDo, url: urlLyDo };
+}
+
+/// Báo lý do chưa vào được cho C# (gói `loginWait` — không hoàn tất chặng nào, chỉ để câu lỗi cuối nói được VÌ SAO) kèm một
+/// dòng `progress` cho nhật ký.
+function baoChoDangNhap(info, url) {
+  const u = (url || "").split("?")[0];
+  send({ action: "loginWait", reason: info.reason, url: u });
+  send({ action: "progress", message: "đang chờ bạn đăng nhập banhang — shop_info chưa đọc được (" + info.reason + ") · tab: " + (u || "(không có)") });
+}
+
+// ĐỨNG CHỜ người dùng tự đăng nhập, tối đa `waitMs` rồi THÔI (KHÔNG gửi `error` khi hết lát — hết lát chỉ nghĩa là
+// người dùng chưa gõ xong; C# gửi lát kế và tự báo lỗi khi cạn tổng hạn). Trong lúc chờ, trang đăng nhập / /verify /
+// captcha là BÌNH THƯỜNG (người dùng đang tự làm): KHÔNG gửi `captcha`/`error` (một gói captcha làm app ĐÓNG Brave giữa
+// lúc người dùng đang giải), KHÔNG attach chrome.debugger (đeo debugger lên tab đang đăng nhập là tự khai bot) — chỉ
+// `loginWait`/`progress` thưa. Tab nào (kể cả tab mới) đăng nhập xong trước thì thắng (`timTabDaDangNhap`); tab còn đứng ở
+// /verify hay trang đăng nhập thì CHƯA tính là xong dù shop_info đã ok.
+// Vào được → đặt listTabId, attach debugger, gửi `atSellerCentre`.
+export async function gotoSellerHome(waitMs) {
+  const the = ++theHeChoDangNhap;
+  const tongMs = Math.min(Math.max(Number(waitMs) || 0, NHIP_DIRECT.toiThieuLatMs), NHIP_DIRECT.toiDaLatMs);
+  const dl = Date.now() + tongMs;
+  let ket = { tabId: null, info: { ok: false, reason: "chưa dò" }, url: "" };
+  while (Date.now() < dl && the === theHeChoDangNhap) {
+    ket = await timTabDaDangNhap();
+    if (ket.tabId != null) break;
+    if (Date.now() - lanBaoChoCuoi >= NHIP_DIRECT.baoChoMs) {
+      lanBaoChoCuoi = Date.now();
+      baoChoDangNhap(ket.info, ket.url);
+    }
+    await sleep(NHIP_DIRECT.doDangNhapMs);
+  }
+  if (the !== theHeChoDangNhap) return;     // lệnh gotoSellerHome mới hơn đã thay vòng này
+  if (ket.tabId == null) {                   // hết lát, chưa đăng nhập xong — C# gửi lát kế
+    baoChoDangNhap(ket.info, ket.url);       // lý do MỚI NHẤT cho câu lỗi cuối của C# (nếu đây là lát chót)
+    return;
+  }
+
+  const tabId = ket.tabId;
+  ctx.listTabId = tabId;
+  try { chrome.storage.session.set({ listTabId: tabId }); } catch (e) {}
+  nhoTabShop(null);
+  // THỨ TỰ: chờ trang nạp xong + kiểm /verify TRƯỚC, chỉ attach debugger khi CHẮC đã vào (đeo debugger lên tab đang giải
+  // captcha là tự khai bot). Trang rơi vào /verify hoặc trang đăng nhập (đổi trang giữa chừng) → KHÔNG báo captcha: đây vẫn
+  // là việc của người dùng; im lặng, C# gửi lát kế và vòng chờ dò lại.
+  await waitForTabComplete(tabId, 15000);
+  if (laTrangDangXacMinhHoacDangNhap(await urlCuaTab(tabId))) return;
+  await ensureDbg(tabId);
+  // Vừa attach thì trang nhảy sang /verify (hở rất hẹp nhưng có thật) → NHẢ debugger khỏi tab người dùng đang giải.
+  if (laTrangDangXacMinhHoacDangNhap(await urlCuaTab(tabId))) { await nhaDebugger(); return; }
+  send({ action: "progress", message: "đã vào banhang — shop_id=" + ket.info.shopId + (ket.info.name ? " (" + ket.info.name + ")" : "") });
+  send({ action: "atSellerCentre" });
+}
+
+// readShopList direct: danh sách shop = ĐÚNG MỘT shop, đọc từ shop_info (poll ≤15s: trang vừa vào có thể chưa sẵn).
+// Khuôn trả về GIỮ NGUYÊN khuôn bảng picker ([{rowKey,name,login}]) để C# dùng lại ParseShopListJson: rowKey = shop_id.
+// `login` để rỗng — C# điền tên đăng nhập của tài khoản làm nhãn shop. Không đọc được → "[]" (C# báo lỗi rõ).
+async function doReadShopListDirect() {
+  const tabId = await ensureListTab(BANHANG_HOSTS);
+  if (tabId == null) {
+    send({ action: "error", message: "chưa thấy tab banhang để đọc shop_info — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" });
+    return;
+  }
+  const info = await doShopInfoDenKhiDuoc(tabId, NHIP_DIRECT.docShopListMs, NHIP_DIRECT.docShopListNhipMs);
+  if (!info.ok) {
+    send({ action: "progress", message: "readShopList direct: shop_info chưa đọc được (" + info.reason + ")" });
+  }
+  const json = info.ok ? JSON.stringify([{ rowKey: info.shopId, name: info.name || "", login: "" }]) : "[]";
+  send({ action: "pageData", kind: "shopList", data: json });
+}
+
+// openShopDetail direct: KHÔNG bấm gì. Tab đang đứng LÀ tab shop. Đảm bảo đứng ở trang chủ (dashboard — nơi readToShip
+// đọc to-do box), đọc LẠI shop_info (đăng xuất giữa chừng thì báo lỗi) rồi ghi shopTabId = listTabId và gửi ĐÚNG tín hiệu
+// `shopOpened` mà nhánh thường gửi. `shopId` C# yêu cầu chỉ được so như một lưới phụ (đổi tài khoản NGAY giữa hai lệnh);
+// việc kiểm shop có đúng của tài khoản là của C# — xem ghi chú đầu khối. KHÔNG gọi donTabShopMoCoi: nó đóng mọi tab banhang
+// khác listTabId/shopTabId, mà ở chế độ này chỉ còn ĐÚNG MỘT tab và mọi tab khác (vd tab phiếu đang mở) không phải của ta.
+async function openShopDetailDirect(shopId) {
+  const tabId = await ensureListTab(BANHANG_HOSTS);
+  if (tabId == null) {
+    send({ action: "error", message: "chưa thấy tab banhang — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" });
+    return;
+  }
+
+  let url = await urlCuaTab(tabId);
+  if (!laTrangChuSeller(url)) {
+    try { await chrome.tabs.update(tabId, { url: SELLER_HOME_URL }); } catch (e) {}
+    await waitForTabComplete(tabId, NHIP_DIRECT.moShopDieuHuongMs);
+    url = await urlCuaTab(tabId);
+  }
+  if (/\/verify/i.test(url)) { send({ action: "captcha", message: url }); return; }
+
+  const info = await doShopInfoDenKhiDuoc(tabId, NHIP_DIRECT.moShopMs, NHIP_DIRECT.moShopNhipMs);
+  if (!info.ok) {
+    send({ action: "error", message: "không đọc được shop_info ở tab banhang (" + info.reason + ") — có thể chưa đăng nhập / đã bị đăng xuất" });
+    return;
+  }
+  if (String(info.shopId) !== String(shopId)) {
+    send({ action: "error", message: "shop đang đăng nhập (" + info.shopId + ") khác shop yêu cầu (" + shopId + ")" });
+    return;
+  }
+
+  ctx.listTabId = tabId;
+  try { chrome.storage.session.set({ listTabId: tabId }); } catch (e) {}
+  nhoTabShop(tabId);
+  await ensureDbg(tabId);
+  send({ action: "shopOpened" });
+}
+
+// closeShopTab direct: KHÔNG đóng tab (nó là tab DUY NHẤT). Điều hướng về trang chủ, chờ load, xác nhận shop_info còn ok
+// rồi `shopTabClosed ok:true`. /verify → `captcha` như nhánh thường. Còn lại ok:false (C# xử như "mất picker": vòng một shop
+// thì kết thúc êm, KHÔNG mở lại vô hạn). shopTabId về null NGAY từ đầu: không lệnh cấp đơn nào được chạy trên
+// tab đang bị điều hướng; lượt openShopDetail kế sẽ ghi lại.
+async function doCloseShopTabDirect(shopId) {
+  nhoTabShop(null);
+  const tabId = await ensureListTab(BANHANG_HOSTS);
+  if (tabId == null) { send({ action: "shopTabClosed", ok: false }); return; }
+  try { await chrome.tabs.update(tabId, { url: SELLER_HOME_URL }); } catch (e) { send({ action: "shopTabClosed", ok: false }); return; }
+  await waitForTabComplete(tabId, NHIP_DIRECT.dongShopDieuHuongMs);
+  const url = await urlCuaTab(tabId);
+  if (/\/verify/i.test(url)) { send({ action: "captcha", message: url }); return; }
+  const info = await doShopInfoDenKhiDuoc(tabId, NHIP_DIRECT.dongShopMs, NHIP_DIRECT.dongShopNhipMs);
+  // Kiểm LẠI shop ở đúng chỗ vừa điều hướng về (C# gửi kèm shopId của shop đang chạy): shop_info đọc được mà KHÁC → đăng nhập
+  // nhầm tài khoản giữa lúc chạy ⇒ `error` (không phải ok:false: đây không phải "không về được trang chủ"). Không có shopId
+  // (bản C# cũ / lát cắt) thì như trước.
+  if (info.ok === true && shopId && String(info.shopId) !== String(shopId)) {
+    // ⚠ "khác shop đang chạy" là MỐC mà C# nhận diện (OrdersBridgeChannel.MocLoiKhacShopKhiDongTab, có test khoá khớp) để
+    // dừng hẳn vòng thay vì gửi lại closeShopTab — đổi câu này thì phải đổi cả hằng bên C#.
+    send({ action: "error", message: "về trang chủ nhưng shop đang đăng nhập (" + info.shopId + ") khác shop đang chạy (" + shopId + ")" });
+    return;
+  }
+  send({ action: "shopTabClosed", ok: info.ok === true });
 }

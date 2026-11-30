@@ -35,6 +35,11 @@ public class Account
     /// <summary>Mật khẩu hộp thư Hotmail/Outlook xác minh (tùy chọn). Lưu dạng thường (đồng mức với Password).</summary>
     public string VerifyEmailPassword { get; set; } = "";
 
+    /// <summary>Kiểu đăng nhập (lối vào Seller Centre): <see cref="KieuDangNhap.Subaccount"/> (mặc định, lối cũ qua
+    /// Nền tảng tài khoản phụ) hoặc <see cref="KieuDangNhap.VaoThang"/> (shop riêng: mở thẳng banhang.shopee.vn, người
+    /// dùng tự đăng nhập). Lưu ở <c>accounts.login_type</c>.</summary>
+    public KieuDangNhap KieuDangNhap { get; set; } = KieuDangNhap.Subaccount;
+
     /// <summary>Trạng thái tài khoản.</summary>
     public AccountStatus Status { get; set; } = AccountStatus.ChuaKiemTra;
 

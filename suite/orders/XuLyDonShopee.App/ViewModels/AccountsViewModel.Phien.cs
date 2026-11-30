@@ -100,6 +100,16 @@ public partial class AccountsViewModel
 
         var acc = _services.Accounts.GetById(accountId);
         var email = acc?.Email ?? EditEmail;
+
+        // Tài khoản "vào thẳng banhang" chưa hỗ trợ KM / Combo / Flash Sale: chặn ngay từ form, kẻo người dùng bật vòng
+        // tự động cho một tài khoản mà mọi lượt chạy sau đó đều bị từ chối ở cửa vào lát cắt.
+        if (VaoThangBanHang.CauChanTinhNang(acc?.KieuDangNhap ?? KieuDangNhap.Subaccount, "KM / Combo / Flash Sale") is { } cauChan)
+        {
+            _services.Log.Append(email, cauChan);
+            BusyStatus = cauChan;
+            return;
+        }
+
         var soShop = _services.Results.GetShops(accountId).Count;
 
         var vm = DungFormKm(accountId, email, soShop);
@@ -305,6 +315,9 @@ public partial class AccountsViewModel
 
         foreach (var acc in _services.Accounts.GetAll())
         {
+            // Tài khoản "vào thẳng banhang" chưa hỗ trợ vòng tự động (xem VaoThangBanHang.CauChanTinhNang) — bỏ qua im lặng
+            // ở nhịp: nhịp chạy mỗi phút, ghi log ở đây là ngập nhật ký.
+            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
             var cf = _services.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.ChuongTrinhShop)) { continue; }
 
@@ -1038,6 +1051,7 @@ public partial class AccountsViewModel
 
         foreach (var acc in _services.Accounts.GetAll())
         {
+            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; } // chưa hỗ trợ — xem nhịp KM
             var cf = _services.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioGoiFlash(cf, bayGio)) { continue; }
 
@@ -1245,6 +1259,7 @@ public partial class AccountsViewModel
 
         foreach (var acc in _services.Accounts.GetAll())
         {
+            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; } // chưa hỗ trợ — xem nhịp KM
             var cf = _services.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.Combo)) { continue; }
 
@@ -1778,7 +1793,9 @@ public partial class AccountsViewModel
             // NHƯỜNG KHUNG ĐÊM 01:00-04:00 CHO KM/COMBO
             var bayGio = DongHoHoanChayLai();
             var mayNay = _services.MayNay?.Invoke();
-            if (KmLichTuDong.NenNhuongKhung(_services.KmConfig.Get(id), mayNay, bayGio, bayGio))
+            if (KmLichTuDong.NenNhuongKhungTheoKieu(
+                    _services.Accounts.GetById(id)?.KieuDangNhap ?? KieuDangNhap.Subaccount,
+                    _services.KmConfig.Get(id), mayNay, bayGio, bayGio))
             {
                 var mocHetKhungDem = KmLichTuDong.HoanVongCheckDon(bayGio, true);
                 if (mocHetKhungDem > bayGio)
@@ -2534,6 +2551,17 @@ public partial class AccountsViewModel
         long accountId, string email, string action, LoaiChuongTrinh loai)
     {
         var nhan = NhanLenhTuHub(action);
+
+        // Tài khoản vào thẳng chưa hỗ trợ KM/Combo/Flash: TỪ CHỐI NGAY trong xử lý lệnh (Failed + lý do), TRƯỚC mọi thứ.
+        // Không thì lệnh trả Done và ghi log "Check đơn tạm dừng, xong sẽ tự chạy lại" trong khi lượt bị chặn im lặng ở
+        // cửa `ChayLatCatAsync` — hub tưởng đã chạy, người đọc nhật ký tưởng check đơn đang tạm dừng.
+        if (VaoThangBanHang.CauChanTinhNang(
+                _services.Accounts.GetById(accountId)?.KieuDangNhap ?? KieuDangNhap.Subaccount, nhan) is string chanVaoThang)
+        {
+            _services.Log.Append(email, $"Hub ra lệnh: {nhan} — TỪ CHỐI. {chanVaoThang}");
+            return (KetQuaLenhTuHub.Failed, chanVaoThang);
+        }
+
         if (LyDoTuChoiLenhVongTuHub() is string chan)
         {
             _services.Log.Append(email, $"Hub ra lệnh: {nhan} — TỪ CHỐI. {chan}");
@@ -3040,7 +3068,9 @@ public partial class AccountsViewModel
                 $"Chờ Lấy Hàng={result.ToShipCount?.ToString() ?? "?"}; đọc {result.OrdersCount} đơn" +
                 (result.SlipsSaved > 0 ? $"; lưu {result.SlipsSaved} phiếu" : string.Empty) +
                 " — KHÔNG captcha.");
-        });
+        },
+        // Đọc 1 shop + xử đơn y như check đơn — chạy được cho cả tài khoản vào thẳng banhang.
+        choPhepVaoThang: true);
 
     /// <summary>
     /// <b>"Mở list shop"</b> (nút ở hàng đầu tab "Shops") — đi ĐÚNG luồng chạy tài khoản: mở Brave SẠCH +
@@ -3063,7 +3093,7 @@ public partial class AccountsViewModel
         trangThaiBatDau: "Đang mở list shop — cookie hồ sơ hết hạn thì phải đăng nhập lại + chờ bạn nhập mã, có thể vài phút...",
         than: async (phien, login, ct) =>
         {
-            var result = await phien.MoDenDanhSachShopAsync(login, ct);
+            var result = await phien.MoDenDanhSachShopAsync(login, napProductMan: true, ct);
             if (result.Captcha)
             {
                 return KetLuanLatCat.Chung(
@@ -3081,7 +3111,9 @@ public partial class AccountsViewModel
                 + "Bấm 'Đóng cửa sổ' (cạnh nút này) khi xem xong.");
         },
         // Khác "Chạy thử (bridge)": danh sách đọc được ĐỔ THẲNG vào lưới tab "Shops", y như vòng chạy thật.
-        doVaoLuoiShops: true);
+        doVaoLuoiShops: true,
+        // Chỉ ĐỌC danh sách shop rồi dừng — chạy được cho cả tài khoản vào thẳng banhang (đọc shop_info).
+        choPhepVaoThang: true);
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════
     // "Dò DOM KM" — LÁT CẮT CHẨN ĐOÁN, GIỮ LÂU DÀI (không còn là thí nghiệm tạm của pha 1).
@@ -3366,6 +3398,11 @@ public partial class AccountsViewModel
     /// <param name="luotChayMoi">Xoá tập tick <b>check đơn</b> (`_shopDaCheck`) khi lát cắt sắp lặp shop.
     /// Chỉ có nghĩa khi <paramref name="doVaoLuoiShops"/> bật. Check đơn / đọc list để chạy shop: <c>true</c>.
     /// Vòng KM/Combo/Flash và "Mở list shop": <c>false</c> — tick check đơn không dùng chung với ô chương trình.</param>
+    /// <param name="choPhepVaoThang">Lát cắt này có chạy được cho tài khoản <see cref="KieuDangNhap.VaoThang"/> không.
+    /// <b>Mặc định FALSE</b> — chỉ "Chạy thử" và "Mở list shop" (đọc/xử MỘT shop duy nhất) bật nó. KM / Combo / Flash Sale /
+    /// các nút dò DOM đều bấm "Chi tiết" trên picker và lặp nhiều shop nên bị CHẶN Ở CỬA VÀO bằng một câu rõ ràng
+    /// (<see cref="VaoThangBanHang.CauChanTinhNang"/>), không để chạy rồi gãy giữa chừng trên shop thật. Mặc định
+    /// false là cố ý: lát cắt MỚI nào thêm sau này phải TỰ xin được phép, thay vì lặng lẽ thừa hưởng quyền.</param>
     /// <param name="laLuotFlash">Lát cắt này có phải một GÓI FLASH SALE không. Hai việc RIÊNG của vòng flash móc
     /// vào đây, và cả hai đều cần biết điều đó ở TẦNG KHUNG chứ không phải ở chỗ gọi:
     /// <list type="number">
@@ -3383,7 +3420,8 @@ public partial class AccountsViewModel
         long? accountIdChiDinh = null,
         bool xinKhungXuyenMay = false,
         bool luotChayMoi = false,
-        bool laLuotFlash = false)
+        bool laLuotFlash = false,
+        bool choPhepVaoThang = false)
     {
         // `accountIdChiDinh` chỉ dùng cho LƯỢT TỰ ĐỘNG (lịch KM 2–6h sáng): lúc đó không ai đang ngồi trước máy
         // nên KHÔNG có "tài khoản đang chọn" đáng tin — người dùng có thể để con trỏ ở tài khoản khác, hoặc
@@ -3395,6 +3433,16 @@ public partial class AccountsViewModel
 
         var acc = _services.Accounts.GetById(accountId);
         var email = acc?.Email ?? EditEmail;
+
+        // CHẶN Ở CỬA VÀO tính năng chưa hỗ trợ cho tài khoản "vào thẳng banhang" — TRƯỚC mọi thứ (khoá xuyên máy,
+        // mượn hồ sơ, phóng trình duyệt): lát cắt bị chặn không được động tới bất cứ thứ gì dùng chung.
+        if (!choPhepVaoThang
+            && VaoThangBanHang.CauChanTinhNang(acc?.KieuDangNhap ?? KieuDangNhap.Subaccount, tenViec) is { } cauChan)
+        {
+            _services.Log.Append(email, cauChan);
+            BusyStatus = cauChan;
+            return;
+        }
 
         // Chốt cửa DUY NHẤT còn lại: chính lát cắt đang chạy. Phiên check đơn KHÔNG còn chặn nữa — nay ta TẠM
         // DỪNG nó (xem MuonHoSoAsync) rồi chạy lại khi đóng cửa sổ, vì người dùng chốt 18/08/2026: chặn
@@ -3501,11 +3549,10 @@ public partial class AccountsViewModel
             _services.Log.Append(email, cauBatDau);
             BusyStatus = trangThaiBatDau;
 
-            var login = new OrdersLoginParams(
-                acc?.Email ?? EditEmail,
-                acc?.Password ?? string.Empty,
-                acc?.VerifyEmail,
-                acc?.VerifyEmailPassword);
+            // MỘT cửa chung với vòng nền (`AccountSession`): kiểu đăng nhập + shop_id đã lưu theo TÀI KHOẢN — xem DungLoginChoVong.
+            var login = acc is null
+                ? new OrdersLoginParams(EditEmail, string.Empty, null, null)
+                : VaoThangBanHang.DungLoginChoVong(acc, _services.Results);
 
             KetLuanLatCat ketLuan;
             try
@@ -3730,8 +3777,16 @@ public partial class AccountsViewModel
     internal void DoDanhSachShopVaoLuoi(
         long accountId, IReadOnlyList<ShopListItem> shops, bool luotChayMoi = false)
     {
-        _services.Results.UpsertShops(accountId, shops);
+        // Tài khoản "vào thẳng banhang": shop đọc từ shop_info nên ShopId là shop_id THẬT → lưu luôn (xem UpsertShops).
+        var acc = _services.Accounts.GetById(accountId);
+        var kieu = acc?.KieuDangNhap ?? KieuDangNhap.Subaccount;
+        _services.Results.UpsertShopsTheoKieu(accountId, shops, kieu);
         _services.RaiseShopListChanged(accountId, luotChayMoi);
+        // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được: "Mở list shop" là đúng lúc người dùng sắp bấm
+        // "Đồng bộ SP". Chạy nền, mỗi nhãn một lần mỗi phiên app (BaoDanhShopHub).
+        var emailNhatKy = acc?.Email;
+        _services.BaoDanhShop.BaoNen(accountId, shops,
+            string.IsNullOrWhiteSpace(emailNhatKy) ? null : m => _services.Log.Append(emailNhatKy, m));
     }
 
     /// <summary>
@@ -3823,7 +3878,9 @@ public partial class AccountsViewModel
             // chỉ được gọi TỪ TRONG vòng tạo chương trình, nên lệnh "Chạy thử (bridge)"/"Mở list shop" không bao
             // giờ chạm tới nó.
             onShopChuongTrinh: (loai, shopLabel, dangChay, soSanPham)
-                => GhiTienDoChuongTrinh(accountId, loai, shopLabel, dangChay, soSanPham));
+                => GhiTienDoChuongTrinh(accountId, loai, shopLabel, dangChay, soSanPham),
+            // Cấu hình Hub cấp cho extension Product Man — CHỈ được hỏi khi lát cắt là "Mở list shop" (nạp Product Man); các lát cắt khác không nạp nên không bao giờ gọi hook này.
+            layCauHinhHub: () => _services.LayCauHinhHubChoExtension?.Invoke());
     }
 
     /// <summary>
@@ -3969,6 +4026,8 @@ public partial class AccountsViewModel
 
         BusyStatus = session?.StatusText;
         OrderStatus = FormatOrderStatus(session?.ToShipCount);
+        // Sau mỗi vòng/đổi trạng thái phiên: tài khoản vào thẳng làm mới dòng "Shop đã lưu" (phiên có thể vừa ghim shop lần đầu).
+        if (_kieuDaLuuDangMo == KieuDangNhap.VaoThang) { NapShopDaLuu(); }
 
         OnPropertyChanged(nameof(CanStopSeller));
         OnPropertyChanged(nameof(CanRun));

@@ -67,6 +67,11 @@ internal enum KetQuaVePicker
     /// <summary>Có ít nhất một lượt gửi đi được lúc cầu nối đang sống mà extension vẫn không đưa được trang chọn
     /// shop về trạng thái sạch (trả <c>ok=false</c>, hoặc im lặng tới hết hạn chặng).</summary>
     PickerHong,
+
+    /// <summary>(Chỉ kiểu vào thẳng) Extension báo trình duyệt đang ở shop KHÁC shop vừa chạy
+    /// (<see cref="OrdersBridgeChannel.MocLoiKhacShopKhiDongTab"/>). Không phải bệnh picker/cầu nối: KHÔNG gửi lại, vòng phải
+    /// dừng hẳn (<c>KhacShopDaLuu</c>). Lý do nguyên văn ở <see cref="ShopFlowRunner.LoiKhacShopKhiDongTab"/>.</summary>
+    KhacShop,
 }
 
 /// <summary>
@@ -217,6 +222,21 @@ internal sealed class ShopFlowRunner
     /// shop sau thừa hưởng cờ của shop trước — đúng lớp lỗi đã cắn với <see cref="PickupOkShop"/>.</para>
     /// </summary>
     public bool DaGuiChuanBiHang { get; set; }
+
+    /// <summary>
+    /// Phiên đang chạy kiểu <see cref="Models.KieuDangNhap.VaoThang"/> (vào thẳng banhang, không có trang chọn shop):
+    /// <see cref="DongTabShopAsync"/> gửi <c>closeShopTab</c> kèm <c>direct:true</c> — extension KHÔNG đóng tab (nó là
+    /// tab DUY NHẤT), chỉ điều hướng về trang chủ banhang. <b>PHIÊN đặt</b> (<c>OrdersBridgeSession.DatKieuDangNhap</c>) ở
+    /// đầu mỗi đường vào; mặc định false ⇒ mọi chỗ dựng runner độc lập (test, KM) giữ nguyên gói tin subaccount.
+    /// </summary>
+    public bool VaoThang { get; set; }
+
+    /// <summary>shop_id của shop ĐANG chạy (chỉ kiểu vào thẳng; phiên đặt ở đầu mỗi shop, null = không biết): đính vào
+    /// <c>closeShopTab</c> để extension kiểm lại shop ngay khi về trang chủ — xem <c>VaoThangBanHang.LenhDongTabShop</c>.</summary>
+    public string? ShopIdVaoThang { get; set; }
+
+    /// <summary>Nguyên văn lỗi của extension khi <see cref="DongTabShopAsync"/> trả <see cref="KetQuaVePicker.KhacShop"/>.</summary>
+    public string? LoiKhacShopKhiDongTab { get; private set; }
 
     private void L(string m) => _log?.Invoke(m);
 
@@ -1155,11 +1175,20 @@ internal sealed class ShopFlowRunner
             {
                 // TimeSpan.Zero: vừa chờ nối xong ngay trên kia rồi, để SendAsync chờ NỐT một hạn 90s nữa là kéo
                 // dài lượt hỏng gấp ba. Socket chết trong kẽ hở giữa hai dòng thì ném ngay — bắt ở dưới.
-                await _ch.SendAsync(new { action = "closeShopTab" }, TimeSpan.Zero).ConfigureAwait(false);
+                await _ch.SendAsync(VaoThangBanHang.LenhDongTabShop(VaoThang, ShopIdVaoThang), TimeSpan.Zero).ConfigureAwait(false);
                 chuaLuotNaoGuiDuoc = false;
                 ok = await _ch.AwaitAsync(closeTcs, OrdersBridgeChannel.ChoChang.CloseShop, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { throw; }
+            catch (InvalidOperationException ex)
+                when (ex.Message.Contains(OrdersBridgeChannel.MocLoiKhacShopKhiDongTab, StringComparison.Ordinal))
+            {
+                // Extension ĐÃ trả lời (lệnh tới nơi, cầu nối sống): shop đang đăng nhập KHÁC shop vừa chạy. Đây không phải
+                // "không gửi đi được" và gửi lại chỉ nhận lại đúng câu đó ba lần — báo thẳng lên để vòng dừng hẳn.
+                LoiKhacShopKhiDongTab = ex.Message;
+                L("⛔ closeShopTab: " + ex.Message);
+                return KetQuaVePicker.KhacShop;
+            }
             catch (InvalidOperationException ex)
             {
                 // Socket chết đúng kẽ hở giữa lượt kiểm DaNoi và lúc gửi — vẫn là bệnh cầu nối, không phải picker.

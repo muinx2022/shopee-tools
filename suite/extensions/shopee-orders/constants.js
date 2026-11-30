@@ -4,6 +4,11 @@
 export const BANHANG_HOSTS = ["banhang.shopee.vn"];
 export const SUBACCOUNT_HOSTS = ["subaccount.shopee.com", "accounts.shopee.vn"];
 export const SHOP_LIST_URL = "https://banhang.shopee.vn/portal/shop";
+// Kiểu tài khoản "VÀO THẲNG banhang" (lệnh có `direct:true`, không qua subaccount/picker):
+// SELLER_HOME_URL PHẢI khớp ShopeeLoginService.SellerHomeUrl phía C# (có test khoá). Trang đăng nhập có thể nằm
+// ở banhang, accounts hoặc subaccount nên SELLER_LOGIN_HOSTS liệt kê cả ba (banhang đứng đầu = ưu tiên khi cùng có).
+export const SELLER_HOME_URL = "https://banhang.shopee.vn/";
+export const SELLER_LOGIN_HOSTS = ["banhang.shopee.vn", "accounts.shopee.vn", "subaccount.shopee.com"];
 export const ORDERS_URL = "https://banhang.shopee.vn/portal/sale/order";
 export const ORDER_DETAIL_PREFIX = "https://banhang.shopee.vn/portal/sale/order/"; // + shopeeOrderId → trang chi tiết (đọc "Số tiền cuối cùng").
 export const SHIPPING_SETTINGS_URL = "https://banhang.shopee.vn/portal/all-settings/shipping";

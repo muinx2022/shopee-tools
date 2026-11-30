@@ -171,6 +171,35 @@ public class AppServices
     public Func<long, IReadOnlyList<SyncedOrder>, CancellationToken, Task<bool>>? PushOrdersToHub { get; set; }
 
     /// <summary>
+    /// HOOK <b>BÁO DANH</b> một shop lên HUB — đẩy gói đơn RỖNG (<c>OrdersPushRequest</c> với <c>Orders = []</c>) để Hub
+    /// tạo dòng <c>shops</c> cho shop CHƯA có đơn nào (Hub chỉ biết shop qua <c>POST orders/push</c>). Do shell suite RÓT
+    /// (module Đơn hàng KHÔNG tham chiếu <c>Shopee.Core</c> nên không tự biết hub). Tham số: <c>accountId</c>,
+    /// <b>nhãn shop</b> (CÙNG nhãn <c>shop_login</c> mà đường đẩy đơn dùng — <see cref="PushOrdersToHub"/> —
+    /// để cả hai rơi vào một dòng shop), <c>ct</c>. Trả <see cref="KetQuaBaoDanhShop"/>: <c>Ok</c> · <c>ChuaCauHinh</c> (máy chưa nối Hub — bên gọi IM LẶNG, không đánh dấu) ·
+    /// <c>LoiShop</c> (Hub từ chối riêng nhãn này — đi tiếp shop sau) · <c>LoiDuongTruyen</c> (Hub offline / 401 / 5xx… — dừng cả danh sách). Chỉ <c>Ok</c> mới đánh dấu đã báo;
+    /// mọi trạng thái khác vòng sau thử lại. Mặc định <c>null</c> = TẮT.
+    /// </summary>
+    public Func<long, string, CancellationToken, Task<KetQuaBaoDanhShop>>? BaoDanhShopLenHub { get; set; }
+
+    /// <summary>
+    /// HOOK hỏi <b>URL gốc của Hub đang dùng</b> (<c>null</c> = chưa nối) — để <see cref="BaoDanhShop"/> nhớ "đã báo" THEO TỪNG HUB: Reconnect sang Hub khác thì
+    /// Hub mới chưa biết shop nào, phải báo lại. Shell Suite rót; đọc TƯƠI mỗi lần. Mặc định <c>null</c> = coi như một Hub duy nhất.
+    /// </summary>
+    public Func<string?>? UrlHubHienTai { get; set; }
+
+    /// <summary>Bộ báo danh shop lên Hub (nhớ "mỗi nhãn một lần mỗi phiên app") — xem <see cref="BaoDanhShopHub"/>.</summary>
+    public BaoDanhShopHub BaoDanhShop { get; }
+
+    /// <summary>
+    /// HOOK hỏi <b>cấu hình Hub đang dùng</b> để cấp cho extension Product Man ("Đồng bộ SP") — người dùng khỏi nhập URL + token.
+    /// Do shell suite RÓT (module không biết Hub). <b>CHỈ được hỏi khi phóng Brave của nút "Mở list shop"</b> (lối duy nhất nạp Product Man —
+    /// <c>OrdersBridgeSession.MoDenDanhSachShopAsync</c> với cờ nạp bật); vòng check đơn / lát cắt / "Chạy thử" không nạp nên không gọi.
+    /// Hỏi TƯƠI mỗi lần phóng; trả <c>null</c> = Hub chưa cấu hình / không xác định được token ⇒ file cấu hình của extension chỉ có chế độ im lặng (không url/token).
+    /// <para><b>Token tuyệt đối không ra nhật ký.</b> Mặc định <c>null</c> = TẮT.</para>
+    /// </summary>
+    public Func<HubExtensionConfig?>? LayCauHinhHubChoExtension { get; set; }
+
+    /// <summary>
     /// HOOK báo sự kiện lỗi app lên Hub (Hub quyết định gửi webhook). Tham số: kind (vd.
     /// <c>khong_dat_duoc_dia_chi</c>), account, shop, detail, machine, ct. Trả true = Hub nhận OK.
     /// Null = chưa nối Hub → caller gửi Slack local (fallback độc lập).
@@ -529,6 +558,7 @@ public class AppServices
         KmConfig = new KmConfigRepository(Database);
         PickupAlerts = new PickupAddressAlertsRepository(Database);
         ReturnCodes = new ReturnCodesRepository(Database);
+        BaoDanhShop = new BaoDanhShopHub(() => BaoDanhShopLenHub, () => UrlHubHienTai?.Invoke());
 
         // Migration MỘT LẦN (idempotent qua cờ settings): gộp ProxyKey cố định của tài khoản (cơ chế cũ) vào
         // pool KiotProxy CHUNG để không mất key sẵn có khi chuyển sang cấp phát key theo pool lúc chạy.

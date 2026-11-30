@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     CreatedAt  TEXT NOT NULL,
     UpdatedAt  TEXT NOT NULL,
     verify_failed_at TEXT,
-    last_checked_shop_login TEXT
+    last_checked_shop_login TEXT,
+    login_type TEXT NOT NULL DEFAULT 'subaccount'   -- KieuDangNhapDb: 'subaccount' (mặc định) | 'vao_thang'
 );
 
 CREATE TABLE IF NOT EXISTS proxies (
@@ -144,6 +145,8 @@ CREATE TABLE IF NOT EXISTS account_shops (
     shop_login TEXT NOT NULL,
     shop_name  TEXT,
     sort_order INTEGER,                -- vị trí shop theo ĐÚNG thứ tự trang /portal/shop (NULL = dữ liệu cũ)
+    shop_id    TEXT,                   -- shop_id THẬT của Shopee (từ API shop_info) — CHỈ điền cho tài khoản
+                                       -- vào thẳng banhang; shop subacc để NULL (rowKey picker chưa chắc là shop_id)
     return_count_last INTEGER,         -- MỐC CŨ, đếm trên tab Tất cả — chỉ giữ để chẩn đoán, KHÔNG còn đọc/ghi
     return_count_last_tra_hang INTEGER,-- mốc ĐANG DÙNG: số yêu cầu ở tab Đơn Trả hàng Hoàn tiền lần check gần
                                        -- nhất (NULL = chưa từng check → lượt sau quét trang đầu một lượt)
@@ -324,6 +327,12 @@ CREATE TABLE IF NOT EXISTS km_config (
         // Mốc shop đã kiểm tra hoàn tất gần nhất trong vòng check đơn (NULL = chưa chạy / vừa xong cả vòng).
         // Khi chạy lại phiên, tiếp tục từ shop kế tiếp thay vì chạy lại từ đầu. Thêm cho DB CŨ.
         EnsureColumn(conn, "accounts", "last_checked_shop_login", "TEXT");
+
+        // KIỂU ĐĂNG NHẬP (subaccount | vao_thang) — thêm cho DB CŨ. NOT NULL DEFAULT 'subaccount' để MỌI dòng cũ
+        // nhận đúng lối đã chạy hàng tháng, không dòng nào tự dưng thành "vào thẳng". Xem KieuDangNhapDb.
+        EnsureColumn(conn, "accounts", "login_type", "TEXT NOT NULL DEFAULT 'subaccount'");
+        // shop_id thật của Shopee — chỉ tài khoản "vào thẳng banhang" điền (xem ResultsRepository.UpsertShops).
+        EnsureColumn(conn, "account_shops", "shop_id", "TEXT");
 
         // "Số tiền cuối cùng" lấy từ trang chi tiết đơn (cột "Ước tính" ở màn Đơn hàng) — thêm cho DB CŨ đã
         // có bảng orders (kiểm cột tồn tại trước khi ALTER, không phá dữ liệu sẵn có).

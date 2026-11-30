@@ -70,6 +70,59 @@ public static partial class OrdersModuleHost
             }
         };
 
+        // BÁO DANH shop lên Hub: đẩy gói đơn RỖNG để Hub tạo dòng `shops` cho shop CHƯA có đơn (Hub chỉ biết shop qua
+        // orders/push) — Product Man lấy danh sách "shop check đơn" từ đó để ghép. Nhãn do module truyền (cùng nhãn đường
+        // đẩy đơn dùng). Trả 3 trạng thái: Hub chưa kết nối → ChuaCauHinh (module IM LẶNG, không đánh dấu); HTTP lỗi → phân loại bằng
+        // BaoDanhShopHub.PhanLoaiLoiHttp (lỗi riêng nhãn → LoiShop đi tiếp; 401/5xx/mất mạng → LoiDuongTruyen dừng cả danh sách). Nuốt lỗi trừ hủy chủ động.
+        services.BaoDanhShopLenHub = async (accountId, shopLogin, ct) =>
+        {
+            try
+            {
+                if (!CoordinationRuntime.Active || CoordinationRuntime.Client is null)
+                {
+                    return KetQuaBaoDanhShop.ChuaCauHinh;
+                }
+
+                var res = await CoordinationRuntime.Client.PushOrdersAsync(
+                    new OrdersPushRequest { ShopUsername = shopLogin, ShopName = shopLogin, Orders = [] }, ct).ConfigureAwait(false);
+                return res is not null ? KetQuaBaoDanhShop.Ok : KetQuaBaoDanhShop.LoiShop;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (System.Net.Http.HttpRequestException ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Báo danh shop lên hub lỗi HTTP: " + ex.Message);
+                return BaoDanhShopHub.PhanLoaiLoiHttp(ex.StatusCode);
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Báo danh shop lên hub lỗi: " + ex.Message);
+                return KetQuaBaoDanhShop.LoiDuongTruyen;
+            }
+        };
+
+        // Định danh Hub đang dùng (URL gốc của client đang hoạt động): module nhớ "đã báo" THEO Hub — Reconnect sang Hub khác thì báo lại.
+        services.UrlHubHienTai = () => CoordinationRuntime.Client?.BaseUrl;
+
+        // CẤU HÌNH HUB cấp cho extension Product Man nạp trong Brave của cầu nối (khỏi nhập URL + token). Đọc TƯƠI mỗi
+        // lần phóng Brave. Luật chọn cặp (URL, token) ở HubExtensionConfig.ChonTuCauHinhDangDung — URL lấy từ client
+        // đang hoạt động, token đi đúng cặp với nó; không khớp thì null (không cấp).
+        services.LayCauHinhHubChoExtension = () =>
+        {
+            var client = CoordinationRuntime.Client;
+            if (client is null)
+            {
+                return null;
+            }
+
+            var srv = HubServerConfigStore.Shared.Current;
+            var saved = HubClientConfigStore.Shared.Current;
+            return HubExtensionConfig.ChonTuCauHinhDangDung(
+                client.BaseUrl, srv.Enabled, srv.Port, srv.ApiToken, saved.BaseUrl, saved.ApiToken);
+        };
+
         // Báo lỗi app lên Hub — Hub quyết định gửi webhook (không để client tự Slack khi đã nối Hub).
         services.ReportAppAlertToHub = async (kind, account, shop, detail, machine, ct) =>
         {

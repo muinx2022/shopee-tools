@@ -116,6 +116,13 @@ public class ShopeeLoginService
     /// shop (né sticky-shop server-side khi mở thẳng /portal/shop).</summary>
     public const string SubaccountAccountUrl = "https://subaccount.shopee.com/account";
 
+    /// <summary>Trang chủ Seller Centre — điểm vào của tài khoản kiểu <see cref="Models.KieuDangNhap.VaoThang"/>
+    /// (shop riêng, không qua Nền tảng tài khoản phụ): có cookie hồ sơ → vào thẳng trang shop; hết cookie → Shopee
+    /// đẩy ra trang đăng nhập và app ĐỨNG CHỜ người dùng tự đăng nhập. Cũng là trang extension điều hướng về khi
+    /// "đóng tab shop" ở chế độ này (<c>SELLER_HOME_URL</c> trong <c>extensions/shopee-orders/constants.js</c> —
+    /// khớp nhau, có test khoá).</summary>
+    public const string SellerHomeUrl = "https://banhang.shopee.vn/";
+
     // ===== Forwarder cho test (luồng verify-email) =====
     // Logic khớp text thực nằm trong <see cref="LoginParsers"/> (nơi giữ các hàm thuần dùng chung với các luồng).
     // Phơi lại ở cấp class này (internal — InternalsVisibleTo cho XuLyDonShopee.Tests) để unit-test được các hàm

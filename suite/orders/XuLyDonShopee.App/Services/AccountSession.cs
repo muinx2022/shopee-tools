@@ -453,6 +453,24 @@ public partial class AccountSession : ObservableObject, IAccountSession
         catch (Exception ex) { _services.Log.Append(_logLabel, "Nhả khóa tài khoản lỗi: " + ex.ToString()); }
     }
 
+    /// <summary>CHỖ NỐI TEST (production null): gọi ngay sau khi dựng phiên cầu nối của MỖI vòng — test dùng
+    /// <see cref="OrdersBridgeSession.DungChoTest"/> để chạy cả vòng nền THẬT trên rig loopback, không phóng Brave.</summary>
+    internal Action<OrdersBridgeSession>? DungPhienChoTest { get; set; }
+
+    /// <summary>Dựng tham số đăng nhập cho MỘT vòng (xem <see cref="VaoThangBanHang.DungLoginChoVong"/>).</summary>
+    internal OrdersLoginParams DungLoginChoVong(Account acc) => VaoThangBanHang.DungLoginChoVong(acc, _services.Results);
+
+    /// <summary>PURE — dòng trạng thái khi một vòng VÀO THẲNG kết thúc KHÔNG trọn (lỗi / captcha / lỗi địa chỉ / ngoại lệ): luôn
+    /// nói tên shop + đúng MỘT ý. <paramref name="noiDung"/> là câu hoàn chỉnh (lỗi của vòng đã tự mang lời khuyên của nó — vd "bấm
+    /// Chạy lại khi sẵn sàng" — nên KHÔNG ghép thêm "thử lại sau N'" kẻo hai ý chọi nhau).</summary>
+    internal static string CauTrangThaiVongVaoThang(string nhanShop, string noiDung)
+        => $"Vào thẳng banhang — shop {nhanShop}: {noiDung}";
+
+    /// <summary>Shop hiển thị trên trạng thái: shop THẬT đã đọc được ở vòng này ("tên" (shop_id …)), chưa đọc được thì tên đăng nhập.</summary>
+    private string NhanShopTrangThai(Account acc) => _shopVaoThangDangChay ?? acc.Email.Trim();
+
+    private volatile string? _shopVaoThangDangChay;
+
     /// <summary>
     /// <b>GĐ4 — Luồng chạy nền của nút "▶ Chạy" (đường CẦU NỐI extension, chạy LIÊN TỤC).</b> Mỗi chu kỳ:
     /// <see cref="OrdersBridgeSession.RunAllShopsAsync"/> (login Playwright → đóng → clean+extension → SSO picker →
@@ -495,7 +513,9 @@ public partial class AccountSession : ObservableObject, IAccountSession
                 ? AccountsViewModel.DefaultPickupAddress
                 : acc.PickupAddress!;
             var intervalMin = Math.Max(1, _services.Settings.GetOrderIntervalMinutes());
-            var login = new OrdersLoginParams(acc.Email, acc.Password, acc.VerifyEmail, acc.VerifyEmailPassword);
+            // Tài khoản "vào thẳng banhang": shop duy nhất đọc từ API shop_info nên shop_id là THẬT — ghi vào
+            // account_shops.shop_id. Shop subacc để NULL (rowKey picker chưa chắc là shop_id thật).
+            var vaoThang = acc.KieuDangNhap == KieuDangNhap.VaoThang;
 
             // Callback lưu DB/GSheet/hub cho MỖI shop (thao tác thuần DTO — dùng chung với đường Playwright).
             Func<string, string, IReadOnlyList<SyncedOrder>, CancellationToken, Task> syncCallback =
@@ -506,18 +526,33 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     return _persist.PersistSyncedOrdersAsync(shopId, orders, log, c);
                 };
 
-            SetStatus(SessionState.Running, "Đang chạy (cầu nối extension) — đăng nhập + duyệt mọi shop...");
+            SetStatus(SessionState.Running, vaoThang
+                ? "Đang chạy (vào thẳng banhang) — nếu chưa đăng nhập, hãy tự đăng nhập trên cửa sổ trình duyệt vừa mở..."
+                : "Đang chạy (cầu nối extension) — đăng nhập + duyệt mọi shop...");
 
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
+                    // Dựng LẠI MỖI VÒNG qua cửa chung `DungLoginChoVong` (kiểu đăng nhập + shop_id đã lưu theo TÀI KHOẢN): lần đầu
+                    // ghi xong thì vòng sau phải so — dựng một lần ngoài vòng là shop "đầu tiên đăng nhập nhầm" được chấp nhận mãi mãi.
+                    var loginVong = DungLoginChoVong(acc);
                     var bridge = new OrdersBridgeSession(userDataDir, log, invoiceDir, province, syncCallback,
                         finalDoneSns: () => _services.Orders.GetOrderSnsWithFinalAmount(_accountId),
                         // Tab "Shops": lưu danh sách shop + tăng đếm mỗi đơn arrange theo (tài khoản, shop, ngày yyyy-MM-dd giờ địa phương).
                         onShopListRead: shops =>
                         {
-                            _services.Results.UpsertShops(_accountId, shops);
+                            _services.Results.UpsertShopsTheoKieu(_accountId, shops, acc.KieuDangNhap);
+                            // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được — chạy nền, mỗi nhãn một lần mỗi phiên app.
+                            _services.BaoDanhShop.BaoNen(_accountId, shops, log);
+                            // Vào thẳng: nói ra shop THẬT đã đọc được (tên + shop_id) trên trạng thái phiên — người dùng
+                            // nhìn là biết app đang chạy đúng shop nào (lần đầu: shop này trở thành shop của tài khoản).
+                            if (vaoThang && shops.Count == 1)
+                            {
+                                _shopVaoThangDangChay = $"\"{shops[0].ShopName}\" (shop_id {shops[0].ShopId})";
+                                SetStatus(SessionState.Running,
+                                    $"Vào thẳng banhang — shop \"{shops[0].ShopName}\" (shop_id {shops[0].ShopId}), đang check đơn...");
+                            }
                             // Báo tab "Shops" dựng lưới NGAY. Thiếu dòng này thì màn đang mở giữ nguyên kết quả
                             // rỗng của lần nạp đầu (mở app + chọn tài khoản TRƯỚC khi phiên đọc được shop).
                             _services.RaiseShopListChanged(_accountId);
@@ -569,11 +604,13 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         // Mốc shop đã check xong gần nhất: khi chạy lại bắt đầu từ shop kế tiếp thay vì từ đầu.
                         layShopDaCheckCuoi: () => _services.Accounts.GetLastCheckedShop(_accountId),
                         luuShopDaCheckCuoi: shopLogin => _services.Accounts.SetLastCheckedShop(_accountId, shopLogin));
+                    // KHÔNG truyền layCauHinhHub: vòng nền KHÔNG nạp Product Man (chỉ "Mở list shop" nạp — xem OrdersBridgeSession.MoDenDanhSachShopAsync).
+                    DungPhienChoTest?.Invoke(bridge);
                     _bridge = bridge;
                     OrdersBridgeRunResult result;
                     try
                     {
-                        result = await bridge.RunAllShopsAsync(login, ct).ConfigureAwait(false);
+                        result = await bridge.RunAllShopsAsync(loginVong, ct).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -584,6 +621,16 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         try { bridge.DongTrinhDuyetSach(); } catch { /* bỏ qua */ }
                         try { bridge.Dispose(); } catch { /* bỏ qua */ }
                         _bridge = null;
+                    }
+
+                    // ĐĂNG NHẬP NHẦM SHOP (vào thẳng): tự nó KHÔNG BAO GIỜ hết — vòng sau chỉ mở rồi đóng Brave y như cũ, trạng thái
+                    // vẫn "Đang chạy" và không có cách gỡ. DỪNG HẲN phiên, hiện câu hướng dẫn gỡ làm trạng thái LỖI.
+                    // Nhả khoá TRƯỚC SetError (cùng luật với khối catch cuối: SetError làm phiên trông như đã dừng hẳn).
+                    if (result.KhacShopDaLuu)
+                    {
+                        await NhaKhoaChayAsync(acc.Email).ConfigureAwait(false);
+                        SetError(result.Error ?? "Đang đăng nhập shop khác shop đã lưu của tài khoản.");
+                        return;
                     }
 
                     _readyForActions = true; // đã chạy xong ít nhất 1 vòng → nút phụ thuộc phiên mở
@@ -613,16 +660,32 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     if (result.Captcha)
                     {
                         log("Gặp captcha/verify — dừng vòng này, sẽ thử lại sau khi nghỉ.");
+                        // Vào thẳng: KHÔNG để trạng thái cũ "…đang check đơn..." treo sau khi vòng đã dừng vì captcha.
+                        if (vaoThang)
+                        {
+                            SetStatus(SessionState.Running, CauTrangThaiVongVaoThang(NhanShopTrangThai(acc),
+                                "gặp captcha/verify — dừng vòng này, sẽ thử lại sau khi nghỉ."));
+                        }
                     }
                     else if (result.PickupAddressFailed)
                     {
                         // Có shop bị bỏ qua vì địa chỉ; các shop khác trong vòng đã chạy (nếu còn).
                         log($"⛔ {result.Error} Đã bỏ qua shop lỗi địa chỉ; các shop khác trong vòng này vẫn chạy.");
                         log($"Vòng xong: {result.ShopsDone}/{result.ShopCount} shop, {result.TotalOrders} đơn, {result.TotalSlips} phiếu.");
+                        if (vaoThang)
+                        {
+                            SetStatus(SessionState.Running, CauTrangThaiVongVaoThang(NhanShopTrangThai(acc), result.Error ?? "không đặt được địa chỉ lấy hàng."));
+                        }
                     }
                     else if (result.Error is not null)
                     {
                         log("Vòng cầu nối chưa trọn: " + result.Error);
+                        // Vào thẳng: trạng thái PHẢI đổi theo lỗi — nếu không nó còn ghi "…đang check đơn..." của callback đọc shop
+                        // trong khi vòng đã hỏng (V1 / chưa đăng nhập xong). Subaccount giữ nguyên (không đụng trạng thái).
+                        if (vaoThang)
+                        {
+                            SetStatus(SessionState.Running, CauTrangThaiVongVaoThang(NhanShopTrangThai(acc), result.Error));
+                        }
                     }
                     else
                     {
@@ -660,7 +723,7 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     // MỘT cổng cầu nối 47821, nên chúng loại trừ nhau về mặt vật lý. Nhưng luồng KM có đường mượn hồ
                     // sơ (tạm dừng check đơn rồi chạy lại) nên va chạm không mất dữ liệu — dời trước chỉ để khỏi
                     // phải dùng tới đường đó mỗi đêm.
-                    var nhuongKhung = KmLichTuDong.NenNhuongKhung(
+                    var nhuongKhung = KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap,
                         _services.KmConfig.Get(_accountId), _services.MayNay?.Invoke(), nextRunAt, DateTime.Now);
                     var sauKhiNhuong = KmLichTuDong.HoanVongCheckDon(nextRunAt, nhuongKhung);
                     if (sauKhiNhuong != nextRunAt)
@@ -693,13 +756,17 @@ public partial class AccountSession : ObservableObject, IAccountSession
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     log($"Lỗi vòng check đơn: {ex.Message}. Giải phóng tài nguyên và nghỉ 5 phút trước khi thử lại...");
+                    if (vaoThang)
+                    {
+                        SetStatus(SessionState.Running, CauTrangThaiVongVaoThang(NhanShopTrangThai(acc), $"lỗi vòng check đơn — {ex.Message} (nghỉ 5 phút rồi thử lại)."));
+                    }
                     try { _bridge?.DongTrinhDuyetSach(); } catch { }
                     try { _bridge?.Dispose(); } catch { }
                     _bridge = null;
 
                     var phutNghiLoi = 5;
                     var nextRunAt = DateTime.Now.AddMinutes(phutNghiLoi);
-                    if (KmLichTuDong.NenNhuongKhung(
+                    if (KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap,
                         _services.KmConfig.Get(_accountId), _services.MayNay?.Invoke(), nextRunAt, DateTime.Now))
                     {
                         var hoanToi = KmLichTuDong.HoanVongCheckDon(nextRunAt, true);

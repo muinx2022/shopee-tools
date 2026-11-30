@@ -37,8 +37,17 @@ public class ResultsRepository
     /// <c>/portal/shop</c> của subaccount trả về, để <see cref="GetShops"/> hiện y hệt thứ tự người dùng thấy trên
     /// Shopee. Ghi cả ở nhánh UPDATE: lượt đọc sau Shopee đổi thứ tự thì app đổi theo.
     /// </para>
+    /// <para>
+    /// <paramref name="ghiShopId"/> = true (CHỈ tài khoản "vào thẳng banhang") ⇒ ghi thêm <c>shop_id</c> =
+    /// <see cref="ShopListItem.ShopId"/> khi nó không rỗng. Mặc định false: với shop subacc, <c>ShopId</c> là
+    /// <c>data-row-key</c> của picker — chưa chắc là shop_id thật của Shopee nên KHÔNG ghi.
+    /// <para><b>shop_id CHỈ ĐƯỢC GHI KHI ĐANG NULL</b> (<c>COALESCE(shop_id, $shopId)</c>), không bao giờ ghi đè: nó là nguồn
+    /// sự thật duy nhất để biết "shop đang đăng nhập có đúng shop của tài khoản không" — phiên so shop vừa đọc với nó và
+    /// DỪNG vòng nếu khác (<c>VaoThangBanHang.QuyetDinhShopVaoThang</c>). Ghi đè im lặng ở đây là xoá mất đúng bằng chứng
+    /// đó. Muốn đổi sang shop khác thì phải xoá dòng (<see cref="XoaShopCuaTaiKhoan"/>, gọi khi đổi kiểu đăng nhập).</para>
+    /// </para>
     /// </summary>
-    public void UpsertShops(long accountId, IEnumerable<ShopListItem> shops)
+    public void UpsertShops(long accountId, IEnumerable<ShopListItem> shops, bool ghiShopId = false)
     {
         if (shops is null)
         {
@@ -71,9 +80,12 @@ public class ResultsRepository
 
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = @"INSERT INTO account_shops (account_id, shop_login, shop_name, sort_order, updated_at)
-    VALUES ($a, $login, $name, $sort, $now)
-    ON CONFLICT(account_id, shop_login) DO UPDATE SET shop_name = $name, sort_order = $sort, updated_at = $now;";
+            cmd.CommandText = @"INSERT INTO account_shops (account_id, shop_login, shop_name, sort_order, shop_id, updated_at)
+    VALUES ($a, $login, $name, $sort, $shopId, $now)
+    ON CONFLICT(account_id, shop_login) DO UPDATE SET shop_name = $name, sort_order = $sort,
+        shop_id = COALESCE(shop_id, $shopId), updated_at = $now;";
+            cmd.Parameters.AddWithValue("$shopId",
+                ghiShopId && !string.IsNullOrWhiteSpace(shop.ShopId) ? shop.ShopId.Trim() : DBNull.Value);
             cmd.Parameters.AddWithValue("$a", accountId);
             cmd.Parameters.AddWithValue("$login", login);
             cmd.Parameters.AddWithValue("$name", name);
@@ -112,6 +124,120 @@ public class ResultsRepository
             list.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
         }
         return list;
+    }
+
+    /// <summary>
+    /// <b>shop_id đã lưu của TÀI KHOẢN</b> (không phải của một nhãn shop): <c>null</c> = chưa có (lần đầu); một id = bình
+    /// thường; <b>nhiều id KHÁC NHAU</b> = bất thường (dữ liệu hỏng/trộn) ⇒ trả chuỗi ghép <c>"id1, id2"</c> — không bao giờ
+    /// khớp một shop_id đọc được nên phiên CHẶN (<see cref="Services.VaoThangBanHang.QuyetDinhShopVaoThang"/>) thay vì chọn bừa một cái.
+    /// <para>Vì sao tra theo tài khoản: nhãn shop = tên đăng nhập, mà tên đăng nhập sửa được trên form — tra theo
+    /// <c>(account_id, shop_login)</c> thì đổi tên (kể cả chỉ đổi hoa/thường) là <see cref="GetShopId"/> trả null, rơi vào
+    /// "lần đầu" và chấp nhận mọi shop.</para>
+    /// </summary>
+    public string? GetShopIdCuaTaiKhoan(long accountId)
+    {
+        var ids = LayShopDaLuu(accountId).Select(s => s.ShopId).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        return ids.Count == 0 ? null : string.Join(", ", ids);
+    }
+
+    /// <summary>Các shop ĐÃ CÓ shop_id của tài khoản (id + tên hiển thị) — cho form ("tên (id)") và <see cref="GetShopIdCuaTaiKhoan"/>.</summary>
+    public IReadOnlyList<(string ShopId, string? ShopName)> LayShopDaLuu(long accountId)
+    {
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT shop_id, shop_name FROM account_shops
+    WHERE account_id = $a AND shop_id IS NOT NULL AND TRIM(shop_id) <> ''
+    ORDER BY shop_id, shop_login;";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        var list = new List<(string, string?)>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add((r.GetString(0).Trim(), r.IsDBNull(1) ? null : r.GetString(1)));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// "QUÊN SHOP ĐÃ LƯU": đặt <c>shop_id = NULL</c> ở MỌI dòng <c>account_shops</c> của tài khoản (giữ nguyên dòng shop + mốc
+    /// trả hàng) — lần chạy kế coi là LẦN ĐẦU và ghim shop đang đăng nhập. Trả số dòng đã đổi.
+    /// </summary>
+    public int XoaShopIdCuaTaiKhoan(long accountId)
+    {
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE account_shops SET shop_id = NULL WHERE account_id = $a AND shop_id IS NOT NULL;";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        return cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// ĐỔI NHÃN shop (tên đăng nhập của tài khoản vào thẳng đổi) ở mọi bảng khoá theo <c>(account_id, shop_login)</c>:
+    /// <c>account_shops</c> (kèm mốc trả hàng + shop_id), <c>pickup_address_alerts</c> (banner), <c>prepare_daily</c>,
+    /// <c>km_program_daily</c> — để mốc và banner không tách đôi theo nhãn cũ/mới. <c>UPDATE OR IGNORE</c>: dòng đã có sẵn
+    /// dưới nhãn MỚI thì dòng cũ ở lại nguyên (không ghi đè, không ném). So nhãn theo từng byte (đổi hoa/thường cũng là đổi nhãn).
+    /// </summary>
+    public void DoiNhanShop(long accountId, string nhanCu, string nhanMoi)
+    {
+        if (string.IsNullOrWhiteSpace(nhanCu) || string.IsNullOrWhiteSpace(nhanMoi) || string.Equals(nhanCu, nhanMoi, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var bang in new[] { "account_shops", "pickup_address_alerts", "prepare_daily", "km_program_daily" })
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"UPDATE OR IGNORE {bang} SET shop_login = $moi WHERE account_id = $a AND shop_login = $cu;";
+            cmd.Parameters.AddWithValue("$a", accountId);
+            cmd.Parameters.AddWithValue("$cu", nhanCu);
+            cmd.Parameters.AddWithValue("$moi", nhanMoi);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Xoá MỌI dòng <c>account_shops</c> của tài khoản (danh sách shop + shop_id + mốc trả hàng của chúng). Gọi khi ĐỔI KIỂU
+    /// đăng nhập: shop của kiểu cũ không còn ý nghĩa với kiểu mới (vào thẳng = đúng một shop đọc từ shop_info; shop_id
+    /// của lối cũ mà còn nằm đó thì lần chạy đầu sẽ bị so với một shop không phải của tài khoản). Trả số dòng đã xoá.
+    /// </summary>
+    public int XoaShopCuaTaiKhoan(long accountId)
+    {
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM account_shops WHERE account_id = $a;";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        return cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// <see cref="UpsertShops"/> theo KIỂU ĐĂNG NHẬP của tài khoản: chỉ <see cref="Models.KieuDangNhap.VaoThang"/> ghi
+    /// <c>shop_id</c> (ShopId của nó đọc từ API shop_info nên là thật). MỘT cửa chung cho vòng chạy
+    /// (<c>AccountSession</c>) và các lát cắt (<c>AccountsViewModel</c>) — hai nơi tự quyết cờ là hai nơi có thể lệch.
+    /// </summary>
+    public void UpsertShopsTheoKieu(long accountId, IEnumerable<ShopListItem> shops, Models.KieuDangNhap kieu)
+        => UpsertShops(accountId, shops, ghiShopId: kieu == Models.KieuDangNhap.VaoThang);
+
+    /// <summary>
+    /// <c>shop_id</c> thật của Shopee đã lưu cho shop này (<c>account_shops.shop_id</c>) — CHỈ có với tài khoản "vào
+    /// thẳng banhang" (xem <see cref="UpsertShops"/>). <c>null</c> = chưa lưu / shop subacc / <paramref name="shopLogin"/> rỗng.
+    /// </summary>
+    public string? GetShopId(long accountId, string shopLogin)
+    {
+        if (string.IsNullOrWhiteSpace(shopLogin))
+        {
+            return null;
+        }
+
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT shop_id FROM account_shops WHERE account_id = $a AND shop_login = $login;";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        cmd.Parameters.AddWithValue("$login", shopLogin.Trim());
+        return cmd.ExecuteScalar() is string s && !string.IsNullOrWhiteSpace(s) ? s : null;
     }
 
     /// <summary>

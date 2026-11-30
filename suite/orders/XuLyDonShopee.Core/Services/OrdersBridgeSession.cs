@@ -52,8 +52,16 @@ public sealed record OrdersBridgeSliceResult(
 /// <param name="Pass">Mật khẩu subaccount (= <c>acc.Password</c>).</param>
 /// <param name="VerifyEmail">Hotmail/Outlook để đọc mã xác thực (có thể rỗng → không mở hộp thư).</param>
 /// <param name="VerifyEmailPassword">Mật khẩu hộp thư.</param>
+/// <param name="KieuDangNhap">Lối vào Seller Centre của tài khoản. Mặc định <see cref="KieuDangNhap.Subaccount"/> để
+/// mọi chỗ dựng cũ giữ NGUYÊN hành vi; <see cref="KieuDangNhap.VaoThang"/> thì <paramref name="User"/> chỉ là NHÃN shop
+/// (mật khẩu/hộp thư không dùng — người dùng tự đăng nhập).</param>
+/// <param name="ShopIdDaLuu">Chỉ kiểu <see cref="KieuDangNhap.VaoThang"/>: shop_id đã lưu của tài khoản
+/// (<c>account_shops.shop_id</c>), null = chưa có (lần đầu). Phiên so với shop_info vừa đọc — KHÁC thì dừng vòng trước mọi
+/// lệnh cấp shop (<see cref="VaoThangBanHang.QuyetDinhShopVaoThang"/>). <b>Phải đọc lại mỗi VÒNG</b>, không giữ từ lúc dựng
+/// tham số một lần: lần đầu ghi xong thì vòng sau phải so.</param>
 public sealed record OrdersLoginParams(
-    string User, string Pass, string? VerifyEmail, string? VerifyEmailPassword);
+    string User, string Pass, string? VerifyEmail, string? VerifyEmailPassword,
+    KieuDangNhap KieuDangNhap = KieuDangNhap.Subaccount, string? ShopIdDaLuu = null);
 
 /// <summary>GĐ4: kết quả một VÒNG qua MỌI shop (<see cref="OrdersBridgeSession.RunAllShopsAsync"/>).</summary>
 /// <param name="ShopCount">Số shop đọc được từ picker.</param>
@@ -71,9 +79,13 @@ public sealed record OrdersLoginParams(
 /// này — caller dùng để TỰ GỠ banner lỗi địa chỉ cũ của đúng những shop đó. null = chưa shop nào chạy được bước
 /// đặt địa chỉ (shop 0 đơn chờ lấy hàng KHÔNG tính: không chạy bước đó thì chưa chứng minh được gì).
 /// ĐỘC LẬP với <paramref name="PickupFailedShop"/>: một vòng có thể vừa có shop lành vừa có shop hỏng.</param>
+/// <param name="KhacShopDaLuu">(Chỉ kiểu vào thẳng) Vòng dừng vì shop đang đăng nhập KHÁC shop_id đã lưu của tài khoản
+/// (<see cref="ShopVaoThangKhacException"/>). KHÁC mọi lỗi thường: tự nó KHÔNG hết — chạy lại vòng sau chỉ mở rồi đóng
+/// Brave y như cũ — nên caller phải DỪNG HẲN phiên và hiện <paramref name="Error"/> (câu hướng dẫn gỡ) làm trạng thái lỗi.</param>
 public sealed record OrdersBridgeRunResult(
     int ShopCount, int ShopsDone, int TotalOrders, int TotalSlips, bool Captcha, string? Error,
-    bool PickupAddressFailed = false, string? PickupFailedShop = null, string? PickupOkShops = null);
+    bool PickupAddressFailed = false, string? PickupFailedShop = null, string? PickupOkShops = null,
+    bool KhacShopDaLuu = false);
 
 /// <summary>Kết quả MỘT lượt mở trình duyệt sạch + SSO về trang chọn shop
 /// (<see cref="OrdersBridgeSession.SsoVePickerAsync"/>).</summary>
@@ -511,6 +523,14 @@ public sealed class OrdersBridgeSession : IDisposable
     // Vòng check đơn: mốc shop hoàn tất gần nhất (để khi chạy lại tiếp tục từ shop kế tiếp). Null-safe.
     private readonly Func<string?>? _layShopDaCheckCuoi;
     private readonly Action<string?>? _luuShopDaCheckCuoi;
+    // Cấu hình Hub app cấp cho extension Product Man (nạp THÊM vào Brave của cầu nối) — Core không biết Hub nên do App rót. Null-safe.
+    private readonly Func<HubExtensionConfig?>? _layCauHinhHub;
+    // CÓ nạp extension Product Man ("Đồng bộ SP") vào Brave của phiên này không. MẶC ĐỊNH TẮT; chỉ nút "Mở list shop" bật (tham số của
+    // MoDenDanhSachShopAsync) vì chỉ ở đó người dùng tự thao tác trong cửa sổ. Vòng check đơn / mở lại giữa vòng / lát cắt KM-Combo-Flash / "Chạy thử"
+    // KHÔNG nạp: cửa sổ do app lái, một extension thứ hai là thêm rủi ro chống bot mà không ai dùng tới.
+    private bool _napProductMan;
+    /// <summary>Mỗi lần phóng trình duyệt của phiên ghi lại cờ "có nạp Product Man" (production + test) — để test khoá được CẢ HAI chiều.</summary>
+    internal readonly List<bool> LanPhongNapProductMan = new();
     // GĐ4: khoảng nghỉ ngẫu nhiên giữa các shop (ms) — kiểu người, tránh dồn dập.
     private readonly Random _rng = new();
 
@@ -523,8 +543,20 @@ public sealed class OrdersBridgeSession : IDisposable
     private static readonly TimeSpan NghiGiuaShopToiDa = TimeSpan.FromMinutes(5);
 
     // Kênh lệnh (WebSocket + các chặng chờ) và flow bên trong một shop — dựng một lần, dùng lại qua các vòng.
-    private readonly OrdersBridgeChannel _channel;
-    private readonly ShopFlowRunner _flow;
+    // Không readonly: `DungChoTest` thay kênh + flow bằng bản chạy trên rig loopback (xem dưới). Production không bao giờ gán lại.
+    private OrdersBridgeChannel _channel;
+    private ShopFlowRunner _flow;
+    private readonly Func<OrdersBridgeChannel, ShopFlowRunner> _taoFlow;
+
+    /// <summary>shop_id của tài khoản vào thẳng mà phiên này tin là ĐÚNG: khởi tạo từ <see cref="OrdersLoginParams.ShopIdDaLuu"/>,
+    /// và nếu lần đầu thì chốt theo shop đọc được lượt đầu — để lượt MỞ LẠI giữa vòng so với đúng nó (DB có thể chưa
+    /// kịp ghi, hoặc ghi hỏng).</summary>
+    private string? _shopIdVaoThang;
+
+    // ── CHỖ NỐI TEST (internal, production để null): chạy được RunAllShopsAsync trên BridgeTestRig mà KHÔNG phóng Brave
+    //    thật và KHÔNG ngồi nghỉ 3–5 phút giữa shop. Xem DungChoTest. ──
+    private Func<string, System.Diagnostics.Process?>? _launcherChoTest;
+    private Func<CancellationToken, Task>? _nghiChoTest;
 
     /// <summary>Tiến trình trình duyệt sạch đã mở (để tầng UI theo dõi/kill). Set ngay sau khi launch.
     /// <para><c>internal set</c> chỉ để TEST cấp một tiến trình rẻ tiền THẬT (vd <c>cmd /c timeout</c>) — không
@@ -591,7 +623,8 @@ public sealed class OrdersBridgeSession : IDisposable
         Action<string, bool, string>? luuConSotTraHang = null,
         Action<LoaiChuongTrinh, string, bool, int?>? onShopChuongTrinh = null,
         Func<string?>? layShopDaCheckCuoi = null,
-        Action<string?>? luuShopDaCheckCuoi = null)
+        Action<string?>? luuShopDaCheckCuoi = null,
+        Func<HubExtensionConfig?>? layCauHinhHub = null)
     {
         _userDataDir = userDataDir;
         _log = log;
@@ -602,14 +635,45 @@ public sealed class OrdersBridgeSession : IDisposable
         _onShopChuongTrinh = onShopChuongTrinh;
         _layShopDaCheckCuoi = layShopDaCheckCuoi;
         _luuShopDaCheckCuoi = luuShopDaCheckCuoi;
+        _layCauHinhHub = layCauHinhHub;
 
-        _channel = new OrdersBridgeChannel(log);
-        _flow = new ShopFlowRunner(_channel, log, invoiceDir, _province, syncCallback, finalDoneSns,
+        _taoFlow = kenh => new ShopFlowRunner(kenh, log, invoiceDir, _province, syncCallback, finalDoneSns,
             onOrderPrepared, returnCountLast, saveReturnCount, saveReturnCodes, layDonThieuPhieu,
             demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang);
+        _channel = new OrdersBridgeChannel(log);
+        _flow = _taoFlow(_channel);
+    }
+
+    /// <summary>
+    /// CHỖ NỐI TEST: thay kênh bằng <paramref name="kenh"/> (rig loopback đã <c>Start</c>), thay hàm phóng trình duyệt bằng
+    /// <paramref name="launcher"/> (nhận URL khởi đầu, trả tiến trình hoặc null) và — nếu có — thay nhịp nghỉ giữa shop
+    /// bằng <paramref name="nghi"/>. Dựng lại <see cref="ShopFlowRunner"/> trên kênh mới với CÙNG callback đã rót ở ctor.
+    /// <para>Không đổi bất kỳ luật nào của vòng: mọi thứ còn lại (đăng nhập, đọc shop, lặp shop, thử lại, mở lại) chạy
+    /// nguyên code thật — đó là cả lý do nó tồn tại (<c>VaoThangVongMotShopTests</c>).</para>
+    /// </summary>
+    internal void DungChoTest(OrdersBridgeChannel kenh, Func<string, System.Diagnostics.Process?> launcher,
+        Func<CancellationToken, Task>? nghi = null)
+    {
+        _channel = kenh;
+        _flow = _taoFlow(kenh);
+        _launcherChoTest = launcher;
+        _nghiChoTest = nghi;
     }
 
     private void L(string m) => _log?.Invoke(m);
+
+    /// <summary>Báo cho <see cref="ShopFlowRunner"/> biết phiên này có phải kiểu vào thẳng không — nó gửi
+    /// <c>closeShopTab</c> mà không thấy <see cref="OrdersLoginParams"/>. Gọi ĐẦU mọi đường vào có <c>login</c> và đi
+    /// qua flow shop; cờ là của PHIÊN nên đặt lại (cả hai chiều) ở mỗi lần vào, không bao giờ để sót giá trị lần trước.</summary>
+    private void DatKieuDangNhap(OrdersLoginParams login)
+    {
+        _flow.VaoThang = login.KieuDangNhap == KieuDangNhap.VaoThang;
+        // shop_id đã lưu của tài khoản vào thẳng: chỉ GÁN khi phiên chưa chốt shop nào (đã chốt rồi thì giữ — xem _shopIdVaoThang).
+        if (_flow.VaoThang && string.IsNullOrWhiteSpace(_shopIdVaoThang) && !string.IsNullOrWhiteSpace(login.ShopIdDaLuu))
+        {
+            _shopIdVaoThang = login.ShopIdDaLuu.Trim();
+        }
+    }
 
     /// <summary>Thay MỚI mọi chặng chờ + xóa hai cờ dừng (captcha, không-đặt-được-địa-chỉ) trước một lần chạy.</summary>
     private void ResetState()
@@ -634,8 +698,24 @@ public sealed class OrdersBridgeSession : IDisposable
 
         // Vẫn nhúng hash (extension đọc nếu còn) nhưng KHÔNG phụ thuộc: mất hash → extension dùng cổng đã lưu trong session.
         var startUrl = $"{baseUrl}#_od_ws={_channel.ActivePort}";
-        Process = OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log);
+        var nap = _napProductMan;
+        LanPhongNapProductMan.Add(nap);
+        Process = _launcherChoTest is not null
+            ? _launcherChoTest(startUrl)
+            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap);
         TheoDoiTrinhDuyetThoat(Process);
+    }
+
+    /// <summary>Hỏi App cấu hình Hub để cấp cho extension Product Man. Hook là mã của shell nên bọc kín: ném thì chỉ ghi
+    /// nhật ký (KHÔNG kèm token — chỉ <c>ex.GetType()</c>/message) và coi như chưa cấu hình, tuyệt đối không chặn việc mở Brave.</summary>
+    private HubExtensionConfig? LayCauHinhHubAnToan()
+    {
+        try { return _layCauHinhHub?.Invoke(); }
+        catch (Exception ex)
+        {
+            L("⚠ Không lấy được cấu hình Hub cho extension Product Man (bỏ qua): " + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>
@@ -677,6 +757,7 @@ public sealed class OrdersBridgeSession : IDisposable
     {
         try
         {
+            DatKieuDangNhap(login);
             var err = await LoginAndReachPickerAsync(login, ct).ConfigureAwait(false);
             if (_channel.CaptchaSeen)
             {
@@ -688,8 +769,10 @@ public sealed class OrdersBridgeSession : IDisposable
                 return Fail(err);
             }
 
-            L("Đã về trang chọn shop — đọc shop...");
-            return await RunSliceCoreAsync(ct).ConfigureAwait(false);
+            L(login.KieuDangNhap == KieuDangNhap.VaoThang
+                ? "Đã vào banhang.shopee.vn — đọc shop..."
+                : "Đã về trang chọn shop — đọc shop...");
+            return await RunSliceCoreAsync(login, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
         catch (TimeoutException)
@@ -1608,7 +1691,7 @@ public sealed class OrdersBridgeSession : IDisposable
     /// <para>Tách thành hàm từ 01/09/2026: bộ lọc <c>boQuaShop</c> của gói flash phải so bằng ĐÚNG khóa mà vòng
     /// lặp dùng, và hai bản chép tay cùng biểu thức là hai bản sẽ trôi khỏi nhau.</para>
     /// </summary>
-    internal static string KhoaShop(ShopListItem shop)
+    public static string KhoaShop(ShopListItem shop)
         => string.IsNullOrWhiteSpace(shop.LoginName) ? shop.ShopName : shop.LoginName;
 
     /// <summary>Đọc gói JSON <c>kmKetQua</c> của extension thành <see cref="KetQuaKmMotShop"/>. Tách riêng để
@@ -1731,12 +1814,22 @@ public sealed class OrdersBridgeSession : IDisposable
     /// các nút Dừng/Chạy.</para>
     /// <para>Cửa sổ để lại nằm ở <see cref="Process"/> — caller PHẢI giữ lấy nó rồi <see cref="Dispose"/> kênh
     /// (nhả cổng cầu nối 47821), kẻo phiên production sau không mở nổi cổng.</para>
+    /// <para><b>Đây là đường DUY NHẤT nạp extension Product Man</b> (<paramref name="napProductMan"/>): MỌI lần phóng Brave trong lối này (thử
+    /// bản sạch, mở lại sau đăng nhập Playwright, vào thẳng…) đều nạp, mọi lần phóng ngoài lối này đều không.</para>
+    /// <para><b>Mọi lối ra mà cửa sổ ở lại cho người dùng đều NHẢ <c>chrome.debugger</c></b> (lỗi đăng nhập, quá hạn chờ, captcha, khác shop,
+    /// ngoại lệ…) — không còn banner "đang gỡ lỗi trình duyệt" trên cửa sổ người dùng sắp thao tác. Riêng HUỶ (người dùng bấm Dừng) thì không:
+    /// tầng App đóng cửa sổ theo nút Dừng.</para>
     /// </summary>
+    /// <param name="napProductMan">Nạp extension Product Man ("Đồng bộ SP") vào Brave của lối này không. Chỉ nút "Mở list shop" truyền <c>true</c>.</param>
     public async Task<OrdersBridgeSliceResult> MoDenDanhSachShopAsync(
-        OrdersLoginParams login, CancellationToken ct = default)
+        OrdersLoginParams login, bool napProductMan, CancellationToken ct = default)
     {
+        _napProductMan = napProductMan;
+        var daNha = false;    // DocXongThiDungAsync tự nhả ở cả hai lối ra của nó — đừng gửi `detachDebugger` lần hai
+        var huy = false;
         try
         {
+            DatKieuDangNhap(login);
             var err = await LoginAndReachPickerAsync(login, ct).ConfigureAwait(false);
             if (_channel.CaptchaSeen)
             {
@@ -1748,9 +1841,12 @@ public sealed class OrdersBridgeSession : IDisposable
                 return Fail(err);
             }
 
-            return await DocXongThiDungAsync(_channel, _onShopListRead, _log, ct).ConfigureAwait(false);
+            var kq = await DocXongThiDungAsync(_channel, _onShopListRead, _log, ct,
+                login.KieuDangNhap == KieuDangNhap.VaoThang, login.User, _shopIdVaoThang).ConfigureAwait(false);
+            daNha = true;
+            return kq;
         }
-        catch (OperationCanceledException) { throw; } // người dùng bấm Dừng — KHÔNG gói thành "lỗi"
+        catch (OperationCanceledException) { huy = true; throw; } // người dùng bấm Dừng — KHÔNG gói thành "lỗi"
         catch (TimeoutException)
         {
             L("Cầu nối: hết thời gian chờ phản hồi từ extension.");
@@ -1760,6 +1856,15 @@ public sealed class OrdersBridgeSession : IDisposable
         {
             L("Cầu nối lỗi: " + ex.ToString());
             return Fail(ex.Message);
+        }
+        finally
+        {
+            // Cửa sổ ở lại cho người dùng ở MỌI lối ra (kể cả lỗi): nhả debugger cho sạch banner. Best-effort tuyệt đối (ThuNhaDebuggerAsync tự nuốt
+            // lỗi — vd cầu nối chưa nối thì chỉ ghi nhật ký); không dùng `ct` vì `ct` có thể đã bị huỷ ở lối khác — huỷ thật (`huy`) thì bỏ qua hẳn.
+            if (!daNha && !huy)
+            {
+                await ThuNhaDebuggerAsync(_channel, _log, CancellationToken.None, chiKhiDaNoi: true).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1777,10 +1882,25 @@ public sealed class OrdersBridgeSession : IDisposable
     /// </summary>
     internal static async Task<OrdersBridgeSliceResult> DocXongThiDungAsync(
         OrdersBridgeChannel channel, Action<IReadOnlyList<ShopListItem>>? onShopListRead,
-        Action<string>? log, CancellationToken ct)
+        Action<string>? log, CancellationToken ct, bool vaoThang = false, string? tenDangNhap = null,
+        string? shopIdDaLuu = null)
     {
-        var shops = await DocDanhSachShopAsync(channel, onShopListRead, ct).ConfigureAwait(false);
-        log?.Invoke($"Đã tới trang chọn shop — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem.");
+        IReadOnlyList<ShopListItem> shops;
+        try
+        {
+            shops = await DocDanhSachShopAsync(channel, onShopListRead, ct, vaoThang, tenDangNhap, shopIdDaLuu).ConfigureAwait(false);
+        }
+        catch (ShopVaoThangKhacException ex)
+        {
+            // Lỗi NGHIỆP VỤ chứ không phải sự cố cầu nối: log một câu gọn (không stack) và NHẢ chrome.debugger trước khi trả —
+            // cửa sổ vẫn được để lại cho người dùng đăng xuất/đăng nhập lại, không thể còn đeo banner "đang gỡ lỗi".
+            log?.Invoke("⛔ " + ex.Message);
+            await ThuNhaDebuggerAsync(channel, log, ct).ConfigureAwait(false);
+            return new OrdersBridgeSliceResult(Array.Empty<ShopListItem>(), null, null, false, ex.Message);
+        }
+        log?.Invoke(vaoThang
+            ? $"Đã vào banhang.shopee.vn — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem."
+            : $"Đã tới trang chọn shop — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem.");
         await ThuNhaDebuggerAsync(channel, log, ct).ConfigureAwait(false);
         return new OrdersBridgeSliceResult(shops, null, null, false, null);
     }
@@ -1795,15 +1915,29 @@ public sealed class OrdersBridgeSession : IDisposable
     /// <para>HỦY vẫn ném tiếp: người dùng bấm Dừng ngay lúc này thì đó là Dừng thật, không phải "lỗi nhả debugger".
     /// Mọi hỏng hóc KHÁC chỉ ghi nhật ký, tuyệt đối không được biến kết quả đã đọc xong thành lỗi.</para>
     /// </summary>
-    private static async Task ThuNhaDebuggerAsync(
-        OrdersBridgeChannel channel, Action<string>? log, CancellationToken ct)
+    /// <param name="chiKhiDaNoi"><c>true</c> (chỉ <c>finally</c> của "Mở list shop" dùng): CHỈ gửi khi cầu nối đang nối THẬT, và gửi với hạn chờ nối lại = 0 — cầu nối đã chết
+    /// (Brave đã đóng, extension không bao giờ nối, người dùng tự đóng cửa sổ) thì <see cref="OrdersBridgeChannel.SendAsync"/> mặc định CHỜ nối lại tới 90s và không huỷ được,
+    /// treo cả phiên. Không nối ⇒ ghi MỘT dòng gọn (không stack) rồi trả về NGAY. <c>false</c> (mặc định, đường thành công của <see cref="DocXongThiDungAsync"/>) giữ nguyên hành vi cũ.</param>
+    internal static async Task ThuNhaDebuggerAsync(
+        OrdersBridgeChannel channel, Action<string>? log, CancellationToken ct, bool chiKhiDaNoi = false, Func<bool>? daNoiChoTest = null)
     {
         try
         {
-            await channel.SendAsync(new { action = "detachDebugger" }).ConfigureAwait(false);
+            if (chiKhiDaNoi && !(daNoiChoTest ?? (() => channel.DaNoi))())
+            {
+                log?.Invoke("Bỏ qua nhả chrome.debugger: cầu nối đã đứt (cửa sổ trình duyệt có thể đã đóng).");
+                return;
+            }
+
+            await channel.SendAsync(new { action = "detachDebugger" }, chiKhiDaNoi ? TimeSpan.Zero : null).ConfigureAwait(false);
             await Task.Delay(NhipNhaDebugger, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (chiKhiDaNoi)
+        {
+            // Đứt đúng lúc gửi: lỗi thường gặp, không cần stack.
+            log?.Invoke("Không nhả được chrome.debugger khỏi tab picker (cầu nối vừa đứt): " + ex.Message);
+        }
         catch (Exception ex) { log?.Invoke("Không nhả được chrome.debugger khỏi tab picker: " + ex.ToString()); }
     }
 
@@ -1831,6 +1965,28 @@ public sealed class OrdersBridgeSession : IDisposable
         KetQuaSso.Captcha => HanhDongSauThuSach.DungVongCaptcha,
         KetQuaSso.Treo => HanhDongSauThuSach.BaoLoi,
         _ => daFallback ? HanhDongSauThuSach.BaoLoi : HanhDongSauThuSach.DangNhapLai,
+    };
+
+    /// <summary>
+    /// PURE — bảng quyết định của kiểu <see cref="KieuDangNhap.VaoThang"/>: MỘT lượt duy nhất, <b>KHÔNG BAO GIỜ
+    /// <see cref="HanhDongSauThuSach.DangNhapLai"/></b> (không có Playwright, không Hotmail — người dùng tự đăng nhập;
+    /// app điền hộ là tự khai bot). Tách khỏi <see cref="QuyetDinhSauThuBanSach"/> và liệt kê TƯỜNG MINH từng nhánh, đừng
+    /// gom vào <c>_</c>: bảng cũ đang chống nhiều ca hồi quy, nới nó để chứa nhánh mới là mở đường cho
+    /// <c>Loi</c> của kiểu này rơi vào đăng nhập Playwright.
+    /// <list type="bullet">
+    /// <item><c>Ok</c> → chạy tiếp (đã đăng nhập, <c>shop_info</c> đọc được).</item>
+    /// <item><c>Captcha</c> → nghỉ vòng. Captcha lúc ĐANG CHỜ đăng nhập không phải lỗi và extension không báo nó; chỉ
+    /// captcha SAU khi đã vào (trong vòng shop) mới tới đây.</item>
+    /// <item><c>Loi</c> / <c>Treo</c> → báo lỗi, chờ người dùng bấm Chạy lại.</item>
+    /// </list>
+    /// </summary>
+    internal static HanhDongSauThuSach QuyetDinhSauThuVaoThang(KetQuaSso ket) => ket switch
+    {
+        KetQuaSso.Ok => HanhDongSauThuSach.ChayTiep,
+        KetQuaSso.Captcha => HanhDongSauThuSach.DungVongCaptcha,
+        KetQuaSso.Loi => HanhDongSauThuSach.BaoLoi,
+        KetQuaSso.Treo => HanhDongSauThuSach.BaoLoi,
+        _ => HanhDongSauThuSach.BaoLoi,
     };
 
     /// <summary>
@@ -2171,6 +2327,147 @@ public sealed class OrdersBridgeSession : IDisposable
     }
 
     /// <summary>
+    /// Kiểu <see cref="KieuDangNhap.VaoThang"/>: MỘT lượt mở trình duyệt sạch tại <see cref="ShopeeLoginService.SellerHomeUrl"/>
+    /// rồi chờ người dùng TỰ đăng nhập — đối xứng <see cref="SsoVePickerAsync"/> của subaccount nhưng KHÔNG có đường lui
+    /// Playwright. Mọi đường lỗi gói về <see cref="KetQuaSso.Loi"/> kèm lý do; HỦY thì ném tiếp.
+    /// </summary>
+    private async Task<KetQuaSsoChiTiet> VaoThangVeShopAsync(CancellationToken ct)
+    {
+        try
+        {
+            ResetState();
+            StartBridgeAndLaunch(ShopeeLoginService.SellerHomeUrl);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            L("Mở trình duyệt sạch lỗi: " + ex.ToString());
+            return new KetQuaSsoChiTiet(KetQuaSso.Loi, "Không mở được trình duyệt sạch: " + ex.Message);
+        }
+
+        return await VaoThangQuaCauNoiAsync(_channel, _log, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Phần "vào thẳng" CHỈ nói chuyện qua cầu nối (trình duyệt đã mở sẵn ở ngoài): chờ <c>ready</c> → gửi
+    /// <c>gotoSellerHome</c> → ĐỨNG CHỜ người dùng tự đăng nhập, tối đa <see cref="OrdersBridgeChannel.ChoChang.DangNhapTay"/>
+    /// → phân loại Ok / Captcha / Lỗi / Treo. Đối xứng <see cref="SsoQuaCauNoiAsync"/> (cùng khuôn test bằng
+    /// <c>BridgeTestRig</c>, không cần trình duyệt).
+    /// <para><b>Chờ theo LÁT, không phải một chặng dài</b> — lý do ở <see cref="OrdersBridgeChannel.ChoChang.LatChoDangNhapTay"/>:
+    /// mỗi lần cầu nối đứt giữa chặng thì hạn chặng bị rút xuống 90s, một chặng 15 phút sẽ chết oan giữa lúc người dùng
+    /// đang gõ mã. Mỗi lát gửi lại <c>gotoSellerHome</c> (extension: lệnh mới thay lệnh cũ, không điều hướng gì thêm);
+    /// hết lát mà chưa vào được là chuyện BÌNH THƯỜNG (người dùng chưa gõ xong), không phải lỗi.</para>
+    /// <para><b>Captcha lúc đang CHỜ đăng nhập không phải lỗi</b> — extension không gửi <c>captcha</c> trong lúc chờ (trang
+    /// đăng nhập / <c>/verify</c> do người dùng tự xử lý). Cờ này chỉ bật khi captcha rơi SAU khi đã vào.</para>
+    /// </summary>
+    /// <param name="hanReady">Hạn chờ extension nối cầu — mặc định <see cref="OrdersBridgeChannel.ChoChang.Ready"/>.</param>
+    /// <param name="hanDangNhap">TỔNG hạn chờ đăng nhập tay — mặc định <see cref="OrdersBridgeChannel.ChoChang.DangNhapTay"/>.
+    /// Chỉ test rót hạn ngắn.</param>
+    /// <param name="latCho">Độ dài một lát — mặc định <see cref="OrdersBridgeChannel.ChoChang.LatChoDangNhapTay"/>.</param>
+    /// <param name="bienLat">Biên cộng vào hạn chặng của một lát — mặc định
+    /// <see cref="OrdersBridgeChannel.ChoChang.BienLatChoDangNhapTay"/>.</param>
+    internal static async Task<KetQuaSsoChiTiet> VaoThangQuaCauNoiAsync(
+        OrdersBridgeChannel channel, Action<string>? log, CancellationToken ct,
+        TimeSpan? hanReady = null, TimeSpan? hanDangNhap = null, TimeSpan? latCho = null, TimeSpan? bienLat = null)
+    {
+        void L(string m) => log?.Invoke(m);
+
+        KetQuaSsoChiTiet? CaptchaNeuCo()
+        {
+            if (!channel.CaptchaSeen)
+            {
+                return null;
+            }
+            L("PHÁT HIỆN captcha/verify khi vào Seller Centre.");
+            return new KetQuaSsoChiTiet(KetQuaSso.Captcha, null);
+        }
+
+        var daNoiCau = false;
+        var hanCho = hanReady ?? OrdersBridgeChannel.ChoChang.Ready;
+        var tong = hanDangNhap ?? OrdersBridgeChannel.ChoChang.DangNhapTay;
+        var lat = latCho ?? OrdersBridgeChannel.ChoChang.LatChoDangNhapTay;
+        var bien = bienLat ?? OrdersBridgeChannel.ChoChang.BienLatChoDangNhapTay;
+        try
+        {
+            L($"Chờ extension nối cầu (ready) — tối đa {hanCho.TotalSeconds:0}s...");
+            await channel.AwaitAsync(channel.Ready, hanCho, ct).ConfigureAwait(false);
+            daNoiCau = true;
+            L($"Extension đã nối cầu — ĐANG CHỜ BẠN tự đăng nhập banhang.shopee.vn trong trình duyệt "
+              + $"(tối đa {tong.TotalMinutes:0.#} phút). App KHÔNG điền gì hộ; vào được shop là tự chạy tiếp.");
+
+            var hetHan = DateTime.UtcNow + tong;
+            var soLat = 0;
+            while (true)
+            {
+                var conLai = hetHan - DateTime.UtcNow;
+                if (conLai <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                var latNay = conLai < lat ? conLai : lat;
+                soLat++;
+                var atSellerTcs = channel.ArmAtSeller();
+                await channel.SendAsync(VaoThangBanHang.LenhVeTrangChuSeller((int)latNay.TotalMilliseconds))
+                    .ConfigureAwait(false);
+                try
+                {
+                    var atSeller = await channel.AwaitAsync(atSellerTcs, latNay + bien, ct).ConfigureAwait(false);
+                    if (CaptchaNeuCo() is { } captcha)
+                    {
+                        return captcha;
+                    }
+                    if (!atSeller)
+                    {
+                        return new KetQuaSsoChiTiet(KetQuaSso.Loi, "Không vào được trang shop trên banhang.shopee.vn.");
+                    }
+                    return new KetQuaSsoChiTiet(KetQuaSso.Ok, null);
+                }
+                catch (TimeoutException)
+                {
+                    // Hết LÁT (người dùng chưa đăng nhập xong), hoặc cầu nối rớt giữa lát (CauNoiRotGiuaChangException
+                    // kế thừa TimeoutException) — cả hai đều chỉ có nghĩa "gửi lát kế", miễn còn hạn tổng.
+                    if (CaptchaNeuCo() is { } captchaLat)
+                    {
+                        return captchaLat;
+                    }
+                    var conSauLat = hetHan - DateTime.UtcNow;
+                    if (conSauLat > TimeSpan.Zero)
+                    {
+                        L($"Vẫn đang chờ bạn đăng nhập banhang.shopee.vn (lát {soLat}, còn ~{conSauLat.TotalMinutes:0.#} phút)...");
+                    }
+                    if (!await channel.ChoNoiLaiAsync(ct: ct).ConfigureAwait(false))
+                    {
+                        return new KetQuaSsoChiTiet(KetQuaSso.Treo,
+                            "Cầu nối extension không nối lại được trong lúc chờ bạn đăng nhập (trình duyệt đã đóng?).");
+                    }
+                }
+            }
+
+            // Kèm lý do shop_info gần nhất (extension gửi `loginWait` mỗi lát): "chưa đăng nhập xong" một mình không phân biệt
+            // được người dùng chưa gõ xong với tài khoản bị khoá (code != 0) hay trang ở chỗ lạ.
+            var lyDoGanNhat = channel.LyDoChoDangNhap;
+            return new KetQuaSsoChiTiet(KetQuaSso.Loi,
+                $"Chưa đăng nhập banhang.shopee.vn xong trong {tong.TotalMinutes:0.#} phút"
+                + (string.IsNullOrWhiteSpace(lyDoGanNhat) ? "" : $" (shop_info lần dò cuối: {lyDoGanNhat})")
+                + " — bấm Chạy lại khi sẵn sàng.");
+        }
+        catch (OperationCanceledException) { throw; } // người dùng Dừng
+        catch (InvalidOperationException ex)
+        {
+            // Extension báo error (vd không thấy tab banhang/đăng nhập) hoặc extension chưa/không còn kết nối.
+            return CaptchaNeuCo() ?? new KetQuaSsoChiTiet(KetQuaSso.Loi, ex.Message);
+        }
+        catch (TimeoutException)
+        {
+            // Chỉ tới được đây từ chặng Ready (hết lát đã được bắt ở trong vòng).
+            return CaptchaNeuCo() ?? new KetQuaSsoChiTiet(KetQuaSso.Treo, daNoiCau
+                ? "Hết thời gian chờ phản hồi từ extension."
+                : $"Extension không nối cầu trong {hanCho.TotalSeconds:0}s (bản chép extension hỏng? trình duyệt chặn?).");
+        }
+    }
+
+    /// <summary>
     /// Đọc bảng shop ở picker: <c>ArmShopList</c> → <c>readShopList</c> → <c>ParseShopListJson</c> → bắn callback
     /// tab "Shops". BA đường gọi (vòng chạy, mở lại giữa vòng, mở-list-shop) đi CHUNG hàm này — trước 18/08/2026
     /// là ba bản chép tay, mà bản chép thứ tư chính là chỗ ai đó quên <c>ArmShopList</c> rồi ngồi chờ 30s một
@@ -2187,15 +2484,67 @@ public sealed class OrdersBridgeSession : IDisposable
     /// <param name="channel">Kênh cầu nối của phiên (extension đã nối, đang đứng ở picker).</param>
     /// <param name="onShopListRead">Callback đổ danh sách vào lưới tab "Shops" (null = không đổ).</param>
     /// <param name="ct">Hủy của phiên (người dùng bấm Dừng).</param>
+    /// <param name="vaoThang">Tài khoản <see cref="KieuDangNhap.VaoThang"/>: gói lệnh mang <c>direct:true</c> (extension đọc
+    /// API <c>shop_info</c>, không có bảng picker) và kết quả được chuẩn hoá về ĐÚNG MỘT shop
+    /// (<see cref="VaoThangBanHang.ChuanHoaShop"/>). Mặc định false = hành vi + gói tin của subaccount KHÔNG đổi.</param>
+    /// <param name="tenDangNhap">Nhãn shop cho kiểu vào thẳng (tên đăng nhập của tài khoản) — bỏ qua khi
+    /// <paramref name="vaoThang"/> = false.</param>
+    /// <param name="shopIdDaLuu">Chỉ kiểu vào thẳng: shop_id đã lưu của tài khoản (null = lần đầu). Shop vừa đọc KHÁC nó
+    /// ⇒ ném <see cref="ShopVaoThangKhacException"/> <b>TRƯỚC</b> <paramref name="onShopListRead"/> — không ghi gì xuống DB.</param>
     internal static async Task<IReadOnlyList<ShopListItem>> DocDanhSachShopAsync(
-        OrdersBridgeChannel channel, Action<IReadOnlyList<ShopListItem>>? onShopListRead, CancellationToken ct)
+        OrdersBridgeChannel channel, Action<IReadOnlyList<ShopListItem>>? onShopListRead, CancellationToken ct,
+        bool vaoThang = false, string? tenDangNhap = null, string? shopIdDaLuu = null)
     {
         var tcs = channel.ArmShopList();
-        await channel.SendAsync(new { action = "readShopList" }).ConfigureAwait(false);
+        await channel.SendAsync(VaoThangBanHang.LenhDocDanhSachShop(vaoThang)).ConfigureAwait(false);
         var json = await channel.AwaitAsync(tcs, OrdersBridgeChannel.ChoChang.ShopList, ct).ConfigureAwait(false);
         var shops = ShopeeLoginService.ParseShopListJson(json);
+        if (vaoThang)
+        {
+            shops = VaoThangBanHang.ChuanHoaShop(shops, tenDangNhap ?? string.Empty);
+            if (shops.Count == 1
+                && VaoThangBanHang.QuyetDinhShopVaoThang(shopIdDaLuu, shops[0].ShopId)
+                   == VaoThangBanHang.KetLuanShopVaoThang.KhacShopDaLuu)
+            {
+                throw new ShopVaoThangKhacException(VaoThangBanHang.CauShopKhacDaLuu(shops[0], shopIdDaLuu));
+            }
+        }
         onShopListRead?.Invoke(shops);
         return shops;
+    }
+
+    /// <summary>
+    /// Đọc shop của PHIÊN này (vòng chạy + lượt mở lại giữa vòng đi CHUNG hàm): bọc <see cref="DocDanhSachShopAsync"/> với
+    /// shop_id mà phiên tin là đúng (<see cref="_shopIdVaoThang"/>), rồi chốt nó. Lần đầu (chưa có shop_id) thì chấp nhận
+    /// và NÓI RA tên + id shop thật trong nhật ký; có rồi thì khác = ném <see cref="ShopVaoThangKhacException"/>.
+    /// </summary>
+    private async Task<IReadOnlyList<ShopListItem>> DocShopCuaPhienAsync(OrdersLoginParams login, CancellationToken ct)
+    {
+        var vaoThang = login.KieuDangNhap == KieuDangNhap.VaoThang;
+        var shops = await DocDanhSachShopAsync(_channel, _onShopListRead, ct, vaoThang, login.User,
+            vaoThang ? _shopIdVaoThang : null).ConfigureAwait(false);
+        if (vaoThang && shops.Count == 1)
+        {
+            L(string.IsNullOrWhiteSpace(_shopIdVaoThang)
+                ? $"Lần đầu vào thẳng banhang: shop \"{shops[0].ShopName}\" (shop_id {shops[0].ShopId}) — lưu làm shop duy nhất của tài khoản {login.User}."
+                : $"Đúng shop đã lưu: \"{shops[0].ShopName}\" (shop_id {shops[0].ShopId}).");
+            _shopIdVaoThang = shops[0].ShopId;
+        }
+        return shops;
+    }
+
+    /// <summary>
+    /// Mở "Chi tiết" một shop: <c>ArmDetail</c> → <c>openShopDetail</c> → chờ <see cref="OrdersBridgeChannel.ChoChang.Detail"/>.
+    /// Trả <c>"ok"</c> | <c>"captcha"</c>. Ở chế độ vào thẳng gói mang <c>direct:true</c> (extension không bấm gì, chỉ kiểm
+    /// shop_id của tab đang đứng khớp <paramref name="shopId"/>). Tách static để test được gói tin bằng
+    /// <c>BridgeTestRig</c> — trước đây là hai khối chép tay trong <see cref="RunAllShopsAsync"/>.
+    /// </summary>
+    internal static async Task<string> MoChiTietShopAsync(
+        OrdersBridgeChannel channel, string shopId, bool vaoThang, CancellationToken ct)
+    {
+        var detailTcs = channel.ArmDetail();
+        await channel.SendAsync(VaoThangBanHang.LenhMoChiTietShop(shopId, vaoThang)).ConfigureAwait(false);
+        return await channel.AwaitAsync(detailTcs, OrdersBridgeChannel.ChoChang.Detail, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2213,6 +2562,14 @@ public sealed class OrdersBridgeSession : IDisposable
     /// </summary>
     private async Task<string?> LoginAndReachPickerAsync(OrdersLoginParams login, CancellationToken ct)
     {
+        // Tài khoản "vào thẳng banhang": đường RIÊNG, MỘT lượt, không Playwright/Hotmail — xem DangNhapVaoThangAsync.
+        // Rẽ ở ĐẦU hàm và `return` ngay: toàn bộ thân bên dưới (bảng QuyetDinhSauThuBanSach, đăng nhập lại Playwright)
+        // giữ NGUYÊN cho subaccount, không dính một nhánh `if` nào của kiểu mới.
+        if (login.KieuDangNhap == KieuDangNhap.VaoThang)
+        {
+            return await DangNhapVaoThangAsync(ct).ConfigureAwait(false);
+        }
+
         // 1) THỬ BẢN SẠCH TRƯỚC — hồ sơ còn cookie thì vào thẳng picker, khỏi đụng Playwright.
         L("Mở trình duyệt sạch + extension (dùng cookie hồ sơ nếu còn hạn) — /account → SSO → trang chọn shop...");
         var lanDau = await SsoVePickerAsync(ct).ConfigureAwait(false);
@@ -2280,6 +2637,31 @@ public sealed class OrdersBridgeSession : IDisposable
         };
     }
 
+    /// <summary>
+    /// <b>Vào thẳng banhang</b> (<see cref="KieuDangNhap.VaoThang"/>): mở trình duyệt sạch tại
+    /// <see cref="ShopeeLoginService.SellerHomeUrl"/> rồi ĐỨNG CHỜ người dùng tự đăng nhập. Còn cookie hồ sơ thì vào
+    /// thẳng shop; Shopee đẩy ra trang đăng nhập thì chờ (tối đa <see cref="OrdersBridgeChannel.ChoChang.DangNhapTay"/>).
+    /// <para><b>KHÔNG Playwright, KHÔNG Hotmail, KHÔNG điền gì</b> — chỉ MỘT lượt bản sạch; hỏng thì trả chuỗi lỗi, người
+    /// dùng bấm Chạy lại khi sẵn sàng (bảng quyết định: <see cref="QuyetDinhSauThuVaoThang"/>). Trả <c>null</c> khi đã
+    /// vào được HOẶC gặp captcha (caller phân biệt bằng <see cref="OrdersBridgeChannel.CaptchaSeen"/>) — cùng hợp đồng
+    /// với <see cref="LoginAndReachPickerAsync"/>.</para>
+    /// </summary>
+    private async Task<string?> DangNhapVaoThangAsync(CancellationToken ct)
+    {
+        L($"Mở trình duyệt sạch tại {ShopeeLoginService.SellerHomeUrl} — còn cookie hồ sơ thì vào thẳng shop, không thì "
+          + $"ĐỨNG CHỜ bạn tự đăng nhập (tối đa {OrdersBridgeChannel.ChoChang.DangNhapTay.TotalMinutes:0.#} phút). "
+          + "App không điền mật khẩu, không mở Hotmail, không dùng Playwright.");
+        var kq = await VaoThangVeShopAsync(ct).ConfigureAwait(false);
+        return QuyetDinhSauThuVaoThang(kq.Ket) switch
+        {
+            HanhDongSauThuSach.ChayTiep => null,
+            HanhDongSauThuSach.DungVongCaptcha => null, // caller kiểm CaptchaSeen
+            HanhDongSauThuSach.BaoLoi => kq.LyDo ?? "Không vào được banhang.shopee.vn.",
+            var khac => throw new InvalidOperationException(
+                $"Bảng quyết định vào-thẳng trả {khac} — kiểu này không có đường đăng nhập lại, phải sửa QuyetDinhSauThuVaoThang."),
+        };
+    }
+
     /// <summary>Nghỉ ngắn cho hệ điều hành NHẢ KHOÁ file hồ sơ sau khi kill trình duyệt sạch, trước khi mở lại
     /// (Brave/Chrome giữ khoá thêm một nhịp; mở đè là "Trình duyệt thoát ngay khi khởi động").</summary>
     private static readonly TimeSpan SettleNhaKhoaHoSo = TimeSpan.FromMilliseconds(800);
@@ -2315,7 +2697,7 @@ public sealed class OrdersBridgeSession : IDisposable
         }
 
         // Callback tab "Shops" bắn lại ở đây là CỐ Ý: danh sách shop có thể đã đổi giữa hai lượt đọc.
-        var shops = await DocDanhSachShopAsync(_channel, _onShopListRead, ct).ConfigureAwait(false);
+        var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
         L($"Đã mở lại trình duyệt và về trang chọn shop — đọc lại được {shops.Count} shop.");
         return shops;
     }
@@ -2324,6 +2706,12 @@ public sealed class OrdersBridgeSession : IDisposable
     /// [<see cref="NghiGiuaShopToiThieu"/>, <see cref="NghiGiuaShopToiDa"/>] trước shop kế.</summary>
     private async Task NghiGiuaShopAsync(CancellationToken ct)
     {
+        if (_nghiChoTest is not null)
+        {
+            await _nghiChoTest(ct).ConfigureAwait(false);
+            return;
+        }
+
         var restMs = _rng.Next((int)NghiGiuaShopToiThieu.TotalMilliseconds, (int)NghiGiuaShopToiDa.TotalMilliseconds + 1);
         L($"Nghỉ ~{restMs / 60000}' trước shop kế...");
         await Task.Delay(restMs, ct).ConfigureAwait(false);
@@ -2342,6 +2730,10 @@ public sealed class OrdersBridgeSession : IDisposable
         int shopCount = 0, shopsDone = 0, totalOrders = 0, totalSlips = 0;
         var pickupFailedShops = new List<string>();
         var pickupOkShops = new List<string>();
+
+        // Lý do của shop hỏng GẦN NHẤT (ngoại lệ từ thân shop) — chỉ để câu lỗi cuối vòng của kiểu vào thẳng (xem V1 ở
+        // cuối hàm): một-shop-duy-nhất hỏng mà vòng vẫn báo "xong, không lỗi" là nuốt mất sự cố.
+        string? loiShopHongCuoi = null;
 
         // Số shop hỏng LIÊN TIẾP (ngoại lệ từ thân shop) — chạm TranShopHongLienTiep thì dừng vòng; shop nào
         // chạy trọn là đứt chuỗi. Xem QuyetDinhSauShopHong.
@@ -2377,14 +2769,20 @@ public sealed class OrdersBridgeSession : IDisposable
         // MỌI lối ra LỖI của vòng đi qua đây: tín hiệu địa chỉ tích lũy TỪ ĐẦU VÒNG phải theo ra bằng hết, kể cả
         // phần trước một lần mở lại trình duyệt. Mất PickupOkShops là banner địa chỉ của shop đã chạy xong treo
         // oan; mất PickupFailedShop là shop hỏng địa chỉ không ai được báo.
-        OrdersBridgeRunResult KetQuaDungVong(string? loi, bool captcha = false)
+        OrdersBridgeRunResult KetQuaDungVong(string? loi, bool captcha = false, bool khacShopDaLuu = false)
             => new(shopCount, shopsDone, totalOrders, totalSlips, captcha, loi,
                 PickupAddressFailed: pickupFailedShops.Count > 0,
                 PickupFailedShop: pickupFailedShops.Count > 0 ? string.Join(", ", pickupFailedShops) : null,
-                PickupOkShops: NhanShopDatDuoc());
+                PickupOkShops: NhanShopDatDuoc(),
+                KhacShopDaLuu: khacShopDaLuu);
+
+        // Tài khoản vào thẳng chỉ có MỘT shop và không có picker: danh sách shop đọc từ shop_info, "mở shop" là dùng tab
+        // đang đứng, "đóng tab shop" là về trang chủ banhang. Cờ đi kèm TỪNG lệnh cấp shop (xem VaoThangBanHang).
+        var vaoThang = login.KieuDangNhap == KieuDangNhap.VaoThang;
 
         try
         {
+            DatKieuDangNhap(login);
             var err = await LoginAndReachPickerAsync(login, ct).ConfigureAwait(false);
             if (_channel.CaptchaSeen)
             {
@@ -2396,12 +2794,16 @@ public sealed class OrdersBridgeSession : IDisposable
             }
 
             // Đọc danh sách shop (picker) — callback tab "Shops" nằm trong helper: App lưu MỌI shop, kể cả 0 đơn.
-            var shops = await DocDanhSachShopAsync(_channel, _onShopListRead, ct).ConfigureAwait(false);
+            var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
             shopCount = shops.Count;
-            L($"Đọc được {shops.Count} shop — bắt đầu lặp qua từng shop.");
+            L(vaoThang
+                ? $"Đọc được shop của tài khoản ({shops.Count} shop) — bắt đầu check đơn."
+                : $"Đọc được {shops.Count} shop — bắt đầu lặp qua từng shop.");
             if (shops.Count == 0)
             {
-                return new OrdersBridgeRunResult(0, 0, 0, 0, false, "Không đọc được shop nào (đã tới /portal/shop chưa?).");
+                return new OrdersBridgeRunResult(0, 0, 0, 0, false, vaoThang
+                    ? "Không đọc được shop_info sau khi đăng nhập (trang banhang chưa trả thông tin shop?)."
+                    : "Không đọc được shop nào (đã tới /portal/shop chưa?).");
             }
 
             // Phần CHƯA chạy của vòng. Đọc lại picker sau mỗi lần mở lại trình duyệt sẽ THAY danh sách này (ghép
@@ -2479,6 +2881,8 @@ public sealed class OrdersBridgeSession : IDisposable
                     // tính là "đã đụng". Đánh dấu ở cuối thì lối hỏng sẽ trượt và shop được chạy lại sau lần mở lại.
                     daChayShopId.Add(shop.ShopId);
                     if (laLuotThuLai) { soShopDaThuLai++; }
+                    // Vào thẳng: closeShopTab mang shopId này để extension kiểm lại shop khi về trang chủ (xem LenhDongTabShop).
+                    _flow.ShopIdVaoThang = vaoThang ? shop.ShopId : null;
 
                     // Cờ "đã gửi chuẩn bị hàng" phải sạch TỪ TRƯỚC lệnh đầu tiên của shop: shop có thể hỏng ngay ở
                     // openShopDetail, và lúc đó khối catch đọc cờ để quyết định có thử lại không. Thừa hưởng cờ của
@@ -2498,10 +2902,8 @@ public sealed class OrdersBridgeSession : IDisposable
                     _onShopCheckStarted?.Invoke(shopLogin);
                     try
                     {
-                        // Mở Chi tiết shop (trusted click).
-                        var detailTcs = _channel.ArmDetail();
-                        await _channel.SendAsync(new { action = "openShopDetail", shopId = shop.ShopId }).ConfigureAwait(false);
-                        var d = await _channel.AwaitAsync(detailTcs, OrdersBridgeChannel.ChoChang.Detail, ct).ConfigureAwait(false);
+                        // Mở Chi tiết shop (trusted click; vào thẳng: không bấm gì, kiểm shop_id của tab đang đứng).
+                        var d = await MoChiTietShopAsync(_channel, shop.ShopId, vaoThang, ct).ConfigureAwait(false);
                         if (_channel.CaptchaSeen || d == "captcha")
                         {
                             return KetQuaDungVong("Rơi vào captcha khi mở Chi tiết.", captcha: true);
@@ -2563,6 +2965,13 @@ public sealed class OrdersBridgeSession : IDisposable
                         // đi ngay sau một lượt trang trả hàng không render).
                         // Cũng bắt buộc sau nhánh bỏ-qua-địa-chỉ — quên thì shop kế chết.
                         var vePicker = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+                        if (vePicker == KetQuaVePicker.KhacShop)
+                        {
+                            // Về trang chủ thấy shop KHÁC shop vừa chạy: dừng hẳn phiên NGAY (như đường đọc shop), không đợi vòng sau.
+                            var cau = VaoThangBanHang.CauKhacShopKhiDongTab(_flow.LoiKhacShopKhiDongTab);
+                            L("⛔ " + cau);
+                            return KetQuaDungVong(cau, khacShopDaLuu: true);
+                        }
                         if (vePicker != KetQuaVePicker.VeDuoc)
                         {
                             // Quyết định (mở lại trình duyệt / dừng / kệ vì đã hết shop) nằm NGOÀI khối try.
@@ -2585,6 +2994,7 @@ public sealed class OrdersBridgeSession : IDisposable
                         // bị hàng ở shop 6/12, 6 shop cuối không hề được mở).
                         hongLienTiep++;
                         shopVuaHong = true;
+                        loiShopHongCuoi = $"{shopName}: {ex.Message}";
                         L($"⛔ Shop {shopName} HỎNG giữa chừng ({ex.Message}) — bỏ shop này, "
                           + $"hỏng liên tiếp {hongLienTiep}/{TranShopHongLienTiep}.");
                         L("Chi tiết lỗi shop: " + ex.ToString());
@@ -2616,6 +3026,12 @@ public sealed class OrdersBridgeSession : IDisposable
                         var vePicker = canVePicker
                             ? await ThuDongTabShopAsync(ct).ConfigureAwait(false)
                             : KetQuaVePicker.VeDuoc;
+                        if (vePicker == KetQuaVePicker.KhacShop)
+                        {
+                            var cau = VaoThangBanHang.CauKhacShopKhiDongTab(_flow.LoiKhacShopKhiDongTab);
+                            L("⛔ " + cau);
+                            return KetQuaDungVong(cau, khacShopDaLuu: true);
+                        }
 
                         // Cờ captcha do LUỒNG CẦU NỐI ghi — đọc đúng MỘT lần rồi dùng cho cả quyết định lẫn kết
                         // quả trả về. Đọc hai lần là hai câu trả lời khác nhau cho cùng một tình huống.
@@ -2753,6 +3169,18 @@ public sealed class OrdersBridgeSession : IDisposable
               + (pickupFailedShops.Count > 0 ? $", bỏ qua {pickupFailedShops.Count} shop lỗi địa chỉ." : "."));
             // Đã đi hết toàn bộ shop của vòng → xoá mốc shop đã check để vòng sau (hoặc lần chạy sau) bắt đầu lại từ shop 1.
             _luuShopDaCheckCuoi?.Invoke(null);
+
+            // V1 — tài khoản vào thẳng chỉ có MỘT shop: shop đó hỏng (không phải lỗi địa chỉ — nhánh dưới đã có câu riêng) mà
+            // vòng trả Error = null thì UI báo "Vòng xong 0/1" như bình thường và nghỉ trọn interval. Phải là LỖI, kèm
+            // lý do của shop. Nhánh subaccount giữ nguyên (nhiều shop, hỏng lẻ tẻ là chuyện thường).
+            if (vaoThang && shopsDone == 0 && pickupFailedShops.Count == 0 && loiShopHongCuoi is not null)
+            {
+                var loi = $"Shop của tài khoản vào thẳng chưa chạy được — {loiShopHongCuoi}";
+                L("⛔ " + loi);
+                return new OrdersBridgeRunResult(shopCount, shopsDone, totalOrders, totalSlips, false, loi,
+                    PickupOkShops: NhanShopDatDuoc());
+            }
+
             if (pickupFailedShops.Count > 0)
             {
                 var tenLoi = string.Join(", ", pickupFailedShops);
@@ -2764,6 +3192,12 @@ public sealed class OrdersBridgeSession : IDisposable
                 PickupOkShops: NhanShopDatDuoc());
         }
         catch (OperationCanceledException) { throw; }
+        catch (ShopVaoThangKhacException ex)
+        {
+            // Đăng nhập NHẦM tài khoản (hoặc hồ sơ còn cookie shop khác): dừng vòng, KHÔNG mở shop nào, KHÔNG ghi DB.
+            L("⛔ " + ex.Message);
+            return KetQuaDungVong(ex.Message, khacShopDaLuu: true);
+        }
         catch (CauNoiRotGiuaChangException ex)
         {
             // Chỉ tới đây khi chặng gãy nằm NGOÀI vòng shop (đăng nhập/SSO/đọc danh sách shop) — trong vòng shop
@@ -2796,18 +3230,34 @@ public sealed class OrdersBridgeSession : IDisposable
         => _flow.RedownloadSlipAsync(orderSn, ct);
 
     // Lát cắt dùng chung (GĐ1 + đuôi GĐ2): readShopList → openShopDetail(shop đầu) → readToShip.
-    private async Task<OrdersBridgeSliceResult> RunSliceCoreAsync(CancellationToken ct)
+    private async Task<OrdersBridgeSliceResult> RunSliceCoreAsync(OrdersLoginParams login, CancellationToken ct)
     {
+        var vaoThang = login.KieuDangNhap == KieuDangNhap.VaoThang;
+
         // 1) Đọc danh sách shop.
-        await _channel.SendAsync(new { action = "readShopList" }).ConfigureAwait(false);
+        await _channel.SendAsync(VaoThangBanHang.LenhDocDanhSachShop(vaoThang)).ConfigureAwait(false);
         var shopListJson = await _channel.AwaitAsync(_channel.ShopList, OrdersBridgeChannel.ChoChang.ShopList, ct).ConfigureAwait(false);
         var shops = ShopeeLoginService.ParseShopListJson(shopListJson);
+        if (vaoThang)
+        {
+            shops = VaoThangBanHang.ChuanHoaShop(shops, login.User);
+            // Đối chiếu shop_id đã lưu TRƯỚC khi ghi DB / mở shop (xem DocDanhSachShopAsync).
+            if (shops.Count == 1
+                && VaoThangBanHang.QuyetDinhShopVaoThang(_shopIdVaoThang, shops[0].ShopId)
+                   == VaoThangBanHang.KetLuanShopVaoThang.KhacShopDaLuu)
+            {
+                var cau = VaoThangBanHang.CauShopKhacDaLuu(shops[0], _shopIdVaoThang);
+                L("⛔ " + cau);
+                return new OrdersBridgeSliceResult(Array.Empty<ShopListItem>(), null, null, false, cau);
+            }
+        }
         _onShopListRead?.Invoke(shops); // tab "Shops": App lưu danh sách shop (mọi shop, kể cả 0 đơn).
-        L($"Đọc được {shops.Count} shop từ /portal/shop.");
+        L(vaoThang ? $"Đọc được {shops.Count} shop từ shop_info." : $"Đọc được {shops.Count} shop từ /portal/shop.");
         if (shops.Count == 0)
         {
-            return new OrdersBridgeSliceResult(shops, null, null, false,
-                "Không đọc được shop nào (đã tới /portal/shop chưa?).");
+            return new OrdersBridgeSliceResult(shops, null, null, false, vaoThang
+                ? "Không đọc được shop_info sau khi đăng nhập (trang banhang chưa trả thông tin shop?)."
+                : "Không đọc được shop nào (đã tới /portal/shop chưa?).");
         }
 
         // 2) Mở "Chi tiết" shop đầu bằng trusted click (kỳ vọng KHÔNG captcha).
@@ -2822,7 +3272,7 @@ public sealed class OrdersBridgeSession : IDisposable
         _onShopCheckStarted?.Invoke(firstShopLogin);
         try
         {
-            await _channel.SendAsync(new { action = "openShopDetail", shopId = firstShopId }).ConfigureAwait(false);
+            await _channel.SendAsync(VaoThangBanHang.LenhMoChiTietShop(firstShopId, vaoThang)).ConfigureAwait(false);
             var detail = await _channel.AwaitAsync(_channel.Detail, OrdersBridgeChannel.ChoChang.Detail, ct).ConfigureAwait(false);
             if (detail == "captcha" || _channel.CaptchaSeen)
             {

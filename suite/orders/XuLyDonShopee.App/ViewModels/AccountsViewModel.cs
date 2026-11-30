@@ -574,7 +574,7 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
     /// Tự động kích hoạt Check Đơn sau khi khởi động app: chờ 5 giây để UI ổn định,
     /// nếu chưa có phiên nào chạy thì tự bật phiên cho các tài khoản hợp lệ.
     /// </summary>
-    public async Task KhoiChayTuDongCheckDonSauKhoiDongAsync(TimeSpan? delay = null)
+    public async Task KhoiChayTuDongCheckDonSauKhoiDongAsync(TimeSpan? delay = null, DateTime? bayGioChoTest = null)
     {
         try
         {
@@ -583,13 +583,13 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
             if (_bridgeRunning || _dangChayKmTuDong || _dangChayComboTuDong || _dangChayFlashTuDong || CuaSoXemDangMo)
                 return;
 
-            var bayGio = DateTime.Now;
+            var bayGio = bayGioChoTest ?? DateTime.Now; // `bayGioChoTest`: chỗ nối đồng hồ cho test (production để null)
             var mayNay = _services.MayNay?.Invoke();
             foreach (var acc in _services.Accounts.GetAll())
             {
                 if (_dsTkNguoiDungDungTay.Contains(acc.Id) || DangHoanChayLai(acc.Id))
                     continue;
-                if (KmLichTuDong.NenNhuongKhung(_services.KmConfig.Get(acc.Id), mayNay, bayGio, bayGio))
+                if (KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap, _services.KmConfig.Get(acc.Id), mayNay, bayGio, bayGio))
                     continue;
                 ChayLaiPhienCheckDon(acc.Id);
             }

@@ -1395,3 +1395,79 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - Các nút chuẩn bị bấm trong lúc trang đang tải lại vẫn báo đỏ "F5".
   - **Nghi ngờ**: nếu Seller Centre chặn rời trang (`beforeunload`) và user bấm Huỷ, chữ kết quả đã lưu sẽ hiện nhầm ở lần vào trang sau (trong 2 phút).
 - **Vì sao không sửa ngay**: nhỏ, ngoài phạm vi vòng sửa
+
+### P-20261127-11 · [MỞ] · VỪA — Kiểu "vào thẳng banhang" chưa đi qua Hub: gương/danh bạ có thể làm lệch máy khác
+- **Thấy lúc**: phản biện việc "Vào thẳng banhang cho app check đơn" (plan `plans/2026-11-27-vao-thang-banhang-check-don.md`), 2026-11-27
+- **Ở đâu**: `Shopee.Suite/Infrastructure/OrdersModuleHost.Mirror.cs:145`, `server/Shopee.Hub.Web/Data/HubDatabase.OrdersAccounts.cs:163`, `orders/XuLyDonShopee.App/Services/HubDirectoryPuller.cs:115`
+- **Bằng chứng** (**nghi ngờ**, chưa dựng được ca):
+  - Đổi kiểu đăng nhập thì app xoá `account_shops` của tài khoản, rồi gương có thể đẩy danh sách shop rỗng hoặc shop nhãn = tên tài khoản lên Hub, làm máy khác mất danh sách shop subacc.
+  - Hub không biết `login_type`, nên máy khác kéo danh bạ sẽ tạo tài khoản đó thành Subaccount rỗng mật khẩu.
+- **Vì sao không sửa ngay**: plan §2 loại Hub khỏi phạm vi
+
+### P-20261127-12 · [MỞ] · VỪA — Bộ test `orders/` không có trạng thái "xanh toàn bộ" đo được: testhost treo, 22 test Flash* không chạy xong
+- **Thấy lúc**: nghiệm thu đợt 1–3 việc vào thẳng banhang, 2026-11-27
+- **Ở đâu**: `orders/XuLyDonShopee.Tests/FlashLichTuDongTests.cs:215` (`GoiDauHong_…`), `FlashGoiKheNghiTests` (`SangNgayMoi_ThiDemLaiSoGoi`), **nghi ngờ** thêm `AccountsViewModelTests.cs:771` (`KhoiDongApp_TuDongChayCheckDon_KhiChuaCoPhienNao`)
+- **Bằng chứng**:
+  - Các test dùng `new AppServices(temp.Path)` không factory, nên phóng Brave thật (hồ sơ `%TEMP%\profiles\1-brave`).
+  - `--blame-hang-timeout` báo kẹt ở hai test Flash trên. Baseline HEAD cũng kẹt sau 35 test xanh.
+  - Testhost không tự thoát, phải tắt tay mới có dòng tổng kết.
+- **Vì sao không sửa ngay**: có từ trước, ngoài phạm vi
+
+### P-20261127-13 · [MỞ] · NHẸ — Test đỏ/lác đác vì dùng chung thư mục hồ sơ và đo thời gian thật
+- **Thấy lúc**: nghiệm thu việc vào thẳng banhang, 2026-11-27
+- **Ở đâu**: `orders/XuLyDonShopee.Tests/MoListShopTests.cs:1132` (`PhienRoiLoi_NhaKhoaTRUOC_KhiDatStateError`), `CauNoiRotGiuaChangTests.cs:69` (`RutNganHan_KhongBaoGioNOI_ChangVonNganGiuHanGoc`)
+- **Bằng chứng**:
+  - Test đầu đỏ `UnauthorizedAccessException ...\profiles\1-brave` khi còn Brave/rác test sót; dọn `%TEMP%\profiles` thì xanh. Đỏ cả ở baseline.
+  - Test sau đỏ lác đác khi chạy song song ("thực tế 6–8 giây" cho hạn 200ms), chạy riêng thì xanh.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261127-14 · [MỞ] · NHẸ — Lặt vặt luồng cầu nối phát hiện khi làm kiểu vào thẳng
+- **Thấy lúc**: phản biện đợt 1–3 việc vào thẳng banhang, 2026-11-27
+- **Ở đâu / bằng chứng** (số dòng lúc phát hiện, có thể đã xê dịch):
+  - Hết giờ `readToShip` thì `toShip ?? 0`: đọc hỏng ô "Chờ lấy hàng" là bỏ qua chuẩn bị hàng mà vẫn báo xong · `OrdersBridgeSession.cs` (~2754, ~2761), `ShopFlowRunner.QuyetDinhBuocDiaChi` (~263). Ở kiểu vào thẳng trang đọc là trang chủ `/` nên rủi ro cao hơn.
+  - `DongTabShopAsync` gửi lại `closeShopTab` tới 3 lần sau khi đã có `captcha`, mỗi lần điều hướng tab khỏi trang verify (cả đường subacc) · `ShopFlowRunner.cs` (~1151-1192).
+  - Kiểu vào thẳng không còn `donTabShopMoCoi`, nên tab chi tiết đơn mồ côi (SW chết trước khi đóng) không được dọn, `ensureListTab` có thể bám vào nó · `flow-orders.js:135`, `core.js:140-142` (**nghi ngờ**).
+  - `doDetachDebugger` không xoá biến nhớ tab debugger · `extensions/shopee-orders/flow-shop.js` (~222).
+  - Hai chỗ nhường khung ở vòng nền chưa có test chạy qua vòng nền · `App/Services/AccountSession.cs` (~705, ~744).
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261127-15 · [MỞ] · NHẸ — Đổi tên / đổi kiểu tài khoản để lại dữ liệu mang nhãn cũ
+- **Thấy lúc**: phản biện đợt 2–3 việc vào thẳng banhang, 2026-11-27
+- **Ở đâu**: `App/ViewModels/AccountsViewModel.KetQua.cs:961-1004`, `AccountsViewModel.Form.cs` (đổi kiểu ~319), `orders.shop_login`
+- **Bằng chứng**:
+  - Banner lỗi địa chỉ trên Hub khoá theo `accountLogin` (= tên tài khoản), nên đổi tên tài khoản làm banner Hub mồ côi (**nghi ngờ**, chưa đọc phía Hub). Có từ trước.
+  - Đổi kiểu thì banner lỗi địa chỉ của các shop subacc cũ không bao giờ tự gỡ, chỉ còn bấm ✕.
+  - Đổi tên tài khoản vào thẳng chuyển nhãn ở `account_shops`, `pickup_address_alerts`, `prepare_daily`, `km_program_daily`, nhưng đơn cũ ở `orders.shop_login` giữ nhãn cũ, nên `LayDonThieuPhieu` (so nhãn chính xác) bỏ sót chúng.
+- **Vì sao không sửa ngay**: đánh đổi đã chấp nhận trong plan, ngoài phạm vi
+
+### P-20261128-1 · [MỞ] · VỪA — Phát hành Suite sẽ mang theo extension Product Man lấy thẳng từ cây làm việc `workspace/`
+- **Thấy lúc**: phản biện việc "Nạp extension Product Man vào Brave của check đơn" (plan `plans/2026-11-27-nap-ext-product-man-vao-check-don.md`), 2026-11-28
+- **Ở đâu**: `suite/Shopee.Suite/Shopee.Suite.csproj` (khoảng dòng 62-69: chép `..\workspace\extensions\shopee-seller-sync` ra `extensions\` cạnh app), `release-suite.cmd`
+- **Bằng chứng**:
+  - Bản phát hành Velopack lấy file extension đúng như đang nằm trên đĩa lúc build. Phần "gắn video" chưa commit, chưa test sẽ lên Brave "Mở list shop" của mọi máy nếu phát hành trước khi tách và test việc đó.
+  - Checkout chỉ có `suite/` (không có `workspace/`) thì build vẫn xanh nhưng không có Product Man. App chỉ ghi cảnh báo lúc chạy.
+- **Vì sao không sửa ngay**: ngoài phạm vi. Trước khi phát hành, commit và test xong việc gắn video
+
+### P-20261128-2 · [MỞ] · NHẸ — Product Man trong cửa sổ "Mở list shop" mất hàng đợi kết quả xoá SP khi đóng cửa sổ
+- **Thấy lúc**: phản biện việc nạp Product Man, 2026-11-28
+- **Ở đâu**: `workspace/extensions/shopee-seller-sync/hub-client.js` (`createResultQueue`), `orders/XuLyDonShopee.Core/Services/ProductManExtension.cs` (`ChepBanMoi`), `orders/XuLyDonShopee.App/ViewModels/AccountsViewModel.Phien.cs` (khoảng 3083-3087, các lối đóng cửa sổ)
+- **Bằng chứng**:
+  - Mỗi lần mở là một bản chép GUID mới, tức extension ID mới và storage mới. Kết quả xoá chưa gửi được lên Hub bị bỏ lại khi đóng cửa sổ.
+  - Hiện chỉ có cảnh báo trên popup và nút nổi. Các nút của app ("Đóng cửa sổ", "Dừng tất cả", chạy tài khoản) vẫn kill cửa sổ mà không hỏi.
+  - `lastSync` và cổng app Upload nhập ở trang Cài đặt cũng mất mỗi lần mở.
+- **Vì sao không sửa ngay**: giữ bền phải đổi cách cấp ID/key của extension (đánh đổi với cache service worker). Ngoài phạm vi
+
+### P-20261128-3 · [MỞ] · NHẸ — Các lối nhả `chrome.debugger` còn kẽ hở
+- **Thấy lúc**: phản biện việc nạp Product Man và việc vào thẳng banhang, 2026-11-28
+- **Ở đâu / bằng chứng**:
+  - Đường thành công của `DocXongThiDungAsync` vẫn gửi `detachDebugger` bằng `SendAsync` mặc định. Brave chết đúng lúc đó thì chờ nối lại tới 90s · `orders/XuLyDonShopee.Core/Services/OrdersBridgeSession.cs` (`DocXongThiDungAsync`).
+  - Vào thẳng: C# bỏ cuộc lúc hết 15 phút trong khi lát `gotoSellerHome` cuối vẫn chạy thêm tới 60s phía extension. User đăng nhập trong lát đó thì extension gắn debugger lại và không ai nhả, banner "đang gỡ lỗi" ở lại · `extensions/shopee-orders/flow-shop.js` (`gotoSellerHome`), `OrdersBridgeSession.cs` (`VaoThangVeShopAsync`) · **nghi ngờ**, chưa dựng được.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261128-4 · [MỞ] · NHỎ — Tài liệu và test lặt vặt sau hai việc vào thẳng + Product Man
+- **Thấy lúc**: nghiệm thu và phản biện, 2026-11-28
+- **Ở đâu / bằng chứng**:
+  - `orders/CLAUDE.md` (mục "Cầu nối extension") chưa nhắc kiểu "vào thẳng banhang", extension phụ Product Man (chỉ "Mở list shop") và việc báo danh shop lên Hub.
+  - Test node seller-sync nhạy tải: một lượt cô lập ra 412/3 rồi không tái hiện qua 23 lượt khác · `workspace/extensions/shopee-seller-sync/tests/delete-live-content.test.mjs:25` (`settle` đếm tick cố định) · **nghi ngờ**.
+  - Hồ sơ Brave dùng lâu dài tích thêm thư mục storage cho mỗi extension ID dùng một lần · `ProductManExtension.cs`, `OrdersBridgeLauncher.cs` · **nghi ngờ**, chưa đo.
+- **Vì sao không sửa ngay**: ngoài phạm vi

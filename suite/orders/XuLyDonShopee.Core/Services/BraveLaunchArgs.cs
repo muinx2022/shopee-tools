@@ -155,7 +155,21 @@ public static class BraveLaunchArgs
     /// anti-bot soi / để Playwright attach), extension tự điều hướng + tự bắn trusted click qua chrome.debugger.
     /// </summary>
     public static IReadOnlyList<string> BuildCleanPocArgs(string userDataDir, string extensionPath, string startUrl)
+        => BuildCleanPocArgs(userDataDir, new[] { extensionPath }, startUrl);
+
+    /// <summary>
+    /// Như bản một extension nhưng nạp NHIỀU extension: <c>--load-extension=a,b</c> (Chromium nhận danh sách ngăn
+    /// bằng dấu phẩy), đúng THỨ TỰ đưa vào — <c>shopee-orders</c> (cầu nối) luôn đứng đầu, extension phụ (Product Man) theo sau.
+    /// Đường dẫn chứa dấu phẩy sẽ bị Chromium tách đôi; thư mục bản chép luôn dưới <c>%TEMP%</c> do app đặt tên.
+    /// </summary>
+    public static IReadOnlyList<string> BuildCleanPocArgs(
+        string userDataDir, IReadOnlyList<string> extensionPaths, string startUrl)
     {
+        if (extensionPaths is null || extensionPaths.Count == 0)
+        {
+            throw new ArgumentException("Cần ít nhất một đường dẫn extension.", nameof(extensionPaths));
+        }
+
         // POC LUÔN nạp extension → luôn kèm DisableLoadExtensionCommandLineSwitch. KHÁC BuildBraveArgs: bỏ hẳn
         // --remote-debugging-port (không mở endpoint CDP) và bỏ nhánh proxy; thêm startUrl positional ở cuối.
         return BraveArgs.WindowRaw(userDataDir)
@@ -166,7 +180,7 @@ public static class BraveLaunchArgs
             .Add(KhongGietTrinhDuyetKhiGpuChet)
             .Add("--lang=vi-VN")
             .Add("--disable-popup-blocking")
-            .LoadExtension(extensionPath)
+            .LoadExtension(string.Join(",", extensionPaths))
             // startUrl positional cuối cùng — mở URL kiểu người dùng (KHÔNG phải CDP navigation).
             .StartUrl(startUrl)
             .BuildList();
@@ -176,20 +190,35 @@ public static class BraveLaunchArgs
     /// Phân giải thư mục extension "shopee-orders" (cầu nối WebSocket + trusted click): đi từ thư mục exe
     /// ngược lên tìm <c>extensions/shopee-orders</c> có <c>manifest.json</c>. Không thấy → <c>null</c>.
     /// </summary>
-    public static string? ResolveOrdersBridgeExtension() => ResolveExtensionByName("shopee-orders");
+    public static string? ResolveOrdersBridgeExtension()
+        => ResolveExtensionByName("shopee-orders", AppContext.BaseDirectory, "extensions");
 
-    /// <summary>Đi từ thư mục exe ngược lên các cấp cha, trả về đường dẫn tuyệt đối thư mục
-    /// <c>extensions/&lt;name&gt;</c> đầu tiên có <c>manifest.json</c>; không thấy → <c>null</c>.</summary>
-    private static string? ResolveExtensionByName(string name)
+    /// <summary>
+    /// Phân giải thư mục extension <b>Product Man</b> ("Shopee Seller Sync") — nạp THÊM vào Brave của cầu nối để người
+    /// dùng bấm "Đồng bộ SP". Đi từ thư mục exe ngược lên: ở mỗi cấp thử <c>extensions/shopee-seller-sync</c> (bản Suite
+    /// chép cạnh app) rồi <c>workspace/extensions/shopee-seller-sync</c> (chạy từ repo). Không thấy → <c>null</c> (cầu
+    /// nối mở Brave chỉ với <c>shopee-orders</c> như cũ).
+    /// </summary>
+    public static string? ResolveProductManExtension()
+        => ResolveExtensionByName("shopee-seller-sync", AppContext.BaseDirectory,
+            "extensions", Path.Combine("workspace", "extensions"));
+
+    /// <summary>Đi từ <paramref name="startDir"/> ngược lên các cấp cha; ở mỗi cấp thử lần lượt từng thư mục gốc
+    /// <paramref name="goc"/> và trả về đường dẫn tuyệt đối <c>&lt;cấp&gt;/&lt;gốc&gt;/&lt;name&gt;</c> đầu tiên có
+    /// <c>manifest.json</c>; không thấy → <c>null</c>.</summary>
+    internal static string? ResolveExtensionByName(string name, string startDir, params string[] goc)
     {
         try
         {
-            for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            for (var dir = new DirectoryInfo(startDir); dir is not null; dir = dir.Parent)
             {
-                var cand = Path.Combine(dir.FullName, "extensions", name);
-                if (File.Exists(Path.Combine(cand, "manifest.json")))
+                foreach (var g in goc)
                 {
-                    return cand;
+                    var cand = Path.Combine(dir.FullName, g, name);
+                    if (File.Exists(Path.Combine(cand, "manifest.json")))
+                    {
+                        return cand;
+                    }
                 }
             }
         }

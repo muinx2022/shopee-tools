@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Linq;
 using XuLyDonShopee.Core.Data;
+using XuLyDonShopee.Core.Models;
 
 namespace XuLyDonShopee.Core.Services;
 
@@ -786,6 +787,18 @@ public static class KmLichTuDong
         }
         return false;
     }
+
+    /// <summary>
+    /// <b>NHƯỜNG KHUNG theo KIỂU ĐĂNG NHẬP</b> — cửa DUY NHẤT mọi chỗ "check đơn có nhường khung 01–04h / 05–08h cho KM·Combo
+    /// không" phải đi qua (vòng nền, tự chạy khi mở app, chạy lại sau khi đóng "Mở list shop"). Tài khoản
+    /// <see cref="KieuDangNhap.VaoThang"/> <b>KHÔNG BAO GIỜ nhường</b>: nó không chạy được KM/Combo/Flash (bị chặn ở cửa vào), nên
+    /// một cấu hình KM tự động còn sót (cũ, hoặc gộp từ Hub) mà vẫn khiến check đơn bỏ trống khung mỗi đêm là mất việc
+    /// vì một lịch KHÔNG BAO GIỜ chạy. Kiểu subaccount đi đúng <see cref="NenNhuongKhung"/> như cũ.
+    /// <para>Gọi <see cref="NenNhuongKhung"/> trần ở ngoài là chừa kẽ hở này (đã bị chỉ ra ở hai chỗ).</para>
+    /// </summary>
+    public static bool NenNhuongKhungTheoKieu(
+        KieuDangNhap kieu, KmConfig cf, string? mayNay, DateTime mocDuKien, DateTime bayGio)
+        => kieu != KieuDangNhap.VaoThang && NenNhuongKhung(cf, mayNay, mocDuKien, bayGio);
 
     /// <summary>
     /// <b>PURE — máy này có phải máy CHỦ TRÌ của lịch KM tài khoản đó không.</b> Dùng ở hai chỗ: cửa chạy lượt

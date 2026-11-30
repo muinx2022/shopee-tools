@@ -673,6 +673,12 @@ public partial class AccountsViewModel
             KhoiPhucShopDaCheckNeuCo(accountId);
         }
 
+        // Phiên vừa ghim shop (lần đầu) / vừa đọc lại shop: dòng "Shop đã lưu" của form phải theo ngay, không đợi chọn lại tài khoản.
+        if (_editingId == accountId)
+        {
+            NapShopDaLuu();
+        }
+
         if (SelectedRow is not null && SelectedRow.Id == accountId)
         {
             LoadResults();

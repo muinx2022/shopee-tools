@@ -10,6 +10,12 @@
 //
 // Protocol:
 //   C#  -> ext:  {action:"readShopList"} | {action:"openShopDetail", shopId} | {action:"readToShip"}
+//                {action:"gotoSellerHome", waitMs}                                 (CHỈ tài khoản "vào thẳng banhang": đứng chờ người dùng
+//                                                                                   TỰ đăng nhập tới waitMs, dò API shop_info; vào được → atSellerCentre)
+//                readShopList / openShopDetail / closeShopTab kèm `direct:true` = kiểu "vào thẳng": đọc shop từ shop_info,
+//                  KHÔNG bấm "Chi tiết", KHÔNG đóng tab (điều hướng về banhang.shopee.vn). Không có cờ = lối subaccount cũ.
+//                  closeShopTab direct kèm `shopId` (shop đang chạy): về trang chủ đọc lại shop_info, KHÁC thì gửi `error`.
+//   ext -> C#:   {action:"loginWait", reason, url}                                (chờ đăng nhập tay: lý do shop_info chưa ok — chỉ để câu lỗi cuối)
 //                {action:"redownloadSlip", orderSn}                               (tải lại phiếu 1 đơn)
 //                {action:"readReturnRequests"}                                    (bước CUỐI: trang trả hàng, TRANG ĐẦU)
 //                {action:"readReturnRequestsMore", maxPages}                       (lật thêm trang trên trang đang mở)
@@ -45,7 +51,7 @@
 //   flow-returns.js       readReturnRequests
 
 import { bridge, ctx, send, setCommandHandler } from "./core.js";
-import { gotoSellerCentre, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doDetachDebugger } from "./flow-shop.js";
+import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doDetachDebugger } from "./flow-shop.js";
 import { doSyncOrders, doSyncOrderFinals, doPrepareNextOrder, doRedownloadSlip } from "./flow-orders.js";
 import { doSetPickupAddress, doSetPickupAddressToOther } from "./flow-address.js";
 import { doReadReturnRequests, doReadReturnRequestsMore } from "./flow-returns.js";
@@ -60,8 +66,10 @@ async function handleCommand(cmd) {
 
   switch (cmd.action) {
     case "gotoSellerCentre": await gotoSellerCentre(); return;
-    case "readShopList":     await doReadShopList(); return;
-    case "openShopDetail":   await openShopDetail(String(cmd.shopId || "").replace(/'/g, "")); return;
+    // `direct:true` = tài khoản "vào thẳng banhang" (không subaccount/picker) — cờ đi KÈM TỪNG LỆNH, C# gửi.
+    case "gotoSellerHome":   await gotoSellerHome(Number(cmd.waitMs) || 0); return;
+    case "readShopList":     await doReadShopList(cmd.direct === true); return;
+    case "openShopDetail":   await openShopDetail(String(cmd.shopId || "").replace(/'/g, ""), cmd.direct === true); return;
     case "readToShip":       await doReadToShip(); return;
     case "syncOrders":       await doSyncOrders(); return;
     case "syncOrderFinals":  await doSyncOrderFinals(cmd.orders || []); return;
@@ -71,7 +79,7 @@ async function handleCommand(cmd) {
     case "redownloadSlip":   await doRedownloadSlip(String(cmd.orderSn || "")); return;
     case "readReturnRequests": await doReadReturnRequests(); return;
     case "readReturnRequestsMore": await doReadReturnRequestsMore(Number(cmd.maxPages) || 0); return;
-    case "closeShopTab":     await doCloseShopTab(); return;
+    case "closeShopTab":     await doCloseShopTab(cmd.direct === true, String(cmd.shopId || "")); return;
     case "detachDebugger":   await doDetachDebugger(); return;
     case "dumpKm":           await doDumpKm(); return;
     // ⚠ `cmd`, KHÔNG phải `msg`: tham số của hàm này tên là `cmd`. Bản 19/08/2026 đọc tham số qua biến `msg`

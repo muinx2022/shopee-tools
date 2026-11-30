@@ -13,15 +13,22 @@ public static class PocCleanLauncher
     /// <c>shopee-orders</c> đã phân giải qua <see cref="BraveLaunchArgs.ResolveOrdersBridgeExtension"/>.</param>
     public static System.Diagnostics.Process Open(string userDataDir, string startUrl, string extensionPath)
     {
-        var exe = BrowserLocator.RequireBraveExecutable();
-
         var extPath = extensionPath
             ?? throw new InvalidOperationException(
                 "PocCleanLauncher.Open cần extensionPath (thư mục extension 'shopee-orders' đã phân giải).");
 
+        return Open(userDataDir, startUrl, new[] { extPath });
+    }
+
+    /// <summary>Như bản một extension nhưng nạp nhiều extension (<c>--load-extension=a,b</c>) — <c>shopee-orders</c>
+    /// PHẢI đứng đầu danh sách, extension phụ (Product Man) theo sau.</summary>
+    public static System.Diagnostics.Process Open(string userDataDir, string startUrl, IReadOnlyList<string> extensionPaths)
+    {
+        var exe = BrowserLocator.RequireBraveExecutable();
+
         System.IO.Directory.CreateDirectory(userDataDir);
 
-        var args = BraveLaunchArgs.BuildCleanPocArgs(userDataDir, extPath, startUrl);
+        var args = BraveLaunchArgs.BuildCleanPocArgs(userDataDir, extensionPaths, startUrl);
         return BrowserProcessStarter.StartOrFallback(exe, args);
     }
 }

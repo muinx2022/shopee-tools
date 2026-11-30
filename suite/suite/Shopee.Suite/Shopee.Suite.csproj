@@ -55,21 +55,30 @@
   <!-- ════ Gói kèm extension vào output để app tự chứa (chạy máy khác không cần repo) ════ -->
   <PropertyGroup>
     <RepoRoot>$(MSBuildProjectDirectory)\..\..</RepoRoot>
+    <!-- Extension Product Man ("Shopee Seller Sync") nằm ở workspace/ (cạnh suite/ trong monorepo), KHÔNG trong
+         suite/extensions. Cầu nối check đơn nạp THÊM nó vào Brave của mình; chép cạnh app để bản phát hành có
+         (app tìm cạnh app trước, rồi tới repo). Checkout chỉ có suite/ (không có workspace/) thì item rỗng, Copy
+         không làm gì, app chạy như cũ. -->
+    <SellerSyncDir>$([System.IO.Path]::GetFullPath('$(RepoRoot)\..\workspace\extensions\shopee-seller-sync'))</SellerSyncDir>
   </PropertyGroup>
   <ItemGroup>
     <BraveExtFiles Include="$(RepoRoot)\extensions\shopee-scrape\**\*" />
     <EdgeExtFiles Include="$(RepoRoot)\extensions\shopee-search\**\*" />
     <OrdersExtFiles Include="$(RepoRoot)\extensions\shopee-orders\**\*" />
+    <!-- Bỏ tests/ và README: không cần để chạy. -->
+    <SellerSyncExtFiles Include="$(SellerSyncDir)\**\*" Exclude="$(SellerSyncDir)\tests\**;$(SellerSyncDir)\README.md" />
   </ItemGroup>
   <Target Name="BundleSuiteAssets" AfterTargets="Build">
     <Copy SourceFiles="@(BraveExtFiles)" DestinationFiles="@(BraveExtFiles->'$(OutDir)extensions\shopee-scrape\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(EdgeExtFiles)" DestinationFiles="@(EdgeExtFiles->'$(OutDir)extensions\shopee-search\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(OrdersExtFiles)" DestinationFiles="@(OrdersExtFiles->'$(OutDir)extensions\shopee-orders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SellerSyncExtFiles)" DestinationFiles="@(SellerSyncExtFiles->'$(OutDir)extensions\shopee-seller-sync\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="BundleSuiteAssetsPublish" AfterTargets="Publish">
     <Copy SourceFiles="@(BraveExtFiles)" DestinationFiles="@(BraveExtFiles->'$(PublishDir)extensions\shopee-scrape\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(EdgeExtFiles)" DestinationFiles="@(EdgeExtFiles->'$(PublishDir)extensions\shopee-search\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(OrdersExtFiles)" DestinationFiles="@(OrdersExtFiles->'$(PublishDir)extensions\shopee-orders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SellerSyncExtFiles)" DestinationFiles="@(SellerSyncExtFiles->'$(PublishDir)extensions\shopee-seller-sync\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
   <!-- Test gọi thẳng factory `internal static` (vd ShellViewModel.TaoNhomKhuyenMai) — không phải nới
        `public` chỉ để test, cùng nếp với XuLyDonShopee.Core/App. -->
