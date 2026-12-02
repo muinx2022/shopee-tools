@@ -248,8 +248,10 @@ internal sealed partial class BigSellerProductUpdateRunner
                     }
                     catch
                     {
+                        // Lỗi mạng/HTTP không phải "hub không có file": ném tiếp để TryEnsureLocalFileAsync trả null
+                        // mà KHÔNG ghi VideoNotFoundStore (nếu trả false sẽ bị coi là 404 và nhớ 24 giờ).
                         hubFail = true;
-                        return false;
+                        throw;
                     }
                 },
                 timeoutCts.Token).ConfigureAwait(false);

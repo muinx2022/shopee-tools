@@ -882,13 +882,19 @@ public sealed partial class ScrapeMultiViewModel : ObservableObject
         var leadShop = leadAcc.Shops[0];
         leadAcc.ScrapeTarget.SelectedShop = leadShop.Shop;
 
-        // Một lần, trước khi kiểm tra Lead. Chưa nối hub thì không hỏi. Không = cào, giữ video đang có.
-        // Lỗi hỏi/xóa không được chặn lượt cào — RunDeleteAllAsync đã nuốt lỗi mạng; đây là lưới cuối.
+        // Một lần, trước khi kiểm tra Lead. Chưa nối hub thì không hỏi. Đang cào tiếp (Lead đã có dòng xong)
+        // thì không hỏi và không xóa — những dòng đó không được đẩy video lại. Lỗi hỏi/xóa không chặn lượt cào.
         try
         {
-            if (CoordinationRuntime.Client is not null
-                && await Dialogs.ConfirmAsync(
-                    "Xóa toàn bộ video trên hub trước khi scrape? Video trên máy này không bị xóa.",
+            var hubConnected = CoordinationRuntime.Client is not null;
+            var leadCompletedRows = HubVideoWipePolicy.CountCompletedRows(leadAcc.Account, leadShop.Shop);
+            if (!HubVideoWipePolicy.ShouldOfferWipe(hubConnected, leadCompletedRows))
+            {
+                if (hubConnected && leadCompletedRows > 0)
+                    Log($"Đang cào tiếp (Lead đã xong {leadCompletedRows} dòng) — giữ nguyên video trên hub.");
+            }
+            else if (await Dialogs.ConfirmAsync(
+                    "Xóa toàn bộ video trên hub trước khi scrape từ đầu? Video trên máy này không bị xóa. Máy update và máy cào khác đang chạy cũng sẽ mất video trên hub.",
                     "Video trên hub"))
             {
                 await HubVideoMaintenance.RunDeleteAllAsync(Log, CancellationToken.None);

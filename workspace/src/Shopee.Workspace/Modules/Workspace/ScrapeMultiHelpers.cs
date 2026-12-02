@@ -100,6 +100,28 @@ internal sealed record RescrapeUrlGroup(string Url, IReadOnlyList<FailedSyncItem
         Items.Select(i => i.AccountId).Distinct(StringComparer.Ordinal).ToList();
 }
 
+/// <summary>
+/// Có hỏi xóa sạch video trên hub trước khi cào hay không. Hàm thuần — không mở hộp thoại, không đụng hub.
+/// Đang cào tiếp (shop đã có dòng xong) thì không hỏi: các dòng đó không đi qua vòng đẩy video nữa nên xóa là mất vĩnh viễn.
+/// </summary>
+internal static class HubVideoWipePolicy
+{
+    public static bool ShouldOfferWipe(bool hubConnected, int leadCompletedRows)
+        => hubConnected && leadCompletedRows == 0;
+
+    /// <summary>Số dòng đã xong của shop (cùng khóa tiến độ workbook với lúc cào).</summary>
+    public static int CountCompletedRows(BigSellerAccount account, BigSellerShop shop)
+    {
+        var resolved = SharedWorkbookStore.Resolve(account, shop);
+        var scrapeKey = SharedWorkbookCatalog.ScrapeProgressKey(SharedWorkbookStore.IsActive, account.Id, resolved.ProgressKey);
+        return CountCompletedRows(ScrapeProgressStore.Shared.Find(account.Id, scrapeKey));
+    }
+
+    /// <summary>Tổng số dòng đã xong trong tiến độ cào (0 nếu chưa có tiến độ).</summary>
+    public static int CountCompletedRows(ScrapeProgress? prog)
+        => prog is null || prog.Completed.Count == 0 ? 0 : prog.Completed.Sum(r => Math.Max(0, r.To - r.From + 1));
+}
+
 /// <summary>Luật thuần của "Cào lại SP lỗi": mục sổ lỗi có JsonData rỗng (lúc cào không lấy được JSON nên gửi "{}"
 /// → BigSeller luôn từ chối) cần lấy lại JSON từ Shopee rồi mới sync được.</summary>
 internal static class ScrapeMultiRescrape
