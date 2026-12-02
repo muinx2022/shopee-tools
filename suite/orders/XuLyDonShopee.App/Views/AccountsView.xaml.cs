@@ -165,6 +165,21 @@ public partial class AccountsView : UserControl
     /// trên đường bubble bắn lại, nên bấm vào control con vẫn tới được Grid gốc của dòng; riêng nút "Truy cập
     /// TK" tự đánh dấu Handled nên không lỡ toggle tick.</para>
     /// </summary>
+    /// <summary>Ô tick ở TIÊU ĐỀ cột "Đồng bộ SP": bật / tắt cho mọi shop đang hiện (ô ba trạng thái — lẫn lộn thì bấm là BẬT hết).</summary>
+    private void SpTatCaCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox cb && DataContext is AccountsViewModel vm)
+        {
+            // IsThreeState: lẫn lộn (null) → bấm một lần ra true (bật hết). Vòng xoay false → null của WPF không dùng: luôn là bật hết ↔ tắt hết.
+            var bat = cb.IsChecked == true;
+            if (vm.SpTatCaTick is null) { bat = true; }
+            vm.DatSpBatTatCaCommand.Execute(bat);
+            // SetCurrentValue, KHÔNG gán `cb.IsChecked = …`: gán trực tiếp thay GIÁ TRỊ CỤC BỘ và GỠ binding OneWay với SpTatCaTick ⇒ từ lần bấm đầu ô tiêu đề không còn theo tick lẻ / đổi tài khoản nữa (A7).
+            cb.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, vm.SpTatCaTick);
+            e.Handled = true;
+        }
+    }
+
     private void OnAccountRowTapped(object sender, MouseButtonEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is AccountRowViewModel row

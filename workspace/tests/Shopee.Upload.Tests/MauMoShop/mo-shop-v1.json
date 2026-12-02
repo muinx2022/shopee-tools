@@ -1,0 +1,49 @@
+{
+  "pipe": [
+    { "name": "sid-gia-1001", "sid": "S-1-5-21-1-2-3-1001", "pipeName": "ShopeeCheckDon.MoShop.v1.C169EBE52E9C0BA4" }
+  ],
+  "requests": [
+    { "name": "query-ghep-day-du", "json": { "v": 1, "op": "query", "sellerShopId": 214522044, "ordersUsername": "sub.a", "ordersName": "Shop A" } },
+    { "name": "open-ghep-day-du", "json": { "v": 1, "op": "open", "sellerShopId": 214522044, "ordersUsername": "sub.a", "ordersName": "Shop A" } },
+    { "name": "query-khong-ghep", "json": { "v": 1, "op": "query", "sellerShopId": 123, "ordersUsername": null, "ordersName": null } },
+    { "name": "open-khong-ghep", "json": { "v": 1, "op": "open", "sellerShopId": 123, "ordersUsername": null, "ordersName": null } },
+    { "name": "query-chi-co-ten-tieng-viet", "json": { "v": 1, "op": "query", "sellerShopId": 987654321, "ordersUsername": null, "ordersName": "Cửa hàng Đồ Gỗ \"Ê\"" } },
+    { "name": "open-shop-id-lon", "json": { "v": 1, "op": "open", "sellerShopId": 1234567890123, "ordersUsername": "user_x", "ordersName": null } }
+  ],
+  "progress": [
+    { "name": "tien-do-thuong", "json": { "v": 1, "type": "progress", "message": "Đang mượn hồ sơ Brave của app check đơn…" } },
+    { "name": "tien-do-co-dau-nhay", "json": { "v": 1, "type": "progress", "message": "Chờ đăng nhập \"sub.a\" (còn 14 phút)" } },
+    { "name": "tien-do-rong", "json": { "v": 1, "type": "progress", "message": "" } },
+    { "name": "tien-do-truong-la", "json": { "v": 1, "type": "progress", "message": "Đã tới trang chọn shop", "step": 3, "extra": { "x": [1, 2] } } }
+  ],
+  "results": [
+    { "name": "ok-truc-tiep", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "Đã mở shop Shop A (vào trực tiếp), tên shop khớp.", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": false, "closesWindow": false, "windowOpen": true } },
+    { "name": "ok-query-subacc-dung-check-don", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "Vào qua tài khoản phụ sub.a.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false } },
+    { "name": "ok-query-dong-cua-so", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": true } },
+    { "name": "opened-unverified", "json": { "v": 1, "type": "result", "ok": true, "code": "opened-unverified", "message": "Đã mở shop nhưng không đọc được shop_info để xác minh.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": true } },
+    { "name": "highlighted", "json": { "v": 1, "type": "result", "ok": true, "code": "highlighted", "message": "Không tự bấm được; đã tô sáng dòng shop.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": true } },
+    { "name": "at-picker", "json": { "v": 1, "type": "result", "ok": false, "code": "at-picker", "message": "Cửa sổ đang ở trang chọn shop.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": true } },
+    { "name": "not-found", "json": { "v": 1, "type": "result", "ok": false, "code": "not-found", "message": "Chưa thấy tài khoản nào có shop này.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false } },
+    { "name": "ambiguous", "json": { "v": 1, "type": "result", "ok": false, "code": "ambiguous", "message": "Hai tài khoản cùng khớp.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false } },
+    { "name": "wrong-shop", "json": { "v": 1, "type": "result", "ok": false, "code": "wrong-shop", "message": "Đã đóng tab: mở ra shop khác.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": false } },
+    { "name": "busy", "json": { "v": 1, "type": "result", "ok": false, "code": "busy", "message": "Đang bận: Mở list shop.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false } },
+    { "name": "flash", "json": { "v": 1, "type": "result", "ok": false, "code": "flash", "message": "Gói Flash đang chạy.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false } },
+    { "name": "captcha", "json": { "v": 1, "type": "result", "ok": false, "code": "captcha", "message": "Shopee đòi captcha.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false } },
+    { "name": "need-login", "json": { "v": 1, "type": "result", "ok": false, "code": "need-login", "message": "Cần đăng nhập.", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": true, "closesWindow": false } },
+    { "name": "cancelled", "json": { "v": 1, "type": "result", "ok": false, "code": "cancelled", "message": "Đã huỷ.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": null } },
+    { "name": "error", "json": { "v": 1, "type": "result", "ok": false, "code": "error", "message": "Lỗi bất ngờ.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": false } },
+    { "name": "bad-request", "json": { "v": 1, "type": "result", "ok": false, "code": "bad-request", "message": "Yêu cầu không hợp lệ (v khác 1 hoặc sellerShopId <= 0).", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false } },
+    { "name": "ok-cua-so-da-dong", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "Đã mở shop, xong việc thì cửa sổ đã đóng.", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": false, "closesWindow": false, "windowOpen": false } },
+    { "name": "highlighted-cua-so-da-dong", "json": { "v": 1, "type": "result", "ok": true, "code": "highlighted", "message": "", "entry": "subacc", "account": "sub.a", "stopsCheck": false, "closesWindow": false, "windowOpen": false } },
+    { "name": "window-open-sai-kieu-bi-coi-la-khong-ro", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "windowOpen": "yes" } },
+    { "name": "ok-query-chi-co-luot-hen", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "Check đơn đang hẹn chạy lại lúc 14:30. Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy lúc 14:30.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "pendingRun": "14:30", "running": false } },
+    { "name": "ok-query-dang-chay-va-co-luot-hen", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": true, "closesWindow": false, "pendingRun": "9:05", "running": true } },
+    { "name": "ok-query-dang-chay-khong-hen", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": true, "closesWindow": false, "pendingRun": null, "running": true } },
+    { "name": "ok-query-khong-dung-gi", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": false, "closesWindow": false, "pendingRun": null, "running": false } },
+    { "name": "ok-query-server-cu-khong-co-hai-truong", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false } },
+    { "name": "ok-query-hai-truong-sai-kieu-hoac-sai-dang", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "stopsCheck": true, "pendingRun": 1430, "running": "yes" } },
+    { "name": "ok-query-gio-hen-sai-dang", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "", "stopsCheck": true, "pendingRun": "luc 14h30 <b>", "running": false } },
+    { "name": "toi-thieu-chi-co-bat-buoc", "json": { "v": 1, "type": "result", "ok": false, "code": "busy" } },
+    { "name": "truong-la-bi-bo-qua", "json": { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "xong", "entry": "truc-tiep", "account": "Shop A", "stopsCheck": false, "closesWindow": false, "windowOpen": true, "traceId": "abc", "extra": { "nested": true } } }
+  ]
+}

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Shopee.Core.Coordination;
@@ -5,8 +6,12 @@ namespace Shopee.Core.Coordination;
 // Hợp đồng kho "SP trên Shopee" của từng shop (GĐ10, plan workspace/plans/2026-11-17-app-dang-sp-shopee-mass-upload.md): extension
 // shopee-seller-sync đọc danh sách SP của shop trên Seller Centre rồi đẩy ẢNH CHỤP ĐẦY ĐỦ lên Hub; app Upload đọc lại để xem và chống
 // xuất trùng. Khoá shop = shop_id của Shopee (API /api/selleraccount/shop_info/, cũng là ô D2 của file mẫu).
-// File có HAI bản GIỐNG HỆT: suite/suite/Shopee.Core/Coordination/SellerShopDtos.cs (Hub link bản này) và
-// workspace/src/Shopee.Core/Coordination/SellerShopDtos.cs (app Upload) — sửa thì sửa cả hai.
+// File có HAI bản: suite/suite/Shopee.Core/Coordination/SellerShopDtos.cs (Hub link bản này) và workspace/src/Shopee.Core/Coordination/SellerShopDtos.cs (app Upload) — vốn giống hệt.
+// LỆCH CÓ CHỦ ĐÍCH (vòng sửa 1 phần B + vòng sửa 2 của "đọc dần", plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md, mục 7–8): bản suite có thêm `SellerShopSyncRequest.ObservedAgeMs`,
+// `SellerShopSyncResponse.Skipped`, `SellerShopDocDanChotRequest/Response`, `SellerShopDocDanChotErrors` và các hằng `SellerShopLimits.MaxDocDan*`. Các thêm này đều tuỳ chọn / chỉ-thêm nên
+// app Upload (bản workspace cũ) vẫn chạy với Hub mới; khi sửa workspace thì chép các phần đó sang cho khớp.
+// MỐC THỜI GIAN CỦA ĐỌC DẦN LÀ "TUỔI" (mili giây, đo bằng đồng hồ của app), KHÔNG PHẢI giờ tuyệt đối (vòng sửa 2, C2): đồng hồ máy app lệch Hub vài phút (hay gặp) thì mốc tuyệt đối làm Hub bỏ
+// sót / bỏ nhầm SP. Hub tự tính mốc = now() − tuổi bằng đồng hồ CỦA HUB nên lệch đồng hồ không còn ảnh hưởng.
 
 /// <summary>Giới hạn + luật của kho SP trên Shopee (<see cref="HubRoutes.SellerShops"/>).</summary>
 public static class SellerShopLimits
@@ -48,6 +53,19 @@ public static class SellerShopLimits
     /// <summary>Độ dài tối đa của <see cref="SellerShopSyncRequest.SyncId"/>.</summary>
     public const int MaxSyncIdLength = 64;
 
+    /// <summary>Số id tối đa của <see cref="SellerShopDocDanChotRequest.GoneIds"/> (lệnh chốt đọc dần) — quá thì 400 <c>too-many-gone-ids</c>.</summary>
+    public const int MaxDocDanGoneIds = 5_000;
+
+    /// <summary><see cref="SellerShopDocDanChotRequest.AsOfAgeMs"/> / <see cref="SellerShopSyncRequest.ObservedAgeMs"/> (tuổi của mốc, mili giây) lớn hơn chừng này ngày thì 400 (mốc cũ hơn là sai). Lượt đọc dần dài nhất
+    /// 60 ngày (pha đọc) + pha đối chiếu tới tổng 120 ngày nên trần là 150 ngày (spec C2 ghi 90 ngày nhưng C4 cho lượt sống tới 120 ngày — trần 90 làm lượt 90–120 ngày không bao giờ chốt được).</summary>
+    public const int MaxDocDanTuoiNgay = 150;
+
+    /// <summary>Tuổi tối đa của mốc đọc dần, tính bằng mili giây (<see cref="MaxDocDanTuoiNgay"/> ngày).</summary>
+    public const long MaxDocDanTuoiMs = MaxDocDanTuoiNgay * 24L * 60 * 60 * 1000;
+
+    /// <summary>Tuổi hợp lệ của mốc đọc dần: ≥ 0 và ≤ <see cref="MaxDocDanTuoiMs"/>.</summary>
+    public static bool IsValidDocDanTuoiMs(long tuoiMs) => tuoiMs is >= 0 and <= MaxDocDanTuoiMs;
+
     // Trạng thái: chữ thường / số / '_' / '-', 1..40 ký tự (vd "live", "draft"). Client tự đặt theo tab Shopee đã quét.
     private static readonly Regex StatusRule = new(@"^[a-z0-9_-]{1,40}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -83,15 +101,46 @@ public sealed record SellerShopProductItem(long ItemId, string? Name, string? Pa
 /// đánh dấu gì). Chốt = SP thuộc <see cref="CompleteStatuses"/> không được ghi trong lượt này bị đặt <c>gone_at</c>.</item>
 /// <item><see cref="CompleteStatuses"/>: các trạng thái client đã quét ĐỦ trong lượt (chỉ đọc ở phần cuối). SP ở trạng thái khác không bao
 /// giờ bị đánh dấu mất.</item>
+/// <item><see cref="ObservedAgeMs"/> (đọc dần, tuỳ chọn): TUỔI (mili giây, đồng hồ của client) của lúc client ĐỌC các SP của phần này từ Shopee — Hub tính <c>observedAt = now() − tuổi</c> bằng đồng hồ của Hub.
+/// Có thì Hub BỎ QUA (không upsert) SP mà sau lúc đó đã bị đánh mất (<c>gone_at</c> &gt;= observedAt) hoặc đã bị gỡ cứng (mốc gỡ của TỪNG SP <c>removed_at</c>; không có thì lúc yêu cầu xoá kết thúc) sau lúc đó —
+/// dữ liệu đọc trước khi người dùng xoá không được làm SP sống lại. Tuổi &lt; 0 hoặc &gt; <see cref="SellerShopLimits.MaxDocDanTuoiMs"/> → 400 <c>observed-age</c>. Không có → hành vi cũ y nguyên.</item>
 /// </list></summary>
 public sealed record SellerShopSyncRequest(string? SyncId, int Part, bool Final, string? ShopName, long? ShopUserId,
-    List<string>? CompleteStatuses, List<SellerShopProductItem?>? Items);
+    List<string>? CompleteStatuses, List<SellerShopProductItem?>? Items, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ObservedAgeMs = null);   // null ⇒ KHÔNG ghi khoá (body y hệt bản cũ / hub-client.js)
 
 /// <summary>Kết quả một phần <c>sync</c>. <see cref="Upserted"/> = số SP đã ghi (sau khử trùng itemId trong phần); <see cref="Finalized"/> =
 /// lượt đã chốt (chỉ phần cuối); <see cref="Gone"/> = số SP vừa bị đánh dấu mất lúc chốt; <see cref="Counts"/> = số SP còn trên shop theo
-/// trạng thái sau khi chốt (null nếu chưa chốt).</summary>
+/// trạng thái sau khi chốt (null nếu chưa chốt). <see cref="Skipped"/> = số SP bị BỎ QUA vì <see cref="SellerShopSyncRequest.ObservedAgeMs"/> (0 nếu không có SP nào / không gửi tuổi);
+/// <c>null</c> = Hub KHÔNG gửi trường này (Hub cũ chưa có luật chống sống lại SP vừa xoá — vòng sửa 2, C7: app ghi log để người dùng biết cần cập nhật Hub).</summary>
 public sealed record SellerShopSyncResponse(string SyncId, int Part, int Upserted, bool Finalized, int Gone,
-    Dictionary<string, long>? Counts);
+    Dictionary<string, long>? Counts, int? Skipped = null);
+
+/// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/doc-dan-chot — lệnh CHỐT riêng của "đọc dần" (KHÔNG dùng <c>final</c> của <c>sync</c>): đánh mất theo DANH SÁCH id đích danh
+/// và ghi <c>last_sync_at = asOf</c> với <c>asOf = now() − AsOfAgeMs</c> (TUỔI của lúc lượt đọc BẮT ĐẦU, đo bằng đồng hồ của app; Hub tính bằng đồng hồ của Hub nên lệch đồng hồ không ảnh hưởng; sai tuổi → 400 <c>as-of</c>).
+/// <see cref="SyncId"/>: mã lệnh chốt (gửi lại vì mất phản hồi cùng mã = thành công như lần đầu, không ghi gì thêm);
+/// <see cref="GoneIds"/>: SP đã kiểm "không còn" đủ luật — Hub chỉ đánh mất SP còn (chưa mất), thuộc <see cref="CompleteStatuses"/> và <c>synced_at</c> trước asOf
+/// (SP ai đó vừa đồng bộ sau asOf thì không đánh); <see cref="CompleteStatuses"/>: các trạng thái đã quét đủ (ghi vào <c>last_complete_statuses</c>).</summary>
+public sealed record SellerShopDocDanChotRequest(string? SyncId, long? AsOfAgeMs, List<long>? GoneIds, List<string>? CompleteStatuses);
+
+/// <summary>Kết quả lệnh chốt đọc dần: <see cref="Finalized"/> luôn true khi thành công; <see cref="Gone"/> = số SP vừa bị đánh mất (0 khi gửi lại cùng <c>syncId</c>);
+/// <see cref="Counts"/> = số SP còn theo trạng thái sau khi chốt.</summary>
+public sealed record SellerShopDocDanChotResponse(string SyncId, bool Finalized, int Gone, Dictionary<string, long>? Counts);
+
+/// <summary>Kết cục lệnh chốt đọc dần phía CLIENT (<c>HubClient.ChotDocDanSellerShopAsync</c>): <see cref="ThanhCong"/> (finalized); <see cref="HubMoiHon"/> (409 hub-newer); <see cref="ShopChuaCo"/> (404 shop-unknown);
+/// <see cref="HubChuaHoTro"/> = Hub CHƯA deploy lệnh này (404 / 405 / 501 không kèm mã lỗi của lệnh, hoặc body 2xx không phải JSON của lệnh).</summary>
+public enum SellerShopDocDanChotKetCuc { ThanhCong, HubMoiHon, ShopChuaCo, HubChuaHoTro }
+
+/// <summary><see cref="PhanHoi"/> khi <see cref="SellerShopDocDanChotKetCuc.ThanhCong"/>; <see cref="MocHub"/> = <c>lastSyncAt</c> của Hub khi <see cref="SellerShopDocDanChotKetCuc.HubMoiHon"/>.</summary>
+public sealed record SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc KetCuc, SellerShopDocDanChotResponse? PhanHoi = null, DateTimeOffset? MocHub = null);
+
+/// <summary>Mã lỗi (<c>error</c> trong body) của lệnh chốt đọc dần: 404 <see cref="ShopUnknown"/> (shop chưa có dòng nào trên Hub — chưa đẩy gì), 409 <see cref="HubNewer"/>
+/// (kèm <c>lastSyncAt</c>: Hub đã có lượt đồng bộ MỚI HƠN <c>asOf</c> — Product Man / máy khác; không ghi gì), 400 <c>sync-id</c> / <c>as-of</c> (tuổi âm / quá <see cref="SellerShopLimits.MaxDocDanTuoiMs"/>) / <c>gone-ids</c> /
+/// <c>too-many-gone-ids</c> / <c>complete-statuses</c>.</summary>
+public static class SellerShopDocDanChotErrors
+{
+    public const string ShopUnknown = "shop-unknown";
+    public const string HubNewer = "hub-newer";
+}
 
 /// <summary>Một shop đã đồng bộ (GET <see cref="HubRoutes.SellerShops"/>). <see cref="LastSyncAt"/> = lần CHỐT gần nhất (null = chưa chốt
 /// lượt nào); <see cref="Counts"/> = số SP còn (chưa mất) theo trạng thái; <see cref="GoneCount"/> = số SP đã mất;

@@ -120,12 +120,15 @@ public sealed class MainViewModelProductManTests : IDisposable
 
     private List<string> _confirms = [];
 
+    /// <summary>Việc chạy NGAY khi hộp xác nhận mở (dựng "Làm mới / đổi shop lúc hộp xác nhận đang mở").</summary>
+    private Action? _onConfirm;
+
     /// <summary>Độ trễ giả mặc định: xong ngay (debounce không làm chậm test). Test debounce tiêm <see cref="ManualDelay"/>.</summary>
     private MainViewModel NewVm(FakeShopee shopee, bool confirm = true, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _confirms = [];
         var store = new SellerAccountStore(Path.Combine(_dir, "a.json"), Path.Combine(_dir, "p"));
-        return new MainViewModel(store, a => a(), q => { _confirms.Add(q); return confirm; }, showBrowserFeatures: false, shopeeShops: shopee, now: () => Now,
+        return new MainViewModel(store, a => a(), q => { _confirms.Add(q); _onConfirm?.Invoke(); return confirm; }, showBrowserFeatures: false, shopeeShops: shopee, now: () => Now,
             delay: delay ?? ((_, _) => Task.CompletedTask));
     }
 
@@ -1337,9 +1340,28 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         await vm.RequestDeleteCommand.ExecuteAsync(null);
 
-        Assert.Contains("đã đổi trong lúc đọc số liệu", vm.DeleteMessage);
+        Assert.Equal("", vm.DeleteMessage);                                          // user đã sang shop 8: câu của shop 7 KHÔNG nằm dưới lưới shop 8 (chỉ ghi log, kèm tên + shop_id)
+        Assert.Contains("Shop Bảy (shop_id 7): Shop hoặc bộ lọc đã đổi trong lúc đọc số liệu", vm.LogText);
         Assert.Empty(_confirms);
         Assert.Empty(f.CreateCalls);
+    }
+
+    [Fact]
+    public async Task YeuCauXoa_LocKhongBanDuoc_LamMoiLucHopXacNhanMo_KhongGui_ThongBaoCuaCungShopVanHien()
+    {
+        var (vm, f) = await LocSan();
+        Tick(vm, 1, 3);
+        var cu = vm.SelectedHubShop;
+        _onConfirm = () => SyncTask.Run(vm.RefreshShopeeShopsAsync());
+
+        await vm.RequestDeleteCommand.ExecuteAsync(null);
+
+        Assert.Single(_confirms);
+        Assert.NotSame(cu, vm.SelectedHubShop);
+        Assert.Empty(f.CreateCalls);                                                 // chốt trước khi GỬI: đối tượng shop Hub đã đổi → không gửi
+        Assert.StartsWith("Shop Bảy (shop_id 7): ", vm.DeleteMessage);
+        Assert.Contains("Danh sách vừa đổi", vm.DeleteMessage);
+        Assert.False(vm.IsDeleteBusy);
     }
 
     // ─────────────── khối trạng thái ───────────────
@@ -1455,7 +1477,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Equal([(7L, 41L)], f.CancelCalls);
         Assert.Equal($"Yêu cầu {Now.AddHours(-2).ToLocalTime():dd/MM} đã huỷ", vm.DeleteStatusText);
         Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));
-        Assert.Equal("Đã huỷ yêu cầu xoá.", vm.DeleteMessage);
+        Assert.Equal("Shop Bảy (shop_id 7): Đã huỷ yêu cầu xoá.", vm.DeleteMessage);   // kèm tên shop + shop_id
     }
 
     [Fact]

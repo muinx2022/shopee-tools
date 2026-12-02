@@ -1471,3 +1471,165 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - Test node seller-sync nhạy tải: một lượt cô lập ra 412/3 rồi không tái hiện qua 23 lượt khác · `workspace/extensions/shopee-seller-sync/tests/delete-live-content.test.mjs:25` (`settle` đếm tick cố định) · **nghi ngờ**.
   - Hồ sơ Brave dùng lâu dài tích thêm thư mục storage cho mỗi extension ID dùng một lần · `ProductManExtension.cs`, `OrdersBridgeLauncher.cs` · **nghi ngờ**, chưa đo.
 - **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261201-1 · [MỞ] · NẶNG — Test `GuongLatCatQuaHookTests` mở Brave thật và đóng Brave đang dùng của user
+- **Thấy lúc**: làm `plans/2026-11-30-dong-bo-sp-sau-check-don.md`, 2026-12-01
+- **Ở đâu**: `suite/Shopee.Suite.Tests/GuongLatCatQuaHookTests.cs:78` (`_services.Sessions.Start(_idB)`), `orders/XuLyDonShopee.Core/Services/OrdersBridgeLauncher.cs:38` (`FreeProfile(alsoMatchBridgeExtension: true)`)
+- **Bằng chứng**: chạy `Shopee.Suite.Tests` lúc 23:09:57 ngày 30/11, cửa sổ "Mở list shop" của app thật thoát lúc 23:09:58 với mã -1. Lượt 01:22 ngày 01/12 để lại Brave mồ côi ở `%TEMP%\profiles\2-brave`, mở `subaccount.shopee.com` và nạp extension trỏ cổng 47821. Tạm thời luôn chạy với `--filter "FullyQualifiedName!~GuongLatCatQuaHookTests"`.
+- **Vì sao không sửa ngay**: test có sẵn, ngoài phạm vi. Hướng: cho phiên của test đi qua `DungPhienChoTest`
+
+### P-20261201-2 · [MỞ] · VỪA — Chặn xuất lại sau khi xoá SP trên Shopee
+- **Thấy lúc**: khảo sát luồng quản lý SP, 2026-11-30
+- **Ở đâu**: `workspace/src/Shopee.Core/MassUpload/Excel/MassUploadExporter.cs` (khoảng dòng 784), `server/.../ProductDb.SellerShops.cs` (by-sku), `VideoService.cs` (khoảng 99-109)
+- **Bằng chứng** (đọc code, chưa dựng): sổ `exported_sku` không gỡ khi SP đã xoá nên không xuất lại được; dòng "gone" cùng SKU vẫn chặn vì by-sku không lọc gone; "Lượt này không đẩy" làm mất đường gắn video.
+- **Vì sao không sửa ngay**: user chưa chọn làm (Đợt 2)
+
+### P-20261201-3 · [ĐÓNG] · NHỎ — Năm lỗi nhẹ còn lại của bước "Đồng bộ SP"
+- **Thấy lúc**: phản biện và nghiệm thu vòng cuối, 2026-12-01 (đã hết 2 vòng sửa)
+- **Ở đâu / bằng chứng**:
+  - Dừng đúng vài mili-giây lúc `DuocDongBoAsync` hoàn tất thì lượt mở mà không ai đóng: cột kẹt "đang đồng bộ…" tới sự kiện đồng bộ kế hoặc mở lại app, mất 1 lần thử · `ShopFlowRunner.cs:489-493` · đã dựng (nhắm vào khe: 121/400).
+  - Shop đã ghép tay từ trước hiện "chưa ghép" sau lượt đầu, vòng sau tự hết · `DongBoSanPhamVong.cs` (`SauThanhCongAsync`) · đã dựng.
+  - Tên khớp mà không ghép được (trùng dòng, shop khác giữ) thì cột không hiện "chưa ghép" · `ShopPrepareRow.cs` (`TinhSpHienThi`) · đã dựng.
+  - `khac` xen kẽ `mat-tab`/`doc-thieu`/`khac-shop` thì không tắt vòng sớm, chỉ bị ngân sách 30 phút chặn · `DongBoSanPhamVong.cs` (`CapNhatDemLoiLap`) · đã dựng.
+  - Chú thích sai: nhánh `!xm.Xong` của `ShopFlowRunner` ghi "hoàn lần thử", `SauThanhCongAsync` ghi "không giữ tab nữa".
+- **Vì sao không sửa ngay**: hết số vòng sửa của quy trình, không lỗi nào mất đơn, đẩy nhầm hay ghép nhầm shop
+- **Cập nhật 2026-12-01**: đã sửa cả năm ở vòng sửa 3 (U1–U5), nghiệm thu và phản biện xác nhận hết. Chờ commit thì đổi thành ĐÓNG.
+
+### P-20261201-4 · [MỞ] · NHỎ — Giới hạn và chỗ chưa khoá của bước "Đồng bộ SP"
+- **Thấy lúc**: như P-20261201-3
+- **Ở đâu / bằng chứng**:
+  - Nhiều máy: user bỏ ghép, máy khác chưa từng thấy ghép vẫn có thể tự ghép lại vì Hub không nhớ · `DongBoSanPhamVong.cs` (`ThuGhepAsync`) · suy từ code.
+  - Hub trả body rỗng ném `InvalidOperationException`, hook xếp thành lỗi dữ liệu của shop nên không tắt vòng · `HubClient.cs` (`SyncSellerShopAsync`), `OrdersModuleHost.HubPush.cs:266` · **nghi ngờ**.
+  - Service worker extension chết giữa lượt thì `cancelSyncProducts` vô tác dụng, trang tự dừng sau 5 phút (H7); đổi Hub thì mốc đồng bộ cũ còn nguyên (H8) · **nghi ngờ**.
+  - Cầu nối đứt rồi nối lại ngay thì hạn rút còn 90 giây; `OrdersBridgeChannel.SendAsync` chờ nối lại 90 giây không nhận `ct`.
+  - Vòng dài thêm (tối đa khoảng 42 phút khi bấm nút) có thể lấn biên 60 phút của KM · suy từ hằng số.
+  - Không có test khoá: `when (ct.IsCancellationRequested)` ở runner; nhánh `ds is null` trong `DanhGiaAsync` là đường chết.
+  - `XoaShopCuaTaiKhoan` xoá luôn các cột `sp_*`; tài khoản đổi sang vào thẳng có thể ghép nhầm hàng `shops` cũ mang username = email · `OrdersModuleHost.HubPush.cs:47`, liên quan P-20261126-14 · **nghi ngờ**.
+- **Vì sao không sửa ngay**: user chưa duyệt, một số cần sửa Hub
+
+### P-20261201-5 · [MỞ] · NHỎ — Test và thư mục cũ gây nhiễu
+- **Thấy lúc**: như P-20261201-3
+- **Ở đâu / bằng chứng**:
+  - `KmVongBonTests.MoiHamSinhCau_DeuPhaiNamTrongVongRaChuoi` đỏ sẵn ở HEAD 92a6885 (nêu bốn hàm `Cau…`).
+  - `VongNhanKhongChetTheoThreadTests.GiuKetNoi240Giay_KhongCoCuDutNao` cần khoảng 260 giây: hang-timeout 3 phút giết cả lượt, dễ đọc nhầm là xanh. Loại `Loai=Dai` rồi chạy riêng.
+  - `PickupAlertSyncViewModelTests.BamXLucHubChet_GiuCoVaTuDayLaiSau` và `CauNoiRotGiuaChangTests.SocketDutGiuaChang_…` chập chờn khi máy tải.
+  - `orders/XuLyDonShopee.Tests/TestResults` còn khoảng 75 thư mục dump cũ.
+  - `suite/Shopee.Suite/persistent-data` (hồ sơ BigSeller có cookie, đã git-ignore) nằm trong cây nguồn: chép cả thư mục `suite/` là kéo theo cookie. Đã xảy ra với bản chép thử, đã xoá.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261201-6 · [MỞ] · NHỎ — Hub và client chưa phân biệt được vài lỗi
+- **Thấy lúc**: như P-20261201-3
+- **Ở đâu / bằng chứng**:
+  - Lỗi Postgres do dữ liệu (ví dụ 22P05) ra HTTP 500 thay vì 4xx nên client tưởng Hub sập · `server/Shopee.Hub.Web/Api/ProductApiEndpoints.cs:49` · đọc code.
+  - `PhanLoaiLoiHttp` coi 404 là lỗi đường truyền · `orders/XuLyDonShopee.App/Services/BaoDanhShopHub.cs:82`.
+  - `CoordinationRuntime.Active` là true khi Hub chưa thật nối · **nghi ngờ**.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261201-7 · [MỞ] · NHỎ — Bốn lỗi nhẹ còn lại sau vòng sửa 3 của bước "Đồng bộ SP"
+- **Thấy lúc**: nghiệm thu và phản biện vòng sửa 3 của `plans/2026-11-30-dong-bo-sp-sau-check-don.md`, 2026-12-01
+- **Ở đâu / bằng chứng** (đều ở `orders/XuLyDonShopee.App/Services/DongBoSanPhamVong.cs`):
+  - Ghép lại thành công ở vòng sau mà cột vẫn "chưa ghép" tới khi lưới nạp lại, vì không báo UI sau `DatDaTuGhep` · dòng 846, 859, 872, 244 · đã dựng.
+  - Một lần GET Hub hỏng ở shop chỉ cần xem ghép thì tắt vòng, dời cả yêu cầu nút của shop khác sang vòng sau (không mất lần thử) · `DoiChieuHubTruocLichAsync` · đã dựng.
+  - Lượt mở muộn đè ô `_luot` của shop kế: shop kế mất 1 lần thử của nút, không ghi nhầm shop. Cần DB khoá trên 50 giây · dòng 260 · đã dựng bằng cách rút hạn, production gần như không tới.
+  - User bỏ ghép giữa vòng thì danh sách đầu vòng cũ vẫn bật cờ đã-ghép, cột không báo "chưa ghép" nữa · suy luận.
+  - Test: `U1_Stress_…` và `U1_DuocTraTrue_RoiCtMoiThayHuy_QuaRunnerThat` không bắt được lỗi U1 cũ (bỏ cả hai chốt, stress xanh 6/6); các test U1 xác định thì bắt được.
+- **Vì sao không sửa ngay**: hoặc tự hết, hoặc rất hiếm; chờ kết quả thử trên shop thật
+
+### P-20261201-8 · [MỞ] · VỪA — Các đường khác còn đóng cửa sổ Brave để lại mà không hỏi
+- **Thấy lúc**: làm `plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md`, 2026-12-01
+- **Ở đâu / bằng chứng** (`orders/XuLyDonShopee.App/ViewModels/AccountsViewModel.Phien.cs`, đọc code, chưa dựng):
+  - Lệnh hub `run`, `run-km`, `run-combo`, `run-flash`; ▶ Chạy / Chạy đã chọn / Truy cập TK; KM/Combo tự động đêm. Phiên mở là `FreeProfile(alsoMatchBridgeExtension: true)` đóng mọi Brave cầu nối.
+  - Nút Dừng đơn (`Stop`) đóng cả cửa sổ của tài khoản khác (hiện không nút nào trong màn Đơn hàng gắn lệnh này).
+- **Vì sao không sửa ngay**: user chỉ duyệt hai lỗi gốc (lượt hẹn đè cửa sổ; nhả khoá cửa sổ đang mở)
+
+### P-20261201-9 · [MỞ] · VỪA — Trả khoá rồi chạy lại phiên ngay, không chờ Hub trả lời
+- **Thấy lúc**: như P-20261201-8
+- **Ở đâu**: `AccountsViewModel.Phien.cs` (`TraHoSo`, `_luotNhaKhoaCuoi = NoiTiepNhaKhoa(...)` rồi `Sessions.Start`)
+- **Bằng chứng**: Hub giả xử lý ngược thứ tự gửi: phiên cùng tài khoản vừa chạy lại mất khoá 11/30 (bản trước việc này 17/30); đúng thứ tự thì 0. Có từ trước, gặp ở mọi lần đóng cửa sổ. Chưa dựng với Hub thật.
+- **Vì sao không sửa ngay**: có sẵn, ngoài phạm vi. Hướng: lượt chạy lại chờ `_luotNhaKhoaCuoi`
+
+### P-20261201-10 · [MỞ] · NHỎ — Lỗi có sẵn của Dừng và lượt hẹn chạy lại
+- **Thấy lúc**: như P-20261201-8 (probe ngẫu nhiên, có ở cả bản trước)
+- **Ở đâu / bằng chứng** (`AccountsViewModel.Phien.cs`):
+  - Bấm Dừng rồi mở shop ngay khi phiên còn `Stopping`: đóng cửa sổ thì tài khoản vừa Dừng tự chạy lại (`MuonHoSoAsync`).
+  - "Dừng đã chọn" một tài khoản huỷ lượt hẹn của MỌI tài khoản, tài khoản kia không ai chạy lại (`StopSelected`).
+  - Gói Flash xong mà không có phiên để chạy lại thì chốt an toàn xếp lượt hẹn cho mọi tài khoản, kể cả tài khoản đã Dừng (`TraHoSo`).
+  - Lát cắt không chịu dừng thì check đơn phải chờ nó (đánh đổi của N1), câu từ chối Chạy lúc đó chưa nói "đang dừng".
+- **Vì sao không sửa ngay**: có sẵn (trừ dòng cuối là đánh đổi đã chốt), tần suất thấp
+
+### P-20261201-11 · [MỞ] · NẶNG — 9 bài test Flash gọi thật `OrdersBridgeLauncher.Launch`
+- **Thấy lúc**: như P-20261201-8 (nghiệm thu cài bẫy trên bản chép)
+- **Ở đâu**: `orders/XuLyDonShopee.Tests/FlashGoiKheNghiTests.cs`, `FlashLichTuDongTests.cs`: `MoiPhienDangNghi…`, `PhienDangXepHang…`, `KhongPhienNaoChay_ThiLayChuKyCheckDonLamKhe`, `TranGoiMoiNgay…`, `SangNgayMoi…`, `GoiToanKhongDo…`, `KhongCoLuotHoan…`, `NhipLichFlash_BatThiBanLuot…`, `GoiDauHong…`
+- **Bằng chứng**: mỗi bài chạm bẫy 3 lần, giống hệt ở HEAD 92a6885. Chạy trên máy thật thì đóng mọi Brave đang nạp `shopee-orders` của user. 29 bài còn lại không chạm, chạy lẻ an toàn và phải được chạy ở mọi lượt kiểm (loại cả lớp đã làm lọt một hồi quy của plan 2026-11-30).
+- **Vì sao không sửa ngay**: test có sẵn, ngoài phạm vi. Cùng loại với P-20261201-1
+
+### P-20261201-12 · [MỞ] · VỪA — Test WPF treo chập chờn và test nhạy môi trường
+- **Thấy lúc**: như P-20261201-8
+- **Ở đâu / bằng chứng**:
+  - 12 bài dựng XAML (`DatePickerStyleTests`, `KmFormTests`, `MoListShopTests.NutMoListShop_ConTrenXaml…`…) treo cả lượt 1/7 lần, cùng danh sách ở bản trước. Nghi do handler `Exited` chạy trên thread-pool khi không có UI (`AccountsViewModel.Phien.cs` khoảng 4270): **nghi ngờ**.
+  - `FlashGoiKheNghiTests.CoNhuong_DuocRESET_…` cứng chuỗi `
+` (`:686`): đỏ khi file nguồn LF, kể cả ở HEAD.
+  - `MoListShopTests.PhienRoiLoi_NhaKhoaTRUOC_KhiDatStateError` ghi vào `%TEMP%\profiles` thật (`:1121`), đỏ nền.
+  - Product Man: `MainViewModelProductManTests.TuNhap_XoaConChuSoRoiGoLaiTrongDebounce_…` (`:952`) đỏ 2/25 lượt ở HEAD vì chờ giờ thật; `HarvestMediaServiceTests` / `LocalMediaSettingsTests` đỏ khi máy tải.
+  - Bảng đóng cửa sổ 154 ô không có chiều "thân lệnh bỏ qua ct", và phiên giả không giữ khoá.
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261201-13 · [MỞ] · NHỎ — Giới hạn của nút "Mở shop"
+- **Thấy lúc**: như P-20261201-8
+- **Ở đâu / bằng chứng**:
+  - Chưa kiểm trên Shopee thật: `shop_info` trả theo tab hay theo phiên, `data-row-key` của trang chọn shop có phải `shop_id` không. Cần mở lần lượt hai shop cùng tài khoản phụ.
+  - Hai app chạy khác quyền (một bên admin) thì nút luôn báo chưa mở app: suy luận, chưa dựng được.
+  - `LamSachUrl` có thể cắt dấu `?` sau chữ dạng `3.5.kg?` hoặc `shop:123?` trong câu; chỉ mất dấu câu.
+  - `openShopDetail` phía extension có hạn cộng dồn dài hơn hạn 45 giây của C# (vòng check đơn cũng chịu): **nghi ngờ**.
+  - Làm mới danh sách lúc hộp xác nhận xoá SP đang mở thì không gửi yêu cầu dù cùng shop (chủ ý, có báo lý do).
+- **Vì sao không sửa ngay**: chờ thử trên shop thật
+
+### P-20261202-1 · [MỞ] · NHỎ — Chuyện lặt vặt quanh vòng sửa 1 phần A của "đọc dần SP"
+- **Thấy lúc**: nghiệm thu, phản biện và thợ sửa vòng 1 phần A (plan `plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md`), 02/12
+- **Ở đâu / bằng chứng**:
+  - `orders/XuLyDonShopee.App/ViewModels/AccountsViewModel.KetQua.cs:364`: `GetPhanh` ném lỗi thì cả hàm `return` im lặng, các cột `sp_*` của lưới Shops không cập nhật. Chưa dựng ca UI: **nghi ngờ**.
+  - `orders/XuLyDonShopee.Core/Services/ShopFlowRunner.cs` (`GuiMotViecAsync`): giữa lúc nghỉ giữa hai việc xong và lúc `SendAsync` còn khe người dùng Dừng mà request vẫn bay. Đọc code, chưa tái hiện: **nghi ngờ**.
+  - `orders/XuLyDonShopee.Tests/HoanChayLaiVoiCuaSoTests.cs:213` `Dung_TRONG_LucNhuong_KhongBaoGioChayLai(DungDaChon)`: flake, 1/12 lượt bản mới và có cả ở bản mốc.
+  - `%TEMP%` có hơn 63.000 file `xlds_test_*.db` (hơn 3.800 file 0 byte, cũ nhất 27/11): `orders/XuLyDonShopee.Tests/TempDatabase.cs` dọn không hết; có từ trước. Thêm: khoảng 1/8 lượt `ProcessExit` không xoá được file mẫu `xlds_test_mau_*.db` (lượt sau dọn theo PID).
+- **Vì sao không sửa ngay**: ngoài phạm vi
+
+### P-20261202-2 · [MỞ] · VỪA — Rò rỉ và hạn chế ở hạ tầng / app khác gom trong các đợt 30/11–02/12
+- **Thấy lúc**: phản biện các plan đồng bộ SP, đọc dần và đẩy media (Harvest), 01–02/12
+- **Ở đâu / bằng chứng**:
+  - `WebSocketServer.SendAsync` giữ `_sendLock` với `CancellationToken.None`: một lần gửi treo chặn mọi lần gửi sau. Đọc code: **nghi ngờ**.
+  - `orders/XuLyDonShopee.Core/Data/Database.cs`: khoảng 70 câu DDL tự commit, mỗi câu một lần fsync (dựng DB tạm trong test ~2 giây khi chạy song song). Gộp transaction sẽ nhanh.
+  - Scrape: hộp thoại xoá vẫn ghi "Xóa toàn bộ video" trong khi nay chừa video Harvest.
+  - `HarvestVideoSaver` xoá file json trước `MoveOver`: chết giữa chừng thì mất meta.
+  - Worker video thoát khi mọi việc đang chờ lùi giờ.
+  - `video-run.js` dừng cả lượt sau 3 lỗi 409.
+  - Hub `DeleteFile` xoá blob ngoài `_gate`.
+  - `HubClient.DownloadAsync` không có trần kích thước.
+- **Vì sao không sửa ngay**: ngoài phạm vi các plan đang làm
+
+### P-20261202-3 · [MỞ] · VỪA — Đọc dần SP: các giới hạn còn lại sau vòng sửa 4
+- **Thấy lúc**: nghiệm thu + phản biện vòng sửa 4 (plan `plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md`), 02/12. Không chặn chạy thử một shop đã được Product Man đồng bộ đủ.
+- **Ở đâu / bằng chứng**:
+  - Mô phỏng 1.000 seed: seed 700 và 991 chốt khi thiếu (36/136, 81/171 SP chưa lên Hub) khi lần đọc cụt cả lượt ghé VÀ trang 1 xác nhận cụt riêng; chỉ thiếu, không mất SP · `orders/XuLyDonShopee.Core/Services/DocDanSp.cs:371-391` · `scratchpad\nt-docdan-E\sim1000.txt`, `seed-991.txt`. Hướng: total xác nhận tụt mạnh so với total lớn nhất ⇒ xác nhận lại.
+  - Danh sách nháp vừa bị xoá hết (total 0) bị coi là lỗi tạm ⇒ 3 lượt ghé thì bỏ cả lượt · `DocDanSp.cs:219-223` · probe `scratchpad\pb-docdan-E\...\PbEProbe.cs` (`PbE_A`).
+  - Shop đăng nhiều SP mới mỗi ngày không chốt được (cỡ trang 48 + 20 SP mới / lượt ghé; cỡ 12 + 5) · `DocDanSp.cs:265` · probe `PbE_C`.
+  - Live đọc theo `recommend_v2` có thể xáo trang qua nhiều ngày ⇒ thiếu cả hai lần đọc ⇒ bỏ lượt: **nghi ngờ**, chưa đo trên Shopee thật · `extensions/shopee-orders/flow-product-sync.js:317`.
+  - Chưa biết Shopee có trả `createdAt` cho SP không (luật D4 dựa vào nó) và mã lỗi thật của SP không còn: xem log lần chạy thử đầu.
+  - Comment sai: `DocDanSp.cs:152-154` (SP nháp trượt trang Hub chưa có thì mất im lặng), `DongBoSanPhamVong.cs:546` ("cửa duy nhất" nhưng `LuuKeHoachChotDocDan` ghi ngoài `DongVaGhi`).
+- **Vì sao không sửa ngay**: user muốn chạy thử trước; các ca trên chỉ làm thiếu / bỏ lượt, không làm mất SP.
+
+### P-20261202-4 · [MỞ] · NHỎ — Đẩy media lên Hub: các khe hiếm còn lại sau vòng sửa 5
+- **Thấy lúc**: nghiệm thu + phản biện vòng 4–5 (plan `workspace/plans/2026-12-01-harvest-day-media-len-hub.md`), 02/12.
+- **Ở đâu / bằng chứng**:
+  - Meta `Same` + mp4 `Absent`: X PUT mp4 rồi bỏ qua meta, Y đã coi meta là mồ côi đủ 6 giờ thì xoá ⇒ sổ X ghi đã đẩy mà Hub chỉ còn mp4: **nghi ngờ** · `workspace/src/Shopee.Core/Harvest/MediaHubPusher.cs:~805`, `DeleteOrphansAsync`.
+  - Tuổi mồ côi so Mtime Hub với đồng hồ máy (Hub `/health` có `ts` chưa dùng) · `MediaHubPusher.cs` `DeleteOrphansAsync`.
+  - Trần so 32 cặp không xếp ưu tiên, không log khi bị cắt · `MediaHubPusher.cs:70`.
+  - Hạn 30 ngày video Hub do client xoá theo đồng hồ client: máy lệch giờ nhanh thì xoá sớm: **nghi ngờ** · `workspace/src/Shopee.Core/Scrape/HubVideoMaintenance.cs:26,79`.
+  - `MainViewModelProductManTests.TuNhap_XoaConChuSoRoiGoLaiTrongDebounce_…` chập chờn khi máy tải (debounce giờ thật) · `workspace/tests/Shopee.Upload.Tests/MainViewModelProductManTests.cs:985`.
+- **Vì sao không sửa ngay**: đều cần hai máy đẩy trùng một SP đúng cùng lúc hoặc lệch giờ nhiều giờ; chạy thử trước.
+
+### P-20261202-5 · [MỞ] · NHỎ — Test đỏ nền mới trong cây làm việc
+- **Ở đâu / bằng chứng**:
+  - `FlashGoiKheNghiTests.CoNhuong_DuocRESET_TruocMoiLuot_OCaHaiDuongChay`: `CatVung` không còn mốc sau `ChayFlashSaleTayAsync` · `orders/XuLyDonShopee.Tests/FlashGoiKheNghiTests.cs:686,1080` · HEAD xanh, cây làm việc đỏ.
+  - `KmVongBonTests.MoiHamSinhCau_DeuPhaiNamTrongVongRaChuoi`: thiếu 4 hàm câu của plan "Mở shop" trong `CacCauNguoiDungDoc()` · `suite/Shopee.Suite.Tests/KmVongBonTests.cs:585`.
+  - Một lần treo testhost `XuLyDonShopee.Tests` sau 3417/3566 bài, không tái hiện trong 8 lượt sau: **nghi ngờ** tải song song.
+- **Vì sao không sửa ngay**: ngoài phạm vi các plan đang làm.

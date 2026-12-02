@@ -77,6 +77,8 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
 
         // Số lượng và hạn mức sản phẩm của shop đọc được ở cuối flow check shop → cập nhật hiển thị (RunOnUi).
         _services.ProductCountChanged += OnProductCountChanged;
+        // Bước "Đồng bộ SP" của phiên vào/ra một shop, hoặc trạng thái đồng bộ SP trong DB đổi → cột "Đồng bộ SP" của tab "Shops" vẽ lại (thread nền → RunOnUi).
+        _services.ShopSpSyncChanged += OnShopSpSyncChanged;
 
         // Banner lỗi địa chỉ vừa ghi/đóng → nạp lại list trên tab Shops (thread nền → RunOnUi).
         _services.AddressAlertsChanged += OnAddressAlertsChanged;
@@ -139,6 +141,7 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         try { _services.ShopCheckChanged -= OnShopCheckChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.ShopProgramChanged -= OnShopProgramChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.ProductCountChanged -= OnProductCountChanged; } catch { /* bỏ qua khi thoát */ }
+        try { _services.ShopSpSyncChanged -= OnShopSpSyncChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.AccountsChanged -= OnAccountsChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.Sessions.Changed -= OnSessionsChanged; } catch { /* bỏ qua khi thoát */ }
     }
@@ -269,6 +272,13 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         // log luôn khớp SelectedRow ở mọi đường (kể cả khi RefreshList set lại lựa chọn dưới cờ refresh);
         // rebuild chỉ gán LogText, đồng bộ trên UI thread, không reentrancy.
         RebuildLogText();
+
+        // H2 (vòng sửa 1): thông báo của nút "Đồng bộ SP ngay" là của TÀI KHOẢN đã bấm — đổi sang tài khoản khác thì xoá, kẻo "Đã đặt 7 shop" hiện nguyên trên tài khoản chưa bấm.
+        if (value?.Id != _idThongBaoDongBoSp)
+        {
+            DongBoSpThongBao = null;
+            _idThongBaoDongBoSp = null;
+        }
 
         // Bôi đậm dòng đổi → nút 🗑 có thể đổi sáng/tắt. Đặt TRƯỚC guard _isRefreshing (giống RebuildFilteredLog)
         // để bám đúng cả đường refresh set lại lựa chọn dưới cờ.
@@ -543,6 +553,7 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         {
             _services.Sessions.Stop(target.Id); // no-op an toàn nếu tài khoản không có phiên — tránh Brave mồ côi.
             _services.Accounts.Delete(target.Id);
+            try { _services.Results.XoaTienDoDocDanCuaTaiKhoan(target.Id); } catch { /* dọn tiến độ đọc dần của tài khoản đã xoá là best-effort */ }
             _selectedIds.Remove(target.Id);
         }
 

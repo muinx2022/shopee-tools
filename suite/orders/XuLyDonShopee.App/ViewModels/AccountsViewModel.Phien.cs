@@ -1624,15 +1624,12 @@ public partial class AccountsViewModel
     private async Task<bool> MuonHoSoAsync(
         string email, string tenViec, bool tuChayLaiKhiXong, System.Threading.CancellationToken ct, long? accountId = null)
     {
-        // Lượt mượn TRƯỚC còn treo (bấm "Mở list shop" lần hai, cho tài khoản KHÁC) ⇒ nhả khoá cũ trước khi xin
-        // khoá mới. Không nhả là lease của tài khoản trước rò lại vĩnh viễn — `_loginKhoaXem` chỉ giữ được MỘT
-        // login. Tập `_dsTkDaDung` là HashSet nên các phiên đã dừng của lượt trước vẫn được gộp và chạy lại đủ
-        // ở lượt `TraHoSo` cuối cùng.
-        if (_dangGiuKhoaXem == 1)
-        {
-            await NhaKhoaXemAsync();
-        }
-
+        // ⚠ KHÔNG NHẢ KHOÁ CỦA CỬA SỔ ĐANG MỞ Ở ĐÂY (Y2, vòng sửa 2, 01/12/2026). ĐỪNG THÊM LẠI.
+        //
+        // Bản trước nhả khoá cũ ngay đầu hàm "kẻo rò lease khi `_loginKhoaXem` chỉ giữ được MỘT login". Nhưng sau đó còn ba lối ra TRƯỚC khi chắc có khoá mới — hết hạn chờ phiên dừng,
+        // huỷ, và nhất là BỊ MÁY KHÁC TỪ CHỐI — mà lúc ấy cửa sổ Brave cũ VẪN MỞ (khung chỉ đóng nó ở `DongCuaSoCuLai` SAU khi mượn được hồ sơ): cửa sổ người dùng đang đứng trong shop
+        // nằm đó không có khoá ⇒ máy kia vào được tài khoản đó, hai máy cùng chạy một tài khoản. Nay khoá cũ chỉ được nhả trong `XinKhoaXemAsync`, SAU khi xin được khoá mới và
+        // (khi KHÁC login) — xem bảng trạng thái ở đó. Các lối ra sớm để nguyên khoá cũ; `TraHoSo` ở `finally` của khung nhả đúng nó khi cửa sổ cũ thật sự đi.
         var dangChay = _services.Sessions.Active;
         if (dangChay.Count > 0)
         {
@@ -1649,9 +1646,13 @@ public partial class AccountsViewModel
             foreach (var p in dangChay)
             {
                 _dsTkDaDung.Add(p.AccountId);
+                // N4: CHỈ gỡ cờ "người dùng đã bấm Dừng" của chính phiên mà lượt này vừa dừng (cờ cũ của một cú Dừng trước đó không được cản nó chạy lại). Bản cũ `Clear()` cả tập ⇒ xoá luôn cú Dừng
+                // của người dùng nhắm vào tài khoản KHÁC sau một lượt chuyển giao — tài khoản đó tự chạy lại dù đã bị bảo dừng.
+                _dsTkNguoiDungDungTay.Remove(p.AccountId);
+                // N2: phiên THẬT đang chạy bị dừng mà tài khoản còn lượt hẹn sống ⇒ phiên thật thắng, bỏ lượt hẹn (đóng cửa sổ là `TraHoSo` chạy lại ngay; giữ lượt hẹn thì tới mốc nó mở đúp).
+                BoLuotHenDeChayNgay(p.AccountId, "phiên check đơn đang chạy bị tạm dừng để mượn hồ sơ — đóng cửa sổ là nó chạy lại ngay");
                 _services.Sessions.Stop(p.AccountId);
             }
-            _dsTkNguoiDungDungTay.Clear();
 
             // Chờ RỖNG. `Active` gồm cả Queued nên hàng đợi tự bắn phiên mới cũng bị vòng này nhìn thấy.
             var han = DateTime.UtcNow + HanChoDungHan;
@@ -1682,6 +1683,7 @@ public partial class AccountsViewModel
 
         // Khoá chạy XUYÊN MÁY — xin SAU khi mọi phiên đã dừng hẳn (chúng giữ đúng khoá đó và chỉ nhả trong
         // `finally` của chúng; xin sớm là hub cấp cho ta rồi lượt DELETE của chúng xoá đúng dòng vừa cấp).
+        // Thứ tự (1) dừng phiên → (2) xin khoá → (3) đóng cửa sổ cũ (ở khung) KHÔNG ĐỔI.
         return await XinKhoaXemAsync(email, ct);
     }
 
@@ -1809,6 +1811,15 @@ public partial class AccountsViewModel
                     LuotHoanGanNhat = ChayLaiCheckDonSauKhiChoAsync(id, luotId, email, mocHetKhungDem - bayGio, _ctsHoanChayLai.Token);
                     continue;
                 }
+            }
+
+            // KHÔNG CHẠY ĐÚP (Y1): tài khoản này đang có một lượt hoãn SỐNG (vd lệnh ▶ Chạy từ hub xếp lượt trong lúc lát cắt khác chạy, mà id lại nằm trong `_dsTkDaDung`
+            // vì một lượt chuyển giao trước đó) ⇒ lượt đó sẽ tự mở (hoặc chuyển giao) khi tới lối ra — gọi thêm ở đây là hai lần `Start` cho một lần chạy lại.
+            if (DangHoanChayLai(id))
+            {
+                _services.Log.Append(email,
+                    "Đã đóng cửa sổ — tài khoản này đang có lượt hẹn chạy lại check đơn, lượt đó sẽ mở (không mở đúp).");
+                continue;
             }
 
             _services.Log.Append(email, "Đã đóng cửa sổ — chạy lại check đơn.");
@@ -1961,6 +1972,20 @@ public partial class AccountsViewModel
     /// </summary>
     private void HuyLuotHoanMotTaiKhoan(long accountId, string lyDo)
     {
+        if (!GoLuotHoanMotTaiKhoan(accountId)) { return; }
+
+        var email = _services.Accounts.GetById(accountId)?.Email ?? EditEmail;
+        _services.Log.Append(email,
+            $"ĐÃ HUỶ lượt hoãn chạy lại check đơn ({lyDo}) — sẽ KHÔNG tự mở lại trình duyệt. "
+            + "Bấm ▶ Chạy khi nào muốn check đơn tiếp.");
+    }
+
+    /// <summary>
+    /// Lõi dùng chung của <see cref="HuyLuotHoanMotTaiKhoan"/> và <see cref="BoLuotHenDeChayNgay"/>: gỡ lượt hoãn của RIÊNG một tài khoản (từ điển + mốc), và cancel CTS chung khi không còn lượt nào khác.
+    /// Trả <c>true</c> = tài khoản đó CÓ lượt hoãn sống và đã bị gỡ. KHÔNG ghi nhật ký (nơi gọi nói lý do của mình).
+    /// </summary>
+    private bool GoLuotHoanMotTaiKhoan(long accountId)
+    {
         bool coLuot;
         bool conLuotKhac;
         lock (_khoaHoan)
@@ -1971,7 +1996,7 @@ public partial class AccountsViewModel
         // Xoá mốc của RIÊNG id — phép đọc `MocHoanChayLaiDangCho` là Min mọi tài khoản, để sót là gói sau bị
         // một mốc ma của lượt đã huỷ chặn.
         DatMocHoanDangCho(accountId, null);
-        if (!coLuot) { return; }
+        if (!coLuot) { return false; }
 
         // Chỉ khi không còn ai chờ mới cancel CTS chung — xem xmldoc.
         if (!conLuotKhac)
@@ -1984,11 +2009,20 @@ public partial class AccountsViewModel
                 try { cts.Dispose(); } catch { /* bỏ qua */ }
             }
         }
+        return true;
+    }
+
+    /// <summary>
+    /// <b>N2 — một phiên SẮP chạy NGAY (▶ Chạy · Chạy đã chọn · Truy cập TK · hub <c>run</c> nhánh mở thẳng) hoặc đang bị lượt mượn hồ sơ dừng</b>: lượt hẹn chạy lại của đúng tài khoản đó hết ý nghĩa — giữ nó thì tới mốc nó
+    /// mở một phiên nữa (hoặc chuyển giao đè lên). Gỡ lượt hẹn và ghi MỘT dòng riêng — KHÔNG dùng câu "sẽ KHÔNG tự mở lại" của đường Dừng (người dùng không bảo dừng gì, họ bảo CHẠY). Tài khoản không có lượt hẹn ⇒ không làm gì.
+    /// Chỉ đụng tài khoản được nêu: luật "mốc sớm nhất thắng" và lượt hub mốc-bây-giờ của tài khoản khác không đổi.
+    /// </summary>
+    private void BoLuotHenDeChayNgay(long accountId, string lyDo)
+    {
+        if (!GoLuotHoanMotTaiKhoan(accountId)) { return; }
 
         var email = _services.Accounts.GetById(accountId)?.Email ?? EditEmail;
-        _services.Log.Append(email,
-            $"ĐÃ HUỶ lượt hoãn chạy lại check đơn ({lyDo}) — sẽ KHÔNG tự mở lại trình duyệt. "
-            + "Bấm ▶ Chạy khi nào muốn check đơn tiếp.");
+        _services.Log.Append(email, $"Bỏ lượt hẹn chạy lại check đơn của tài khoản này — {lyDo}.");
     }
 
     /// <summary>
@@ -2049,32 +2083,35 @@ public partial class AccountsViewModel
             // Từ lượt 3 (04/09/2026) MỌI dọn dẹp (rút khỏi từ điển + xoá mốc) gom về ĐÚNG HÀM NÀY, ở lối ra thật:
             // mở được · quá trần · bị huỷ. `DaNhuongXongChoGoiFlashAsync` không đụng mốc nữa — hai chỗ cùng dọn
             // một thứ là hai chỗ có thể dọn nhầm của lượt khác.
-            if (!await DaNhuongXongChoGoiFlashAsync(email, ct))
+            // ══ LỐI MỞ THẬT = MỘT KHỐI NGUYÊN TỬ TRÊN UI THREAD (Y1, vòng sửa 2, 01/12/2026). ĐỪNG TÁCH RA, ĐỪNG ĐỂ LẠI `await` Ở GIỮA. ══
+            //
+            // Ca thật nó chặn: người dùng bấm "Mở shop" / "Mở list shop" (cửa sổ Brave ĐƯỢC ĐỂ LẠI cho họ thao tác) rồi lượt hoãn tới mốc — bản cũ gọi
+            // `ChayLaiPhienCheckDon` → `Sessions.Start` → `OrdersBridgeLauncher.Launch` → `FreeProfile(alsoMatchBridgeExtension: true)` quét giết MỌI
+            // trình duyệt cầu nối, kể cả cửa sổ người dùng đang đứng trong shop. Nay: có cửa sổ thì CHUYỂN GIAO cho `TraHoSo` (đóng cửa sổ là chạy lại).
+            //
+            // Vì sao phải là MỘT khối trên UI thread: `_dsTkDaDung` / `_dsTkNguoiDungDungTay` là HashSet của UI thread (mọi đường Dừng/đóng cửa sổ chạy trên
+            // UI), còn hàm này chạy tiếp trên thread-pool. Kiểm huỷ / chủ lượt / cầu nối bận / cửa sổ rồi mới rút lượt + quyết MỞ hay CHUYỂN GIAO trong CÙNG một lượt
+            // UI thì không còn khe nào cho Dừng, đóng cửa sổ hay "Mở shop" chen vào giữa "đã kiểm" và "đã làm".
+            while (true)
             {
-                // QUÁ TRẦN — hàm kia đã ghi nhật ký. Lượt kết thúc mà KHÔNG mở: dọn dấu của chính mình.
-                if (RutLuotHoan(accountId, luotId)) { DatMocHoanDangCho(accountId, null); }
-                return;
-            }
+                // N8: UI không trả lời (`!daChay`) thì vòng này quay lại đây — lượt đã bị huỷ trong lúc đó phải THOÁT, không được thử mãi.
+                ct.ThrowIfCancellationRequested();
+                if (!await DaNhuongXongChoGoiFlashAsync(email, ct))
+                {
+                    // QUÁ TRẦN — hàm kia đã ghi nhật ký. Lượt kết thúc mà KHÔNG mở. N3: dọn dấu của chính mình VÀ, nếu lúc này còn lát cắt / cửa sổ đang giữ cầu nối, CHUYỂN GIAO id sang `_dsTkDaDung` để
+                    // `TraHoSo` (cuối lát cắt / đóng cửa sổ) chạy lại — bản cũ chỉ bỏ, check đơn của tài khoản đó chết im tới khi người dùng tự bấm ▶ Chạy. Vẫn KHÔNG mở đè.
+                    var (daChayTran, _) = await ChayTrenUiVaChoAsync(
+                        () => XuLyQuaTranNhuongNguyenTu(accountId, luotId, email, ct), HanChoUiMoLuotHoan);
+                    if (!daChayTran && RutLuotHoan(accountId, luotId)) { DatMocHoanDangCho(accountId, null); }   // UI treo: không chuyển giao được, bỏ như cũ
+                    return;
+                }
 
-            // KIỂM LẠI SAU KHI NHƯỜNG: trong lúc chờ, người dùng có thể đã bấm Dừng (token huỷ ⇒ vòng nhường ném
-            // và không tới đây — nhưng vẫn kiểm cho chắc), hoặc một lượt mới hơn đã thay chỗ (không mở đúp).
-            if (ct.IsCancellationRequested)
-            {
-                BaoLuotHoanBiHuy(accountId, luotId, email);
+                var (daChay, ketQua) = await ChayTrenUiVaChoAsync(
+                    () => MoLuotHoanNguyenTu(accountId, luotId, email, ct), HanChoUiMoLuotHoan);
+                // UI không trả lời kịp (treo > hạn): KHÔNG mở, KHÔNG rút lượt — quay lại vòng nhường và thử lại. Thà trễ còn hơn mở mù trên một khối chưa chạy.
+                if (!daChay || ketQua == KetQuaMoLuotHoan.NhuongLai) { continue; }
                 return;
             }
-            if (!RutLuotHoan(accountId, luotId))
-            {
-                _services.Log.Append(email,
-                    "Lượt hoãn chạy lại check đơn đã được THAY bằng lượt hoãn mới hơn trong lúc nhường — lượt cũ "
-                    + "rút lui, không mở gì.");
-                return;
-            }
-            DatMocHoanDangCho(accountId, null);
-
-            _services.Log.Append(email, "Hết biên an sau lượt Flash Sale — chạy lại check đơn.");
-            ChayLaiPhienCheckDon(accountId);
-            UpdateSelectedSessionStatus();
         }
         catch (OperationCanceledException)
         {
@@ -2085,6 +2122,119 @@ public partial class AccountsViewModel
             if (RutLuotHoan(accountId, luotId)) { DatMocHoanDangCho(accountId, null); }
             _services.Log.Append(email, "Chạy lại check đơn sau biên an Flash Sale lỗi: " + ex.ToString());
         }
+    }
+
+    /// <summary>
+    /// <b>N3 — khối nguyên tử khi lượt hoãn QUÁ TRẦN nhường</b> (cầu nối vẫn bận sau 90 phút). CHỈ gọi trên UI thread qua <see cref="ChayTrenUiVaChoAsync{T}"/>.
+    /// Còn là chủ lượt và chưa huỷ: rút lượt + xoá mốc; nếu lát cắt còn chạy (<c>_bridgeRunning</c>) hoặc còn cửa sổ để lại ⇒ CHUYỂN GIAO (<c>_dsTkDaDung</c>, một dòng log) — `TraHoSo` ở cuối lát cắt / khi đóng cửa sổ
+    /// chạy lại; không thì bỏ như cũ (hàm nhường đã ghi dòng "QUÁ HẠN CHỜ"). Không bao giờ mở check đơn.
+    /// </summary>
+    private bool XuLyQuaTranNhuongNguyenTu(long accountId, Guid luotId, string email, System.Threading.CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            BaoLuotHoanBiHuy(accountId, luotId, email);
+            return true;
+        }
+        if (!RutLuotHoan(accountId, luotId)) { return true; }   // đã bị thay / rút bởi Dừng: không phải chủ nữa, không đụng gì
+        DatMocHoanDangCho(accountId, null);
+
+        if (_bridgeRunning || CuaSoXemDangMo)
+        {
+            _dsTkDaDung.Add(accountId);
+            _services.Log.Append(email,
+                "Quá hạn chờ nhường nhưng lượt đang giữ cầu nối chưa xong — KHÔNG mở đè; check đơn sẽ chạy lại khi lượt đó xong / khi bạn đóng cửa sổ Brave.");
+            UpdateSelectedSessionStatus();
+        }
+        return true;
+    }
+
+    /// <summary>Kết quả của <see cref="MoLuotHoanNguyenTu"/>.</summary>
+    private enum KetQuaMoLuotHoan
+    {
+        /// <summary>Lượt đã KẾT THÚC (đã mở / đã chuyển giao / bị huỷ / bị thay) — hàm gọi thoát.</summary>
+        Xong,
+        /// <summary>Cầu nối LẠI bận (vd người dùng vừa bấm Mở shop) — quay về vòng nhường, lượt CHƯA rút khỏi từ điển.</summary>
+        NhuongLai,
+    }
+
+    /// <summary>Hạn chờ UI thread chạy khối <see cref="MoLuotHoanNguyenTu"/>. 30 giây: khối chỉ đọc cờ + ghi tập nhỏ + gọi <c>Sessions.Start</c>; quá hạn nghĩa là UI đang treo —
+    /// thử lại ở vòng sau chứ không mở mù. <c>internal static</c> không <c>readonly</c> để test rút ngắn.</summary>
+    internal static TimeSpan HanChoUiMoLuotHoan = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Chạy <paramref name="viec"/> trên UI thread và CHỜ kết quả (xem <see cref="MoLuotHoanNguyenTu"/>). Cùng giao thức 0/1/2 của <see cref="ThiHanhLenhTuHub"/>:
+    /// hết hạn trước khi UI nhận việc thì đánh dấu để việc xếp hàng bị BỎ (không chạy muộn sau khi người gọi đã đi tiếp). Đã ở UI thread (hoặc không có UI — test) ⇒ chạy
+    /// THẲNG, không xếp hàng ⇒ không tự khoá mình. Ngoại lệ của <paramref name="viec"/> được ném lại cho người gọi.
+    /// </summary>
+    private async Task<(bool DaChay, T? KetQua)> ChayTrenUiVaChoAsync<T>(Func<T> viec, TimeSpan han)
+    {
+        if (UiCoQuyen()) { return (true, viec()); }
+
+        var trangThai = 0;   // 0 = chờ · 1 = UI đã nhận · 2 = người gọi đã bỏ cuộc
+        var oCho = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        UiXepHang(() =>
+        {
+            if (System.Threading.Interlocked.CompareExchange(ref trangThai, 1, 0) != 0) { return; }
+            try { oCho.TrySetResult(viec()); }
+            catch (Exception ex) { oCho.TrySetException(ex); }
+        });
+
+        var xong = await Task.WhenAny(oCho.Task, Task.Delay(han));
+        if (xong == oCho.Task) { return (true, await oCho.Task); }
+
+        if (System.Threading.Interlocked.CompareExchange(ref trangThai, 2, 0) == 0) { return (false, default); }
+        // UI vừa nhận việc ngay sát hạn: nó ĐANG chạy (đồng bộ, ngắn) — chờ nốt để biết kết quả THẬT thay vì bỏ rơi một khối đã thi hành.
+        return (true, await oCho.Task);
+    }
+
+    /// <summary>
+    /// <b>Khối nguyên tử của lượt hoãn tại lối mở thật — CHỈ gọi trên UI thread</b> (qua <see cref="ChayTrenUiVaChoAsync{T}"/>). Thứ tự kiểm CÓ NGHĨA:
+    /// <list type="number">
+    /// <item>token đã huỷ (người dùng bấm Dừng tất cả / Dừng đã chọn…) ⇒ "ĐÃ BỊ HUỶ", không mở;</item>
+    /// <item>không còn là CHỦ lượt (bị thay mới hơn, hoặc <c>Dừng</c> hub per-tài-khoản đã rút khỏi từ điển) ⇒ rút lui im lặng, không đụng mốc;</item>
+    /// <item>cầu nối LẠI bận ⇒ <see cref="KetQuaMoLuotHoan.NhuongLai"/> (lượt chưa rút, mốc chưa xoá — gói/lát cắt mới vẫn bị chặn đúng như lúc đang nhường);</item>
+    /// <item>rút lượt + xoá mốc; <b>còn cửa sổ để lại ⇒ CHUYỂN GIAO</b>: thêm id vào <see cref="_dsTkDaDung"/> để <see cref="TraHoSo"/> chạy lại khi cửa sổ đóng (đúng MỘT dòng log),
+    /// KHÔNG gọi <c>ChayLaiPhienCheckDon</c>; không còn cửa sổ ⇒ mở như cũ.</item>
+    /// </list>
+    /// Dừng SAU chuyển giao đi qua đúng cơ chế sẵn có của cả máy: mọi đường Dừng thêm id vào <see cref="_dsTkNguoiDungDungTay"/> nên <see cref="TraHoSo"/> không chạy lại tài khoản đó.
+    /// </summary>
+    private KetQuaMoLuotHoan MoLuotHoanNguyenTu(long accountId, Guid luotId, string email, System.Threading.CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            BaoLuotHoanBiHuy(accountId, luotId, email);
+            return KetQuaMoLuotHoan.Xong;
+        }
+        if (!LaLuotHoanHienHanh(accountId, luotId))
+        {
+            _services.Log.Append(email,
+                "Lượt hoãn chạy lại check đơn đã được THAY bằng lượt hoãn mới hơn trong lúc nhường — lượt cũ "
+                + "rút lui, không mở gì.");
+            return KetQuaMoLuotHoan.Xong;
+        }
+        if (DangChayFlashHoacCauNoi())
+        {
+            return KetQuaMoLuotHoan.NhuongLai;
+        }
+
+        RutLuotHoan(accountId, luotId);          // vừa kiểm là chủ ngay trên, cùng UI thread ⇒ không thể false
+        DatMocHoanDangCho(accountId, null);
+
+        if (CuaSoXemDangMo)
+        {
+            _dsTkDaDung.Add(accountId);
+            _services.Log.Append(email,
+                "Tới giờ chạy lại check đơn nhưng cửa sổ Brave đang mở (cửa sổ để lại cho bạn thao tác) — KHÔNG đè lên nó. "
+                + "Đóng cửa sổ là check đơn chạy lại.");
+            UpdateSelectedSessionStatus();
+            return KetQuaMoLuotHoan.Xong;
+        }
+
+        _services.Log.Append(email, "Hết biên an sau lượt Flash Sale — chạy lại check đơn.");
+        ChayLaiPhienCheckDon(accountId);
+        UpdateSelectedSessionStatus();
+        return KetQuaMoLuotHoan.Xong;
     }
 
     /// <summary>Lối ra "ĐÃ BỊ HUỶ" của một lượt hoãn: dọn dấu của CHÍNH NÓ (chỉ khi còn là chủ — lượt đã bị thay
@@ -2442,6 +2592,7 @@ public partial class AccountsViewModel
         _services.Log.Append(email,
             $"Hub ra lệnh: {nhan} — mở phiên (đăng nhập rồi lặp qua các shop)...");
         _dsTkNguoiDungDungTay.Remove(accountId); // ▶ Chạy từ hub = người dùng đổi ý sau một cú Dừng
+        BoLuotHenDeChayNgay(accountId, "hub ra lệnh Chạy, mở phiên ngay");
         _services.Sessions.Start(accountId);
         UpdateSelectedSessionStatus();
         return (KetQuaLenhTuHub.Done, null);
@@ -2720,6 +2871,8 @@ public partial class AccountsViewModel
         }
 
         _services.Log.Append(email, "Truy cập TK: mở trang bán hàng để xác minh tay...");
+        _dsTkNguoiDungDungTay.Remove(id);   // N4: mở phiên là người dùng đổi ý sau một cú Dừng (cờ không được ở lại tập)
+        BoLuotHenDeChayNgay(id, "Truy cập TK mở phiên ngay");
         _services.Sessions.Start(id);
         UpdateSelectedSessionStatus();
     }
@@ -2792,11 +2945,11 @@ public partial class AccountsViewModel
     /// <c>_editingId</c> thì cửa sổ của A bị đóng mà vết lại nằm trong nhật ký của B, còn nhật ký A — chỗ người
     /// ta sẽ mở ra tìm — không có gì cả. Chưa có cửa sổ nào thì lùi về tài khoản đang xem.</para>
     /// </summary>
-    private string NhatKyCuaCuaSoXem()
-    {
-        var id = _pocAccountId ?? _editingId;
-        return (id is long i ? _services.Accounts.GetById(i)?.Email : null) ?? EditEmail;
-    }
+    private string NhatKyCuaCuaSoXem() => NhatKyCuaTaiKhoan(_pocAccountId ?? _editingId);
+
+    /// <summary>Nhật ký (email) của tài khoản <paramref name="id"/>; không biết thì lùi về tài khoản đang xem. Chỉ chạm DB khi được gọi (handler <c>Exited</c> chỉ gọi trong nhánh cần log).</summary>
+    private string NhatKyCuaTaiKhoan(long? id)
+        => (id is long i ? _services.Accounts.GetById(i)?.Email : null) ?? EditEmail;
 
     /// <summary>Đóng cửa sổ xem rồi BÁO — chỉ ghi nhật ký/trạng thái khi THẬT SỰ có cửa sổ vừa bị đóng, kẻo mỗi
     /// lượt "Dừng tất cả" lại đẻ một dòng log rỗng nghĩa. Đóng im lặng cũng không được: người dùng vừa mất một
@@ -2810,13 +2963,28 @@ public partial class AccountsViewModel
         if (!coCuaSo)
         {
             // Vẫn phải dọn cờ mượn hồ sơ: không có cửa sổ nào để đóng nhưng có thể vẫn còn phiên chờ chạy lại.
-            TraHoSo();
+            TraHoSoNeuKhongCoLatCat();
             return;
         }
 
         _services.Log.Append(logSource, CauDaDongCuaSoXem);
         BusyStatus = CauDaDongCuaSoXem;
-        TraHoSo(); // cửa sổ đã đóng ⇒ trả hồ sơ (nhả khoá + chạy lại check đơn)
+        TraHoSoNeuKhongCoLatCat(); // cửa sổ đã đóng ⇒ trả hồ sơ (nhả khoá + chạy lại check đơn) — trừ khi lát cắt còn bay: xem hàm này
+    }
+
+    /// <summary>
+    /// <b>N1 (NẶNG, vòng sửa 3, 01/12/2026) — ĐƯỜNG ĐÓNG CỬA SỔ KHÔNG ĐƯỢC TRẢ HỒ SƠ KHI LÁT CẮT CÒN BAY. ĐỪNG GỌI <c>TraHoSo()</c> TRỰC TIẾP Ở CÁC ĐƯỜNG ĐÓNG / DỪNG.</b>
+    /// <para>Đang có lát cắt (<c>_bridgeRunning</c>: chờ phiên dừng · đang xin khoá · vừa được khoá · đang phóng Brave · thân đang chạy) mà đường đóng cửa sổ (nút "Đóng cửa sổ", Dừng, Dừng đã chọn, Dừng tất cả, hub <c>stop-all</c>)
+    /// vừa huỷ token + giết cửa sổ rồi GỌI <c>TraHoSo</c> ngay: (1) <c>TraHoSo</c> nhả khoá của CHÍNH login mà lượt đang xin ⇒ DELETE theo (tài khoản, máy) tới SAU khi hub đã cấp ⇒ xoá đúng dòng vừa cấp
+    /// (đúng cơ chế đã cắn ba lần — xem hai khối "ĐỪNG SỬA" ở <c>finally</c> của <see cref="ChayLatCatAsync"/>); (2) nó chạy lại các phiên mà chính lượt này vừa dừng NGAY LÚC lượt còn đang xin khoá / phóng Brave
+    /// ⇒ phiên check đơn tranh hồ sơ + cổng cầu nối với lượt; (3) nhả bù khoá mới (nhánh huỷ của <see cref="XinKhoaXemAsync"/>) có thể chạy chồng với lượt nhả này.</para>
+    /// <para>Nay đường đóng chỉ HUỶ token + đóng cửa sổ; lượt tự trả hồ sơ ở <c>finally</c> (<c>TraHoSo</c> một cửa, sau khi mọi lượt nhả bù đã xong) vì cửa sổ đã đóng. Không có lát cắt ⇒ như cũ.
+    /// Dấu vết người dùng đã bấm Dừng (<c>_dsTkNguoiDungDungTay</c>) vẫn nằm đó cho <c>TraHoSo</c> của <c>finally</c> đọc.</para>
+    /// </summary>
+    private void TraHoSoNeuKhongCoLatCat()
+    {
+        if (_bridgeRunning) { return; }
+        TraHoSo();
     }
 
     /// <summary>Dừng phiên của tài khoản đang chọn (đóng &amp; kill Brave của phiên đó, không ảnh hưởng phiên khác).
@@ -2826,10 +2994,19 @@ public partial class AccountsViewModel
     {
         var wasBridge = _bridgeRunning;
 
+        // Y1: "Dừng" là người dùng bảo dừng tài khoản đang xem ⇒ ghi vào tập "đã bảo dừng" TRƯỚC `TraHoSo` (nó là tài khoản mà một lượt chuyển giao / lượt mượn có thể đang chờ chạy lại)
+        // và HUỶ lượt hoãn của riêng nó — cùng luật với "Dừng đã chọn" / "Dừng tất cả" / hub stop-all. Thiếu hai dòng này thì nút Dừng đơn lẻ là đường DUY NHẤT để lượt hoãn
+        // vẫn tự mở Brave sau khi người dùng đã bấm Dừng.
+        if (_editingId is long idDung)
+        {
+            _dsTkNguoiDungDungTay.Add(idDung);
+            HuyLuotHoanMotTaiKhoan(idDung, "người dùng bấm Dừng");
+        }
+
         // Hủy lát cắt bridge (cancel _bridgeCts → đóng cả trình duyệt điều khiển Playwright lẫn trình duyệt sạch)
         // + đóng cửa sổ POC. Chạy KỂ CẢ khi _editingId null (chỉ có bridge, chưa mở phiên production nào).
         TryKillPoc();
-        TraHoSo(); // cửa sổ đi rồi ⇒ trả hồ sơ (nhả khoá + chạy lại tập đã dừng)
+        TraHoSoNeuKhongCoLatCat(); // cửa sổ đi rồi ⇒ trả hồ sơ (nhả khoá + chạy lại tập đã dừng) — N1: lát cắt còn bay thì `finally` của nó trả
 
         if (_editingId is long accountId)
         {
@@ -2879,6 +3056,7 @@ public partial class AccountsViewModel
         TraHoSo(); // vừa giết cửa sổ xem ⇒ PHẢI trả hồ sơ, kẻo mượn mà không trả
         _services.Log.Append(email, "Chạy: mở phiên — đăng nhập rồi tự lặp qua các shop...");
         _dsTkNguoiDungDungTay.Remove(accountId); // ▶ Chạy = người dùng đổi ý sau một cú Dừng
+        BoLuotHenDeChayNgay(accountId, "▶ Chạy mở phiên ngay");
         _services.Sessions.Start(accountId); // mở phiên; vòng lặp shop tự chạy trong RunAsync
         UpdateSelectedSessionStatus();
     }
@@ -2932,6 +3110,7 @@ public partial class AccountsViewModel
             }
 
             _dsTkNguoiDungDungTay.Remove(target.Id); // ▶ Chạy = người dùng đổi ý sau một cú Dừng
+            BoLuotHenDeChayNgay(target.Id, "Chạy đã chọn mở phiên ngay");
             _services.Sessions.Start(target.Id); // mở phiên; vòng lặp shop tự chạy trong RunAsync
         }
 
@@ -3410,6 +3589,10 @@ public partial class AccountsViewModel
     /// <item>XOÁ <see cref="MocChayLaiCheckDonSauFlash"/> khi lượt KHÔNG mượn được hồ sơ — xem khối trong
     /// <c>finally</c>.</item>
     /// </list></param>
+    /// <param name="baoKetCuc">Nhận ĐÚNG MỘT LẦN <see cref="KetCucLatCat"/> trên MỌI lối ra của khung (từ chối im lặng khi bận / bị chặn / không mượn được hồ sơ /
+    /// chạy xong / huỷ / lỗi) — để người gọi cần biết kết cục THẬT ("Mở shop" của Product Man) mà không phải đổi gì ở các lát cắt cũ: mặc định <c>null</c> ⇒ hành vi
+    /// y hệt trước. Gọi SAU khi mọi dọn dẹp của khung xong (trả hồ sơ, nhả khoá, <c>Dispose</c> kênh), nên lúc callback chạy trạng thái cửa sổ đã chốt.
+    /// Callback ném thì bị nuốt (không được làm hỏng đường dọn dẹp).</param>
     internal async Task ChayLatCatAsync(
         string tenViec,
         string cauBatDau,
@@ -3421,13 +3604,15 @@ public partial class AccountsViewModel
         bool xinKhungXuyenMay = false,
         bool luotChayMoi = false,
         bool laLuotFlash = false,
-        bool choPhepVaoThang = false)
+        bool choPhepVaoThang = false,
+        Action<KetCucLatCat>? baoKetCuc = null)
     {
         // `accountIdChiDinh` chỉ dùng cho LƯỢT TỰ ĐỘNG (lịch KM 2–6h sáng): lúc đó không ai đang ngồi trước máy
         // nên KHÔNG có "tài khoản đang chọn" đáng tin — người dùng có thể để con trỏ ở tài khoản khác, hoặc
         // không chọn gì. Mọi đường bấm tay vẫn đi bằng `_editingId` như cũ.
         if ((accountIdChiDinh ?? _editingId) is not long accountId)
         {
+            BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.KhongCoTaiKhoan, "chưa chọn tài khoản"));
             return;
         }
 
@@ -3441,6 +3626,7 @@ public partial class AccountsViewModel
         {
             _services.Log.Append(email, cauChan);
             BusyStatus = cauChan;
+            BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.BiChanTinhNang, cauChan));
             return;
         }
 
@@ -3452,10 +3638,12 @@ public partial class AccountsViewModel
             // Cố ý KHÔNG đụng BusyStatus: người dùng vừa bấm một nhịp trước, ô trạng thái đang nói đúng việc.
             _services.Log.Append(email,
                 $"Đang {ThuongHoaChuDau(tenViec)} rồi — đợi xong hoặc bấm 'Đóng cửa sổ'.");
+            BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.DangBan, TenLatCatDangChay));
             return;
         }
 
         _bridgeRunning = true;
+        _daYeuCauDongLatCat = false;   // N1: xem TryKillPoc
         // CÙNG CẶP với `_bridgeRunning`, đặt/xoá cùng chỗ: câu "nhường chỗ cho check đơn" đọc tên này để nói
         // đúng việc đang giữ cầu nối — xem `TenLatCatDangChay`.
         TenLatCatDangChay = tenViec;
@@ -3474,6 +3662,10 @@ public partial class AccountsViewModel
         // LƯỢT NÀY đã nhờ hub dừng máy khác chưa — xem khối (0) bên dưới. Bật TRƯỚC lượt gọi, và `finally`
         // đọc nó để trả khung trên MỌI đường ra.
         var daXinKhung = false;
+
+        // KẾT CỤC của lượt này cho `baoKetCuc` — đặt ở từng lối ra, gọi MỘT lần ở cuối `finally`. Mặc định "lỗi" để một lối ra quên đặt
+        // (thêm sau này) vẫn báo ra một kết cục chứ không im.
+        var ketCuc = new KetCucLatCat(KieuKetCucLatCat.Loi, "lát cắt kết thúc mà không rõ lý do");
         try
         {
             _bridgeCts = new System.Threading.CancellationTokenSource();
@@ -3510,12 +3702,14 @@ public partial class AccountsViewModel
                 daXinKhung = true;
                 if (!await ChoKhungXuyenMayAsync(email, tenViec, _bridgeCts.Token))
                 {
+                    ketCuc = new KetCucLatCat(KieuKetCucLatCat.KhongMuonDuocHoSo, BusyStatus);
                     return;
                 }
             }
 
             if (!await MuonHoSoAsync(email, tenViec, dongCuaSoKhiXong, _bridgeCts.Token, accountId))
             {
+                ketCuc = new KetCucLatCat(KieuKetCucLatCat.KhongMuonDuocHoSo, BusyStatus);
                 return;
             }
             daMuonDuocHoSo = true; // từ giây này cửa sổ trên máy là của LƯỢT NÀY — `finally` mới được đóng nó
@@ -3580,16 +3774,19 @@ public partial class AccountsViewModel
             //    vô hại vì NenDongCuaSoXem chỉ dẫn tới TryKillPoc, vốn no-op khi không có tiến trình nào.
             _services.Log.Append(email, ketLuan.Nhat);
             BusyStatus = ketLuan.TrangThai;
+            ketCuc = new KetCucLatCat(KieuKetCucLatCat.HoanTat, ketLuan.Nhat);
         }
         catch (System.OperationCanceledException)
         {
             _services.Log.Append(email, $"Đã hủy {ThuongHoaChuDau(tenViec)}.");
             BusyStatus = $"Đã hủy {ThuongHoaChuDau(tenViec)}.";
+            ketCuc = new KetCucLatCat(KieuKetCucLatCat.BiHuy, null);
         }
         catch (System.Exception ex)
         {
             _services.Log.Append(email, $"Lỗi {ThuongHoaChuDau(tenViec)}: " + ex.Message);
             BusyStatus = $"Lỗi {ThuongHoaChuDau(tenViec)}: " + ex.Message;
+            ketCuc = new KetCucLatCat(KieuKetCucLatCat.Loi, ex.Message);
         }
         finally
         {
@@ -3663,7 +3860,8 @@ public partial class AccountsViewModel
             // KHÔNG để lại cửa sổ nào (lỗi trước lúc mở được, hoặc đã bị huỷ) ⇒ sẽ KHÔNG có đường "đóng cửa sổ"
             // nào chạy nữa, nên phải trả hồ sơ lại cho phiên check đơn NGAY TẠI ĐÂY. Thiếu nhánh này là mượn
             // xong không trả: check đơn của tài khoản đó chết im cho tới khi người dùng tự bấm Chạy.
-            if (!CuaSoXemDangMo)
+            // N1: cũng trả khi lượt bị yêu cầu ĐÓNG (cửa sổ đã / sắp bị giết ngay sau lệnh huỷ) — đường đóng KHÔNG tự trả hồ sơ khi lát cắt còn bay (xem TraHoSoNeuKhongCoLatCat).
+            if (!CuaSoXemDangMo || _daYeuCauDongLatCat)
             {
                 TraHoSo();
             }
@@ -3681,7 +3879,40 @@ public partial class AccountsViewModel
                     _services.Log.Append(email, "Trả khung KM cho máy khác lỗi: " + ex.Message);
                 }
             }
+
+            // CUỐI CÙNG, sau mọi dọn dẹp: báo kết cục (nếu có người nghe). Xem tham số `baoKetCuc`.
+            BaoKetCucLatCat(baoKetCuc, ketCuc);
         }
+    }
+
+    /// <summary>Lối ra của <see cref="ChayLatCatAsync"/>: loại kết cục. Chỉ để người gọi biết LƯỢT NÀY kết thúc ra sao (các lát cắt cũ không nghe).</summary>
+    internal enum KieuKetCucLatCat
+    {
+        /// <summary>Không có tài khoản để chạy (không chỉ định, không đang chọn).</summary>
+        KhongCoTaiKhoan,
+        /// <summary>Bị chặn ở cửa vào vì tính năng chưa hỗ trợ cho tài khoản vào thẳng.</summary>
+        BiChanTinhNang,
+        /// <summary>Một lát cắt khác đang giữ cầu nối — khung TỪ CHỐI im lặng (không đụng gì).</summary>
+        DangBan,
+        /// <summary>Không mượn được hồ sơ: máy khác giữ khoá, phiên check đơn không chịu dừng, hoặc chờ khung xuyên máy hết hạn. Chưa mở gì.</summary>
+        KhongMuonDuocHoSo,
+        /// <summary>Thân lệnh chạy xong (kết quả chi tiết nằm ở chỗ thân lệnh tự ghi).</summary>
+        HoanTat,
+        /// <summary>Bị huỷ giữa chừng (người dùng bấm Dừng / Đóng cửa sổ).</summary>
+        BiHuy,
+        /// <summary>Thân lệnh (hoặc khung) ném lỗi.</summary>
+        Loi,
+    }
+
+    /// <summary>Kết cục của một lượt <see cref="ChayLatCatAsync"/>. <see cref="ThongDiep"/>: tên việc đang giữ cầu nối (<see cref="KieuKetCucLatCat.DangBan"/>), câu trạng thái lúc từ chối
+    /// (<see cref="KieuKetCucLatCat.KhongMuonDuocHoSo"/>), câu tổng kết (<see cref="KieuKetCucLatCat.HoanTat"/>) hoặc lỗi (<see cref="KieuKetCucLatCat.Loi"/>).</summary>
+    internal sealed record KetCucLatCat(KieuKetCucLatCat Kieu, string? ThongDiep);
+
+    private static void BaoKetCucLatCat(Action<KetCucLatCat>? baoKetCuc, KetCucLatCat ketCuc)
+    {
+        if (baoKetCuc is null) { return; }
+        try { baoKetCuc(ketCuc); }
+        catch { /* callback của người gọi hỏng không được làm hỏng khung */ }
     }
 
     /// <summary>
@@ -3793,6 +4024,16 @@ public partial class AccountsViewModel
     /// XIN khoá chạy tài khoản xuyên máy cho cửa sổ lát cắt (hook <see cref="AppServices.AcquireAccountLease"/>) —
     /// cùng khoá, cùng câu chữ từ chối với phiên production (<see cref="AccountSession.XinKhoaChayAsync"/>).
     /// <para>Hook chưa rót (app chạy độc lập / chưa có hub) ⇒ true, KHÔNG log gì thêm — y như phiên production.</para>
+    /// <para><b>CHUYỂN KHOÁ (Y2)</b> — còn đang giữ khoá của một cửa sổ để lại (<c>_loginKhoaXem</c>) khi xin khoá mới:</para>
+    /// <list type="table">
+    /// <listheader><term>Kết cục xin</term><description>Khoá cũ · khoá mới · trạng thái (<c>_loginKhoaXem</c>/<c>_dangGiuKhoaXem</c>)</description></listheader>
+    /// <item><term>ĐƯỢC, KHÁC login</term><description>nhả khoá cũ (nối vào <see cref="_luotNhaKhoaCuoi"/>, CÓ chờ, đúng MỘT lần) · giữ khoá mới · trỏ khoá mới</description></item>
+    /// <item><term>ĐƯỢC, CÙNG login (bỏ hoa thường)</term><description>KHÔNG nhả (DELETE theo tài khoản + máy sẽ xoá đúng dòng vừa cấp) · vẫn là MỘT khoá · giữ nguyên</description></item>
+    /// <item><term>KHÔNG ĐƯỢC (máy khác giữ)</term><description>khoá cũ NGUYÊN · không có khoá mới · vẫn trỏ khoá cũ — cửa sổ cũ còn mở thì còn khoá</description></item>
+    /// <item><term>HUỶ / NÉM giữa lúc xin (không rõ Hub đã cấp chưa)</term><description>khoá cũ NGUYÊN · nhả BÙ khoá mới nếu KHÁC khoá đang giữ (CÓ chờ, nối chuỗi — không DELETE nào còn bay khi lượt sau xin); cùng login thì KHÔNG nhả bù · vẫn trỏ khoá cũ · ném lại</description></item>
+    /// </list>
+    /// <para><b>Cửa sổ cũ chết / bị đóng GIỮA LÚC đang xin</b> (người dùng bấm "Đóng cửa sổ" ⇒ <see cref="TraHoSo"/> đã nhả khoá cũ, cờ về 0): khi xin ĐƯỢC không nhả lại khoá cũ (không nhả đúp)
+    /// mà nhận khoá mới làm khoá đang giữ. Nếu cửa sổ chết do tự thoát thì <see cref="TheoDoiCuaSoXemThoat"/> đã KHÔNG gọi <see cref="TraHoSo"/> giữa lượt mượn nên khoá cũ vẫn còn: xử như bảng trên.</para>
     /// </summary>
     /// <returns><c>false</c> = máy khác đang giữ ⇒ chỗ gọi KHÔNG mở gì.</returns>
     private async Task<bool> XinKhoaXemAsync(string login, System.Threading.CancellationToken ct)
@@ -3800,21 +4041,80 @@ public partial class AccountsViewModel
         var acquire = _services.AcquireAccountLease;
         if (acquire is null)
         {
+            // Như cũ: không có hook xin thì không có khoá mới để chuyển — nhưng khoá của lượt trước (hook từng được rót) mà còn thì vẫn phải nhả, không để rò.
+            if (_dangGiuKhoaXem == 1) { await NhaKhoaXemAsync(); }
             return true;
         }
 
-        var kq = await acquire(login, ct);
+        OrdersLeaseResult kq;
+        try
+        {
+            kq = await acquire(login, ct);
+        }
+        catch (System.Exception)
+        {
+            // Huỷ hoặc ném GIỮA LÚC xin: Hub có thể đã cấp rồi mà ta không biết. Khoá MỚI (nếu khác khoá đang giữ) phải được nhả BÙ — không thì rò tới khi tắt app.
+            // Khoá cũ không đụng. Nếu CÙNG login với khoá đang giữ thì KHÔNG nhả bù: DELETE theo (tài khoản, máy) sẽ xoá luôn khoá cũ còn đang cần.
+            if (!DangGiuKhoaCuaLogin(login))
+            {
+                await NhaBuKhoaMoiAsync(login);
+            }
+            throw;
+        }
+
         if (!kq.Ok)
         {
             var msg = AccountSession.CauBiTuChoiKhoa(kq.HolderMachine);
             _services.Log.Append(login, msg);
             BusyStatus = msg;
-            return false;
+            return false;   // khoá cũ (nếu có) NGUYÊN — `_loginKhoaXem` / `_dangGiuKhoaXem` không đổi
         }
 
-        _loginKhoaXem = login;
-        System.Threading.Interlocked.Exchange(ref _dangGiuKhoaXem, 1); // đã giữ → mọi đường dọn dẹp PHẢI nhả
+        // ĐƯỢC. Trạng thái giữ khoá có thể đã đổi trong lúc chờ (đóng cửa sổ ⇒ TraHoSo nhả khoá cũ) nên đọc LẠI ở đây, không dùng bản chụp trước lúc xin.
+        var dangGiu = System.Threading.Volatile.Read(ref _dangGiuKhoaXem) == 1;
+        var loginCu = _loginKhoaXem;
+        if (dangGiu && loginCu is not null && !CungLoginKhoa(loginCu, login))
+        {
+            // KHÁC login: trỏ sang khoá mới NGAY (đồng bộ) rồi nhả khoá cũ — nối chuỗi, CÓ chờ, đúng một lần.
+            _loginKhoaXem = login;
+            var lan = NhaKhoaCuThuongAsync(_luotNhaKhoaCuoi, loginCu);
+            _luotNhaKhoaCuoi = lan;
+            await lan;
+        }
+        else
+        {
+            // CÙNG login (giữ nguyên, KHÔNG nhả) hoặc không còn giữ gì: khoá mới là khoá duy nhất đang giữ.
+            _loginKhoaXem = login;
+            System.Threading.Interlocked.Exchange(ref _dangGiuKhoaXem, 1); // đã giữ → mọi đường dọn dẹp PHẢI nhả
+        }
         return true;
+    }
+
+    /// <summary>Hai login có là CÙNG một khoá không — hub khoá theo (tài khoản, máy), tên tài khoản không phân biệt hoa thường.</summary>
+    private static bool CungLoginKhoa(string? a, string? b)
+        => !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b)
+           && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Đang giữ khoá của ĐÚNG <paramref name="login"/> (cờ bật VÀ login khớp bỏ hoa thường).</summary>
+    private bool DangGiuKhoaCuaLogin(string login)
+        => System.Threading.Volatile.Read(ref _dangGiuKhoaXem) == 1 && CungLoginKhoa(_loginKhoaXem, login);
+
+    /// <summary>Nhả BÙ khoá <paramref name="login"/> vừa xin (kết cục không rõ). Nối vào <see cref="_luotNhaKhoaCuoi"/> và CHỜ xong; lỗi nuốt + ghi nhật ký (đường dọn dẹp không được ném).</summary>
+    private async Task NhaBuKhoaMoiAsync(string login)
+    {
+        var lan = NhaKhoaCuThuongAsync(_luotNhaKhoaCuoi, login);
+        _luotNhaKhoaCuoi = lan;
+        await lan;
+    }
+
+    /// <summary>Nhả khoá của ĐÚNG <paramref name="login"/> sau khi lượt nhả trước xong (nuốt lỗi lượt trước để chuỗi không đứt). Không đụng cờ/trường của lượt đang giữ.</summary>
+    private async Task NhaKhoaCuThuongAsync(Task truoc, string login)
+    {
+        try { await truoc; } catch { /* lượt nhả trước hỏng thì thôi */ }
+        var release = _services.ReleaseAccountLease;
+        if (release is null) { return; }
+        try { await release(login); }
+        catch (System.Exception ex) { _services.Log.Append(login, "Nhả khóa tài khoản lỗi: " + ex.ToString()); }
     }
 
     /// <summary>
@@ -3932,9 +4232,14 @@ public partial class AccountsViewModel
     /// </summary>
     private void TryKillPoc()
     {
+        // N1: ghi nhận TRƯỚC khi huỷ — huỷ token có thể làm lượt chạy tiếp tới `finally` NGAY trong lệnh `Cancel()` này (continuation chạy inline) khi cửa sổ chưa kịp đóng; `finally` đọc cờ này để vẫn trả hồ sơ.
+        if (_bridgeRunning) { _daYeuCauDongLatCat = true; }
         try { _bridgeCts?.Cancel(); } catch { /* bỏ qua */ }
         DongCuaSoCuLai();
     }
+
+    /// <summary>N1: lượt lát cắt đang chạy đã bị yêu cầu ĐÓNG (huỷ + đóng cửa sổ) qua <see cref="TryKillPoc"/>. Đặt lại ở đầu mỗi lượt; `finally` của <see cref="ChayLatCatAsync"/> đọc để trả hồ sơ kể cả khi cửa sổ chưa kịp biến mất lúc nó chạy.</summary>
+    private bool _daYeuCauDongLatCat;
 
     /// <summary>
     /// <b>CHỈ đóng cửa sổ trình duyệt còn sót lại</b> rồi quên nó đi — không huỷ token, không nhả khoá.
@@ -3976,9 +4281,20 @@ public partial class AccountsViewModel
             p.Exited += (_, _) => RunOnUi(() =>
             {
                 if (!ReferenceEquals(_pocProcess, p)) { return; }
+                // N7: lấy nhật ký của chủ cửa sổ TRƯỚC khi xoá `_pocAccountId` — xoá rồi mới hỏi thì `NhatKyCuaCuaSoXem` rơi về tài khoản đang xem, dòng log nằm nhầm nhật ký.
+                var chuCuaSo = _pocAccountId ?? _editingId;
                 _pocProcess = null;
                 _pocAccountId = null;
                 BaoCoDoiCuaSoXem();
+                // Cửa sổ cũ chết GIỮA LÚC một lượt mượn hồ sơ đang bay (đang chờ phiên dừng hẳn / đang xin khoá): KHÔNG trả hồ sơ ở đây — `TraHoSo` sẽ chạy lại các phiên mà chính
+                // lượt mượn này vừa dừng ⇒ check đơn đè lên lượt mượn (tranh hồ sơ + cổng cầu nối). Lượt mượn tự trả hồ sơ ở lối ra của nó (`finally` của `ChayLatCatAsync` gọi `TraHoSo`
+                // khi không còn cửa sổ nào), và khoá của cửa sổ cũ vẫn được lượt mượn lo: nhả khi xin được khoá khác login, giữ khi cùng login, nhả ở `TraHoSo` cuối nếu lượt hỏng.
+                if (_bridgeRunning)
+                {
+                    _services.Log.Append(NhatKyCuaTaiKhoan(chuCuaSo),
+                        $"Cửa sổ cũ đã đóng giữa lúc đang chạy lượt '{TenLatCatDangChay}' — check đơn sẽ được chạy lại khi lượt đó xong, không phải bây giờ.");
+                    return;
+                }
                 // Người dùng tự bấm X — cũng là "cửa sổ đã đóng", nên phải trả hồ sơ lại cho phiên check đơn.
                 TraHoSo();
             });

@@ -32,8 +32,10 @@ public sealed class VideoServer : IDisposable
     private readonly Func<string?> _apiToken;
     private readonly Action<string>? _log;
     private readonly CancellationTokenSource _cts = new();
-    /// <summary>Mỗi lúc tối đa 2 file video nằm trong bộ nhớ (mỗi file ≤ 30 MB).</summary>
+    /// <summary>Mỗi lúc tối đa 2 file video nằm trong bộ nhớ (mỗi file ≤ 30 MB). Chỉ bao bước đọc + gửi, KHÔNG bao bước kiểm / tải từ Hub.</summary>
     private readonly SemaphoreSlim _fileGate = new(2, 2);
+    /// <summary>Chỉ cho test: chạy NGAY SAU khi file đã nằm trong bộ nhớ (còn giữ cổng <see cref="_fileGate"/>), trước khi gửi — để đo số file trong bộ nhớ cùng lúc.</summary>
+    internal Func<Task>? AfterReadForTest { get; set; }
     private HttpListener? _listener;
     private Task? _loop;
     private int _disposed;
@@ -235,10 +237,42 @@ public sealed class VideoServer : IDisposable
             return;
         }
 
-        await _fileGate.WaitAsync(_cts.Token).ConfigureAwait(false);
+        // Cả lần lấy file (meta + chờ khe tải + tải mp4 + chờ cổng bộ nhớ + đọc) chung MỘT ngân sách < 120 giây extension chờ: quá thì trả lý do thử lại thay vì để extension hết giờ.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        budget.CancelAfter(_service.FileBudget);
+
+        // Bước 1 KHÔNG giữ cổng bộ nhớ: kiểm + (SP lấy từ Hub) tải mp4 về kho đệm có hạn. Một lượt tải Hub treo chỉ giữ chính yêu cầu đó — SP có file cục bộ vẫn được phục vụ.
+        VideoFileTicket ticket;
+        try { ticket = await _service.ResolveFileAsync(itemId, budget.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            ticket = new VideoFileTicket(VideoReasons.HubFetching, null, null, true);   // ngân sách của máy chủ hết trước khi dịch vụ kịp trả lý do
+        }
+        if (!ticket.Ready)
+        {
+            _log?.Invoke($"[video] không phát video SP gốc {itemId} (shop {shopId}): {ticket.Reason}");
+            await WriteJsonAsync(ctx, 409, new { reason = ticket.Reason }).ConfigureAwait(false);
+            return;
+        }
+
+        // Bước 2: chỉ khi cần đưa file (≤ 30 MB) vào bộ nhớ và gửi mới giữ cổng — tối đa 2 file trong bộ nhớ cùng lúc.
+        try { await _fileGate.WaitAsync(budget.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+        {
+            _log?.Invoke($"[video] không phát video SP gốc {itemId} (shop {shopId}): chờ cổng bộ nhớ quá ngân sách.");
+            await WriteJsonAsync(ctx, 409, new { reason = VideoReasons.HubFetching }).ConfigureAwait(false);
+            return;
+        }
         try
         {
-            var result = await _service.PrepareFileAsync(shopId, itemId, _cts.Token).ConfigureAwait(false);
+            VideoFileResult result;
+            try { result = await _service.ReadFileAsync(ticket, shopId, itemId, budget.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
+            {
+                await WriteJsonAsync(ctx, 409, new { reason = VideoReasons.HubFetching }).ConfigureAwait(false);
+                return;
+            }
+            if (AfterReadForTest is not null) await AfterReadForTest().ConfigureAwait(false);
             if (!result.Ready)
             {
                 _log?.Invoke($"[video] không phát video SP gốc {itemId} (shop {shopId}): {result.Reason}");

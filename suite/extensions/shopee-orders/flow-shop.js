@@ -10,6 +10,7 @@ import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL, SELLER_HOME_URL, SELLER
 import {
   pageIsLoginForm, pageLocateByText, pageDumpClickables, pageShopRowCount,
   pageScanShopList, pageReadToShip, pageScrollDetailIntoView, pageLocateDetailRect, pageReadShopInfo,
+  pageHighlightShopRow,
 } from "./page-funcs.js";
 import { sleep } from "./shared/util.js";
 import { waitForTabComplete } from "./shared/tab-wait.js";
@@ -166,10 +167,13 @@ export async function gotoSellerCentre() {
   send({ action: "atSellerCentre" });
 }
 
+/// Hạn tổng của `ensureShopPicker` (ms) — gom thành object để test rút ngắn (ca "picker kẹt"); production 30 giây, KHÔNG đổi.
+export const NHIP_PICKER = { tongMs: 30000 };
+
 // Về/chờ trang chọn shop: poll tr[data-row-key] tới ~30s; nếu chưa ở /portal/shop thì điều hướng lại MỘT lần.
 // Trả "ok" (thấy bảng shop) | "verify" (rơi trang xác minh) | "stuck" (hết giờ, có thể vẫn dính shop cũ).
 async function ensureShopPicker(tabId) {
-  const overall = Date.now() + 30000;
+  const overall = Date.now() + NHIP_PICKER.tongMs;
   let navigated = false;
   while (Date.now() < overall) {
     let u = "";
@@ -206,8 +210,11 @@ export async function doReadShopList(direct) {
   send({ action: "pageData", kind: "shopList", data: json });
 }
 
-// Nút "Mở list shop" (C#): NHẢ chrome.debugger khỏi tab picker rồi thôi. Chỉ chạy ở nước cờ CUỐI của lượt đó —
-// C# đọc xong danh sách shop, buông cửa sổ lại cho người dùng thao tác tay và đóng luôn kênh WS.
+// Nút "Mở list shop" (C#): NHẢ chrome.debugger khỏi tab picker rồi thôi. Chạy ở nước cờ CUỐI của lượt đó —
+// C# đọc xong danh sách shop, buông cửa sổ lại cho người dùng thao tác tay và đóng luôn kênh WS. Lượt "Mở shop" (Product
+// Man nhờ app check đơn) còn dùng lệnh này HAI lần: một lần sau khi đọc picker (như "Mở list shop") rồi MỘT lần nữa sau
+// khi đã bấm "Chi tiết" mở tab shop — lúc đó chrome.debugger đang gắn ở TAB SHOP (`ensureDbg(shopTabId)` đã nhả tab picker
+// khi chuyển tab), nên lệnh phải nhả CẢ tab shop, không chỉ `listTabId`.
 //
 // Vì sao cần: `gotoSellerCentre` attach debugger vào tab picker (ensureDbg) và CỐ Ý không detach — giữ attach
 // xuyên suốt thì cú click trusted không trượt. Nhưng cửa sổ để lại cho NGƯỜI DÙNG mà còn đeo banner "Brave đang
@@ -215,14 +222,56 @@ export async function doReadShopList(direct) {
 //
 // KHÔNG gửi phản hồi: phía C# cố ý không Arm chặng nào cho lệnh này (best-effort, nghỉ 300ms rồi đi tiếp).
 //
-// ⚠ Biến `_dbgTab` bên dbg-input.js KHÔNG được xoá theo (chrome.debugger.onDetach chỉ bắn khi TRÌNH DUYỆT tự
-// ngắt, không bắn cho lượt detach chủ động). Chấp nhận được vì đây là lệnh CUỐI của phiên: sau nó C# đóng kênh,
-// và cửa sổ để lại luôn bị đóng trước khi có phiên mới (AccountsViewModel.TryKillPoc + FreeProfile). Nếu sau này
-// có ai gửi thêm lệnh cần trusted click SAU lệnh này, phải xoá `_dbgTab` — không thì ensureDbg tưởng còn attach.
+// Chuỗi lệnh C# gửi của "Mở list shop" KHÔNG đổi ([readShopList, detachDebugger]); chỉ phần việc BÊN TRONG lệnh này rộng ra:
+//  · nhả thêm `shopTabId` (nếu có và khác picker) — "Mở list shop" không có tab shop nên hành vi y như cũ;
+//  · XOÁ trí nhớ `_dbgTab` của dbg-input.js bằng `ensureDbg(null)` (chrome.debugger.onDetach chỉ bắn khi TRÌNH DUYỆT tự ngắt, không
+//    bắn cho lượt detach chủ động). Trước đây bỏ qua vì đây là lệnh CUỐI của phiên; nay "Mở shop" còn bấm "Chi tiết" (trusted click)
+//    SAU lệnh này: để sót thì `ensureDbg(tabPicker)` tưởng còn attach, bỏ qua attach, và cú click trượt "debugger is not attached".
+//    Gọi `ensureDbg(null)` kể cả khi đã nhả tay cũng vô hại (nhả thừa chỉ ghi `lastError`).
 export async function doDetachDebugger() {
-  const tabId = ctx.listTabId;
-  if (tabId == null) { return; }
-  try { await dbgDetach({ tabId }); } catch (e) {}
+  heBoMo++;                       // bỏ mọi openShopDetail còn bay — xem THẾ HỆ ở trên
+  await choLenhMoCuThoi();        // Z2: nhả SAU khi lệnh cũ đã thôi hẳn (nó còn có thể đang attach / canh tab lỡ mở); không có lệnh cũ ⇒ không chờ
+  const ids = [];
+  if (ctx.listTabId != null) { ids.push(ctx.listTabId); }
+  if (ctx.shopTabId != null && ctx.shopTabId !== ctx.listTabId) { ids.push(ctx.shopTabId); }
+  for (const tabId of ids) {
+    try { await dbgDetach({ tabId }); } catch (e) {}
+  }
+  await nhaDebugger();
+}
+
+// "Mở shop" (C#): TÔ SÁNG dòng shop `rowKey` trên picker — đường lui khi app KHÔNG bấm được "Chi tiết" (hết giờ / không thấy nút).
+// Về picker (điều hướng lại nếu đã lệch), dọn tab shop mồ côi, cuộn tới dòng + viền + nền nổi bật (CHỈ CSS, xem
+// `pageHighlightShopRow`) rồi trả `pageData kind:"shopHighlighted" {ok, reason?}`. KHÔNG bấm gì, KHÔNG attach debugger, KHÔNG BAO GIỜ
+// gửi `error` (một gói `error` fault chặng đang chờ — ở đây mọi hỏng hóc là `ok:false` để C# đóng lượt bằng `at-picker`).
+// Rơi /verify thì gửi `captcha` như mọi lệnh cấp shop khác.
+export const NHIP_TO_SANG = { choDongMs: 10000, nhipMs: 500 };
+
+export async function doHighlightShopRow(rowKey) {
+  heBoMo++;                       // bỏ mọi openShopDetail còn bay — xem THẾ HỆ ở trên
+  // Z2: CHỜ lệnh cũ thôi hẳn (gồm nhịp canh tab mở muộn + đóng tab nó lỡ mở) RỒI MỚI tô sáng và trả kết quả. C# chỉ giao cửa sổ cho người dùng SAU khi nhận kết quả này, nên từ đó
+  // không còn ai đóng tab hộ — một tab người dùng tự mở bằng "Chi tiết" sau đó không bị lệnh cũ đóng nhầm. Không có lệnh cũ ⇒ không chờ thêm.
+  await choLenhMoCuThoi();
+  const tra = (ok, reason) => send({ action: "pageData", kind: "shopHighlighted", data: { ok: ok === true, reason: reason || null } });
+  try {
+    const key = String(rowKey == null ? "" : rowKey).replace(/[^0-9A-Za-z_.:-]/g, "");
+    if (!key) { tra(false, "thiếu mã dòng shop"); return; }
+    if (!(await ensureListTab(BANHANG_HOSTS))) { tra(false, "chưa thấy tab /portal/shop"); return; }
+    const pk = await ensureShopPicker(ctx.listTabId);
+    if (pk === "verify") { send({ action: "captcha", message: "rơi trang verify khi về picker để tô sáng shop" }); return; }
+    if (pk !== "ok") { tra(false, "không về được picker /portal/shop"); return; }
+    await donTabShopMoCoi();
+    const dl = Date.now() + NHIP_TO_SANG.choDongMs;
+    let ok = false;
+    for (;;) {
+      try { ok = (await execInTab(ctx.listTabId, pageHighlightShopRow, [key])) === true; } catch (e) { ok = false; }
+      if (ok || Date.now() + NHIP_TO_SANG.nhipMs >= dl) break;
+      await sleep(NHIP_TO_SANG.nhipMs);
+    }
+    tra(ok, ok ? null : "không thấy dòng shop " + key + " trên picker");
+  } catch (e) {
+    tra(false, String((e && e.message) || e));
+  }
 }
 
 // GĐ1: đọc số "Chờ Lấy Hàng". KHÔNG lùi về tab picker khi mất shopTabId — cùng luật `orderTabIdStrict`
@@ -241,38 +290,91 @@ export async function doReadToShip() {
   send({ action: "pageData", kind: "toShip", data: raw });
 }
 
+/// HAI THẾ HỆ của lệnh `openShopDetail` (nhánh subaccount):
+///  · `heMoMoi` — tăng ở MỖI `openShopDetail` mới. Lệnh cũ thấy nó đã đổi = "bị lệnh mở MỚI thay": thôi NGAY và LẶNG (không click, không canh tab, không đóng tab, không nhả debugger, không đụng
+///    `shopTabId`/`listTabId`, không gửi gì) — mọi thứ đó giờ thuộc về lệnh mới; lệnh cũ mà động vào là đóng nhầm tab / nhả nhầm debugger của chính lệnh mới (phản biện vòng 2, ca "lệnh B tới khi A còn chờ tab").
+///  · `heBoMo` — tăng ở `highlightShopRow` và `detachDebugger`: C# đã hết hạn chờ và đang giao cửa sổ cho người dùng. Lệnh mở cũ thấy nó đổi = "bị BỎ": không click / attach nữa, dọn phần nó lỡ gây ra (nhả
+///    debugger, đóng tab lỡ mở trong nhịp canh ngắn) rồi thôi — còn `highlightShopRow`/`detachDebugger` CHỜ lệnh cũ thôi hẳn (`choLenhMoCuThoi`) trước khi làm việc của mình / trả kết quả.
+/// Ca thật của phản biện "Mở shop": C# hết hạn chờ (`ChoChang.Detail` 45s < tổng hạn phía extension ~75s) rồi gửi `highlightShopRow` + `detachDebugger`, mà `openShopDetail` cũ vẫn đang chạy và VẪN bấm "Chi tiết" + gắn
+/// debugger lên tab shop SAU KHI người dùng đã được giao cửa sổ; bản vá đầu (chỉ một bộ đếm, không chờ) lại để lệnh cũ canh tab thêm ~4 giây SAU khi đã giao cửa sổ — đủ để đóng nhầm tab "Chi tiết" mà người dùng vừa tự bấm.
+/// Handler lệnh không được await tuần tự (xem background.js) nên các lệnh chen nhau được. Vòng check đơn KHÔNG đổi chuỗi lệnh: nó chỉ gửi `openShopDetail` tuần tự (mỗi lệnh chỉ thay lệnh trước đã xong), không bao giờ gửi
+/// `highlightShopRow`/`detachDebugger`.
+let heMoMoi = 0;
+let heBoMo = 0;
+
+/// Các `openShopDetail` (nhánh subaccount) ĐANG chạy — mỗi lệnh là một Promise hoàn tất ở lối ra thật của nó (kể cả nhịp canh tab mở muộn).
+const lenhMoDangChay = new Set();
+
+/// Thời gian (ms) `openShopDetail` ĐÃ BỊ BỎ còn canh tab shop mở muộn để đóng nó (click đã bay đi trước lúc bị bỏ); và TRẦN (ms) mà `highlightShopRow`/`detachDebugger` chờ lệnh cũ thôi hẳn.
+/// Gom object để test rút ngắn; production không đổi. ⚠ Trần chờ + hạn tô sáng của extension (`NHIP_PICKER.tongMs` + `NHIP_TO_SANG.choDongMs`) PHẢI nhỏ hơn hạn chặng tô sáng phía C#
+/// (`OrdersBridgeChannel.ChoChang.HighlightShop` = 60s), nếu không C# bỏ cuộc trước khi extension kịp trả kết quả — có test khoá ba số này.
+export const NHIP_HUY_MO = { canhTabMuonMs: 4000, choLenhCuToiDaMs: 10000 };
+
+/// Chờ MỌI `openShopDetail` cũ thôi hẳn, tối đa `NHIP_HUY_MO.choLenhCuToiDaMs`. Không có lệnh cũ ⇒ trả NGAY (không chậm thêm một nhịp nào). Hết trần mà lệnh cũ vẫn chưa thôi (nó kẹt trong một await dài, vd
+/// `ensureShopPicker`) thì đi tiếp: mọi bước còn lại của nó đều bị chặn bởi `cu()` nên không click/attach nữa.
+async function choLenhMoCuThoi() {
+  if (lenhMoDangChay.size === 0) { return; }
+  let hen;
+  const tran = new Promise((r) => { hen = setTimeout(r, NHIP_HUY_MO.choLenhCuToiDaMs); });
+  try { await Promise.race([Promise.all([...lenhMoDangChay]), tran]); } finally { clearTimeout(hen); }
+}
+
 // GĐ1: mở "Chi tiết" shop đầu bằng trusted click, theo tab shop mới.
 export async function openShopDetail(shopId, direct) {
   if (direct === true) { await openShopDetailDirect(shopId); return; }
-  if (!(await ensureListTab(BANHANG_HOSTS))) { send({ action: "error", message: "chưa thấy tab /portal/shop — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" }); return; }
+  // Đăng ký + tăng thế hệ ĐỒNG BỘ, trước mọi await: `choLenhMoCuThoi` của một lệnh tới ngay sau phải thấy lệnh này.
+  let xong; const dangChay = new Promise((r) => { xong = r; });
+  lenhMoDangChay.add(dangChay);
+  const mo = ++heMoMoi;
+  try { await moChiTietThuong(shopId, mo, heBoMo); } finally { lenhMoDangChay.delete(dangChay); xong(); }
+}
+
+async function moChiTietThuong(shopId, mo, boMoc) {
+  const thay = () => mo !== heMoMoi;                             // một openShopDetail MỚI đã thay lệnh này ⇒ thôi LẶNG, không động vào gì
+  const cu = () => thay() || boMoc !== heBoMo;                   // lệnh này đã bị thay / bị bỏ
+  const guiLoi = (message) => { if (!cu()) send({ action: "error", message }); };
+  if (!(await ensureListTab(BANHANG_HOSTS))) { guiLoi("chưa thấy tab /portal/shop — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]"); return; }
+  if (cu()) return;
 
   // Sau thời gian NGHỈ giữa shop (3–5'), picker có thể đã drift: sticky-redirect về trang đơn của shop trước,
   // tự refresh, hoặc bảng chưa render lại. ĐẢM BẢO về /portal/shop + bảng shop có dòng TRƯỚC khi tìm dòng shopId.
   const pk = await ensureShopPicker(ctx.listTabId);
+  if (cu()) return;
   if (pk === "verify") { send({ action: "captcha", message: "rơi trang verify khi mở lại picker shop" }); return; }
 
   await donTabShopMoCoi();
+  if (cu()) return;
 
   // POLL chờ ĐÚNG dòng shopId render (KHÔNG đọc 1 phát — dòng có thể chưa render / picker vừa nav lại sau nghỉ).
   let scrolled = false;
   const rowDeadline = Date.now() + 15000;
-  while (Date.now() < rowDeadline) {
+  while (Date.now() < rowDeadline && !cu()) {
     scrolled = await execInTab(ctx.listTabId, pageScrollDetailIntoView, [shopId]);
     if (scrolled) break;
     await sleep(500);
   }
-  if (!scrolled) { send({ action: "error", message: "không thấy nút Chi tiết của shop " + shopId }); return; }
+  if (cu()) return;
+  if (!scrolled) { guiLoi("không thấy nút Chi tiết của shop " + shopId); return; }
   await sleep(350);
+  if (cu()) return;
   const c = await execInTab(ctx.listTabId, pageLocateDetailRect, [shopId]);
-  if (!c) { send({ action: "error", message: "không đọc được toạ độ nút Chi tiết" }); return; }
+  if (cu()) return;
+  if (!c) { guiLoi("không đọc được toạ độ nút Chi tiết"); return; }
 
   // Chụp tập tab banhang NGAY trước khi click (sau ensureShopPicker) để phát hiện tab shop MỚI mở.
   const before = (await chrome.tabs.query({ url: "https://banhang.shopee.vn/*" })).map((t) => t.id);
+  // KIỂM NGAY TRƯỚC KHI CLICK: sau `highlightShopRow`/`detachDebugger` cửa sổ là của người dùng — một cú click trusted lúc này là bấm hộ họ (và attach lại debugger).
+  if (cu()) return;
   await trustedClick(ctx.listTabId, c.x, c.y);
 
   const deadline = Date.now() + 30000;
   let found = null;
+  let huyLuc = null;   // lúc ta phát hiện lệnh đã bị bỏ SAU khi click đã bay đi
   while (Date.now() < deadline) {
+    if (thay()) { return; }   // lệnh mở MỚI đã tiếp quản (tab, debugger, shopTabId là của nó): thôi ngay, không canh, không đóng
+    // Click ĐÃ bay đi thì tab shop vẫn sẽ mở (muộn) dù lệnh đã bị bỏ: canh thêm một nhịp NGẮN chỉ để ĐÓNG nó, rồi thôi.
+    if (cu() && huyLuc === null) { huyLuc = Date.now(); }
+    if (huyLuc !== null && Date.now() - huyLuc >= NHIP_HUY_MO.canhTabMuonMs) { break; }
     const tabs = await chrome.tabs.query({ url: "https://banhang.shopee.vn/*" });
     const cand = tabs.find((t) => before.indexOf(t.id) === -1);
     if (cand) { found = cand; break; }
@@ -282,6 +384,8 @@ export async function openShopDetail(shopId, direct) {
     } catch (e) {}
     await sleep(500);
   }
+  if (thay()) { return; }
+  if (cu()) { await dongTabLoMo(found); return; }
   if (!found) {
     // Chụp LẠI toàn bộ tab ngay tại đây (không dùng lại ảnh chụp cũ của `ensureListTab`: hàm đó chỉ query khi
     // `listTabId` đã chết, nên `ctx.lastTabUrls` có thể là ảnh của vài phút trước — bằng chứng cũ còn tệ hơn
@@ -291,19 +395,18 @@ export async function openShopDetail(shopId, direct) {
       const all = await chrome.tabs.query({});
       ctx.lastTabUrls = all.map((t) => t.url || t.pendingUrl || "").filter(Boolean);
     } catch (e) {}
-    send({
-      action: "error",
-      message: "chờ 30s chưa thấy tab shop mở — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]",
-    });
+    guiLoi("chờ 30s chưa thấy tab shop mở — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]");
     return;
   }
+  // Tới đây KHÔNG có await nào kể từ lần kiểm `cu()` ngay sau vòng chờ ở trên (nhánh `!found` đã return) ⇒ lệnh chưa bị bỏ: ghi nhớ + attach debugger lên tab shop an toàn.
   nhoTabShop(found.id);
   // Tab shop VỪA mở, trang chưa load xong — đây là lúc duy nhất chặn kịp SDK chat trước khi nó chạy.
   await ensureDbg(ctx.shopTabId);
+  // `detachDebugger` có thể chen vào GIỮA lúc attach đang bay (nhả xong rồi attach mới hạ cánh): vòng chờ tải dưới đây thoát ngay vì `!cu()`, và kiểm `cu()` sau nó nhả lại + đóng tab.
 
   const loadDeadline = Date.now() + 15000;
   let url = found.url || "";
-  while (Date.now() < loadDeadline) {
+  while (Date.now() < loadDeadline && !cu()) {
     try {
       const t = await chrome.tabs.get(ctx.shopTabId);
       url = t.url || url;
@@ -312,8 +415,19 @@ export async function openShopDetail(shopId, direct) {
     await sleep(400);
   }
 
+  if (thay()) { return; }
+  if (cu()) { await dongTabLoMo(found); return; }
   if (/\/verify/i.test(url)) { send({ action: "captcha", message: url }); return; }
   send({ action: "shopOpened" });
+}
+
+/// `openShopDetail` đã bị bỏ mà tab shop VẪN lỡ mở (hoặc đã attach): nhả debugger, quên tab, ĐÓNG tab đó — trừ khi nó chính là tab picker (shop mở cùng tab: để nguyên cho người dùng).
+async function dongTabLoMo(tab) {
+  if (!tab || tab.id == null) return;
+  try { await nhaDebugger(); } catch (e) {}
+  if (ctx.shopTabId === tab.id) { nhoTabShop(null); }
+  if (tab.id === ctx.listTabId) return;
+  try { await chrome.tabs.remove(tab.id); } catch (e) {}
 }
 
 // ===== Kiểu tài khoản "VÀO THẲNG banhang" (`direct:true`) =====================================================

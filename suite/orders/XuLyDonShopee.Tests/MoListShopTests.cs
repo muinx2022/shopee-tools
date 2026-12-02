@@ -122,7 +122,7 @@ public class MoListShopTests
     /// <c>ReceiveAsync</c>, mà lượt huỷ đó ABORT luôn <c>ClientWebSocket</c> — mọi lượt nhận sau chỉ còn ném
     /// <c>WebSocketException("Aborted")</c>. Gọi trong vòng lặp thì được (mỗi lệnh có thật trả về ngay, chỉ lượt
     /// hết giờ cuối cùng mới giết socket), nhưng đừng gọi lại sau khi đã nhận null.</para>
-    /// <para>Nhịp giữ-sống của rig là 20s (mặc định production) nên không có gói <c>ping</c> nào chen vào.</para>
+    /// <para>Nhịp giữ-sống của rig bài thường là 10 phút (<c>BridgeTestRig.NhipGiuSongBaiThuong</c>, không phải 20s của production) nên không có gói <c>ping</c> nào chen vào.</para>
     /// </summary>
     private static async Task<string?> ThuNhanThemLenhAsync(BridgeTestRig rig, int cho = 700)
     {
@@ -1065,14 +1065,12 @@ public class MoListShopTests
     }
 
     /// <summary>
-    /// <b>Mượn lượt HAI phải nhả khoá của lượt MỘT TRƯỚC khi xin khoá mới</b> — và đúng theo THỨ TỰ đó.
-    /// <para><c>_loginKhoaXem</c> chỉ giữ được MỘT login: xin khoá cho B trong lúc còn giữ khoá của A là lease
-    /// của A rò lại vĩnh viễn (heartbeat giữ sống tới khi tắt app), máy 2 bỏ qua A mãi mãi mà không ai báo.</para>
-    /// <para>Ca này cũng chỉ dựng được khi lượt một ĐỂ LẠI cửa sổ — nếu không, <c>finally</c> đã trả hồ sơ xong
-    /// và nhánh nhả-khoá-cũ không bao giờ chạy.</para>
+    /// <b>Mượn lượt HAI (khác tài khoản) phải XIN khoá mới TRƯỚC, rồi mới nhả khoá của lượt MỘT</b> (Y2, 01/12/2026 — bản cũ nhả TRƯỚC khi xin và test này khoá chính thứ tự sai đó).
+    /// <para>Nhả sớm thì mọi lối ra trước lúc chắc có khoá mới (máy khác từ chối, hết hạn, huỷ) để cửa sổ cũ — vẫn đang mở — không có khoá. Nhả sau khi xin được thì <c>_loginKhoaXem</c> vẫn chỉ trỏ MỘT login
+    /// và khoá của A không rò lại. Chuỗi acquire/release đủ mọi nhánh nằm ở <c>ChuyenKhoaXemTests</c>; ở đây chỉ giữ ca "bấm Mở list shop lần hai cho tài khoản khác".</para>
     /// </summary>
     [StaFact]
-    public async Task MuonLuotHai_NhaKhoaCuTRUOC_RoiMoiXinKhoaMoi()
+    public async Task MuonLuotHai_XinKhoaMoiTRUOC_RoiMoiNhaKhoaCu_DungMotLan()
     {
         using var cuaSo = new CuaSoGia();
         var (temp, services, vm) = DungVm();
@@ -1102,8 +1100,9 @@ public class MoListShopTests
         var iXinB = nhatKy.IndexOf("xin:" + emailB);
         Assert.True(iNhaA >= 0, $"Khoá của lượt MỘT không bao giờ được nhả — nhật ký: [{string.Join(", ", nhatKy)}]");
         Assert.True(iXinB >= 0, "Lượt hai chưa xin khoá — test rỗng.");
-        Assert.True(iNhaA < iXinB,
-            $"Xin khoá mới TRƯỚC khi nhả khoá cũ — nhật ký: [{string.Join(", ", nhatKy)}]");
+        Assert.True(iXinB < iNhaA,
+            $"Nhả khoá cũ TRƯỚC khi chắc có khoá mới — nhật ký: [{string.Join(", ", nhatKy)}]");
+        Assert.Equal(1, nhatKy.Count(x => x == "nha:" + emailA));
     }
 
     /// <summary>

@@ -41,6 +41,10 @@ public partial class AccountsViewModel
     /// <see cref="OnShopProgramChanged"/> đã marshal qua <see cref="RunOnUi"/>) nên không cần khóa.</summary>
     private readonly Dictionary<long, (string ShopLabel, LoaiChuongTrinh Loai, bool DangChay)> _shopChuongTrinh = new();
 
+    /// <summary>Tab "Shops" (cột "Đồng bộ SP"): shop mà bước đồng bộ SP của TỪNG tài khoản đang đọc/đẩy — nhãn shop + có đang chạy hay không. Chỉ ghi/đọc
+    /// trên UI thread (xem <see cref="OnShopSpSyncChanged"/> đã marshal qua <see cref="RunOnUi"/>) nên không cần khóa.</summary>
+    private readonly Dictionary<long, (string ShopLabel, bool DangChay)> _shopSpSync = new();
+
     /// <summary>Tab "Shops": NGÀY đang lọc (mặc định hôm nay). Đổi ngày → <see cref="LoadResults"/> nạp lại số
     /// chuẩn bị hàng của ngày đó. DatePicker trả <c>DateTimeOffset?</c> — dùng kiểu KHÔNG null nên xóa trắng lịch
     /// KHÔNG ghi được về đây (giữ giá trị cũ).</summary>
@@ -330,11 +334,103 @@ public partial class AccountsViewModel
         // giữa lượt chạy.
         ApplyShopProgramFlags();
         ApplyAddressErrorFlags();
+        // Cột "Đồng bộ SP": đọc lại DB (mốc / lỗi / yêu cầu chờ) + chữ "đang đồng bộ…" của phiên. Cùng lý do với hai dòng trên: lưới dựng lại sau MỖI đơn.
+        ApplySpSyncFlags(accountId);
 
         // Số vừa dựng ở trên là số CỤC BỘ → áp ĐÈ lại số HUB đã lấy được (nếu còn đúng bối cảnh). Bắt buộc vì
         // cùng lý do với ApplyShopCheckFlags: hàm này chạy sau MỖI đơn, thiếu bước này là số nhảy về số của máy.
         ApplyHubCounts();
     }
+
+    /// <summary>
+    /// Gắn cột "Đồng bộ SP" lên các dòng đang hiển thị: mốc / lỗi / "chờ lượt" từ <c>account_shops</c> (khóa <c>shop_login</c>), "đang đồng bộ…" từ
+    /// phiên (<see cref="_shopSpSync"/>). Chạy trên UI thread. Dòng chỉ có trong "shop có đơn mà chưa nằm account_shops" thì không có dữ liệu → <c>—</c>.
+    /// </summary>
+    private void ApplySpSyncFlags(long accountId)
+    {
+        Dictionary<string, XuLyDonShopee.Core.Data.TrangThaiDongBoSp> theoShop;
+        try
+        {
+            theoShop = _services.Results.GetDongBoSpTheoTaiKhoan(accountId)
+                .GroupBy(s => s.ShopLogin, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        }
+        catch
+        {
+            return; // cột phụ: đọc DB hỏng thì để nguyên (không được làm hỏng việc dựng lưới)
+        }
+
+        // Đọc DẦN: tiến độ lượt dở của MỌI shop + phanh của tài khoản (một lần cho cả lưới); số SP nghi vấn chưa kết luận chỉ đọc cho shop đang ở pha đối chiếu.
+        Dictionary<string, XuLyDonShopee.Core.Data.TienDoDocDan> tienDo;
+        XuLyDonShopee.Core.Data.PhanhSp? phanh;
+        try
+        {
+            tienDo = _services.Results.GetTienDoDocDanTheoTaiKhoan(accountId).ToDictionary(t => t.ShopLogin, StringComparer.Ordinal);
+            phanh = _services.Results.GetPhanh(accountId);
+        }
+        catch
+        {
+            return;
+        }
+
+        var tran = _services.Settings.GetSpTrangMoiLuot();
+        var coState = _shopSpSync.TryGetValue(accountId, out var state);
+        var laSubaccount = _services.Accounts.GetById(accountId)?.KieuDangNhap == XuLyDonShopee.Core.Models.KieuDangNhap.Subaccount;
+        foreach (var row in ResultRows)
+        {
+            theoShop.TryGetValue(row.ShopLogin, out var d);
+            row.DangNapSp = true;
+            try { row.SpBat = d?.SpBat ?? false; }
+            finally { row.DangNapSp = false; }
+            row.SpCoTienDo = tienDo.TryGetValue(row.ShopLogin, out var td);
+            row.SpPha = td?.Pha;
+            row.SpTong = (td?.TotalLive ?? 0) + (td?.TotalDraft ?? 0);
+            row.SpDaThay = td is null ? 0 : _services.Results.DemDaThay(accountId, row.ShopLogin);
+            row.SpNghiVanConLai = td is { Pha: "doi-chieu" } ? _services.Results.GetNghiVan(accountId, row.ShopLogin).Count(n => n.KetLuan is null) : 0;
+            row.SpSoGhe = td?.SoGhe ?? 0;
+            row.SpSoTrang = td?.SoTrang ?? 0;
+            row.SpTrangMoiLuot = XuLyDonShopee.Core.Services.DocDanSp.TrangHieuLuc(phanh, tran);
+            row.SpChanToi = phanh?.ChanToiUtc;
+            row.SpChanLyDo = phanh?.LyDo;
+            row.SpBatDoi = DoiSpBatCuaDong;
+            row.SpSyncAt = d?.SpSyncAt;
+            row.SpLoi = d?.SpSyncLoi;
+            row.SpChoLuot = d?.SpYeuCau is not null;
+            row.SpYeuCauLuc = d?.SpYeuCauLuc;
+            // T5: đã đồng bộ được, chưa ghép (Hub chưa báo ghép / chưa tự ghép) và tên không khớp ⇒ "chưa ghép". Tên đang so: nhãn đăng nhập; subaccount thêm tên hiển thị
+            // (vào thẳng KHÔNG so tên hiển thị — nó chính là shop_info.name đã đọc).
+            // U3: "chưa ghép" = đã đồng bộ được (sp_sync_at + sp_shop_id) và chưa có cờ đã-ghép — BẤT KỂ tên khớp hay không (tên khớp mà chưa ghép được cũng cần người dùng biết).
+            row.SpChuaGhep = d is { SpSyncAt: not null, SpShopId: not null, SpDaTuGhep: false };
+            row.SpTenKhop = d?.SpTenKhop ?? false;
+            row.SpShopTen = d?.SpShopTen;
+            row.SpShopId = d?.SpShopId;
+            row.SpTenDangSo = $"nhãn đăng nhập \"{row.ShopLogin}\""
+                              + (laSubaccount && !string.IsNullOrWhiteSpace(d?.ShopName) && !string.Equals(d.ShopName, row.ShopLogin, StringComparison.Ordinal)
+                                  ? $" hoặc tên hiển thị \"{d.ShopName}\" (nếu duy nhất)"
+                                  : string.Empty);
+            row.SpDangDongBo = coState && state.DangChay && MatchesShopLabel(row, state.ShopLabel);
+        }
+
+        CapNhatSpTatCaTick();
+    }
+
+    /// <summary>
+    /// Bước "Đồng bộ SP" của một shop vừa BẮT ĐẦU / XONG / ĐỔI trạng thái trong DB. Nhớ cho MỌI tài khoản, chỉ vẽ lại khi đúng tài khoản đang mở.
+    /// Từ THREAD NỀN của phiên → marshal về UI thread trước khi đụng <c>ResultRows</c>.
+    /// </summary>
+    private void OnShopSpSyncChanged(long accountId, string shopLabel, bool dangChay) => RunOnUi(() =>
+    {
+        if (string.IsNullOrWhiteSpace(shopLabel))
+        {
+            return;
+        }
+
+        _shopSpSync[accountId] = (shopLabel, dangChay);
+        if (SelectedRow?.Id == accountId)
+        {
+            LoadResults();
+        }
+    });
 
     /// <summary>
     /// Số sản phẩm của MỘT ô (shop × loại chương trình) trong ngày đang lọc — <c>null</c> khi map KHÔNG có khóa

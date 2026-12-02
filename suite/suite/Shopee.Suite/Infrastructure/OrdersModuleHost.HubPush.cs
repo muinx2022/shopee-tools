@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Shopee.Core.Coordination;
 using XuLyDonShopee.App.Services;
 using XuLyDonShopee.Core.Models;
@@ -102,6 +105,9 @@ public static partial class OrdersModuleHost
                 return KetQuaBaoDanhShop.LoiDuongTruyen;
             }
         };
+
+        // "ĐỒNG BỘ SP" sau check đơn: năm hook ở WireDongBoSp (tách riêng để test dựng được trên một HubClient trỏ vào Hub giả loopback).
+        WireDongBoSp(services, () => CoordinationRuntime.Client);
 
         // Định danh Hub đang dùng (URL gốc của client đang hoạt động): module nhớ "đã báo" THEO Hub — Reconnect sang Hub khác thì báo lại.
         services.UrlHubHienTai = () => CoordinationRuntime.Client?.BaseUrl;
@@ -217,6 +223,181 @@ public static partial class OrdersModuleHost
             {
                 Trace.WriteLine("[OrdersModuleHost] Fetch pickup-alerts hub lỗi: " + ex.Message);
                 return null;
+            }
+        };
+    }
+
+    /// <summary>
+    /// "ĐỒNG BỘ SP" sau check đơn (plans/2026-11-30-dong-bo-sp-sau-check-don.md + 2026-12-01-doc-dan-sp-theo-luot-check-don.md): sáu hook dịch record riêng của module Đơn hàng sang DTO + <see cref="HubClient"/>.
+    /// <paramref name="layClient"/> trả client ĐANG HOẠT ĐỘNG (null = Hub chưa nối) — production là <c>() =&gt; CoordinationRuntime.Client</c>, test rót một client trỏ vào Hub giả.
+    /// Quy ước chung: Hub chưa kết nối ⇒ KHÔNG gọi gì (kết quả "không"); lỗi HTTP/mạng ⇒ nuốt (log Trace) trả "không" — module quyết định thử lại sau; CHỈ huỷ chủ động
+    /// (ct của người dùng) mới được ném. TOKEN Hub không bao giờ rời process này (extension chỉ đọc Shopee, C# mới nói chuyện với Hub).
+    /// </summary>
+    internal static void WireDongBoSp(AppServices services, Func<HubClient?> layClient)
+    {
+        services.DaySanPhamLenHub = async (shopId, phan, ct) =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null)
+                {
+                    return new KetQuaDayPhanSp(false, false, "máy chưa nối Hub", LoiDuongTruyen: true);
+                }
+
+                var req = new SellerShopSyncRequest(
+                    phan.SyncId, phan.Part, phan.Final, phan.ShopName, phan.ShopUserId,
+                    phan.CompleteStatuses?.ToList(),
+                    phan.Items.Select(i => (SellerShopProductItem?)ToSellerShopItem(i)).ToList(),
+                    phan.TuoiQuanSatMs);   // TUỔI (ms) của lúc đọc — Hub tự tính mốc bằng đồng hồ của Hub (C2); null ⇒ không ghi khoá
+                var res = await client.SyncSellerShopAsync(shopId, req, ct).ConfigureAwait(false);
+                return new KetQuaDayPhanSp(true, res.Finalized, null, DaBoQua: res.Skipped);   // Skipped null ⇒ Hub cũ không có luật chống sống lại (C7)
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (System.Net.Http.HttpRequestException ex)
+            {
+                // Phân loại như báo danh shop: 401/403/404/408/429/5xx / không có mã (mất mạng) = ĐƯỜNG TRUYỀN (mọi shop sau cũng hỏng); 4xx khác = Hub từ chối RIÊNG dữ liệu shop này.
+                Trace.WriteLine("[OrdersModuleHost] Đẩy SP lên hub lỗi HTTP: " + ex.Message);
+                var duongTruyen = BaoDanhShopHub.PhanLoaiLoiHttp(ex.StatusCode) == KetQuaBaoDanhShop.LoiDuongTruyen;
+                return new KetQuaDayPhanSp(false, false, $"Hub từ chối/lỗi HTTP {(ex.StatusCode is { } c ? (int)c : 0)}: {ex.Message}", duongTruyen);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
+            {
+                // Vòng sửa 2, T1: lỗi DỮ LIỆU (serialize / dựng yêu cầu) của riêng shop này — KHÔNG phải đường truyền: không tắt cả vòng, các shop sau vẫn được đồng bộ.
+                Trace.WriteLine("[OrdersModuleHost] Đẩy SP lên hub: dữ liệu shop không đẩy được: " + ex.Message);
+                return new KetQuaDayPhanSp(false, false, "dữ liệu SP của shop không đẩy được: " + ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Đẩy SP lên hub lỗi: " + ex.Message);
+                return new KetQuaDayPhanSp(false, false, "lỗi đường truyền tới Hub: " + ex.Message, LoiDuongTruyen: true);
+            }
+        };
+
+        // Chốt đọc dần: lệnh riêng của Hub (không dùng `final` của sync). HubChuaHoTro / HubMoiHon / ShopChuaCo là kết cục BÌNH THƯỜNG (không phải lỗi); 400 = Hub từ chối RIÊNG dữ liệu shop;
+        // mạng / 5xx / 401 / 403 / 408 / 429 / 404 lạ = đường truyền (cùng cách phân loại với hook đẩy phần).
+        services.ChotDocDanLenHub = async (shopId, yc, ct) =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null)
+                {
+                    return new KetQuaChotDocDan(KetCucChotTrenHub.LoiDuongTruyen, Loi: "máy chưa nối Hub");
+                }
+
+                var req = new SellerShopDocDanChotRequest(yc.SyncId, yc.TuoiBatDauMs, yc.IdMat.ToList(), yc.TrangThaiDaQuet.ToList());
+                var kq = await client.ChotDocDanSellerShopAsync(shopId, req, ct).ConfigureAwait(false);
+                return kq.KetCuc switch
+                {
+                    SellerShopDocDanChotKetCuc.ThanhCong => kq.PhanHoi is { Finalized: true } ph
+                        ? new KetQuaChotDocDan(KetCucChotTrenHub.ThanhCong, ph.Gone)
+                        : new KetQuaChotDocDan(KetCucChotTrenHub.LoiRieng, Loi: "Hub trả lời lệnh chốt nhưng KHÔNG báo finalized"),
+                    SellerShopDocDanChotKetCuc.HubMoiHon => new KetQuaChotDocDan(KetCucChotTrenHub.HubMoiHon, MocHubUtc: kq.MocHub?.UtcDateTime),
+                    SellerShopDocDanChotKetCuc.ShopChuaCo => new KetQuaChotDocDan(KetCucChotTrenHub.ShopChuaCo),
+                    _ => new KetQuaChotDocDan(KetCucChotTrenHub.HubChuaHoTro),
+                };
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (System.Net.Http.HttpRequestException ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Chốt đọc dần lên hub lỗi HTTP: " + ex.Message);
+                var duongTruyen = BaoDanhShopHub.PhanLoaiLoiHttp(ex.StatusCode) == KetQuaBaoDanhShop.LoiDuongTruyen;
+                return new KetQuaChotDocDan(duongTruyen ? KetCucChotTrenHub.LoiDuongTruyen : KetCucChotTrenHub.LoiRieng,
+                    Loi: $"Hub từ chối/lỗi HTTP {(ex.StatusCode is { } c ? (int)c : 0)}: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Chốt đọc dần: dữ liệu không gửi được: " + ex.Message);
+                return new KetQuaChotDocDan(KetCucChotTrenHub.LoiRieng, Loi: "dữ liệu chốt không gửi được: " + ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Chốt đọc dần lên hub lỗi: " + ex.Message);
+                return new KetQuaChotDocDan(KetCucChotTrenHub.LoiDuongTruyen, Loi: "lỗi đường truyền tới Hub: " + ex.Message);
+            }
+        };
+
+        services.LaySellerShopsTuHub = async ct =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null) { return null; }
+                var ds = await client.GetSellerShopsAsync(ct).ConfigureAwait(false);
+                return (IReadOnlyList<SellerShopTrenHub>)ds
+                    .Select(s => new SellerShopTrenHub(
+                        s.ShopId, s.Name, s.LastSyncAt, s.OrdersShopId, s.Counts?.Values.Sum() ?? 0,
+                        s.Counts is null ? null : new Dictionary<string, long>(s.Counts)))
+                    .ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Đọc seller-shops từ hub lỗi: " + ex.Message);
+                return null;
+            }
+        };
+
+        services.LaySanPhamShopTuHub = async (shopId, ct) =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null) { return null; }
+                var ds = await client.GetSellerShopProductsAsync(shopId, includeGone: true, ct: ct).ConfigureAwait(false);
+                return (IReadOnlyList<SanPhamTrenHub>)ds
+                    .Select(p => new SanPhamTrenHub(
+                        p.ItemId, p.Name, p.ParentSku, p.Status, p.PriceMin, p.PriceMax, p.Stock, p.CoverImage,
+                        p.Variations is { ValueKind: JsonValueKind.Array } v ? v.GetRawText() : null,
+                        p.SyncedAt, p.GoneAt, p.CreatedAt, p.ModifiedAt, p.FirstSeenAt))
+                    .ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Đọc SP của shop từ hub lỗi: " + ex.Message);
+                return null;
+            }
+        };
+
+        services.LayShopCheckDonTuHub = async ct =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null) { return null; }
+                var ds = await client.GetSellerShopOrdersShopsAsync(ct).ConfigureAwait(false);
+                return (IReadOnlyList<ShopCheckDonTrenHub>)ds.Select(s => new ShopCheckDonTrenHub(s.Id, s.Name, s.Username)).ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Đọc shop check đơn (orders-shops) từ hub lỗi: " + ex.Message);
+                return null;
+            }
+        };
+
+        services.TuGhepShopCheckDon = async (sellerShopId, ordersShopId, ct) =>
+        {
+            try
+            {
+                var client = layClient();
+                if (client is null) { return false; }
+                var res = await client.SetSellerShopOrdersShopAsync(sellerShopId, ordersShopId, ct).ConfigureAwait(false);
+                return res.OrdersShopId == ordersShopId;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Tự ghép shop trên hub lỗi: " + ex.Message);
+                return false;
             }
         };
     }
@@ -350,6 +531,20 @@ public static partial class OrdersModuleHost
             return phone;
         }
         return $"account-{accountId}";
+    }
+
+    /// <summary>Map một SP của ảnh chụp (module Đơn hàng) sang <see cref="SellerShopProductItem"/> (DTO hub). <c>VariationsJson</c> hỏng ⇒ null (Hub chỉ lưu để xem).</summary>
+    private static SellerShopProductItem ToSellerShopItem(SanPhamAnhChup s)
+    {
+        JsonElement? bienThe = null;
+        if (!string.IsNullOrWhiteSpace(s.VariationsJson))
+        {
+            try { bienThe = JsonDocument.Parse(s.VariationsJson).RootElement.Clone(); }
+            catch (JsonException) { bienThe = null; }
+        }
+
+        return new SellerShopProductItem(
+            s.ItemId, s.Name, s.ParentSku, s.Status, s.PriceMin, s.PriceMax, s.Stock, s.CoverImage, bienThe, s.CreatedAt, s.ModifiedAt);
     }
 
     /// <summary>Map một <see cref="SyncedOrder"/> (module Đơn hàng) sang <see cref="OrderPushItem"/> (DTO hub) —

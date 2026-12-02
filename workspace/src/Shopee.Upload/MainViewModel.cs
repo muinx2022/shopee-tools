@@ -67,14 +67,17 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="uiState">Nhớ màn đang mở (GĐ10b). null = chỉ nhớ trong bộ nhớ.</param>
     /// <param name="now">Đồng hồ (cảnh báo đồng bộ quá 24 giờ); null = giờ máy.</param>
     /// <param name="delay">Độ trễ có huỷ được (debounce ô "Tự nhập" của bộ lọc không bán được); null = <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</param>
+    /// <param name="moShop">Client nút "Mở shop" (nhờ app check đơn mở shop qua named pipe). null = <see cref="DisabledMoShopClient"/> (báo chưa mở app check đơn, không chạm pipe).</param>
     public MainViewModel(SellerAccountStore store, Action<Action> ui, Func<string, bool> confirm,
         Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener>? openerFactory = null,
         IImportPrompts? prompts = null, Func<IReadOnlyList<BigSellerShopInfo>>? bigSellerShops = null,
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null)
     {
         ShowBrowserFeatures = showBrowserFeatures;
+        _moShop = moShop ?? DisabledMoShopClient.Instance;
+        Accounts.CollectionChanged += (_, _) => RebuildSyncRows();     // danh sách gộp ở màn Đồng bộ theo Accounts
         _store = store;
         _ui = ui;
         _confirm = confirm;
@@ -113,7 +116,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(DeleteCommand), nameof(ToggleCommand), nameof(OpenBraveCommand), nameof(OpenAndLoginCommand),
-        nameof(ExportCommand), nameof(PickWorkbookCommand), nameof(AddTemplatesCommand), nameof(RetryFailedImagesCommand))]
+        nameof(ExportCommand), nameof(PickWorkbookCommand), nameof(AddTemplatesCommand), nameof(RetryFailedImagesCommand),
+        nameof(GoToSyncScreenCommand))]
     private AccountForm? _selected;
 
     [ObservableProperty] private bool _isDirty;
@@ -202,6 +206,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void AddForm(AccountForm f)
     {
         f.Edited += OnEdited;
+        f.PropertyChanged += OnAccountPropertyChanged;      // sửa shop_id → shop Hub của dòng đang chọn theo ngay
         Accounts.Add(f);
     }
 
@@ -457,31 +462,42 @@ public sealed partial class MainViewModel : ObservableObject
         _prompts.ShowSummary(title, Redact(summary));
     }
 
-    private bool CanDelete() => Selected is not null && !IsBrowserOf(Selected);
+    private bool CanDelete() => ActionTargetAllowed(Selected) && !IsBrowserOf(Selected!);
 
     [RelayCommand(CanExecute = nameof(CanDelete))]
     private void Delete()
     {
         var f = Selected;
-        if (f is null || IsBrowserOf(f)) return;
+        if (f is null || IsBrowserOf(f) || !ActionTargetAllowed(f)) return;
         if (!_confirm(ShowBrowserFeatures
                 ? $"Xoá tài khoản \"{f.DisplayName}\" ({f.Id})?\n\nThư mục profile Brave (phiên đăng nhập Shopee) KHÔNG bị xoá:\n" + f.ResolvedProfileDir
-                : $"Xoá shop \"{f.DisplayName}\" ({f.Id}) khỏi danh sách?"))
+                : $"Xoá shop \"{f.DisplayName}\" ({f.Id}) khỏi danh sách của app?\n\nChỉ gỡ khỏi danh sách của app: SP đã đồng bộ trên Hub và SP trên Shopee KHÔNG bị xoá. " +
+                  "Nếu shop này đã đồng bộ, nó vẫn hiện ở nhóm \"Đã đồng bộ, chưa thêm vào danh sách\" để thêm lại."))
             return;
         var i = Accounts.IndexOf(f);
         f.Edited -= OnEdited;
-        Accounts.Remove(f);
-        if (!_retired.Contains(f.Id, StringComparer.OrdinalIgnoreCase)) _retired.Add(f.Id);
-        Selected = Accounts.Count == 0 ? null : Accounts[Math.Min(i, Accounts.Count - 1)];
+        f.PropertyChanged -= OnAccountPropertyChanged;
+        // Tab Xuất Excel vẫn chọn shop kế như cũ; màn Đồng bộ KHÔNG nhảy theo (đã chọn dòng nhóm 2 vừa rơi hoặc bỏ chọn ở ReconcileSelection) — hai thứ không kéo nhau.
+        // Gỡ shop khỏi Accounts làm ListBox tab Xuất Excel tự bỏ chọn (đẩy `Selected = null`): cả đoạn này không được kéo dòng đồng bộ theo `Selected`.
+        _removingAccount = true;
+        try
+        {
+            Accounts.Remove(f);
+            if (!_retired.Contains(f.Id, StringComparer.OrdinalIgnoreCase)) _retired.Add(f.Id);
+            Selected = Accounts.Count == 0 ? null : Accounts[Math.Min(i, Accounts.Count - 1)];
+        }
+        finally { _removingAccount = false; }
         OnEdited();
     }
 
     private bool HasSelected() => Selected is not null;
 
-    [RelayCommand(CanExecute = nameof(HasSelected))]
+    private bool CanToggle() => ActionTargetAllowed(Selected);
+
+    [RelayCommand(CanExecute = nameof(CanToggle))]
     private void Toggle()
     {
-        if (Selected is { } f) f.Enabled = !f.Enabled;
+        if (Selected is { } f && ActionTargetAllowed(f)) f.Enabled = !f.Enabled;
     }
 
     private bool IsBrowserOf(AccountForm f) =>
@@ -715,6 +731,7 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task ShutdownAsync()
     {
         _shuttingDown = true;   // Brave chế độ đăng nhập mở xong đúng lúc này → KHÔNG bắt đầu đăng nhập nữa
+        CancelOpenShopWait();   // nút "Mở shop" đang chờ app check đơn: thôi chờ, không treo
         await ShutdownExportAsync();
         CancelOpen();
         await StopLoginAsync();

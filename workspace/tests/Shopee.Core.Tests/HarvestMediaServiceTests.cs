@@ -1661,4 +1661,29 @@ public sealed class HarvestMediaServiceTests : IDisposable
         Assert.Equal(100_000, HarvestImageBudget.For(240_000));
         Assert.Equal(0, HarvestImageBudget.For(-5));
     }
+
+    // ── BusyItems (plan 2026-12-01-harvest-day-media-len-hub.md, mục 9 M4): bộ đẩy media lên Hub bỏ qua PHẦN SP còn việc trong hàng đợi ─────────────────────
+
+    [Fact]
+    public async Task BusyItems_ViecVideoChuaXong_CoTrongTapVideo_ViecAnhChuaXong_CoTrongTapAnh_RoiHetKhiXong()
+    {
+        _http = _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));   // video chưa tải được: việc nằm lại
+        var svc = NewService(QueuePath);
+        Assert.True(svc.Enqueue(SpJson(1, [], videoUrls: [VideoUrl], duration: 30, vid: "vn-1")));    // chỉ việc VIDEO
+        Assert.True(svc.Enqueue(SpJson(2, [Id(1), Id(2)])));                                         // chỉ việc ẢNH
+
+        var busy = svc.BusyItems();
+
+        Assert.Contains(1L, busy.Videos);                // phần video của SP 1 còn việc → bộ đẩy phải bỏ qua video của SP 1
+        Assert.DoesNotContain(1L, busy.Images);          // SP 1 không có việc ảnh
+        Assert.Contains(2L, busy.Images);                // phần ảnh của SP 2 còn việc → bộ đẩy phải bỏ qua ảnh của SP 2
+
+        // Video tải xong → hết bận phần video.
+        var done = NewService(Path.Combine(_root, "media-queue-2.json"));
+        _http = _ => Task.FromResult(Mp4Response(4096));
+        done.Enqueue(SpJson(3, [], videoUrls: [VideoUrl], duration: 30, vid: "vn-3"));
+        await Until(() => done.Progress.Snapshot().Videos == 1);
+        await done.VideoWorkerTask;
+        Assert.DoesNotContain(3L, done.BusyItems().Videos);
+    }
 }

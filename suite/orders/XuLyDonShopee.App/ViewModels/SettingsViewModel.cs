@@ -53,6 +53,18 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private int _orderIntervalMinutes = AppGeneralSettings.DefaultOrderIntervalMinutes;
 
+    /// <summary>Cờ "Tự đồng bộ SP sau khi check đơn" (mặc định BẬT). Tắt thì chỉ nút "Đồng bộ SP ngay" mới đồng bộ. Lưu cùng nút "Lưu" của card.</summary>
+    [ObservableProperty]
+    private bool _spSyncTuDong = true;
+
+    /// <summary>Số ngày giữa hai lần đồng bộ SP tự động của một shop (mặc định 14, kẹp 1–90 khi lưu). Lưu cùng nút "Lưu" của card.</summary>
+    [ObservableProperty]
+    private int _spSyncNgay = LichDongBoSp.SoNgayMacDinh;
+
+    /// <summary>TRẦN số trang (việc) mỗi lượt check đơn của bước đọc dần SP (mặc định 3, kẹp 1–5 khi lưu). Phanh có thể hạ thấp hơn trần này (429), không bao giờ cao hơn. Lưu cùng nút "Lưu" của card.</summary>
+    [ObservableProperty]
+    private int _spTrangMoiLuot = LichDongBoSp.TrangMoiLuotMacDinh;
+
     /// <summary>URL Web App Google Sheet (Apps Script <c>/exec</c>) — để trống = tắt đồng bộ.</summary>
     [ObservableProperty]
     private string _gsheetWebAppUrl = string.Empty;
@@ -98,6 +110,9 @@ public partial class SettingsViewModel : ViewModelBase
     {
         InvoiceFolder = _services.Settings.GetInvoiceFolder();
         OrderIntervalMinutes = _services.Settings.GetOrderIntervalMinutes();
+        SpSyncTuDong = _services.Settings.GetSpSyncTuDong();
+        SpSyncNgay = _services.Settings.GetSpSyncNgay();
+        SpTrangMoiLuot = _services.Settings.GetSpTrangMoiLuot();
         GsheetWebAppUrl = _services.Settings.GetGsheetWebAppUrl() ?? string.Empty;
         GsheetTabName = _services.Settings.GetGsheetTabName();
         GsheetSheet2 = _services.Settings.GetGsheetSheet2() ?? string.Empty;
@@ -130,13 +145,19 @@ public partial class SettingsViewModel : ViewModelBase
         GsheetSavedMessage = null; // dọn thông báo các card kia
     }
 
-    /// <summary>Nút "Lưu": chuẩn hóa (kẹp [1,1440]) + ghi chu kỳ theo dõi đơn xuống DB, phản ánh lại lên form.</summary>
+    /// <summary>Nút "Lưu": chuẩn hóa (kẹp [1,1440]) + ghi chu kỳ theo dõi đơn xuống DB, phản ánh lại lên form. Cùng nút này lưu cả
+    /// cờ + số ngày "Tự đồng bộ SP sau khi check đơn" (số ngày kẹp 1–90; áp từ lượt check đơn kế tiếp).</summary>
     [RelayCommand]
     private void SaveInterval()
     {
         _services.Settings.SetOrderIntervalMinutes(OrderIntervalMinutes);
         OrderIntervalMinutes = _services.Settings.GetOrderIntervalMinutes(); // phản ánh bản đã kẹp
-        SavedMessage = "Đã lưu chu kỳ theo dõi đơn (áp cho các phiên mở sau khi lưu).";
+        _services.Settings.SetSpSyncTuDong(SpSyncTuDong);
+        _services.Settings.SetSpSyncNgay(SpSyncNgay);
+        SpSyncNgay = _services.Settings.GetSpSyncNgay(); // phản ánh bản đã kẹp
+        _services.Settings.SetSpTrangMoiLuot(SpTrangMoiLuot);
+        SpTrangMoiLuot = _services.Settings.GetSpTrangMoiLuot(); // phản ánh bản đã kẹp
+        SavedMessage = "Đã lưu chu kỳ theo dõi đơn (áp cho các phiên mở sau khi lưu) và cấu hình đồng bộ SP.";
         GsheetSavedMessage = null; // dọn thông báo các card kia
     }
 

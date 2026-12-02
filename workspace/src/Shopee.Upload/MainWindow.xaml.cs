@@ -21,6 +21,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         _vm = vm;
         DataContext = vm;
+        // Danh sách gộp ở màn Đồng bộ: nhóm theo GroupName (khai ở Window.Resources), nguồn là SyncRows của VM.
+        ((System.Windows.Data.CollectionViewSource)Resources["syncRowsView"]).Source = vm.SyncRows;
         LogBox.TextChanged += (_, _) => LogBox.ScrollToEnd();
 
         // User tự đóng cửa sổ Brave → dọn phiên để mở lại được.

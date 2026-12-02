@@ -95,8 +95,21 @@ internal sealed class VideoWorld : IDisposable
 
     public void Dispose() => HarvestTestData.TryDelete(Dir);
 
-    private Task<IReadOnlyList<HarvestedItemData>> FetchAsync(IReadOnlyList<long> ids, CancellationToken ct)
+    /// <summary><see cref="VideoService"/> cùng thế giới này nhưng CÓ nguồn Hub + kho đệm (test B3: SP không có bản cục bộ thì lấy video từ Hub).</summary>
+    public VideoService WithHub(IHubVideoSource hub, string cacheDir, Func<DateTimeOffset>? now = null, TimeSpan? planBudget = null,
+        TimeSpan? fileBudget = null, long? cacheMaxBytes = null) =>
+        new(Store, () => Settings, FetchAsync, Logs.Add, hub, cacheDir, now, planBudget, fileBudget, cacheMaxBytes);
+
+    /// <summary><see cref="VideoService"/> cùng thế giới này nhưng KHÔNG có nguồn video Hub (máy không dùng Hub để lấy video) với các ngân sách khai trước — để kiểm máy đó không bao giờ bị cắt bởi "đang lấy từ Hub".</summary>
+    public VideoService WithoutHub(TimeSpan? planBudget = null, TimeSpan? fileBudget = null) =>
+        new(Store, () => Settings, FetchAsync, Logs.Add, null, null, null, planBudget, fileBudget, null);
+
+    /// <summary>Chờ (theo token) trước khi trả dữ liệu SP của Hub — dựng "Hub JSON treo" để kiểm ngân sách.</summary>
+    public Func<CancellationToken, Task>? HubGate { get; set; }
+
+    private async Task<IReadOnlyList<HarvestedItemData>> FetchAsync(IReadOnlyList<long> ids, CancellationToken ct)
     {
+        if (HubGate is not null) await HubGate(ct);
         HubAsked.Add(ids);
         if (HubError is not null) throw HubError;
         var list = new List<HarvestedItemData>();
@@ -108,7 +121,7 @@ internal sealed class VideoWorld : IDisposable
             using var doc = JsonDocument.Parse(json);
             list.Add(new HarvestedItemData(id, 99, DateTimeOffset.UtcNow, doc.RootElement.Clone(), vid is not null));
         }
-        return Task.FromResult<IReadOnlyList<HarvestedItemData>>(list);
+        return list;
     }
 
     /// <summary>Ghi vào sổ SKU đã xuất. <paramref name="shopId"/> null = dòng sổ thiếu shopee_shop_id.</summary>

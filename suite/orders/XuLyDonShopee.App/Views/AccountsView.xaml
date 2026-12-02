@@ -768,6 +768,19 @@
                                         <TextBlock Text="Mở list shop" Style="{StaticResource btnLabel}" />
                                     </StackPanel>
                                 </Button>
+                                <!-- "Đồng bộ SP ngay" (30/11/2026): CHỈ ĐẶT YÊU CẦU vào DB cho mọi shop của tài khoản; vòng check đơn đọc SP của từng
+                                     shop khi tới lượt (không mở trình duyệt riêng, không ngắt/đánh thức vòng). Khai SAU "Mở list shop" nên nằm BÊN TRÁI nó.
+                                     Cùng điều kiện CanRun (đang xem 1 tài khoản đã lưu); lý do từ chối nói ở dòng thông báo ngay dưới. -->
+                                <Button x:Name="DongBoSpNgayButton" DockPanel.Dock="Right" Margin="0,0,8,0"
+                                        Style="{StaticResource secondary}"
+                                        Command="{Binding DongBoSpNgayCommand}"
+                                        IsEnabled="{Binding CanRun}"
+                                        ToolTip="{x:Static vm:AccountsViewModel.DongBoSpTooltip}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <c:PathIcon Data="{DynamicResource IconRefresh}" />
+                                        <TextBlock Text="Đồng bộ SP ngay" Style="{StaticResource btnLabel}" />
+                                    </StackPanel>
+                                </Button>
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
                                             VerticalAlignment="Center">
                                     <TextBlock Text="Ngày:" FontSize="13"
@@ -788,6 +801,11 @@
                                                Visibility="{Binding DangDungSoHub, Converter={StaticResource InvBoolToVis}}" />
                                 </StackPanel>
                             </DockPanel>
+                            <!-- Kết quả lần bấm "Đồng bộ SP ngay" (đã đặt N shop / vì sao chưa đặt được). Ẩn khi chưa bấm. -->
+                            <TextBlock DockPanel.Dock="Top" Margin="0,0,0,10" TextWrapping="Wrap" FontSize="12.5"
+                                       Foreground="{StaticResource TextMuted}"
+                                       Text="{Binding DongBoSpThongBao}"
+                                       Visibility="{Binding DongBoSpThongBao, Converter={StaticResource StringToVis}}" />
                             <!-- Dòng TỔNG — nằm ngay trên lưới để liếc là thấy, khỏi cuộn hết danh sách shop.
                                  Cộng đúng cột "Chuẩn bị hàng" của MỌI shop đang hiện. -->
                             <Border DockPanel.Dock="Top" Style="{StaticResource card}" Margin="0,0,0,10" Padding="12,7">
@@ -958,6 +976,30 @@
                                                                FontSize="11" Foreground="{StaticResource TextMuted}"
                                                                Visibility="{Binding FlashDangChay, Converter={StaticResource BoolToVis}}" />
                                                 </Grid>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <!-- Tick "Đồng bộ SP" từng shop (01/12/2026, mặc định TẮT mọi shop). Ô ở tiêu đề = bật / tắt tất cả. Tick ghi DB ngay (ShopPrepareRow.SpBatDoi). -->
+                                    <DataGridTemplateColumn Width="Auto">
+                                        <DataGridTemplateColumn.Header>
+                                            <CheckBox x:Name="SpTatCaCheck" IsThreeState="True" Content="Đồng bộ SP" Click="SpTatCaCheck_Click"
+                                                      IsChecked="{Binding DataContext.SpTatCaTick, Mode=OneWay, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                      ToolTip="Tick / bỏ tick đồng bộ SP cho TẤT CẢ shop đang hiện. Mặc định tắt mọi shop — chưa tick thì không request Shopee nào." />
+                                        </DataGridTemplateColumn.Header>
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding SpBat, UpdateSourceTrigger=PropertyChanged}"
+                                                          ToolTip="Đồng bộ SP của shop này (đọc dần theo lượt check đơn)" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <!-- Trạng thái "Đồng bộ SP": đang đồng bộ… / tạm dừng tới … / đang đọc N/T / kiểm lại N SP / chờ chốt / chờ lượt / lỗi / dd/MM HH:mm / —. Tooltip = trang đã đọc, lỗi gần nhất, dự kiến còn bao nhiêu lượt. -->
+                                    <DataGridTemplateColumn Header="Trạng thái SP" Width="Auto">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock MinWidth="96" Margin="0,0,14,0" HorizontalAlignment="Right"
+                                                           VerticalAlignment="Center" TextAlignment="Right"
+                                                           Text="{Binding SpHienThi}" ToolTip="{Binding SpToolTip}" />
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>

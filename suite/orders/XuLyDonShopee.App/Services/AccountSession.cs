@@ -457,6 +457,9 @@ public partial class AccountSession : ObservableObject, IAccountSession
     /// <see cref="OrdersBridgeSession.DungChoTest"/> để chạy cả vòng nền THẬT trên rig loopback, không phóng Brave.</summary>
     internal Action<OrdersBridgeSession>? DungPhienChoTest { get; set; }
 
+    /// <summary>CHỖ NỐI TEST (production null): thay <c>Task.Delay</c> nghỉ giữa hai VÒNG (≥ 1 phút thật) để test chạy được HAI vòng nền liên tiếp trong vài giây.</summary>
+    internal Func<TimeSpan, CancellationToken, Task>? NghiGiuaVongChoTest { get; set; }
+
     /// <summary>Dựng tham số đăng nhập cho MỘT vòng (xem <see cref="VaoThangBanHang.DungLoginChoVong"/>).</summary>
     internal OrdersLoginParams DungLoginChoVong(Account acc) => VaoThangBanHang.DungLoginChoVong(acc, _services.Results);
 
@@ -537,6 +540,9 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     // Dựng LẠI MỖI VÒNG qua cửa chung `DungLoginChoVong` (kiểu đăng nhập + shop_id đã lưu theo TÀI KHOẢN): lần đầu
                     // ghi xong thì vòng sau phải so — dựng một lần ngoài vòng là shop "đầu tiên đăng nhập nhầm" được chấp nhận mãi mãi.
                     var loginVong = DungLoginChoVong(acc);
+                    // "Đồng bộ SP" sau check đơn: trạng thái CỦA CẢ VÒNG (cờ tắt khi gặp 429/403/captcha, trần shop tự động, danh sách seller shop đã hỏi
+                    // Hub) nằm ở đối tượng này — một thể hiện mỗi vòng; runner dựng LẠI khi mở lại trình duyệt nên không thể giữ ở đó.
+                    var dongBoSp = new DongBoSanPhamVong(_services, _accountId, log);
                     var bridge = new OrdersBridgeSession(userDataDir, log, invoiceDir, province, syncCallback,
                         finalDoneSns: () => _services.Orders.GetOrderSnsWithFinalAmount(_accountId),
                         // Tab "Shops": lưu danh sách shop + tăng đếm mỗi đơn arrange theo (tài khoản, shop, ngày yyyy-MM-dd giờ địa phương).
@@ -608,7 +614,15 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         {
                             _services.Results.SaveProductCount(_accountId, shopLogin, tongSp, gioiHanSp);
                             _services.RaiseProductCountChanged(_accountId, shopLogin, tongSp, gioiHanSp);
-                        });
+                        },
+                        // Bước PHỤ cuối flow shop: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) → xác minh → đẩy Hub → tự ghép. Chỉ đường check đơn liên tục
+                        // rót các callback này (KM/Combo/Flash/"Chạy thử"/"Mở list shop" không) — xem ShopFlowRunner.DongBoSanPhamAsync.
+                        duocDongBoSp: dongBoSp.DuocDongBoAsync,
+                        ketThucGheSp: dongBoSp.KetThucGheAsync,
+                        xacMinhShopSp: dongBoSp.XacMinhShopAsync,
+                        huyDongBoSp: dongBoSp.HuyAsync,
+                        viecKeTiepSp: dongBoSp.ViecKeTiepAsync,
+                        nhanKetQuaViecSp: dongBoSp.NhanKetQuaViecAsync);
                     // KHÔNG truyền layCauHinhHub: vòng nền KHÔNG nạp Product Man (chỉ "Mở list shop" nạp — xem OrdersBridgeSession.MoDenDanhSachShopAsync).
                     DungPhienChoTest?.Invoke(bridge);
                     _bridge = bridge;
@@ -626,6 +640,8 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         try { bridge.DongTrinhDuyetSach(); } catch { /* bỏ qua */ }
                         try { bridge.Dispose(); } catch { /* bỏ qua */ }
                         _bridge = null;
+                        // Phanh của "Đồng bộ SP" đọc dần: vòng có đọc SP mà không gặp lỗi chặn ⇒ ghi nhận "vòng sạch" (đủ 3 vòng liền thì tăng số trang mỗi lượt ghé). Không ném.
+                        try { dongBoSp.KetThucVong(); } catch { /* bỏ qua */ }
                     }
 
                     // ĐĂNG NHẬP NHẦM SHOP (vào thẳng): tự nó KHÔNG BAO GIỜ hết — vòng sau chỉ mở rồi đóng Brave y như cũ, trạng thái
@@ -749,7 +765,12 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     // (`KmLichTuDong.PhutKheToiThieuChoGoi` = 60'), không phải của chỗ này. Giấu mốc ở đây là giấu
                     // một trạng thái CÓ THẬT khỏi mọi người đọc khác.
                     DatThoiDiemVongKe(nextRunAt);
-                    try { await Task.Delay(TimeSpan.FromMinutes(phutNghi), ct).ConfigureAwait(false); }
+                    // Nhánh production GIỮ NGUYÊN câu chờ `Task.Delay` như bản trước (test đọc nguồn `FlashGoiKheNghiTests.ThoiDiemVongKe_...` tìm đúng chuỗi này); chỗ nối test là nhánh if.
+                    try
+                    {
+                        if (NghiGiuaVongChoTest is { } nghiTest) { await nghiTest(TimeSpan.FromMinutes(phutNghi), ct).ConfigureAwait(false); }
+                        else { await Task.Delay(TimeSpan.FromMinutes(phutNghi), ct).ConfigureAwait(false); }
+                    }
                     catch (OperationCanceledException) { break; }
                     finally { DatThoiDiemVongKe(null); }   // hết nghỉ / bị huỷ ⇒ KHÔNG còn đang nghỉ nữa
                     log("Hết thời gian nghỉ — bắt đầu vòng mới.");

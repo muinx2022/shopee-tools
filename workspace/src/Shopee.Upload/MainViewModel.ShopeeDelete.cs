@@ -51,6 +51,19 @@ public sealed partial class MainViewModel
         OnDeleteSelectionChanged();
     }
 
+    /// <summary>Thông báo của một thao tác xoá: luôn kèm tên shop + shop_id, và CHỈ hiện khi shop đó vẫn là shop đang xem (thao tác trả về muộn sau khi user đã đổi
+    /// sang shop khác thì chỉ ghi log — không để câu của shop cũ nằm dưới lưới shop mới). Đổi shop thì <see cref="ResetDeleteState"/> xoá thông báo.</summary>
+    private void SetDeleteMessage(HubShopRow shop, string text)
+    {
+        var full = $"{shop.Name} (shop_id {shop.ShopId.ToString(CultureInfo.InvariantCulture)}): {text}";
+        if (IsSameShop(shop)) DeleteMessage = full;
+        else Log(full);
+    }
+
+    /// <summary>Shop đang xem có CÙNG shop_id với <paramref name="shop"/>. "Làm mới" thay đối tượng <see cref="HubShopRow"/> bằng đối tượng mới của cùng shop — việc đang bay
+    /// của shop đó vẫn phải hiện kết quả / cập nhật trạng thái; còn đổi sang shop KHÁC thì không. Chốt an toàn TRƯỚC khi gửi yêu cầu vẫn dùng <c>ReferenceEquals</c> (chặt hơn).</summary>
+    private bool IsSameShop(HubShopRow shop) => SelectedHubShop is { } cur && cur.ShopId == shop.ShopId;
+
     // ─────────────── các thuộc tính hiện / mờ ───────────────
 
     /// <summary>Đợt 2b — chế độ THỦ CÔNG: lọc "Không bán được" TẮT và đang xem một shop → tick được mọi dòng SP đang hoạt động chưa mất, KHÔNG cần ghép shop check đơn, KHÔNG kiểm số liệu bán.</summary>
@@ -162,11 +175,11 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>Đổi shop: bỏ chọn + bỏ tick + bỏ thông báo + bỏ khối trạng thái yêu cầu của shop trước (và huỷ lượt đọc trạng thái đang bay).</summary>
-    private void ResetDeleteState()
+    private void ResetDeleteState(bool keepMessage = false)
     {
         ResetDeleteSelection();
         _deleteStatusLoad++;
-        DeleteMessage = "";
+        if (!keepMessage) DeleteMessage = "";
         DeleteStatusError = "";
         SetDeleteStatus(null);
     }
@@ -220,22 +233,22 @@ public sealed partial class MainViewModel
         try { info = await _shopee.GetSalesAsync(shop.ShopId, days); }
         catch (Exception ex)
         {
-            DeleteMessage = "Không đọc lại được số liệu bán từ Hub — chưa tạo yêu cầu: " + ex.Message;
+            SetDeleteMessage(shop, "Không đọc lại được số liệu bán từ Hub — chưa tạo yêu cầu: " + ex.Message);
             return;
         }
         if (!ReferenceEquals(shop, SelectedHubShop) || !IsUnsoldDeleteMode || UnsoldDays != days)       // đổi chế độ (vd tắt lọc → thủ công) cũng là "bộ lọc đã đổi"
         {
-            DeleteMessage = "Shop hoặc bộ lọc đã đổi trong lúc đọc số liệu — chưa tạo yêu cầu. Chọn lại rồi bấm lại.";
+            SetDeleteMessage(shop, "Shop hoặc bộ lọc đã đổi trong lúc đọc số liệu — chưa tạo yêu cầu. Chọn lại rồi bấm lại.");
             return;
         }
         if (info is null)
         {
-            DeleteMessage = "Hub báo shop chưa ghép shop check đơn (hoặc shop đó đã bị xoá) — chưa tạo yêu cầu.";
+            SetDeleteMessage(shop, "Hub báo shop chưa ghép shop check đơn (hoặc shop đó đã bị xoá) — chưa tạo yêu cầu.");
             return;
         }
         if (info.OrdersShopId != shop.OrdersShopId)
         {
-            DeleteMessage = $"Hub trả số liệu của shop check đơn {info.OrdersShopId} nhưng app đang ghép {shop.OrdersShopId} — chưa tạo yêu cầu. Bấm \"Làm mới\".";
+            SetDeleteMessage(shop, $"Hub trả số liệu của shop check đơn {info.OrdersShopId} nhưng app đang ghép {shop.OrdersShopId} — chưa tạo yêu cầu. Bấm \"Làm mới\".");
             return;
         }
 
@@ -246,17 +259,17 @@ public sealed partial class MainViewModel
         var ghiChu = rot > 0 ? $"{rot:N0} SP vừa có đơn / không còn đạt — đã bỏ chọn. " : "";
         if (!CanUseUnsoldFilter)
         {
-            DeleteMessage = ghiChu + $"Số liệu bán vừa đọc không dùng được ({UnsoldBlockReason}) — chưa tạo yêu cầu.";
+            SetDeleteMessage(shop, ghiChu + $"Số liệu bán vừa đọc không dùng được ({UnsoldBlockReason}) — chưa tạo yêu cầu.");
             return;
         }
         if (CoCanhBaoDuLieu)
         {
-            DeleteMessage = ghiChu + "Dữ liệu đơn có cảnh báo sau khi đọc lại — dừng, chưa tạo yêu cầu:\n" + UnsoldWarning;
+            SetDeleteMessage(shop, ghiChu + "Dữ liệu đơn có cảnh báo sau khi đọc lại — dừng, chưa tạo yêu cầu:\n" + UnsoldWarning);
             return;
         }
         if (_selectedUnsold.Count == 0)
         {
-            DeleteMessage = ghiChu + "Không còn SP nào đạt điều kiện — chưa tạo yêu cầu.";
+            SetDeleteMessage(shop, ghiChu + "Không còn SP nào đạt điều kiện — chưa tạo yêu cầu.");
             return;
         }
 
@@ -273,10 +286,15 @@ public sealed partial class MainViewModel
                      "Yêu cầu hết hạn sau 24 giờ. Trước khi xoá, Hub tự kiểm lại dữ liệu đơn và từng SP: nếu dữ liệu đơn có cảnh báo hoặc ghép shop đã đổi thì extension không được xoá; SP vừa có đơn bị bỏ ra.";
         if (!_confirm(cauHoi))
         {
-            DeleteMessage = ghiChu + "Đã huỷ — chưa tạo yêu cầu nào.";
+            SetDeleteMessage(shop, ghiChu + "Đã huỷ — chưa tạo yêu cầu nào.");
             return;
         }
 
+        if (!ReferenceEquals(shop, SelectedHubShop))          // đổi shop / làm mới danh sách trong lúc hộp xác nhận mở: câu hỏi đã hiện không còn khớp với màn → không gửi
+        {
+            SetDeleteMessage(shop, ghiChu + "Danh sách vừa đổi / được làm mới trong lúc xác nhận — chưa tạo yêu cầu. Chọn lại rồi bấm lại.");
+            return;
+        }
         await GuiYeuCauXoaAsync(shop, ids, days, null, ghiChu);
     }
 
@@ -287,7 +305,7 @@ public sealed partial class MainViewModel
         var chon = ShopeeProducts.Where(r => r.CanSelect && _selectedUnsold.Contains(r.ItemId)).ToList();
         if (chon.Count == 0)
         {
-            DeleteMessage = "Chưa chọn SP nào — chưa tạo yêu cầu.";
+            SetDeleteMessage(shop, "Chưa chọn SP nào — chưa tạo yêu cầu.");
             return;
         }
         var ids = chon.Select(r => r.ItemId).ToList();
@@ -302,7 +320,12 @@ public sealed partial class MainViewModel
                      "Yêu cầu hết hạn sau 24 giờ.";
         if (!_confirm(cauHoi))
         {
-            DeleteMessage = "Đã huỷ — chưa tạo yêu cầu nào.";
+            SetDeleteMessage(shop, "Đã huỷ — chưa tạo yêu cầu nào.");
+            return;
+        }
+        if (!ReferenceEquals(shop, SelectedHubShop))
+        {
+            SetDeleteMessage(shop, "Danh sách vừa đổi / được làm mới trong lúc xác nhận — chưa tạo yêu cầu. Chọn lại rồi bấm lại.");
             return;
         }
         await GuiYeuCauXoaAsync(shop, ids, 0, SellerShopDeleteModes.Manual, "");
@@ -315,15 +338,15 @@ public sealed partial class MainViewModel
         try { tao = await _shopee.CreateDeleteRequestAsync(shop.ShopId, ids, days, mode); }
         catch (Exception ex)
         {
-            DeleteMessage = ghiChu + "Hub không tạo được yêu cầu xoá: " + LoiYeuCauXoa(ex, mode);
+            SetDeleteMessage(shop, ghiChu + "Hub không tạo được yêu cầu xoá: " + LoiYeuCauXoa(ex, mode));
             await LoadDeleteStatusAsync(shop);
             return;
         }
         Log($"{shop.Name}: tạo yêu cầu xoá {tao.RequestedCount} SP" + (tao.ExcludedCount > 0 ? $" (Hub loại {tao.ExcludedCount})." : "."));
-        DeleteMessage = ghiChu + $"Đã tạo yêu cầu xoá {tao.RequestedCount:N0} SP" +
+        SetDeleteMessage(shop, ghiChu + $"Đã tạo yêu cầu xoá {tao.RequestedCount:N0} SP" +
                         (tao.ExcludedCount > 0 ? $"; Hub loại {tao.ExcludedCount:N0} SP vì không còn đủ điều kiện." : ".") +
-                        " Mở Seller Centre của đúng shop → extension → \"Xoá SP theo yêu cầu app\".";
-        if (ReferenceEquals(shop, SelectedHubShop))
+                        " Mở Seller Centre của đúng shop → extension → \"Xoá SP theo yêu cầu app\".");
+        if (IsSameShop(shop))
         {
             ResetDeleteSelection();
             SetDeleteStatus(tao);
@@ -351,11 +374,11 @@ public sealed partial class MainViewModel
         try { info = await _shopee.GetDeleteCurrentAsync(shop.ShopId); }
         catch (Exception ex)
         {
-            if (mine == _deleteStatusLoad && ReferenceEquals(shop, SelectedHubShop))
+            if (mine == _deleteStatusLoad && IsSameShop(shop))
                 DeleteStatusError = "Không đọc được yêu cầu xoá từ Hub: " + ex.Message;
             return;
         }
-        if (mine != _deleteStatusLoad || !ReferenceEquals(shop, SelectedHubShop)) return;
+        if (mine != _deleteStatusLoad || !IsSameShop(shop)) return;
         DeleteStatusError = "";
         SetDeleteStatus(info);
     }
@@ -400,15 +423,15 @@ public sealed partial class MainViewModel
         try
         {
             var sau = await _shopee.CancelDeleteRequestAsync(shop.ShopId, cur.RequestId);
-            DeleteMessage = "Đã huỷ yêu cầu xoá.";
+            SetDeleteMessage(shop, "Đã huỷ yêu cầu xoá.");
             Log($"{shop.Name}: huỷ yêu cầu xoá #{cur.RequestId}.");
-            if (ReferenceEquals(shop, SelectedHubShop)) SetDeleteStatus(sau);
+            if (IsSameShop(shop)) SetDeleteStatus(sau);
         }
         catch (Exception ex)
         {
             // Yêu cầu có thể đã xong / bị thay giữa chừng (409 / 404): báo rõ rồi đọc lại trạng thái thật.
-            DeleteMessage = "Không huỷ được yêu cầu xoá: " + ex.Message;
-            if (ReferenceEquals(shop, SelectedHubShop)) await LoadDeleteStatusAsync(shop);
+            SetDeleteMessage(shop, "Không huỷ được yêu cầu xoá: " + ex.Message);
+            if (IsSameShop(shop)) await LoadDeleteStatusAsync(shop);
         }
         finally { IsDeleteBusy = false; }
     }

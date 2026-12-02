@@ -51,8 +51,16 @@ internal sealed class BridgeTestRig : IAsyncDisposable
     /// <summary>Số lần đổi CỔNG KHÁC khi cổng vừa xin bị rig song song cướp mất (xem <see cref="CongTrong"/>).</summary>
     private const int SoLanDoiCong = 5;
 
+    /// <summary>
+    /// Nhịp giữ-sống mặc định của rig cho bài test THƯỜNG: 10 phút — dài hơn mọi bài test nên không có ping nào xen vào. Bài nào canh nhịp thì truyền số nhỏ qua
+    /// <c>nhipGiuSong</c> (giữ nguyên). Nhịp production (<c>OrdersBridgeChannel.NhipGiuSong</c> = 20s) KHÔNG đổi.
+    /// </summary>
+    internal static readonly TimeSpan NhipGiuSongBaiThuong = TimeSpan.FromMinutes(10);
+
     /// <param name="nhipGiuSong">Nhịp giữ-sống rót cho channel (test nào canh nhịp thì truyền số nhỏ).
-    /// Bỏ trống = dùng nhịp production 20s, tức trong một bài test bình thường sẽ KHÔNG có gói ping nào xen vào.</param>
+    /// Bỏ trống = <see cref="NhipGiuSongBaiThuong"/> (10 phút), tức trong một bài test bình thường sẽ KHÔNG có gói ping nào xen vào.
+    /// KHÔNG dùng nhịp production 20s: khi luồng xUnit bị các bài đồng bộ (dựng DB SQLite…) chiếm, continuation của <c>ConnectAsync</c> trễ quá một nhịp
+    /// 20s ⇒ ping bắn vào một socket chưa kịp bắt tay, bài test đỏ/treo oan (điều tra rig 01/12/2026).</param>
     /// <param name="choNoiLai">Hạn chờ extension nối lại (cũng là hạn rút ngắn của chặng khi socket đứt giữa
     /// chừng). Bỏ trống = 90s như production — test nào canh lượt rút hạn phải truyền số nhỏ.</param>
     public static async Task<BridgeTestRig> StartAsync(TimeSpan? nhipGiuSong = null, TimeSpan? choNoiLai = null)
@@ -69,7 +77,7 @@ internal sealed class BridgeTestRig : IAsyncDisposable
         {
             port = CongTrong();
             var thu = new OrdersBridgeChannel(logs.Enqueue);
-            try { thu.Start(port, nhipGiuSong, choNoiLai); channel = thu; break; }
+            try { thu.Start(port, nhipGiuSong ?? NhipGiuSongBaiThuong, choNoiLai); channel = thu; break; }
             catch (InvalidOperationException) when (lan < SoLanDoiCong - 1)
             {
                 thu.Dispose();

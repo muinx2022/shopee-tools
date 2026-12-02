@@ -21,6 +21,9 @@ export function dungMoiTruong() {
     shopId: 1843718137,
     tenShop: "  Shop   Của  Tôi ",
     soDongPicker: 0,          // số dòng tr[data-row-key] mà trang giả có (kiểm nhánh KHÔNG direct)
+    cacRowKey: null,          // null = dòng tr[data-row-key='<bất kỳ>'] đều "có" (như cũ); mảng chuỗi = CHỈ các key này có dòng (test tô sáng "không thấy dòng")
+    theStyle: {},             // id -> thẻ <style> mà page-func đã gắn vào trang (test tô sáng)
+    daCuonToiDong: 0,         // số lần dòng trang giả bị scrollIntoView (test tô sáng)
     fetchLog: [],
     daAttach: [],             // tabId đã chrome.debugger.attach (attach vào tabId null — "nhả" của ensureDbg(null) — không tính)
     daNha: [],                // tabId đã chrome.debugger.detach
@@ -33,6 +36,7 @@ export function dungMoiTruong() {
       st.cds = "CDS-COOKIE"; st.cheDoMacDinh = "chua-dang-nhap"; st.cheDoTheoTab = {};
       st.shopId = 1843718137; st.soDongPicker = 0; st.khiNhanChuot = null; st.khiAttach = null;
       st.fetchLog.length = 0; st.daAttach.length = 0; st.daNha.length = 0; st.daDong.length = 0;
+      st.cacRowKey = null; st.theStyle = {}; st.daCuonToiDong = 0;
     },
     them(id, url) { st.tabs[id] = { id, url, status: "complete" }; return st.tabs[id]; },
   };
@@ -50,13 +54,21 @@ export function dungMoiTruong() {
     };
     const hang = {
       getAttribute: () => "777",
+      scrollIntoView() { st.daCuonToiDong++; },
       querySelector: () => null,
       querySelectorAll: (sel) => (/button|role/.test(sel) ? [nutChiTiet] : []),
     };
     globalThis.document = {
       cookie: "a=1; SPC_CDS=FROMDOC; b=2",
       querySelectorAll: (sel) => (sel.includes("tr[data-row-key]") ? Array.from({ length: st.soDongPicker }, () => hang) : []),
-      querySelector: (sel) => (sel.startsWith("tr[data-row-key='") && st.soDongPicker > 0 ? hang : null),
+      querySelector: (sel) => {
+        if (!sel.startsWith("tr[data-row-key='") || !(st.soDongPicker > 0)) return null;
+        const key = sel.slice("tr[data-row-key='".length, sel.indexOf("']"));
+        return st.cacRowKey === null || st.cacRowKey.includes(key) ? hang : null;
+      },
+      getElementById: (id) => st.theStyle[id] ?? null,
+      createElement: () => ({ id: "", textContent: "" }),
+      head: { appendChild: (el) => { st.theStyle[el.id] = el; } },
     };
     globalThis.fetch = async (url, init) => {
       st.fetchLog.push({ url, init });

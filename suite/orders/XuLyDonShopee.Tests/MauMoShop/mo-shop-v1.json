@@ -1,0 +1,46 @@
+{
+  "_ghiChu": "Bộ JSON mẫu DÙNG CHUNG hai phía của hợp đồng pipe 'Mở shop' v1 (plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md mục 3). Phía app check đơn: suite/orders/XuLyDonShopee.Tests/MauMoShop/mo-shop-v1.json. Phía Product Man: workspace/tests/Shopee.Upload.Tests/MauMoShop/mo-shop-v1.json. Mỗi phần tử của requests/progress/results LÀ NGUYÊN MỘT DÒNG trên dây (đối tượng JSON). badRequests là các dòng THÔ mà server phải trả bad-request. Trường lạ phải bị bỏ qua. Z3 (vòng sửa 2): mỗi result có thêm 'windowOpen' (true|false|null — SAU lượt còn cửa sổ Brave để lại không; null = chưa kết luận) và stopsCheck của result open = check đơn CÒN dừng vì cửa sổ đó, nên stopsCheck=true kéo theo windowOpen khác false. Người nhận phải chịu được result THIẾU windowOpen (coi là null). N5/N11 (vòng sửa 3): mỗi result có thêm 'pendingRun' (chuoi HH:mm hoac null — giờ check đơn đang hẹn chạy lại, CHỈ query điền) và 'running' (true|false|null — có phiên check đơn THẬT SỰ đang chạy/xếp hàng/bị tạm dừng, CHỈ query điền); cả hai TUỲ CHỌN với người nhận (thiếu / sai kiểu = null). stopsCheck của result open chỉ tính phiên thật bị dừng.",
+  "pipeNames": [
+    { "sid": "S-1-5-21-1-2-3-1001", "pipe": "ShopeeCheckDon.MoShop.v1.C169EBE52E9C0BA4" },
+    { "sid": "S-1-5-21-111111111-222222222-333333333-1001", "pipe": "ShopeeCheckDon.MoShop.v1.FAFBA0E2781BE159" }
+  ],
+  "requests": [
+    { "v": 1, "op": "query", "sellerShopId": 123, "ordersUsername": "sub.a", "ordersName": "Shop A" },
+    { "v": 1, "op": "open", "sellerShopId": 987654321, "ordersUsername": null, "ordersName": null },
+    { "v": 1, "op": "open", "sellerShopId": 1843718137, "ordersUsername": "piko.store1", "ordersName": "Cửa hàng Ánh Dương", "truongLa": { "x": 1 }, "extra": [1, 2, 3] },
+    { "v": 1, "op": "query", "sellerShopId": 5 }
+  ],
+  "badRequests": [
+    "",
+    "không phải json",
+    "[1,2,3]",
+    "{\"op\":\"query\",\"sellerShopId\":1}",
+    "{\"v\":2,\"op\":\"query\",\"sellerShopId\":1}",
+    "{\"v\":1,\"op\":\"nhay-mua\",\"sellerShopId\":1}",
+    "{\"v\":1,\"op\":\"query\"}",
+    "{\"v\":1,\"op\":\"query\",\"sellerShopId\":0}",
+    "{\"v\":1,\"op\":\"open\",\"sellerShopId\":-7}",
+    "{\"v\":1,\"op\":\"open\",\"sellerShopId\":\"123\"}",
+    "{\"v\":1,\"op\":\"open\",\"sellerShopId\":1.5}"
+  ],
+  "progress": [
+    { "v": 1, "type": "progress", "message": "Đang mở Brave bằng hồ sơ của tài khoản và vào Seller Centre..." },
+    { "v": 1, "type": "progress", "message": "Vẫn đang chờ bạn đăng nhập banhang.shopee.vn (lát 2, còn ~13 phút)... \"trích dẫn\" và \\ gạch chéo" }
+  ],
+  "results": [
+    { "v": 1, "type": "result", "ok": true, "code": "ok", "message": "Đã mở đúng shop \"Shop A\" (id 123) bằng tài khoản phụ.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": true, "pendingRun": null, "running": true },
+    { "v": 1, "type": "result", "ok": true, "code": "opened-unverified", "message": "Đã mở shop nhưng không đọc được shop_info để xác minh.", "entry": "truc-tiep", "account": "shop.rieng@mail.com", "stopsCheck": false, "closesWindow": true, "windowOpen": true, "pendingRun": null, "running": false },
+    { "v": 1, "type": "result", "ok": true, "code": "highlighted", "message": "Không tự bấm được \"Chi tiết\" — đã tô sáng dòng shop trên trang chọn shop.", "entry": "subacc", "account": "sub.b", "stopsCheck": true, "closesWindow": true, "windowOpen": true, "pendingRun": "21:30", "running": false },
+    { "v": 1, "type": "result", "ok": false, "code": "at-picker", "message": "Không tô sáng được — cửa sổ để ở trang chọn shop.", "entry": "subacc", "account": "sub.a", "stopsCheck": false, "closesWindow": false, "windowOpen": true, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "not-found", "message": "Chưa biết tài khoản check đơn nào giữ shop này.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": null, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "ambiguous", "message": "Có 2 tài khoản check đơn cùng khớp shop này.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": null, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "wrong-shop", "message": "Shop mở ra khác shop yêu cầu — đã đóng tab shop.", "entry": "subacc", "account": "sub.a", "stopsCheck": true, "closesWindow": false, "windowOpen": true, "pendingRun": null, "running": true },
+    { "v": 1, "type": "result", "ok": false, "code": "busy", "message": "Lượt 'KM của Shop' đang giữ cầu nối.", "entry": "subacc", "account": "sub.a", "stopsCheck": false, "closesWindow": false, "windowOpen": true, "pendingRun": "06:00", "running": true },
+    { "v": 1, "type": "result", "ok": false, "code": "flash", "message": "Flash Sale đang chạy — ưu tiên flash, thử lại sau khi gói xong.", "entry": "subacc", "account": "sub.a", "stopsCheck": false, "closesWindow": false, "windowOpen": false, "pendingRun": null, "running": false },
+    { "v": 1, "type": "result", "ok": false, "code": "captcha", "message": "Shopee hiện trang xác minh/captcha.", "entry": "truc-tiep", "account": "shop.rieng@mail.com", "stopsCheck": true, "closesWindow": false, "windowOpen": true, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "need-login", "message": "Chưa đăng nhập banhang.shopee.vn xong trong 15 phút.", "entry": "truc-tiep", "account": "shop.rieng@mail.com", "stopsCheck": false, "closesWindow": true, "windowOpen": false, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "cancelled", "message": "Lượt mở shop bị huỷ.", "entry": "subacc", "account": "sub.a", "stopsCheck": false, "closesWindow": false, "windowOpen": false, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "error", "message": "Lỗi nội bộ app check đơn.", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": null, "pendingRun": null, "running": null },
+    { "v": 1, "type": "result", "ok": false, "code": "bad-request", "message": "sellerShopId bắt buộc và phải là số nguyên > 0", "entry": null, "account": null, "stopsCheck": false, "closesWindow": false, "windowOpen": null, "pendingRun": null, "running": null }
+  ]
+}

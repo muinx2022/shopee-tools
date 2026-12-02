@@ -26,6 +26,9 @@ public sealed class HarvestSettings
     /// <summary>"Từ dòng / Đến dòng" (số dòng Excel) từng sheet, khoá <see cref="HarvestSource.SheetKey"/> (file + sheet). Không có
     /// = mặc định (dòng dữ liệu đầu → hết sheet).</summary>
     public Dictionary<string, HarvestSheetRowRange> SheetRanges { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>"Tự đẩy khi cào xong": lượt cào kết thúc TỰ NHIÊN (không bấm Dừng, không lỗi hạ tầng toàn cục) thì tự đẩy ảnh + video lên Hub
+    /// (chế độ "chưa đẩy"). MẶC ĐỊNH BẬT — file cấu hình cũ thiếu khoá này cũng là true.</summary>
+    public bool AutoPushMedia { get; set; } = true;
 }
 
 /// <summary>Dải dòng Excel đã lưu của một sheet: <see cref="ToRow"/> = 0 → tới hết.</summary>

@@ -9,7 +9,7 @@ namespace Shopee.Workspace.Modules.Scrape;
 public sealed partial class ScrapeViewModel
 {
     // ── Phiên chạy + handle từng job (để chạy/dừng RIÊNG từng tk khi đang run) ──
-    private sealed class RunSession
+    internal sealed class RunSession
     {
         public required string SourceUserData;
         public readonly List<ShopeeAccount> Available = [];        // kho tk Shopee CÒN LẠI (reserve) — đã trừ các khung
@@ -95,7 +95,7 @@ public sealed partial class ScrapeViewModel
         }
     }
 
-    private sealed class JobHandle
+    internal sealed class JobHandle
     {
         // null = job của app Harvest (một sheet của file Excel, không có tài khoản BigSeller / shop — RunHarvestAsync).
         public required ScrapeTargetViewModel? Target;

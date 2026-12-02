@@ -507,7 +507,7 @@ public sealed record KetQuaKm(
 /// <see cref="ShopeeDashboard.ParseToShipCount"/>); mọi việc BÊN TRONG một shop nằm ở <see cref="ShopFlowRunner"/>.
 /// <para>Một phiên/lần chạy (chưa đa-lane) — cổng cầu nối là hằng <see cref="OrdersBridgeChannel.BridgePort"/>.</para>
 /// </summary>
-public sealed class OrdersBridgeSession : IDisposable
+public sealed partial class OrdersBridgeSession : IDisposable
 {
     private readonly string _userDataDir;
     private readonly Action<string>? _log;
@@ -532,15 +532,33 @@ public sealed class OrdersBridgeSession : IDisposable
     /// <summary>Mỗi lần phóng trình duyệt của phiên ghi lại cờ "có nạp Product Man" (production + test) — để test khoá được CẢ HAI chiều.</summary>
     internal readonly List<bool> LanPhongNapProductMan = new();
     // GĐ4: khoảng nghỉ ngẫu nhiên giữa các shop (ms) — kiểu người, tránh dồn dập.
-    private readonly Random _rng = new();
+    private Random _rng = new();
 
     /// <summary>Khoảng nghỉ "kiểu người" giữa hai shop — cận DƯỚI. Rút ngắn nữa là vòng chạy dồn dập bất thường
     /// so với người thật đang bấm tay trên Seller Centre.</summary>
-    private static readonly TimeSpan NghiGiuaShopToiThieu = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan NghiGiuaShopToiThieuMacDinh = TimeSpan.FromMinutes(3);
 
     /// <summary>Khoảng nghỉ "kiểu người" giữa hai shop — cận TRÊN. Nới nữa là một vòng 12 shop không kịp gọn
     /// trong nhịp chạy của app.</summary>
-    private static readonly TimeSpan NghiGiuaShopToiDa = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan NghiGiuaShopToiDaMacDinh = TimeSpan.FromMinutes(5);
+
+    // Cận của quãng nghỉ giữa hai shop (production = hằng ở trên; CHỈ test đổi qua DungQuangNghiChoTest để chạy với nghỉ 60–120 giây). Ngân sách lượt ghé đồng bộ SP tính từ cận DƯỚI.
+    private TimeSpan _nghiToiThieu = NghiGiuaShopToiThieuMacDinh;
+    private TimeSpan _nghiToiDa = NghiGiuaShopToiDaMacDinh;
+
+    /// <summary>Quãng nghỉ giữa hai shop mà <see cref="NghiGiuaShopAsync(TimeSpan, CancellationToken)"/> vừa BỐC và quãng thật sự đã nghỉ (sau khi trừ thời gian lượt ghé) — chỉ để test đối chiếu.</summary>
+    internal (TimeSpan DaBoc, TimeSpan ThatSu)? LanNghiCuoi { get; private set; }
+
+    /// <summary>CHỈ TEST: đổi cận quãng nghỉ giữa shop và bộ bốc số.</summary>
+    internal void DungQuangNghiChoTest(TimeSpan toiThieu, TimeSpan toiDa, Random? rng = null)
+    {
+        _nghiToiThieu = toiThieu;
+        _nghiToiDa = toiDa;
+        if (rng is not null) { _rng = rng; }
+    }
+
+    /// <summary>CHỈ TEST: cấu hình bước đồng bộ SP của runner hiện tại (đồng hồ / nghỉ giữa việc / bộ bốc số).</summary>
+    internal ShopFlowRunner FlowChoTest => _flow;
 
     // Kênh lệnh (WebSocket + các chặng chờ) và flow bên trong một shop — dựng một lần, dùng lại qua các vòng.
     // Không readonly: `DungChoTest` thay kênh + flow bằng bản chạy trên rig loopback (xem dưới). Production không bao giờ gán lại.
@@ -605,6 +623,15 @@ public sealed class OrdersBridgeSession : IDisposable
     /// ("đã chạy mà không tạo được sp nào"). Hai ca dùng <c>null</c>: lượt bắn BẮT ĐẦU shop (chưa biết gì), và
     /// shop bị HUỶ giữa chừng (người dùng bấm Dừng lúc shop đang chờ) — ghi <c>0</c> cho ca huỷ là nói dối "đã
     /// chạy xong mà không tạo được gì", làm mờ đúng ranh giới <c>—</c>/<c>0</c>.</para></param>
+    /// <param name="duocDongBoSp">"Đồng bộ SP" ĐỌC DẦN sau check đơn mỗi shop (một LƯỢT GHÉ): App cho biết SHOP NÀY (tham số = nhãn shop, ngân sách thời gian của lượt ghé) có ghé đọc SP lượt này không
+    /// (tick / phanh / lịch / yêu cầu / cờ vòng / Hub…) và nếu có thì tối đa mấy việc. Cùng <paramref name="ketThucGheSp"/> — null ở MỘT trong hai ⇒ BỎ HẲN bước
+    /// (mọi lệnh gửi xuống extension y như trước). Xem <c>ShopFlowRunner.DongBoSanPhamAsync</c>.</param>
+    /// <param name="ketThucGheSp">Hết việc của lượt ghé: App xác minh lại shop (shop_info cuối), đẩy Hub MỘT phần tạm, commit tiến độ, chốt nếu đủ điều kiện, tự ghép.</param>
+    /// <param name="xacMinhShopSp">shop_info ĐẦU lượt ghé xong: App xác minh shop; <c>false</c> = App đã tự đóng lượt, runner KHÔNG đọc trang nào.</param>
+    /// <param name="huyDongBoSp">Lượt ghé bị BỎ giữa chừng: tham số thứ hai <c>nguoiDungHuy</c> = <c>true</c> khi NGƯỜI DÙNG / khung ngoài huỷ (<c>ct</c> đã huỷ) ⇒ App HOÀN lần thử;
+    /// <c>false</c> khi runner tự bỏ callback vì quá hạn / lỗi lạ ⇒ App đóng bằng lỗi shop (tính lần thử — vòng sửa 2, T3). Cả hai đều hạ cờ "đang đồng bộ…". Không nhận <c>ct</c>.</param>
+    /// <param name="viecKeTiepSp">Việc kế tiếp của lượt ghé (một trang / một lần kiểm) hoặc null = hết việc / đủ K — chỉ NHÌN, không tính gì.</param>
+    /// <param name="nhanKetQuaViecSp">App nhận kết cục của MỘT việc và nói tiếp / dừng-và-chốt / dừng-hẳn.</param>
     public OrdersBridgeSession(string userDataDir, Action<string>? log = null,
         string? invoiceDir = null, string? province = null,
         Func<string, string, IReadOnlyList<SyncedOrder>, CancellationToken, Task>? syncCallback = null,
@@ -625,7 +652,13 @@ public sealed class OrdersBridgeSession : IDisposable
         Func<string?>? layShopDaCheckCuoi = null,
         Action<string?>? luuShopDaCheckCuoi = null,
         Func<HubExtensionConfig?>? layCauHinhHub = null,
-        Action<string, int?, int?>? onProductCountRead = null)
+        Action<string, int?, int?>? onProductCountRead = null,
+        Func<string, TimeSpan, CancellationToken, Task<KeHoachGheSp?>>? duocDongBoSp = null,
+        Func<string, KetQuaCuoiGhe, CancellationToken, Task>? ketThucGheSp = null,
+        Func<string, long, string?, CancellationToken, Task<bool>>? xacMinhShopSp = null,
+        Func<string, bool, Task>? huyDongBoSp = null,
+        Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
+        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null)
     {
         _userDataDir = userDataDir;
         _log = log;
@@ -640,7 +673,7 @@ public sealed class OrdersBridgeSession : IDisposable
 
         _taoFlow = kenh => new ShopFlowRunner(kenh, log, invoiceDir, _province, syncCallback, finalDoneSns,
             onOrderPrepared, returnCountLast, saveReturnCount, saveReturnCodes, layDonThieuPhieu,
-            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang, onProductCountRead);
+            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang, onProductCountRead, duocDongBoSp, ketThucGheSp, xacMinhShopSp, huyDongBoSp, viecKeTiepSp, nhanKetQuaViecSp);
         _channel = new OrdersBridgeChannel(log);
         _flow = _taoFlow(_channel);
     }
@@ -2346,7 +2379,7 @@ public sealed class OrdersBridgeSession : IDisposable
             return new KetQuaSsoChiTiet(KetQuaSso.Loi, "Không mở được trình duyệt sạch: " + ex.Message);
         }
 
-        return await VaoThangQuaCauNoiAsync(_channel, _log, ct).ConfigureAwait(false);
+        return await VaoThangQuaCauNoiAsync(_channel, LogCoTienDoMoShop(), ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2449,7 +2482,7 @@ public sealed class OrdersBridgeSession : IDisposable
             // được người dùng chưa gõ xong với tài khoản bị khoá (code != 0) hay trang ở chỗ lạ.
             var lyDoGanNhat = channel.LyDoChoDangNhap;
             return new KetQuaSsoChiTiet(KetQuaSso.Loi,
-                $"Chưa đăng nhập banhang.shopee.vn xong trong {tong.TotalMinutes:0.#} phút"
+                $"{TienToLoiVaoThangChuaDangNhap} trong {tong.TotalMinutes:0.#} phút"
                 + (string.IsNullOrWhiteSpace(lyDoGanNhat) ? "" : $" (shop_info lần dò cuối: {lyDoGanNhat})")
                 + " — bấm Chạy lại khi sẵn sàng.");
         }
@@ -2602,6 +2635,7 @@ public sealed class OrdersBridgeSession : IDisposable
         ILoginSession? session = null;
         try
         {
+            TienDoMoShop("Cookie hồ sơ hết hạn — đang đăng nhập lại tài khoản phụ (có thể cần bạn nhập mã xác minh trong cửa sổ trình duyệt vừa mở).");
             L("Đăng nhập Nền tảng tài khoản phụ bằng trình duyệt điều khiển (Playwright)...");
             var svc = new ShopeeLoginService();
             session = await svc.OpenAsync(_userDataDir, ct, _log).ConfigureAwait(false);
@@ -2618,7 +2652,7 @@ public sealed class OrdersBridgeSession : IDisposable
 
         if (!entered)
         {
-            return "Đăng nhập subaccount chưa xong (nhập mã?). Bấm lại để thử tiếp.";
+            return TienToLoiSubChuaDangNhap + " (nhập mã?). Bấm lại để thử tiếp.";
         }
 
         // 4) Settle ngắn cho chắc nhả khoá file hồ sơ (Brave vừa kill) trước khi mở lại bằng trình duyệt sạch.
@@ -2703,19 +2737,32 @@ public sealed class OrdersBridgeSession : IDisposable
         return shops;
     }
 
-    /// <summary>Nghỉ "kiểu người" một khoảng ngẫu nhiên trong
-    /// [<see cref="NghiGiuaShopToiThieu"/>, <see cref="NghiGiuaShopToiDa"/>] trước shop kế.</summary>
-    private async Task NghiGiuaShopAsync(CancellationToken ct)
+    /// <summary>Nghỉ "kiểu người" một khoảng ngẫu nhiên trong [cận dưới, cận trên] (mặc định 3–5 phút) trước shop kế.</summary>
+    private Task NghiGiuaShopAsync(CancellationToken ct) => NghiGiuaShopAsync(TimeSpan.Zero, ct);
+
+    /// <summary>
+    /// Như <see cref="NghiGiuaShopAsync(CancellationToken)"/> nhưng TRỪ <paramref name="daDungGheSp"/> (thời gian lượt ghé đồng bộ SP của shop vừa xong) khỏi quãng đã bốc: quãng nghỉ thật không bao giờ
+    /// dưới 30 giây và không bao giờ DÀI HƠN quãng đã bốc (<see cref="DocDanSp.NghiConLai"/>). Vòng sửa 3, D10: ngân sách lượt ghé có thể LỚN HƠN quãng nghỉ (<see cref="DocDanSp.NganSachLuotGhe"/> nới lên 150 giây) nên lượt ghé dùng quá
+    /// (quãng bốc − 30 giây) thì nghỉ sàn 30 giây và vòng check đơn dài thêm đúng phần vượt (<see cref="DocDanSp.PhanVuotQuangNghi"/>) — log nói rõ.
+    /// </summary>
+    private async Task NghiGiuaShopAsync(TimeSpan daDungGheSp, CancellationToken ct)
     {
+        var restMs = _rng.Next((int)_nghiToiThieu.TotalMilliseconds, (int)_nghiToiDa.TotalMilliseconds + 1);
+        var daBoc = TimeSpan.FromMilliseconds(restMs);
+        var that = daDungGheSp > TimeSpan.Zero ? DocDanSp.NghiConLai(daBoc, daDungGheSp) : daBoc;
+        LanNghiCuoi = (daBoc, that);
+        var vuot = DocDanSp.PhanVuotQuangNghi(daBoc, daDungGheSp);
+        L(daDungGheSp > TimeSpan.Zero
+            ? $"Nghỉ ~{that.TotalSeconds / 60:0.#}' trước shop kế (quãng {daBoc.TotalSeconds / 60:0.#}' trừ {daDungGheSp.TotalSeconds:0}s đã dùng cho đồng bộ SP)"
+              + (vuot > TimeSpan.Zero ? $" — NỚI quãng nghỉ: lượt ghé đồng bộ SP dùng {daDungGheSp.TotalSeconds:0}s vượt quãng đã bốc trừ sàn 30s, nghỉ sàn {that.TotalSeconds:0}s, vòng check đơn dài thêm ≈ {vuot.TotalSeconds:0}s..." : "...")
+            : $"Nghỉ ~{restMs / 60000}' trước shop kế...");
         if (_nghiChoTest is not null)
         {
             await _nghiChoTest(ct).ConfigureAwait(false);
             return;
         }
 
-        var restMs = _rng.Next((int)NghiGiuaShopToiThieu.TotalMilliseconds, (int)NghiGiuaShopToiDa.TotalMilliseconds + 1);
-        L($"Nghỉ ~{restMs / 60000}' trước shop kế...");
-        await Task.Delay(restMs, ct).ConfigureAwait(false);
+        await Task.Delay(that, ct).ConfigureAwait(false);
     }
 
     // ── GĐ4: MỘT VÒNG qua MỌI shop: login → SSO → readShopList → từng shop (detail → toShip → syncOrders +
@@ -2899,6 +2946,9 @@ public sealed class OrdersBridgeSession : IDisposable
                     // được biến shop thành ứng viên chạy lại — chạy lại là cộng đôi shopsDone + đọc lại đơn vô ích.
                     var daXongViecShop = false;
 
+                    // Ngân sách lượt ghé đồng bộ SP của shop này (D10): LỚN NHẤT của (quãng nghỉ TỐI THIỂU − 30 giây) và 150 giây (DocDanSp.TranGheShopCuoi) — có hay không có shop kế. Thời gian lượt ghé vẫn được TRỪ khỏi quãng nghỉ giữa shop
+                    // (sàn 30 giây); lượt ghé dài hơn quãng đã bốc thì vòng check đơn dài thêm đúng phần vượt (quãng nghỉ do app đặt nên được nới khi đồng bộ SP cần).
+                    _flow.NganSachGheSp = DocDanSp.NganSachLuotGhe(i < conLai.Count - 1, _nghiToiThieu);
                     // Cột tiến độ tab "Shops": bắt đầu check shop này → chấm nhảy sang đây + bật vòng quay.
                     _onShopCheckStarted?.Invoke(shopLogin);
                     try
@@ -3138,10 +3188,10 @@ public sealed class OrdersBridgeSession : IDisposable
                         L($"closeShopTab không về được picker sau shop CUỐI ({shopName}) — vòng đã xong, bỏ qua.");
                     }
 
-                    // Nghỉ kiểu người 3-5' giữa các shop (trừ shop cuối của lượt).
+                    // Nghỉ kiểu người 3-5' giữa các shop (trừ shop cuối của lượt) — TRỪ thời gian lượt ghé đồng bộ SP vừa tiêu (sàn 30 giây): lượt ghé dài hơn quãng đã bốc thì vòng dài thêm đúng phần vượt (D10).
                     if (i < conLai.Count - 1)
                     {
-                        await NghiGiuaShopAsync(ct).ConfigureAwait(false);
+                        await NghiGiuaShopAsync(_flow.ThoiGianGheSpCuoi, ct).ConfigureAwait(false);
                     }
                 }
 

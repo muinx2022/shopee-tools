@@ -431,6 +431,125 @@ CREATE TABLE IF NOT EXISTS km_config (
         EnsureColumn(conn, "account_shops", "product_count", "INTEGER");
         EnsureColumn(conn, "account_shops", "product_limit", "INTEGER");
 
+        // "ĐỒNG BỘ SP" SAU CHECK ĐƠN (plans/2026-11-30-dong-bo-sp-sau-check-don.md) — trạng thái THEO SHOP, thêm cho DB CŨ. Toàn bộ cột dưới đây
+        // do ResultsRepository.DongBoSp ghi; UpsertShops / SetReturnCount / SetTraHangConSot đều dùng UPSERT chỉ đụng cột của chúng nên KHÔNG
+        // làm mất các cột này (có test khoá). Mọi mốc là chuỗi ISO-8601 UTC.
+        //  · sp_sync_at       lần đồng bộ ĐƯỢC gần nhất (đã đẩy Hub xong, hoặc Hub báo đã có lượt gần đây của máy khác).
+        //  · sp_sync_thu_at   lần THỬ gần nhất (thành công hay không) — chặn thử lại trong 24 giờ.
+        //  · sp_sync_loi      lý do lần thử gần nhất thất bại (NULL = lần gần nhất ổn / chưa thử). Hiện ở tooltip cột "Đồng bộ SP".
+        //  · sp_shop_id       shop_id Shopee ĐÃ XÁC MINH qua đường này. KHÔNG ghi đè account_shops.shop_id: cột đó chỉ có với kiểu "vào thẳng"
+        //                     và đang dùng để CHẶN đăng nhập nhầm shop.
+        //  · sp_yeu_cau       mã yêu cầu của nút "Đồng bộ SP ngay" (NULL = không có). Xoá CHỈ KHI vẫn bằng mã đã đọc lúc bắt đầu lượt.
+        //  · sp_yeu_cau_lan   số lần đã thử cho yêu cầu đó (quá 3 thì bỏ yêu cầu).
+        //  · sp_da_tu_ghep    đã TỰ GHÉP shop với shop check đơn trên Hub một lần (người dùng bỏ ghép thì không ghép lại).
+        //  · sp_ghep_thu_at   lần thử ghép gần nhất (chặn thử ghép lại quá một lần mỗi 24 giờ).
+        EnsureColumn(conn, "account_shops", "sp_sync_at", "TEXT");
+        EnsureColumn(conn, "account_shops", "sp_sync_thu_at", "TEXT");
+        EnsureColumn(conn, "account_shops", "sp_sync_loi", "TEXT");
+        EnsureColumn(conn, "account_shops", "sp_shop_id", "TEXT");
+        EnsureColumn(conn, "account_shops", "sp_yeu_cau", "TEXT");
+        EnsureColumn(conn, "account_shops", "sp_yeu_cau_lan", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "account_shops", "sp_da_tu_ghep", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "account_shops", "sp_ghep_thu_at", "TEXT");
+        // Vòng sửa 1 (01/12/2026):
+        //  · sp_ten_khop      lượt đọc GẦN NHẤT có `shop_info.name` khớp tên đăng nhập (hoặc tên hiển thị duy nhất của tài khoản) không — chỉ khi khớp mới được TỰ GHÉP
+        //                     (nhánh "thử ghép lại" và nhánh "Hub đã đồng bộ" đọc cột này vì không có lượt đọc để so tên).
+        //  · sp_sync_lan_loi  số lần thử TỰ ĐỘNG/nút liên tiếp thất bại (tính lần thử) — khoảng chờ tự động giãn 24 giờ × 2^(n−1), trần N ngày; thành công về 0.
+        //  · sp_yeu_cau_luc   lúc đặt yêu cầu của nút (ISO UTC) — yêu cầu quá 30 ngày tự bỏ; cột "Đồng bộ SP" hiện ngày đặt khi không phải hôm nay.
+        EnsureColumn(conn, "account_shops", "sp_ten_khop", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "account_shops", "sp_sync_lan_loi", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "account_shops", "sp_yeu_cau_luc", "TEXT");
+        // Vòng sửa 2 (01/12/2026):
+        //  · sp_shop_ten      `shop_info.name` đọc được ở lượt đồng bộ ĐƯỢC gần nhất — để cột "Đồng bộ SP" nói rõ "chưa ghép" + tên Shopee trả về khi tên không khớp nhãn
+        //                     (vào thẳng không tự ghép được — vẫn phải cho người dùng biết mà ghép tay). Xoá cùng các cột sp_* khi "Quên shop".
+        EnsureColumn(conn, "account_shops", "sp_shop_ten", "TEXT");
+
+        // ĐỌC DẦN THEO LƯỢT CHECK ĐƠN (plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md, B2) — thêm cho DB CŨ (CREATE TABLE IF NOT EXISTS / EnsureColumn, không đụng dữ liệu cũ).
+        //  · account_shops.sp_bat  shop có được đồng bộ SP không (người dùng tick ở lưới Shops; MẶC ĐỊNH 0 = tắt mọi shop — chưa tick thì không request Shopee nào).
+        //  · KHỐI NÀY CHẠY TRONG MỘT TRANSACTION và CHỈ KHI thật sự thiếu (cột sp_bat hoặc một trong bốn bảng): nâng cấp chết giữa chừng thì không để lại nửa vời (lần mở sau làm lại đủ), và DB đã đủ thì
+        //    mở app không tốn thêm câu DDL / lần fsync nào (vòng sửa 1, A2).
+        //  · LUẬT CỦA CỔNG (vòng sửa 1, A11): DB đã có đủ sp_bat + bốn bảng thì khối này KHÔNG chạy nữa ⇒ bảng / index / cột MỚI đặt vào đây sẽ không bao giờ tới DB cũ (chỉ DB dựng mới có), và không có
+        //    lỗi nào báo. DDL đọc dần MỚI phải đặt NGOÀI khối (EnsureColumn tự kiểm từng cột; CREATE ... IF NOT EXISTS riêng), HOẶC mở rộng DaCoDuDocDan để cổng biết thêm thứ đó. Bài
+        //    DatabaseDocDanDdlTests.DdlDocDanTrongKhoiCoCong_KhopDanhSachKhaiBao canh luật này: nó so mọi bảng / index / cột của nhóm trong DB dựng mới với danh sách khai báo của bài.
+        if (!DaCoDuDocDan(conn))
+        {
+            using var txDocDan = conn.BeginTransaction();
+            EnsureColumn(conn, "account_shops", "sp_bat", "INTEGER NOT NULL DEFAULT 0");
+            using var docDan = conn.CreateCommand();
+            docDan.CommandText = @"
+-- Tiến độ MỘT lượt đọc dần của một shop (nhiều ngày, mỗi lượt check đơn đọc vài trang). Không có dòng = chưa có lượt dở.
+CREATE TABLE IF NOT EXISTS sp_doc_dan (
+    account_id    INTEGER NOT NULL,
+    shop_login    TEXT NOT NULL,
+    shop_id       TEXT NOT NULL,           -- shop_id Shopee đã xác minh lúc bắt đầu lượt (đổi shop ⇒ bỏ lượt)
+    hub_url       TEXT NOT NULL DEFAULT '',-- Hub đã nhận các trang (đổi Hub ⇒ bỏ lượt: Hub mới chưa có gì)
+    bat_dau_utc   TEXT NOT NULL,           -- lúc bắt đầu lượt (quá 21 ngày ⇒ bỏ)
+    pha           TEXT NOT NULL DEFAULT 'live', -- live | draft | doi-chieu | chot
+    cursor        TEXT,                    -- con trỏ trang kế của tab live (NULL = trang đầu)
+    page          INTEGER NOT NULL DEFAULT 1,   -- số trang kế của tab nháp
+    size          INTEGER NOT NULL DEFAULT 0,   -- cỡ trang đã chốt của pha hiện tại (0 = chưa biết, trang đầu sẽ thử 48 → nhỏ hơn)
+    so_trang      INTEGER NOT NULL DEFAULT 0,   -- số trang đã đọc của pha hiện tại (trần 400 như core)
+    total_live    INTEGER,
+    total_draft   INTEGER,
+    con_tro_hong  INTEGER NOT NULL DEFAULT 0,   -- số lượt ghé LIÊN TIẾP mà request ĐẦU gặp con-tro
+    loi_lien_tiep INTEGER NOT NULL DEFAULT 0,   -- số lượt ghé liên tiếp thất bại vì lỗi của riêng lượt (khac / qua-gio / Hub từ chối…)
+    doi_chung_hong INTEGER NOT NULL DEFAULT 0,  -- số lượt ghé liên tiếp mà SP đối chứng không ra 'còn'
+    tong_dong     INTEGER NOT NULL DEFAULT 0,   -- cộng dồn cả lượt (chốt chất lượng của core)
+    tong_khong_doc INTEGER NOT NULL DEFAULT 0,
+    tong_thieu_sku INTEGER NOT NULL DEFAULT 0,
+    so_ghe        INTEGER NOT NULL DEFAULT 0,   -- số lượt ghé đã commit (chẩn đoán / tooltip)
+    cap_nhat_utc  TEXT NOT NULL,
+    PRIMARY KEY (account_id, shop_login)
+);
+-- SP ĐÃ THẤY trên Shopee trong lượt (đã đẩy Hub xong mới ghi). Dùng dựng nghi vấn (SP Hub giữ mà lượt đọc không thấy), kiểm đủ danh sách và đếm số live giữ lúc chốt.
+CREATE TABLE IF NOT EXISTS sp_doc_dan_da_thay (
+    account_id  INTEGER NOT NULL,
+    shop_login  TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    status      TEXT NOT NULL,
+    lan_thay_utc TEXT NOT NULL,
+    PRIMARY KEY (account_id, shop_login, item_id)
+);
+-- SP Hub đang giữ (còn) mà lượt đọc KHÔNG thấy: phải kiểm từng SP (get_product_info) trước khi cho phép đánh dấu 'không còn'.
+CREATE TABLE IF NOT EXISTS sp_doc_dan_nghi_van (
+    account_id  INTEGER NOT NULL,
+    shop_login  TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    is_draft    INTEGER NOT NULL DEFAULT 0,
+    so_lan_khong_con INTEGER NOT NULL DEFAULT 0,   -- số LƯỢT GHÉ KHÁC NHAU mà kiểm ra 'không còn' (có đối chứng đạt)
+    so_lan_null INTEGER NOT NULL DEFAULT 0,        -- số lần kiểm không biết (null) — quá 4 ⇒ coi là CÒN
+    ghe_cuoi    TEXT,                              -- mã lượt ghé của lần 'không còn' gần nhất (hai lần cùng một lượt ghé chỉ tính một)
+    ket_luan    TEXT,                              -- NULL (chưa xong) | 'con' | 'khong-con'
+    PRIMARY KEY (account_id, shop_login, item_id)
+);
+-- Phanh theo TÀI KHOẢN (một trình duyệt, một IP): xem DongBoSanPhamVong.
+CREATE TABLE IF NOT EXISTS sp_phanh (
+    account_id          INTEGER PRIMARY KEY,
+    trang_moi_luot      INTEGER NOT NULL DEFAULT 1,
+    vong_sach           INTEGER NOT NULL DEFAULT 0,    -- số vòng liền có đọc SP mà không gặp lỗi chặn (đủ 3 thì +1 trang)
+    vong_429_lien_tiep  INTEGER NOT NULL DEFAULT 0,
+    chan_toi_utc        TEXT,
+    ly_do               TEXT
+);";
+            docDan.ExecuteNonQuery();
+            txDocDan.Commit();
+        }
+
+        // Vòng sửa 1 PHẦN B (02/12/2026) — cột MỚI của sp_doc_dan đặt NGOÀI khối có cổng ở trên (luật A11: trong khối thì DB đang dùng đã đủ bốn bảng sẽ không bao giờ có): EnsureColumn tự kiểm từng cột.
+        //  · lan_doc                 lần đọc thứ mấy của danh sách hiện tại (1 hoặc 2): hết danh sách mà thiếu id so với total thì đọc lại MỘT lần (B3).
+        //  · khong_tien_trien_tu_utc mốc lượt ghé đầu của chuỗi lượt ghé liền KHÔNG tiến triển (null = lượt ghé gần nhất có tiến triển) — quá 7 ngày thì bỏ lượt (B5).
+        EnsureColumn(conn, "sp_doc_dan", "lan_doc", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumn(conn, "sp_doc_dan", "khong_tien_trien_tu_utc", "TEXT");
+
+        // Vòng sửa 4 (02/12/2026) — cũng NGOÀI khối có cổng (luật A11):
+        //  · total_max_live / total_max_draft  total LỚN NHẤT của MỌI trang đã đọc của danh sách (E1) — so thiếu theo số này; total_live / total_draft giữ total trang đầu cho phần cho phép thiếu của D4.
+        //  · chot_da_gui / chot_sync_id / chot_id_mat  KẾ HOẠCH CHỐT đã tính và (sắp) gửi cho Hub (E2): gửi lại ĐÚNG kế hoạch này (cùng syncId, cùng id mất), không tính lại luật cục bộ theo số SP Hub giữ SAU lần chốt.
+        EnsureColumn(conn, "sp_doc_dan", "total_max_live", "INTEGER");
+        EnsureColumn(conn, "sp_doc_dan", "total_max_draft", "INTEGER");
+        EnsureColumn(conn, "sp_doc_dan", "chot_da_gui", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "sp_doc_dan", "chot_sync_id", "TEXT");
+        EnsureColumn(conn, "sp_doc_dan", "chot_id_mat", "TEXT");
+
         // MÃ YÊU CẦU TRẢ HÀNG khớp với đơn (đọc ở trang "Trả hàng/Hoàn tiền/Hủy" cuối flow shop) — đẩy lên cột
         // "Đơn trả hàng" của Google Sheet + hub + màn Đơn hàng. NULL = đơn chưa có yêu cầu trả hàng nào.
         // gsheet_da_co_don_tra_hang = lần đẩy sheet gần nhất ĐÃ gửi kèm mã này chưa (0/1; NULL = chưa) — mẫu y
@@ -575,23 +694,7 @@ WHERE final_amount IS NOT NULL AND hub_synced_at IS NOT NULL;";
     /// </summary>
     private static void EnsureColumn(SqliteConnection conn, string table, string column, string columnType)
     {
-        // Đọc danh sách cột hiện có; cột "name" nằm ở chỉ số 1 của PRAGMA table_info.
-        var exists = false;
-        using (var pragma = conn.CreateCommand())
-        {
-            pragma.CommandText = $"PRAGMA table_info({table});";
-            using var reader = pragma.ExecuteReader();
-            while (reader.Read())
-            {
-                if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
-                {
-                    exists = true;
-                    break;
-                }
-            }
-        }
-
-        if (exists)
+        if (CoCot(conn, table, column))
         {
             return;
         }
@@ -599,6 +702,39 @@ WHERE final_amount IS NOT NULL AND hub_synced_at IS NOT NULL;";
         using var alter = conn.CreateCommand();
         alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {columnType};";
         alter.ExecuteNonQuery();
+    }
+
+    /// <summary>Bảng <paramref name="table"/> đã có cột <paramref name="column"/> chưa. Đọc danh sách cột hiện có; cột "name" nằm ở chỉ số 1 của PRAGMA table_info.</summary>
+    private static bool CoCot(SqliteConnection conn, string table, string column)
+    {
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = $"PRAGMA table_info({table});";
+        using var reader = pragma.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Bốn bảng của "đồng bộ SP đọc dần" (ngoài cột <c>account_shops.sp_bat</c>) — khối DDL ở <see cref="Initialize"/> chạy khi thiếu BẤT KỲ cái nào.</summary>
+    private static readonly string[] BangDocDan = { "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van", "sp_phanh" };
+
+    /// <summary>DB đã có ĐỦ cột <c>account_shops.sp_bat</c> và cả bốn bảng <see cref="BangDocDan"/> chưa.</summary>
+    internal static bool DaCoDuDocDan(SqliteConnection conn)
+    {
+        if (!CoCot(conn, "account_shops", "sp_bat"))
+        {
+            return false;
+        }
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sp_doc_dan', 'sp_doc_dan_da_thay', 'sp_doc_dan_nghi_van', 'sp_phanh');";
+        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == BangDocDan.Length;
     }
 
     /// <summary>

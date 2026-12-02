@@ -25,11 +25,27 @@ public static class SellerShopEndpoints
             {
                 if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
                 if (ProductDb.ValidateSellerShopSync(r) is { } bad)
-                    return Results.BadRequest(new { error = bad.Error, index = bad.Index, reason = bad.Reason });
+                    return Results.BadRequest(new { error = bad.Error, index = bad.Index, reason = bad.Reason });   // gồm observed-age (đọc dần: tuổi mốc đọc sai)
                 var outcome = await pdb.SyncSellerShopAsync(id, r!, ct);
                 if (outcome.Incomplete is { } missing)
                     return Results.Json(new { error = "sync-incomplete", missingParts = missing }, statusCode: StatusCodes.Status409Conflict);
                 return Results.Json(outcome.Response);
+            }));
+
+        // ── Chốt RIÊNG của "đọc dần" (app check đơn): đánh mất theo DANH SÁCH id đích danh + last_sync_at = asOf (KHÔNG dùng final của sync). Lỗi body → 400; shop chưa có dòng → 404 shop-unknown
+        //    (body có mã `error` — app phân biệt với 404 "route lạ" của Hub CHƯA deploy lệnh này); Hub đã có lượt MỚI HƠN asOf → 409 hub-newer kèm lastSyncAt, không ghi gì. ──
+        api.MapPost("{shopId}/doc-dan-chot", (string shopId, SellerShopDocDanChotRequest? r, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                if (ProductDb.ValidateSellerShopDocDanChot(r) is { } bad) return Results.BadRequest(new { error = bad.Error });
+                var outcome = await pdb.ChotDocDanSellerShopAsync(id, r!, ct);
+                return outcome.Kind switch
+                {
+                    ProductDb.SellerShopDocDanChotKind.ShopUnknown => Results.Json(new { error = SellerShopDocDanChotErrors.ShopUnknown }, statusCode: StatusCodes.Status404NotFound),
+                    ProductDb.SellerShopDocDanChotKind.HubNewer => Results.Json(new { error = SellerShopDocDanChotErrors.HubNewer, lastSyncAt = outcome.LastSyncAt }, statusCode: StatusCodes.Status409Conflict),
+                    _ => Results.Json(outcome.Response),
+                };
             }));
 
         // ── Đọc: một trang SP của shop (xếp itemId tăng, limit kẹp [1..MaxProductsPage]) ──
