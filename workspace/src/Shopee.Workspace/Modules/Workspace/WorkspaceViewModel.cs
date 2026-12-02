@@ -452,24 +452,30 @@ public sealed partial class WorkspaceViewModel : ObservableObject
     {
         // Nút SCRAPE trên lưới là ScrapeToggle (resume true vì tiếp tục dòng thiếu) — vẫn hỏi khi BẮT ĐẦU.
         // Lệnh ScrapeShop (resume false) cũng hỏi. Tiếp tục / dừng / Auto Run không truyền cờ và không vào đây.
-        if ((askDeleteHubVideos || !resume) && CoordinationRuntime.Client is not null)
+        if (askDeleteHubVideos || !resume)
         {
+            var acc = shop.Parent;
+            void LogAcc(string msg) => Scrape.LogAcc(acc.Account.Id, acc.DisplayName, msg);
             try
             {
-                if (await Dialogs.ConfirmAsync(
-                        "Xóa toàn bộ video trên hub trước khi scrape? Video trên máy này không bị xóa.",
+                var hubConnected = CoordinationRuntime.Client is not null;
+                // Cào lại từ đầu (resume false) xóa tiến độ nên coi như 0 dòng xong; cào tiếp thì đếm dòng đã xong của shop.
+                var completedRows = resume ? HubVideoWipePolicy.CountCompletedRows(acc.Account, shop.Shop) : 0;
+                if (!HubVideoWipePolicy.ShouldOfferWipe(hubConnected, completedRows))
+                {
+                    if (hubConnected && completedRows > 0)
+                        LogAcc($"Đang cào tiếp (đã xong {completedRows} dòng) — giữ nguyên video trên hub.");
+                }
+                else if (await Dialogs.ConfirmAsync(
+                        "Xóa toàn bộ video trên hub trước khi scrape từ đầu? Video trên máy này không bị xóa. Máy update và máy cào khác đang chạy cũng sẽ mất video trên hub.",
                         "Video trên hub"))
                 {
-                    var acc = shop.Parent;
-                    await HubVideoMaintenance.RunDeleteAllAsync(
-                        msg => Scrape.LogAcc(acc.Account.Id, acc.DisplayName, msg),
-                        CancellationToken.None);
+                    await HubVideoMaintenance.RunDeleteAllAsync(LogAcc, CancellationToken.None);
                 }
             }
             catch (Exception ex)
             {
-                var acc = shop.Parent;
-                Scrape.LogAcc(acc.Account.Id, acc.DisplayName, $"✖ Không xóa được video trên hub: {ex.Message}");
+                LogAcc($"✖ Không xóa được video trên hub: {ex.Message}");
             }
         }
         await Scrape.RunSingleAsync(shop.Parent.ScrapeTarget, resume);

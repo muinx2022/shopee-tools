@@ -766,13 +766,13 @@ internal static class LauncherRunnerLoop
                 var ok = await SkuVideoSync.TryPushAsync(
                     videoPath,
                     sku,
-                    async (name, bytes, token) =>
+                    async (name, filePath, token) =>
                     {
                         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                         timeoutCts.CancelAfter(SkuVideoSync.TransferTimeout);
                         try
                         {
-                            var resp = await client.UploadAsync(name, bytes, null, timeoutCts.Token).ConfigureAwait(false);
+                            var resp = await client.UploadFileAsync(name, filePath, timeoutCts.Token).ConfigureAwait(false);
                             if (resp.Ok) return true;
                             reason = ShortHubReason(resp.Conflict);
                             return false;

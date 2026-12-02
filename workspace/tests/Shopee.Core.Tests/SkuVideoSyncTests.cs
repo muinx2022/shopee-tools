@@ -241,10 +241,10 @@ public sealed class SkuVideoSyncTests : IDisposable
     public async Task TryPushAsync_KhongCoFileHoacRong_KhongGoiPush()
     {
         var called = false;
-        Task<bool> Push(string name, byte[] bytes, CancellationToken token)
+        Task<bool> Push(string name, string path, CancellationToken token)
         {
             _ = name;
-            _ = bytes;
+            _ = path;
             _ = token;
             called = true;
             return Task.FromResult(true);
@@ -272,21 +272,22 @@ public sealed class SkuVideoSyncTests : IDisposable
         await File.WriteAllBytesAsync(path, payload);
 
         string? name = null;
-        byte[]? got = null;
+        string? pushedPath = null;
         var ok = await SkuVideoSync.TryPushAsync(
             path,
             "ABC",
-            (n, b, _) =>
+            (n, file, _) =>
             {
                 name = n;
-                got = b;
+                pushedPath = file;
                 return Task.FromResult(true);
             },
             CancellationToken.None);
 
         Assert.True(ok);
         Assert.Equal("videos/ABC.mp4", name);
-        Assert.Equal(payload, got);
+        Assert.Equal(path, pushedPath);
+        Assert.Equal(payload, await File.ReadAllBytesAsync(pushedPath!));
     }
 
     [Fact]

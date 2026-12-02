@@ -1138,6 +1138,24 @@ public sealed class HubClient : IDisposable
         return await r.Content.ReadFromJsonAsync<FilePutResponse>(ct) ?? new FilePutResponse(false, 0, "no-response");
     }
 
+    /// <summary>
+    /// PUT nội dung file tại <paramref name="path"/> bằng stream (<see cref="FileShare.Read"/>, có Content-Length) —
+    /// không nạp cả file vào RAM. Cùng route, timeout (<c>_bulkHttp</c>) và cách đọc phản hồi như <see cref="UploadAsync"/>:
+    /// 200/409 đọc JSON, mã khác → <c>FilePutResponse(false, 0, "http-xxx")</c>.
+    /// </summary>
+    public async Task<FilePutResponse> UploadFileAsync(string name, string path, CancellationToken ct = default)
+    {
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var content = new StreamContent(stream, 81920);
+        content.Headers.ContentLength = stream.Length;
+        using var req = new HttpRequestMessage(HttpMethod.Put, HubRoutes.Files + EncodePath(name)) { Content = content };
+        using var r = await _bulkHttp.SendAsync(req, ct);
+        if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.Conflict)
+            return new FilePutResponse(false, 0, $"http-{(int)r.StatusCode}");
+        return await r.Content.ReadFromJsonAsync<FilePutResponse>(ct) ?? new FilePutResponse(false, 0, "no-response");
+    }
+
     /// <summary>Xóa một file trên hub. 200 và 404 đều là xong (404 = đã không còn). Mã khác hoặc lỗi mạng → false,
     /// không ném — vòng xóa video bỏ qua file đó rồi đi tiếp. Hủy của caller thì ném tiếp; timeout của
     /// <c>_http</c> (không phải hủy) cũng trả false để một file treo không cắt cả lượt quét.</summary>

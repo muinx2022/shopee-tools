@@ -41,14 +41,14 @@ public static class SkuVideoSync
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> DestLocks = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Đọc file local rồi gọi <paramref name="push"/> với key hub và đúng byte đó.
+    /// Gọi <paramref name="push"/> với key hub và đường file local — không đọc cả file vào RAM (push tự stream).
     /// Không có file, rỗng, hoặc lớn hơn <see cref="MaxPushBytes"/> → <c>false</c> và KHÔNG gọi push.
     /// Push trả false hoặc ném (trừ hủy) → <c>false</c>, không ném.
     /// </summary>
     public static async Task<bool> TryPushAsync(
         string? savedPath,
         string? sku,
-        Func<string, byte[], CancellationToken, Task<bool>> push,
+        Func<string, string, CancellationToken, Task<bool>> push,
         CancellationToken ct)
     {
         try
@@ -56,10 +56,7 @@ public static class SkuVideoSync
             if (string.IsNullOrWhiteSpace(savedPath) || !File.Exists(savedPath)) return false;
             var length = new FileInfo(savedPath).Length;
             if (length <= 0 || length > MaxPushBytes) return false;
-
-            var bytes = await File.ReadAllBytesAsync(savedPath, ct).ConfigureAwait(false);
-            if (bytes.Length == 0 || bytes.Length > MaxPushBytes) return false;
-            var ok = await push(RemoteName(sku), bytes, ct).ConfigureAwait(false);
+            var ok = await push(RemoteName(sku), savedPath, ct).ConfigureAwait(false);
             if (ok) VideoNotFoundStore.Shared.Remove(RemoteName(sku));
             return ok;
         }
