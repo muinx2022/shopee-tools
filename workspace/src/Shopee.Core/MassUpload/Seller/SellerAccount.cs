@@ -60,6 +60,11 @@ public sealed class SellerAccount
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? ShopeeShopId { get; set; }
 
+    /// <summary>Id shop bên app check đơn (bảng <c>shops</c> của Hub) mà shop này được tự thêm từ đó. Dùng để không thêm trùng và để
+    /// nhận ra shop khi nối sau này. null = shop thêm tay / nhập BigSeller (không biết id bên check đơn).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OrdersShopId { get; set; }
+
     /// <summary>Khoá ảnh mới (GUID "N", 32 hex).</summary>
     public static string NewImageKey() => Guid.NewGuid().ToString("N");
 

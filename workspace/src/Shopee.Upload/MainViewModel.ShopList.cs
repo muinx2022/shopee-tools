@@ -313,10 +313,7 @@ public sealed partial class MainViewModel
     private void AddHubShopToList()
     {
         if (SelectedSyncRow is not { IsHubOnly: true, Hub: { } hub }) return;
-        var id = SellerFormMapper.NewId(Accounts.Select(a => a.Id),
-            x => Directory.Exists(ResolveProfileText(new AccountForm(x))),
-            [.. _loaded.RetiredIds, .. _retired]);
-        var f = SellerFormMapper.NewAccountForm(id);
+        var f = SellerFormMapper.NewAccountForm(NewAccountId());
         f.Label = hub.Info.Name?.Trim() ?? "";
         f.ShopeeShopId = hub.ShopId.ToString(CultureInfo.InvariantCulture);
         AddForm(f);                                          // gắn đúng shop Hub đang xem ⇒ dòng nhóm 2 biến mất, dòng mới nhận lựa chọn (shop Hub không đổi nên tick giữ nguyên)

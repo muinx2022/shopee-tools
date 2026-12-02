@@ -46,7 +46,7 @@ public sealed partial class MainViewModel
     partial void OnIsDeleteBusyChanged(bool value)
     {
         // Lúc đang tạo / huỷ yêu cầu: khoá ô lọc (bật-tắt, kỳ, tự nhập) và ô tick — lựa chọn / chế độ không được đổi giữa chừng.
-        foreach (var row in ShopeeProducts) row.SetLocked(value);
+        foreach (var row in _filteredRows) row.SetLocked(value);
         OnPropertyChanged(nameof(UnsoldControlsEnabled));
         OnDeleteSelectionChanged();
     }
@@ -90,7 +90,7 @@ public sealed partial class MainViewModel
 
     public string SelectedCountText => $"Đã chọn {_selectedUnsold.Count:N0} SP";
 
-    public string SelectAllText => $"Chọn tất cả ({ShopeeProducts.Count(r => r.CanSelect):N0})";
+    public string SelectAllText => $"Chọn tất cả ({_filteredRows.Count(r => r.CanSelect):N0})";
 
     public string DeleteButtonText => IsManualDeleteMode
         ? $"Xoá {_selectedUnsold.Count:N0} SP đã chọn khỏi Shopee"
@@ -120,7 +120,7 @@ public sealed partial class MainViewModel
 
     public bool CanCancelDeleteRequest => !IsDeleteBusy && _deleteCurrent is { Status: SellerShopDeleteStatuses.Pending };
 
-    private bool CanSelectAll() => ShowSelectColumn && !IsDeleteBusy && ShopeeProducts.Any(r => r.CanSelect);
+    private bool CanSelectAll() => ShowSelectColumn && !IsDeleteBusy && _filteredRows.Any(r => r.CanSelect);
 
     private bool CanClearSelection() => !IsDeleteBusy && _selectedUnsold.Count > 0;
 
@@ -153,12 +153,12 @@ public sealed partial class MainViewModel
     {
         if (selected && (!ShowSelectColumn || IsDeleteBusy))                       // phòng thủ: chưa ở chế độ chọn / đang tạo yêu cầu thì không nhận (trả ô tick về như cũ)
         {
-            ShopeeProducts.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(false);
+            _filteredRows.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(false);
             return;
         }
         if (!selected && IsDeleteBusy)
         {
-            ShopeeProducts.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(true);
+            _filteredRows.FirstOrDefault(r => r.ItemId == itemId)?.SetSelectedSilently(true);
             return;
         }
         if (selected) _selectedUnsold.Add(itemId);
@@ -170,7 +170,7 @@ public sealed partial class MainViewModel
     private void ResetDeleteSelection()
     {
         _selectedUnsold.Clear();
-        foreach (var row in ShopeeProducts) row.SetSelectedSilently(false);
+        foreach (var row in _filteredRows) row.SetSelectedSilently(false);
         OnDeleteSelectionChanged();
     }
 
@@ -188,7 +188,7 @@ public sealed partial class MainViewModel
     [RelayCommand(CanExecute = nameof(CanSelectAll))]
     private void SelectAllUnsold()
     {
-        foreach (var row in ShopeeProducts.Where(r => r.CanSelect))
+        foreach (var row in _filteredRows.Where(r => r.CanSelect))
         {
             _selectedUnsold.Add(row.ItemId);
             row.SetSelectedSilently(true);
@@ -201,7 +201,7 @@ public sealed partial class MainViewModel
     private void ClearUnsoldSelection()
     {
         _selectedUnsold.Clear();
-        foreach (var row in ShopeeProducts) row.SetSelectedSilently(false);
+        foreach (var row in _filteredRows) row.SetSelectedSilently(false);
         OnDeleteSelectionChanged();
     }
 
@@ -274,7 +274,7 @@ public sealed partial class MainViewModel
         }
 
         // 3) Hộp xác nhận.
-        var chon = ShopeeProducts.Where(r => _selectedUnsold.Contains(r.ItemId)).ToList();
+        var chon = _filteredRows.Where(r => _selectedUnsold.Contains(r.ItemId)).ToList();
         var ids = chon.Select(r => r.ItemId).ToList();
         var skus = string.Join(", ", chon.Take(5).Select(r => r.Sku.Length > 0 ? r.Sku : "(không SKU)"));
         var cauHoi = $"Tạo yêu cầu xoá {ids.Count:N0} SP khỏi Shopee?\n\n" +
@@ -302,7 +302,7 @@ public sealed partial class MainViewModel
     private async Task RequestManualDeleteCoreAsync(HubShopRow shop)
     {
         DeleteMessage = "";
-        var chon = ShopeeProducts.Where(r => r.CanSelect && _selectedUnsold.Contains(r.ItemId)).ToList();
+        var chon = _filteredRows.Where(r => r.CanSelect && _selectedUnsold.Contains(r.ItemId)).ToList();
         if (chon.Count == 0)
         {
             SetDeleteMessage(shop, "Chưa chọn SP nào — chưa tạo yêu cầu.");

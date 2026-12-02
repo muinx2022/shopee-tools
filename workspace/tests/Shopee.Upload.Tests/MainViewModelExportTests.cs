@@ -1198,11 +1198,11 @@ a_1.xlsx"]) with
         Assert.Equal((BatchRow.Short(At.AddDays(-9)), BatchRow.Short(At.AddDays(-1))), (r104.Created, r104.Modified));
         Assert.Contains("Lần đồng bộ cuối", vm.ShopeeProductsStatus);
 
-        vm.ShopeeSearch = "4790850";                           // tìm theo itemId gốc
+        vm.ShopeeSkuFilter = "4790850";                           // tìm theo itemId gốc
         Assert.Equal([103L], vm.ShopeeProducts.Select(r => r.ItemId));
-        vm.ShopeeSearch = "n0027";                             // theo SKU, không phân biệt hoa thường
+        vm.ShopeeSkuFilter = "n0027";                             // theo SKU, không phân biệt hoa thường
         Assert.Equal([101L, 102, 106], vm.ShopeeProducts.Select(r => r.ItemId));
-        vm.ShopeeSearch = "";
+        vm.ShopeeSkuFilter = "";
 
         vm.IsShopeeTabDraft = true;
         Assert.Equal([102L, 104], vm.ShopeeProducts.Select(r => r.ItemId));

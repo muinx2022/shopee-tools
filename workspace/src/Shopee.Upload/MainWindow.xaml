@@ -746,7 +746,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="270" />
                 <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="460" />
+                <ColumnDefinition Width="350" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" MinWidth="420" />
             </Grid.ColumnDefinitions>
@@ -982,19 +982,6 @@
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabDraftText}" IsChecked="{Binding IsShopeeTabDraft}" Margin="0,0,10,4" />
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabGoneText}" IsChecked="{Binding IsShopeeTabGone}" Margin="0,0,16,4" />
                             </WrapPanel>
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox Text="{Binding ShopeeSearch, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Tìm theo tên, SKU, itemId"
-                                         ToolTip="Tìm theo tên / SKU / itemId (mới hoặc gốc)" />
-                                <CheckBox Grid.Column="1" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
-                                          VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
-                                <Button Grid.Column="2" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
-                                        AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
-                            </Grid>
 
                             <!-- GĐ15 đợt 2 / 2b: chọn SP → tạo yêu cầu xoá trên Hub (extension xoá thật). Hiện ở chế độ thủ công (lọc tắt, có shop) hoặc khi lọc "không bán được" đang áp được; lọc bật mà không áp được thì ẩn.
                                  Gọn một dải (lưới SP phía dưới cần chỗ): nút chọn / đếm / nút yêu cầu xoá trên một hàng WrapPanel. -->
@@ -1045,10 +1032,33 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeProductsStatus}" />
-                    <ListView Grid.Row="1" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
+                    <!-- Thanh lọc phía trên lưới: Tên / SKU (gõ tới đâu lọc tới đó) + SKU trùng + Làm mới. -->
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Tên" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <TextBox Grid.Column="1" Text="{Binding ShopeeNameFilter, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Lọc theo tên SP"
+                                 ToolTip="Tên SP chứa chuỗi này (không phân biệt hoa thường)" />
+                        <TextBlock Grid.Column="2" Text="SKU" VerticalAlignment="Center" Margin="12,0,6,0" />
+                        <TextBox Grid.Column="3" Text="{Binding ShopeeSkuFilter, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Lọc theo SKU hoặc itemId"
+                                 ToolTip="SKU / itemId (mới hoặc gốc) chứa chuỗi này" />
+                        <CheckBox Grid.Column="4" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
+                                  VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
+                        <Button Grid.Column="5" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
+                                AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
+                    </Grid>
+                    <ListView Grid.Row="2" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="{x:Type ListViewItem}">
                                 <Style.Triggers>
@@ -1098,6 +1108,18 @@
                             </GridView>
                         </ListView.View>
                     </ListView>
+                    <!-- Phân trang dưới lưới: cỡ trang, Trước / Sau, tổng SP sau lọc, số SP đã chọn (lựa chọn giữ nguyên khi sang trang). -->
+                    <WrapPanel Grid.Row="3" Margin="0,8,0,0" AutomationProperties.Name="Phân trang">
+                        <TextBlock Text="Mỗi trang" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ComboBox Width="70" ItemsSource="{Binding PageSizes}" SelectedItem="{Binding ShopeePageSize}" Margin="0,0,12,0"
+                                  AutomationProperties.Name="Số SP mỗi trang" />
+                        <Button Padding="10,2" Content="‹ Trước" Command="{Binding PrevPageCommand}" AutomationProperties.Name="Trang trước" />
+                        <TextBlock VerticalAlignment="Center" Margin="10,0" Text="{Binding ShopeePageText}" AutomationProperties.Name="Trang hiện tại" />
+                        <Button Padding="10,2" Content="Sau ›" Command="{Binding NextPageCommand}" AutomationProperties.Name="Trang sau" />
+                        <TextBlock VerticalAlignment="Center" Margin="16,0,0,0" FontWeight="Medium" Text="{Binding ShopeeTotalText}" AutomationProperties.Name="Tổng SP sau lọc" />
+                        <TextBlock VerticalAlignment="Center" Margin="16,0,0,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
+                                   Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Số SP đã chọn (mọi trang)" />
+                    </WrapPanel>
                 </Grid>
             </Border>
         </Grid>

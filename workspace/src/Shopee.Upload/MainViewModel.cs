@@ -67,14 +67,16 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="uiState">Nhớ màn đang mở (GĐ10b). null = chỉ nhớ trong bộ nhớ.</param>
     /// <param name="now">Đồng hồ (cảnh báo đồng bộ quá 24 giờ); null = giờ máy.</param>
     /// <param name="delay">Độ trễ có huỷ được (debounce ô "Tự nhập" của bộ lọc không bán được); null = <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</param>
+    /// <param name="autoThemShopCheckDon">true = tự thêm vào danh sách mọi shop của app check đơn (đọc từ Hub) chưa có — lúc mở app, "Làm mới" và mỗi 5 phút (<see cref="TickDongBoNenAsync"/>). Mặc định false (test cũ không bị thêm shop lạ).</param>
     /// <param name="moShop">Client nút "Mở shop" (nhờ app check đơn mở shop qua named pipe). null = <see cref="DisabledMoShopClient"/> (báo chưa mở app check đơn, không chạm pipe).</param>
     public MainViewModel(SellerAccountStore store, Action<Action> ui, Func<string, bool> confirm,
         Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener>? openerFactory = null,
         IImportPrompts? prompts = null, Func<IReadOnlyList<BigSellerShopInfo>>? bigSellerShops = null,
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false)
     {
+        _autoThemShopCheckDon = autoThemShopCheckDon;
         ShowBrowserFeatures = showBrowserFeatures;
         _moShop = moShop ?? DisabledMoShopClient.Instance;
         Accounts.CollectionChanged += (_, _) => RebuildSyncRows();     // danh sách gộp ở màn Đồng bộ theo Accounts
@@ -340,13 +342,18 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ─────────────── danh sách tài khoản ───────────────
 
+    /// <summary>Mã mới (<c>seller-N</c>) cho shop thêm vào danh sách: bỏ qua mã đang trên form, mã đã xoá, mã <paramref name="extraUsed"/> (vd mã
+    /// vừa cấp trong cùng lượt) VÀ mọi mã mà thư mục profile mặc định <c>&lt;profiles&gt;\&lt;Id&gt;</c> đã có trên đĩa — để shop mới không bao giờ
+    /// dùng nhầm profile (cookie đăng nhập) của một shop khác đã bị xoá khỏi danh sách.</summary>
+    private string NewAccountId(IEnumerable<string>? extraUsed = null) =>
+        SellerFormMapper.NewId([.. Accounts.Select(a => a.Id), .. extraUsed ?? []],
+            id => Directory.Exists(ResolveProfileText(new AccountForm(id))),
+            [.. _loaded.RetiredIds, .. _retired]);
+
     [RelayCommand]
     private void Add()
     {
-        var id = SellerFormMapper.NewId(Accounts.Select(a => a.Id),
-            id => Directory.Exists(ResolveProfileText(new AccountForm(id))),
-            [.. _loaded.RetiredIds, .. _retired]);
-        var f = SellerFormMapper.NewAccountForm(id);
+        var f = SellerFormMapper.NewAccountForm(NewAccountId());
         AddForm(f);
         Selected = f;
         OnEdited();
@@ -387,10 +394,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             foreach (var item in plan.ToAdd)
             {
-                var id = SellerFormMapper.NewId(Accounts.Select(a => a.Id),
-                    x => Directory.Exists(ResolveProfileText(new AccountForm(x))),
-                    [.. _loaded.RetiredIds, .. _retired]);
-                var f = BigSellerShopImport.NewForm(item, id);
+                var f = BigSellerShopImport.NewForm(item, NewAccountId());
                 AddForm(f);
                 first ??= f;
             }
@@ -475,6 +479,9 @@ public sealed partial class MainViewModel : ObservableObject
                   "Nếu shop này đã đồng bộ, nó vẫn hiện ở nhóm \"Đã đồng bộ, chưa thêm vào danh sách\" để thêm lại."))
             return;
         var i = Accounts.IndexOf(f);
+        // Shop tự thêm từ app check đơn: nhớ id bên đó để lần sau không tự thêm lại (thêm tay lại vẫn được).
+        if (_loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, f.Id, StringComparison.OrdinalIgnoreCase))?.OrdersShopId is { } ordersId)
+            _uiState.AddDeletedOrdersShopId(ordersId);
         f.Edited -= OnEdited;
         f.PropertyChanged -= OnAccountPropertyChanged;
         // Tab Xuất Excel vẫn chọn shop kế như cũ; màn Đồng bộ KHÔNG nhảy theo (đã chọn dòng nhóm 2 vừa rơi hoặc bỏ chọn ở ReconcileSelection) — hai thứ không kéo nhau.

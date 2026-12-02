@@ -106,7 +106,7 @@ public sealed class MainWindowScreensTests
                 Assert.Equal(2, vm.ShopeeProducts.Count);   // tab Tất cả = SP còn (SP thứ 3 đã mất)
 
                 vm.IsShopeeTabGone = true;
-                vm.ShopeeSearch = "x";
+                vm.ShopeeNameFilter = "x";
                 w.UpdateLayout();
                 vm.IsConfigScreen = true;
                 w.UpdateLayout();

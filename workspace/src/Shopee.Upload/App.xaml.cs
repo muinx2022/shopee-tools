@@ -12,6 +12,7 @@ public partial class App : Application
 {
     private MainViewModel? _vm;
     private VideoServer? _videoServer;
+    private DispatcherTimer? _syncTimer;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -36,11 +37,13 @@ public partial class App : Application
                 showBrowserFeatures: UploadFeatures.ShowBrowserFeatures,
                 shopeeShops: new ShopeeShopsService(),
                 uiState: new UploadUiState(UploadUiState.DefaultPath()),
-                moShop: new MoShopClient());   // nút "Mở shop": pipe cục bộ tới app check đơn (chỉ nối khi user bấm)
+                moShop: new MoShopClient(),
+                autoThemShopCheckDon: true);   // nút "Mở shop": pipe cục bộ tới app check đơn (chỉ nối khi user bấm)
             if (ExportService.HubInitError is { } hubError) _vm.Log($"Không nối được Hub lúc mở app: {hubError}");
             var window = new MainWindow(_vm);
             MainWindow = window;
             window.Show();
+            StartBackgroundSync();
             StartVideoServer(export);
         }
         catch (Exception ex)
@@ -82,8 +85,21 @@ public partial class App : Application
             ? await hub.GetHarvestedByItemsAsync(itemIds, ct)
             : throw new InvalidOperationException("Chưa nối Hub.");
 
+    /// <summary>Mỗi 5 phút: thử đọc lại danh sách shop Hub nếu lần trước lỗi, và tự thêm shop mới của app check đơn (<see cref="MainViewModel.TickDongBoNenAsync"/>).</summary>
+    private void StartBackgroundSync()
+    {
+        _syncTimer = new DispatcherTimer { Interval = MainViewModel.ChuKyDongBoNen };
+        _syncTimer.Tick += async (_, _) =>
+        {
+            if (_vm is { } vm) await vm.TickDongBoNenAsync();
+        };
+        _syncTimer.Start();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        try { _syncTimer?.Stop(); } catch { /* đang thoát */ }
+        _syncTimer = null;
         try { _videoServer?.Dispose(); } catch { /* đang thoát */ }
         base.OnExit(e);
     }

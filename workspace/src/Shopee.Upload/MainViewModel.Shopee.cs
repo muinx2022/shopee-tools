@@ -224,6 +224,12 @@ public sealed partial class MainViewModel
     /// <summary>Đã từng tải danh sách shop check đơn THÀNH CÔNG ít nhất một lần (cùng <see cref="_ordersShopsLoadFailed"/> = lần gần nhất có lỗi → quyết định "đã tải" hay "chưa tải / tải lỗi").</summary>
     private bool _ordersShopsLoadedOnce;
 
+    private readonly bool _autoThemShopCheckDon;
+
+    /// <summary>Số lượt <see cref="RefreshShopeeShopsAsync"/> đang chạy (lượt nền bỏ qua khi &gt; 0) và cờ lượt nền đang chạy.</summary>
+    private int _refreshing;
+    private bool _tickBusy;
+
     // ─────────────── chọn màn ───────────────
 
     [ObservableProperty]
@@ -281,8 +287,51 @@ public sealed partial class MainViewModel
     /// <summary>Lọc "Chỉ SKU trùng" (trong tab đang chọn).</summary>
     [ObservableProperty] private bool _shopeeDuplicatesOnly;
 
-    /// <summary>Ô tìm theo tên / SKU / itemId (mới hoặc gốc), không phân biệt hoa thường.</summary>
-    [ObservableProperty] private string _shopeeSearch = "";
+    /// <summary>Ô lọc "Tên" phía trên lưới SP: tên SP chứa chuỗi, không phân biệt hoa thường.</summary>
+    [ObservableProperty] private string _shopeeNameFilter = "";
+
+    /// <summary>Ô lọc "SKU": SKU hoặc itemId (mới hoặc gốc) chứa chuỗi, không phân biệt hoa thường.</summary>
+    [ObservableProperty] private string _shopeeSkuFilter = "";
+
+    /// <summary>Cỡ trang của lưới SP (50 / 100 / 200), nhớ trong <see cref="UploadUiState"/>.</summary>
+    public IReadOnlyList<int> PageSizes => PhanTrangSp.CoTrang;
+
+    [ObservableProperty] private int _shopeePageSize = PhanTrangSp.MacDinh;
+
+    /// <summary>Trang hiện tại (từ 1). Đổi bộ lọc / shop / cỡ trang thì về trang 1; làm mới dữ liệu thì chỉ kẹp lại.</summary>
+    [ObservableProperty] private int _shopeePage = 1;
+
+    [ObservableProperty] private string _shopeePageText = "Trang 1 / 1";
+    [ObservableProperty] private string _shopeeTotalText = "0 SP";
+
+    /// <summary>Mọi dòng sau khi lọc (không chỉ trang hiện tại) — lựa chọn / "Chọn tất cả" / xoá luôn tính trên tập này.</summary>
+    private List<ShopeeProductRow> _filteredRows = [];
+
+    private int ShopeePageCount => PhanTrangSp.SoTrang(_filteredRows.Count, ShopeePageSize);
+
+    private void GoFirstPage() => ShopeePage = 1;
+
+    private bool _loadingPageSize;
+
+    partial void OnShopeePageSizeChanged(int value)
+    {
+        var ok = PhanTrangSp.ChuanCoTrang(value);
+        if (ok != value) { ShopeePageSize = ok; return; }
+        if (_loadingPageSize) return;
+        _uiState.SavePageSize(ok);
+        GoFirstPage();
+        ApplyShopeeFilter();
+    }
+
+    private bool CanPrevPage() => ShopeePage > 1;
+
+    private bool CanNextPage() => ShopeePage < ShopeePageCount;
+
+    [RelayCommand(CanExecute = nameof(CanPrevPage))]
+    private void PrevPage() { ShopeePage--; ShowPage(); }
+
+    [RelayCommand(CanExecute = nameof(CanNextPage))]
+    private void NextPage() { ShopeePage++; ShowPage(); }
 
     [ObservableProperty] private string _shopeeTabAllText = "Tất cả";
     [ObservableProperty] private string _shopeeTabLiveText = "Đang hoạt động";
@@ -400,6 +449,7 @@ public sealed partial class MainViewModel
     partial void OnUnsoldFilterOnChanged(bool value)
     {
         ResetDeleteSelection();                              // tắt / bật lọc: tập chọn xoá không còn nghĩa
+        GoFirstPage();
         OnPropertyChanged(nameof(UnsoldControlsEnabled));
         EnsureSalesForDays();
         ApplyShopeeFilter();
@@ -408,6 +458,7 @@ public sealed partial class MainViewModel
     partial void OnUnsoldPeriodChanged(UnsoldPeriodOption value)
     {
         ResetDeleteSelection();                              // đổi số ngày: tập chọn cũ là của khoảng ngày khác
+        GoFirstPage();
         EnsureSalesForDays();
         ApplyShopeeFilter();
     }
@@ -415,6 +466,7 @@ public sealed partial class MainViewModel
     partial void OnUnsoldCustomDaysChanged(string value)
     {
         ResetDeleteSelection();
+        GoFirstPage();
         EnsureSalesForDays(debounce: true);            // gõ ô "Tự nhập": đợi gõ xong rồi mới đọc
         ApplyShopeeFilter();
     }
@@ -424,11 +476,13 @@ public sealed partial class MainViewModel
     public bool IsShopeeTabDraft { get => ShopeeTab == ShopeeProductTab.Draft; set { if (value) ShopeeTab = ShopeeProductTab.Draft; } }
     public bool IsShopeeTabGone { get => ShopeeTab == ShopeeProductTab.Gone; set { if (value) ShopeeTab = ShopeeProductTab.Gone; } }
 
-    partial void OnShopeeTabChanged(ShopeeProductTab value) => ApplyShopeeFilter();
+    partial void OnShopeeTabChanged(ShopeeProductTab value) { GoFirstPage(); ApplyShopeeFilter(); }
 
-    partial void OnShopeeDuplicatesOnlyChanged(bool value) => ApplyShopeeFilter();
+    partial void OnShopeeDuplicatesOnlyChanged(bool value) { GoFirstPage(); ApplyShopeeFilter(); }
 
-    partial void OnShopeeSearchChanged(string value) => ApplyShopeeFilter();
+    partial void OnShopeeNameFilterChanged(string value) { GoFirstPage(); ApplyShopeeFilter(); }
+
+    partial void OnShopeeSkuFilterChanged(string value) { GoFirstPage(); ApplyShopeeFilter(); }
 
     private long? _prevHubShopId;
 
@@ -438,6 +492,7 @@ public sealed partial class MainViewModel
     {
         // Đổi shop: bỏ chọn, bỏ tick, bỏ khối trạng thái yêu cầu xoá của shop trước. "Làm mới" tạo đối tượng shop Hub mới của CÙNG shop (cùng ShopId): giữ thông báo xoá của shop đó.
         ResetDeleteState(keepMessage: value is not null && value.ShopId == _prevHubShopId);
+        if (value?.ShopId != _prevHubShopId) GoFirstPage();      // đổi sang shop khác thì về trang 1 (làm mới cùng shop thì giữ trang)
         OnPropertyChanged(nameof(HasSelectedHubShop));
         if (!_applyingRows) AlignRowToHub(value);            // gán thẳng (không qua dòng): kéo dòng chọn theo
         _shopeeAll = [];
@@ -455,6 +510,9 @@ public sealed partial class MainViewModel
         if (delay is not null) _delay = delay;
         _shopee = shopee ?? DisabledShopeeShopsService.Instance;
         _uiState = uiState ?? new UploadUiState(null);
+        _loadingPageSize = true;
+        try { ShopeePageSize = PhanTrangSp.ChuanCoTrang(_uiState.LoadPageSize() ?? PhanTrangSp.MacDinh); }
+        finally { _loadingPageSize = false; }
         if (now is not null) _now = now;
         // Nhớ màn đang mở; lần đầu (chưa lưu) mở màn Xuất Excel.
         _loadingScreen = true;
@@ -555,6 +613,13 @@ public sealed partial class MainViewModel
     [RelayCommand]
     internal async Task RefreshShopeeShopsAsync()
     {
+        _refreshing++;
+        try { await RefreshShopeeShopsCoreAsync(); }
+        finally { _refreshing--; }
+    }
+
+    private async Task RefreshShopeeShopsCoreAsync()
+    {
         var ticket = ++_hubListLoad;
         IReadOnlyList<SellerShopInfo> shops;
         try { shops = await _shopee.ListShopsAsync(); }
@@ -564,6 +629,7 @@ public sealed partial class MainViewModel
             return;
         }
         await LoadOrdersShopsAsync();
+        if (!_ordersShopsLoadFailed) ThemShopTuCheckDon(shops);     // trước khi dựng danh sách: shop mới có mặt ngay ở lượt gắn theo tên bên dưới
         if (ticket != _hubListLoad) return;                  // có lượt làm mới mới hơn: kết quả cũ về muộn không được đè lên
         var now = _now();
         var matched = new List<string>();
@@ -856,12 +922,8 @@ public sealed partial class MainViewModel
             _ => active,
         };
         if (ShopeeDuplicatesOnly) rows = rows.Where(Dup);
-        var q = ShopeeSearch.Trim();
-        if (q.Length > 0)
-            rows = rows.Where(p => (p.Name ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
-                                   || (p.ParentSku ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
-                                   || p.ItemId.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal)
-                                   || (Source(p)?.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ?? false));
+        if (!string.IsNullOrWhiteSpace(ShopeeNameFilter)) rows = rows.Where(p => PhanTrangSp.KhopTen(p.Name, ShopeeNameFilter));
+        if (!string.IsNullOrWhiteSpace(ShopeeSkuFilter)) rows = rows.Where(p => PhanTrangSp.KhopSku(p.ParentSku, p.ItemId, Source(p), ShopeeSkuFilter));
         // GĐ15: lọc "không bán được trong N ngày" chồng lên tab / ô tìm (kết quả luôn là SP đang hoạt động). Bật lọc mà KHÔNG áp được
         // (chưa ghép, đang đọc, lỗi, ngày sai…) thì lưới RỖNG kèm lý do — không quay về hiện toàn bộ SP.
         KetQuaLocKhongBan? unsold = null;
@@ -882,14 +944,26 @@ public sealed partial class MainViewModel
         // Đợt 2b: chế độ thủ công (lọc tắt, đang xem một shop) cũng giữ tập chọn — chỉ SP tick được (đang hoạt động, chưa mất) và đang hiện trên lưới.
         if (UnsoldFilterOn ? block is null : SelectedHubShop is not null) _selectedUnsold.IntersectWith(shown.Where(LaSpXoaDuoc).Select(p => p.ItemId));
         else _selectedUnsold.Clear();
-        ShopeeProducts.Clear();
-        foreach (var p in shown)
-            ShopeeProducts.Add(new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy));
-        OnDeleteSelectionChanged();
+        _filteredRows = shown.Select(p => new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy)).ToList();
+        ShowPage();                                          // lưới chỉ giữ trang hiện tại; lựa chọn nằm ở _selectedUnsold nên không mất khi sang trang
         ShopeeTabAllText = $"Tất cả ({active.Count})";
         ShopeeTabLiveText = $"Đang hoạt động ({active.Count(p => p.Status == SellerShopStatuses.Live)})";
         ShopeeTabDraftText = $"Bản nháp ({active.Count(p => p.Status == SellerShopStatuses.Draft)})";
         ShopeeTabGoneText = $"Không còn ({_shopeeAll.Count - active.Count})";
+    }
+
+    /// <summary>Đổ trang hiện tại (đã kẹp) từ <see cref="_filteredRows"/> vào <see cref="ShopeeProducts"/> + cập nhật chữ trang / tổng / nút.</summary>
+    private void ShowPage()
+    {
+        var page = PhanTrangSp.KepTrang(ShopeePage, _filteredRows.Count, ShopeePageSize);
+        if (page != ShopeePage) ShopeePage = page;
+        ShopeeProducts.Clear();
+        foreach (var row in PhanTrangSp.Cat(_filteredRows, page, ShopeePageSize)) ShopeeProducts.Add(row);
+        ShopeePageText = $"Trang {page} / {ShopeePageCount}";
+        ShopeeTotalText = $"{_filteredRows.Count:N0} SP";
+        PrevPageCommand.NotifyCanExecuteChanged();
+        NextPageCommand.NotifyCanExecuteChanged();
+        OnDeleteSelectionChanged();
     }
 
     /// <summary>Dòng tổng + các cảnh báo dữ liệu của bộ lọc "Không bán được trong" + cờ <see cref="CoCanhBaoDuLieu"/>.</summary>

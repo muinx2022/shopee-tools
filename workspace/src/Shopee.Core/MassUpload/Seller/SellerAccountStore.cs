@@ -118,6 +118,32 @@ public sealed class SellerAccountStore
         lock (_lock) return JsonAtomicFile.Save(_path, loaded, JsonOpts, _log);
     }
 
+    /// <summary>Đọc LẠI file từ đĩa, thêm các tài khoản do <paramref name="build"/> trả về (nhận dữ liệu vừa đọc để tránh trùng mã / trùng shop)
+    /// rồi ghi nguyên tử — KHÔNG đụng gì khác trong file (không lưu thay form đang sửa của app). Gán khoá ảnh cho tài khoản chưa có.
+    /// Trả danh sách đã thêm; rỗng = không thêm gì (không ghi). File hỏng (bị đổi tên) → trả rỗng, không ghi. Lỗi đọc / ghi → NÉM / trả rỗng.
+    /// Toàn bộ nằm trong một khoá nên không lẫn với <see cref="Save"/> cùng tiến trình.</summary>
+    public IReadOnlyList<SellerAccount> AppendAccounts(Func<SellerAccountsData, IReadOnlyList<SellerAccount>> build)
+    {
+        lock (_lock)
+        {
+            var data = Load();
+            if (LastCorruptBackupPath is not null) return [];
+            var add = build(data);
+            if (add.Count == 0) return [];
+            foreach (var a in add)
+            {
+                a.ImageKey ??= SellerAccount.NewImageKey();
+                data.Accounts.Add(a);
+            }
+            if (!JsonAtomicFile.Save(_path, data, JsonOpts, _log))
+            {
+                _log?.Invoke($"Không ghi được {Path.GetFileName(_path)} khi tự thêm shop.");
+                return [];
+            }
+            return add;
+        }
+    }
+
     /// <summary>Kiểm rồi ghi nguyên tử. Có lỗi → KHÔNG ghi. <paramref name="browserChecks"/>: xem <see cref="Validate"/>.</summary>
     public SellerAccountsSaveResult Save(SellerAccountsData data, bool browserChecks = true)
     {

@@ -2,39 +2,109 @@ using System.Text.Json;
 
 namespace Shopee.Upload.Services;
 
-/// <summary>Trạng thái giao diện lưu CỤC BỘ trên máy (GĐ10b): màn đang mở. File riêng (<c>upload\ui-state.json</c>), không lẫn vào
-/// <c>seller-accounts.json</c>. <c>null</c> đường dẫn = chỉ nhớ trong bộ nhớ (test). Đọc / ghi lỗi thì bỏ qua — chỉ là tiện ích.</summary>
+/// <summary>Trạng thái giao diện lưu CỤC BỘ trên máy: màn đang mở (GĐ10b) và danh sách id shop check đơn mà user đã xoá khỏi danh sách (để
+/// không tự thêm lại). File riêng (<c>upload\ui-state.json</c>), không lẫn vào <c>seller-accounts.json</c>. <c>null</c> đường dẫn = chỉ nhớ
+/// trong bộ nhớ (test). Đọc / ghi lỗi thì bỏ qua — chỉ là tiện ích. Ghi luôn ghi CẢ HAI phần để phần này không xoá mất phần kia.</summary>
 public sealed class UploadUiState(string? path)
 {
+    private readonly object _lock = new();
     private string? _screen;
+    private readonly HashSet<long> _deletedOrdersShopIds = [];
+    private bool _loaded;
+    private int? _pageSize;
 
     /// <summary>File mặc định: <c>&lt;SuitePaths.Root&gt;\upload\ui-state.json</c>.</summary>
     public static string DefaultPath() =>
         Path.Combine(Shopee.Core.Infrastructure.SuitePaths.ModuleDir("upload"), "ui-state.json");
 
+    /// <summary>Đọc file một lần (lỗi / file hỏng → coi như trống).</summary>
+    private void EnsureLoaded()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        if (path is null) return;
+        try
+        {
+            if (!File.Exists(path)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            // File sửa tay / hỏng: gốc không phải object thì coi như chưa lưu (TryGetProperty trên mảng / số sẽ ném).
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            if (doc.RootElement.TryGetProperty("screen", out var s) && s.ValueKind == JsonValueKind.String) _screen = s.GetString();
+            if (doc.RootElement.TryGetProperty("pageSize", out var ps) && ps.ValueKind == JsonValueKind.Number && ps.TryGetInt32(out var psv)) _pageSize = psv;
+            if (doc.RootElement.TryGetProperty("deletedOrdersShopIds", out var d) && d.ValueKind == JsonValueKind.Array)
+                foreach (var e in d.EnumerateArray())
+                    if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var id)) _deletedOrdersShopIds.Add(id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* coi như trống */ }
+    }
+
     /// <summary>Màn đã lưu (tên enum <see cref="AppScreen"/>); null = chưa có.</summary>
     public string? LoadScreen()
     {
-        if (path is null) return _screen;
-        try
+        lock (_lock)
         {
-            if (!File.Exists(path)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            // File sửa tay / hỏng: gốc không phải object thì coi như chưa lưu (TryGetProperty trên mảng / số sẽ ném).
-            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("screen", out var s)
-                   && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            EnsureLoaded();
+            return _screen;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
     public void SaveScreen(string screen)
     {
-        _screen = screen;
+        lock (_lock)
+        {
+            EnsureLoaded();
+            _screen = screen;
+            Write();
+        }
+    }
+
+    /// <summary>Cỡ trang lưới SP đã nhớ; null = chưa có.</summary>
+    public int? LoadPageSize()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return _pageSize;
+        }
+    }
+
+    public void SavePageSize(int size)
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (_pageSize == size) return;
+            _pageSize = size;
+            Write();
+        }
+    }
+
+    /// <summary>Id shop check đơn user đã xoá khỏi danh sách — không tự thêm lại.</summary>
+    public IReadOnlyCollection<long> LoadDeletedOrdersShopIds()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return [.. _deletedOrdersShopIds];
+        }
+    }
+
+    public void AddDeletedOrdersShopId(long id)
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (_deletedOrdersShopIds.Add(id)) Write();
+        }
+    }
+
+    private void Write()
+    {
         if (path is null) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(new { screen }));
+            File.WriteAllText(path, JsonSerializer.Serialize(new { screen = _screen, pageSize = _pageSize, deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray() }));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* không lưu được thì lần sau mở màn mặc định */ }
     }

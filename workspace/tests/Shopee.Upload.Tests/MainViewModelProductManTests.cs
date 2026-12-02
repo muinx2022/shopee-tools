@@ -502,9 +502,9 @@ public sealed class MainViewModelProductManTests : IDisposable
         var vm = await MoShop(NewVm(ShopDaGhep()), 7);
         vm.UnsoldFilterOn = true;
 
-        vm.ShopeeSearch = "SP 3";
+        vm.ShopeeNameFilter = "SP 3";
         Assert.Equal([3L], vm.ShopeeProducts.Select(r => r.ItemId));
-        vm.ShopeeSearch = "";
+        vm.ShopeeNameFilter = "";
         vm.IsShopeeTabDraft = true;                                                  // nháp không bao giờ nằm trong kết quả lọc
         Assert.Empty(vm.ShopeeProducts);
         vm.IsShopeeTabLive = true;
@@ -1072,11 +1072,11 @@ public sealed class MainViewModelProductManTests : IDisposable
         var (vm, _) = await LocSan();
         Tick(vm, 1, 3);
 
-        vm.ShopeeSearch = "SP 1";                                   // ô tìm che mất SP 3 khỏi lưới
+        vm.ShopeeNameFilter = "SP 1";                                   // ô tìm che mất SP 3 khỏi lưới
 
         Assert.Equal([1L], vm.ShopeeProducts.Select(r => r.ItemId));
         Assert.Equal(1, vm.SelectedCount);
-        vm.ShopeeSearch = "";
+        vm.ShopeeNameFilter = "";
         Assert.Equal([true, false], vm.ShopeeProducts.Select(r => r.IsSelected));   // SP 3 không tự chọn lại
         Assert.Equal(1, vm.SelectedCount);
     }
@@ -1931,11 +1931,11 @@ public sealed class MainViewModelProductManTests : IDisposable
         var (vm, _) = await ThuCong();
         vm.SelectAllUnsoldCommand.Execute(null);
 
-        vm.ShopeeSearch = "SP 2";
+        vm.ShopeeNameFilter = "SP 2";
 
         Assert.Equal([2L], vm.ShopeeProducts.Select(r => r.ItemId));
         Assert.Equal(1, vm.SelectedCount);
-        vm.ShopeeSearch = "";
+        vm.ShopeeNameFilter = "";
         Assert.Equal(1, vm.SelectedCount);
         Assert.Equal([false, true, false, false, false], vm.ShopeeProducts.Select(r => r.IsSelected));
     }
