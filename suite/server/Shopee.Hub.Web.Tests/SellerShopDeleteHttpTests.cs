@@ -132,7 +132,7 @@ public sealed class SellerShopDeleteHttpTests : IClassFixture<HarvestHubApp>
                 return await cmd.ExecuteScalarAsync();
             }
             Assert.Equal(2L, await One("SELECT count(*) FROM information_schema.tables WHERE table_name IN ('seller_shop_delete_requests', 'seller_shop_delete_request_items')"));
-            Assert.Equal(12, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            Assert.Equal(13, (int)(await One("SELECT max(version) FROM schema_version"))!);   // 13 = migration của đọc dần vòng sửa 2 (removed_at); 10 / 12 vẫn được kiểm riêng bên dưới
             Assert.Equal(1L, await One("SELECT count(*) FROM information_schema.columns WHERE table_name = 'seller_shop_delete_requests' AND column_name = 'mode'"));
             Assert.Equal(1L, await One("SELECT count(*) FROM information_schema.columns WHERE table_name = 'seller_shop_delete_requests' AND column_name IN ('allow_order_gap', 'orders_shop_id')"));   // chỉ còn orders_shop_id: allow_order_gap đã bị bỏ
 
@@ -1265,7 +1265,7 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
                 await using var cmd = new NpgsqlCommand(sql, c);
                 return await cmd.ExecuteScalarAsync();
             }
-            Assert.Equal(12, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            Assert.Equal(13, (int)(await One("SELECT max(version) FROM schema_version"))!);   // 13 = migration của đọc dần vòng sửa 2 (removed_at); 10 / 12 vẫn được kiểm riêng bên dưới
             // Đưa về hình trước migration 12 (DB đã deploy bản 11): bỏ cột + bản ghi version 12, có một yêu cầu cũ.
             await Exec("ALTER TABLE seller_shop_delete_requests DROP COLUMN mode; DELETE FROM schema_version WHERE version = 12; INSERT INTO seller_shop_delete_requests (shop_id, status, days) VALUES (1, 'pending', 30);");
             await using (var pdb = new ProductDb(conn)) await pdb.InitAsync(CancellationToken.None);

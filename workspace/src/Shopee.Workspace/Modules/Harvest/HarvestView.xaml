@@ -192,6 +192,30 @@
                 </Button>
             </WrapPanel>
 
+            <!-- Đẩy ảnh + video đã lưu trên ổ lên Hub (chạy nền; bấm được cả khi đang cào, không bị huỷ khi bấm Chạy / Dừng cào). -->
+            <WrapPanel>
+                <Button Style="{StaticResource actionBtn}" Command="{Binding PushMediaCommand}"
+                        ToolTip="Đẩy ảnh + video của SP đã cào (đang nằm trên ổ máy này) lên Hub để máy xuất Excel lấy. Chỉ đẩy SP chưa đẩy và phần Hub còn thiếu; có hộp xác nhận trước khi đẩy.">
+                    <TextBlock Style="{StaticResource btnLabel}" Text="Đẩy media lên Hub" />
+                </Button>
+                <Button Style="{StaticResource actionBtn}" Command="{Binding StopPushCommand}"
+                        ToolTip="Dừng lượt đẩy đang chạy (phần đã xong được giữ, bấm đẩy lại sẽ đẩy tiếp).">
+                    <TextBlock Style="{StaticResource btnLabel}" Text="Dừng đẩy" />
+                </Button>
+                <CheckBox Content="Tự đẩy khi cào xong" IsChecked="{Binding AutoPushMedia}" VerticalAlignment="Center" Margin="6,0,14,8"
+                          ToolTip="Lượt cào kết thúc tự nhiên (không bấm Dừng, không lỗi hạ tầng) thì tự đẩy ảnh + video lên Hub, chạy nền." />
+                <CheckBox Content="Chỉ SP của các sheet đã tick" IsChecked="{Binding PushOnlyChecked}" VerticalAlignment="Center" Margin="0,0,14,8"
+                          ToolTip="Chỉ đẩy SP nằm trong dải Từ dòng – Đến dòng của các sheet đã tick (áp cho lần bấm tay)." />
+                <CheckBox Content="Kiểm lại cả SP đã đẩy (Hub vừa bị dọn / video quá 30 ngày)" IsChecked="{Binding PushRecheckAll}" VerticalAlignment="Center" Margin="0,0,14,8"
+                          ToolTip="Bỏ qua sổ đẩy: hỏi Hub thật rồi đẩy phần Hub còn thiếu. Dùng khi Hub vừa bị dọn ảnh / video. Video trên Hub tự hết hạn sau 30 ngày — khi đó tick ô này để đẩy lại." />
+            </WrapPanel>
+            <TextBlock Text="{Binding PushLine}" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,2"
+                       Visibility="{Binding PushLine, Converter={StaticResource StringToVis}}" />
+            <TextBlock Text="{Binding PushNote}" FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource WarningBrush}" Margin="0,0,0,2"
+                       Visibility="{Binding PushNote, Converter={StaticResource StringToVis}}" />
+            <TextBlock Text="{Binding HubSpaceLine}" FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4"
+                       Visibility="{Binding HubSpaceLine, Converter={StaticResource StringToVis}}" />
+
             <!-- Trạng thái Hub: đã nối / chưa nối + nút tới Cài đặt → Kết nối Hub. -->
             <DockPanel Margin="0,0,0,4">
                 <Button DockPanel.Dock="Right" Style="{StaticResource actionBtn}" Margin="8,0,0,0" VerticalAlignment="Top"

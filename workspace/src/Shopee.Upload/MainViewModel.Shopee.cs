@@ -189,6 +189,9 @@ public sealed partial class MainViewModel
     private int _shopeeLoad;
     private Func<DateTimeOffset> _now = () => DateTimeOffset.Now;
 
+    /// <summary>Bộ đếm lượt làm mới danh sách shop Hub: lượt cũ về muộn bị bỏ.</summary>
+    private int _hubListLoad;
+
     /// <summary>Shop (Id) app đã TỰ gắn shop_id trong phiên chạy này — không tự gắn lại lần nữa (user xoá trắng thì để trắng).</summary>
     private readonly HashSet<string> _autoLinked = new(StringComparer.OrdinalIgnoreCase);
 
@@ -218,6 +221,9 @@ public sealed partial class MainViewModel
     /// <summary>Lần tải danh sách shop check đơn gần nhất thất bại (không phải "shop không còn trong danh sách").</summary>
     private bool _ordersShopsLoadFailed;
 
+    /// <summary>Đã từng tải danh sách shop check đơn THÀNH CÔNG ít nhất một lần (cùng <see cref="_ordersShopsLoadFailed"/> = lần gần nhất có lỗi → quyết định "đã tải" hay "chưa tải / tải lỗi").</summary>
+    private bool _ordersShopsLoadedOnce;
+
     // ─────────────── chọn màn ───────────────
 
     [ObservableProperty]
@@ -243,6 +249,7 @@ public sealed partial class MainViewModel
     partial void OnScreenChanged(AppScreen value)
     {
         if (!_loadingScreen) _uiState.SaveScreen(value.ToString());
+        NotifyRowActions();                                  // nút Xoá / Bật-Tắt khoá theo dòng chọn chỉ trên màn Đồng bộ
     }
 
     // ─────────────── dữ liệu ───────────────
@@ -423,9 +430,16 @@ public sealed partial class MainViewModel
 
     partial void OnShopeeSearchChanged(string value) => ApplyShopeeFilter();
 
+    private long? _prevHubShopId;
+
+    partial void OnSelectedHubShopChanging(HubShopRow? oldValue, HubShopRow? newValue) => _prevHubShopId = oldValue?.ShopId;
+
     partial void OnSelectedHubShopChanged(HubShopRow? value)
     {
-        ResetDeleteState();                                  // đổi shop: bỏ chọn, bỏ tick, bỏ khối trạng thái yêu cầu xoá của shop trước
+        // Đổi shop: bỏ chọn, bỏ tick, bỏ khối trạng thái yêu cầu xoá của shop trước. "Làm mới" tạo đối tượng shop Hub mới của CÙNG shop (cùng ShopId): giữ thông báo xoá của shop đó.
+        ResetDeleteState(keepMessage: value is not null && value.ShopId == _prevHubShopId);
+        OnPropertyChanged(nameof(HasSelectedHubShop));
+        if (!_applyingRows) AlignRowToHub(value);            // gán thẳng (không qua dòng): kéo dòng chọn theo
         _shopeeAll = [];
         _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
         _salesCts?.Cancel();
@@ -469,7 +483,7 @@ public sealed partial class MainViewModel
             : $"https://banhang.shopee.vn/portal/product/{p.ItemId.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>shop_id đang gắn của một shop trong app (đọc từ form); null = chưa gắn / ô sai.</summary>
-    private static long? LinkedShopId(AccountForm? f) =>
+    internal static long? LinkedShopId(AccountForm? f) =>
         f is not null && long.TryParse(f.ShopeeShopId.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
 
     private static string SkuKey(string sku) => sku.Trim().ToUpperInvariant();
@@ -479,6 +493,11 @@ public sealed partial class MainViewModel
     partial void OnPickedShopeeShopChanged(HubShopRow? value)
     {
         if (_syncingPick || value is null || Selected is not { } f) return;
+        if (!ActionTargetAllowed(f))
+        {
+            UpdateLinkedText();                              // chọn dòng nhóm 2: ô ẩn, không được sửa `Selected` ẩn — trả ô về đúng shop đang gắn
+            return;
+        }
         var text = value.ShopId.ToString(CultureInfo.InvariantCulture);
         if (f.ShopeeShopId != text)
         {
@@ -523,48 +542,51 @@ public sealed partial class MainViewModel
     private void ViewLinkedShopeeShop()
     {
         var id = LinkedShopId(Selected);
-        if (HubShops.FirstOrDefault(s => s.ShopId == id) is not { } shop) return;
-        SelectedHubShop = shop;
+        if (HubShops.All(s => s.ShopId != id) || Selected is not { } f) return;
+        if (_appRows.TryGetValue(f, out var row)) SelectedSyncRow = row;      // dòng của shop đang chọn → Selected + shop Hub đúng
         Screen = AppScreen.ShopeeSync;
     }
 
     // ─────────────── đọc Hub ───────────────
 
-    /// <summary>Đọc lại danh sách shop đã đồng bộ (giữ shop đang xem), rồi gợi ý gắn cho shop CHƯA gắn: tên shop Shopee (Hub) trùng
+    /// <summary>Đọc lại danh sách shop đã đồng bộ (giữ NGUYÊN dòng đang chọn — không tự nhảy sang shop nào; làm mới trả chậm thì lượt cũ bị bỏ), rồi gợi ý gắn cho shop CHƯA gắn: tên shop Shopee (Hub) trùng
     /// <c>ShopeeLogin</c> hoặc nhãn (không phân biệt hoa thường) và chỉ đúng MỘT shop khớp → tự điền + báo (chưa lưu). Mỗi shop chỉ được
     /// tự điền MỘT lần trong một phiên chạy app — user xoá trắng thì không điền lại. Nhiều / không khớp → để user chọn.</summary>
     [RelayCommand]
     internal async Task RefreshShopeeShopsAsync()
     {
+        var ticket = ++_hubListLoad;
         IReadOnlyList<SellerShopInfo> shops;
         try { shops = await _shopee.ListShopsAsync(); }
         catch (Exception ex)
         {
-            ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
+            if (ticket == _hubListLoad) ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
             return;
         }
         await LoadOrdersShopsAsync();
-        var keep = SelectedHubShop?.ShopId;
+        if (ticket != _hubListLoad) return;                  // có lượt làm mới mới hơn: kết quả cũ về muộn không được đè lên
         var now = _now();
-        HubShops.Clear();
-        foreach (var s in shops.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)) HubShops.Add(new HubShopRow(s, now));
         var matched = new List<string>();
-        foreach (var f in Accounts.Where(a => a.ShopeeShopId.Trim().Length == 0 && !_autoLinked.Contains(a.Id)))
+        BeginRowsBatch();                                    // dựng danh sách gộp + áp shop Hub của dòng đang chọn MỘT lần khi xong
+        try
         {
-            var keys = new[] { f.ShopeeLogin, f.Label }.Select(k => k.Trim()).Where(k => k.Length > 0).ToList();
-            var hits = shops.Where(s => s.Name is { } n && keys.Any(k => string.Equals(k, n.Trim(), StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-            if (hits.Count != 1) continue;
-            _autoLinked.Add(f.Id);
-            f.ShopeeShopId = hits[0].ShopId.ToString(CultureInfo.InvariantCulture);
-            matched.Add($"{f.DisplayName} → {hits[0].Name} ({hits[0].ShopId})");
+            HubShops.Clear();
+            foreach (var s in shops.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)) HubShops.Add(new HubShopRow(s, now));
+            foreach (var f in Accounts.Where(a => a.ShopeeShopId.Trim().Length == 0 && !_autoLinked.Contains(a.Id)))
+            {
+                var keys = new[] { f.ShopeeLogin, f.Label }.Select(k => k.Trim()).Where(k => k.Length > 0).ToList();
+                var hits = shops.Where(s => s.Name is { } n && keys.Any(k => string.Equals(k, n.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (hits.Count != 1) continue;
+                _autoLinked.Add(f.Id);
+                f.ShopeeShopId = hits[0].ShopId.ToString(CultureInfo.InvariantCulture);
+                matched.Add($"{f.DisplayName} → {hits[0].Name} ({hits[0].ShopId})");
+            }
+            ShopeeShopsStatus = $"{shops.Count} shop đã đồng bộ trên Hub (cập nhật {now.ToLocalTime():HH:mm:ss})." +
+                                (matched.Count > 0 ? $" Tự gắn theo tên: {string.Join("; ", matched)} — bấm Lưu để giữ." : "");
+            foreach (var m in matched) Log($"Tự gắn shop Shopee theo tên: {m} (chưa lưu).");
         }
-        ShopeeShopsStatus = $"{shops.Count} shop đã đồng bộ trên Hub (cập nhật {now.ToLocalTime():HH:mm:ss})." +
-                            (matched.Count > 0 ? $" Tự gắn theo tên: {string.Join("; ", matched)} — bấm Lưu để giữ." : "");
-        foreach (var m in matched) Log($"Tự gắn shop Shopee theo tên: {m} (chưa lưu).");
-        UpdateLinkedText();
-        var again = HubShops.FirstOrDefault(s => s.ShopId == keep) ?? HubShops.FirstOrDefault();
-        if (!ReferenceEquals(again, SelectedHubShop)) SelectedHubShop = again;
+        finally { EndRowsBatch(); }                          // UpdateLinkedText + dựng danh sách + áp shop Hub; KHÔNG tự chọn shop đầu tiên
     }
 
     /// <summary>Nút "Làm mới" của màn "Đồng bộ Shopee": danh sách shop rồi SP của shop đang xem.</summary>
@@ -573,8 +595,9 @@ public sealed partial class MainViewModel
     {
         var before = SelectedHubShop;
         await RefreshShopeeShopsAsync();
-        // Shop đang xem không đổi (cùng shop) thì việc chọn lại không chạy → tự đọc lại SP.
-        if (SelectedHubShop is not null && before is not null && SelectedHubShop.ShopId == before.ShopId) await RefreshShopeeProductsAsync();
+        // Làm mới danh sách mà shop Hub đang xem vẫn là đúng đối tượng cũ (vd Hub trả lỗi) thì việc chọn lại không chạy → tự đọc lại SP.
+        // Đã đổi sang đối tượng mới của cùng shop thì OnSelectedHubShopChanged đã đọc rồi — không đọc hai lần.
+        if (SelectedHubShop is not null && ReferenceEquals(SelectedHubShop, before)) await RefreshShopeeProductsAsync();
     }
 
     /// <summary>SP của shop đang xem (kể cả đã mất) + bảng SKU → itemId gốc từ file Excel nguồn của shop app đang gắn shop đó.</summary>
@@ -586,7 +609,7 @@ public sealed partial class MainViewModel
         {
             _shopeeAll = [];
             ApplyShopeeFilter();
-            ShopeeProductsStatus = HubShops.Count == 0 ? "Chưa có shop nào đồng bộ trên Hub." : "";
+            UpdateNoHubStatus();
             return;
         }
         ResetDeleteSelection();                              // "Làm mới": xoá tập chọn (kể cả chế độ thủ công, nơi lưới không qua trạng thái "đang đọc số liệu bán")
@@ -635,6 +658,7 @@ public sealed partial class MainViewModel
             foreach (var o in list.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)) OrdersShops.Add(new OrdersShopRow(o));
             OrdersShopError = "";
             _ordersShopsLoadFailed = false;
+            _ordersShopsLoadedOnce = true;
         }
         catch (Exception ex)
         {

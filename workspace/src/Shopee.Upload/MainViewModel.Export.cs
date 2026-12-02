@@ -171,12 +171,13 @@ public sealed partial class MainViewModel
         ExportCommand.NotifyCanExecuteChanged();
         PickWorkbookCommand.NotifyCanExecuteChanged();
         AddTemplatesCommand.NotifyCanExecuteChanged();
+        FollowSelected(value);                               // màn Đồng bộ: dòng tương ứng + shop Hub đổi theo
     }
 
     private void OnSelectedPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(AccountForm.WorkbookPath)) _ = LoadSheetsAsync();
-        if (e.PropertyName == nameof(AccountForm.ShopeeShopId)) UpdateLinkedText();
+        // shop_id đổi: xử lý chung ở OnAccountPropertyChanged (mọi shop trong danh sách, không riêng shop đang chọn).
     }
 
     private void OnSelectedTemplatesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) =>

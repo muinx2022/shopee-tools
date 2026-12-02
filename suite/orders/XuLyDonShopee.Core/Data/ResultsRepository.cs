@@ -20,7 +20,7 @@ namespace XuLyDonShopee.Core.Data;
 /// <c>LoginName</c> fallback <c>ShopName</c>) nên JOIN theo ngày ăn khớp kể cả khi shop thiếu tên đăng nhập.
 /// </para>
 /// </summary>
-public class ResultsRepository
+public partial class ResultsRepository
 {
     private readonly Database _db;
 
@@ -161,15 +161,47 @@ public class ResultsRepository
     /// <summary>
     /// "QUÊN SHOP ĐÃ LƯU": đặt <c>shop_id = NULL</c> ở MỌI dòng <c>account_shops</c> của tài khoản (giữ nguyên dòng shop + mốc
     /// trả hàng) — lần chạy kế coi là LẦN ĐẦU và ghim shop đang đăng nhập. Trả số dòng đã đổi.
+    /// <para><b>Xoá luôn MỌI cột <c>sp_*</c> (đồng bộ SP) của tài khoản</b> — kể cả dòng có <c>shop_id</c> null mà <c>sp_*</c> khác null (vòng sửa 1, S1):
+    /// <c>sp_shop_id</c> / <c>sp_da_tu_ghep</c> / <c>sp_ten_khop</c> là bằng chứng "shop này là shop nào" của shop CŨ; để lại thì shop MỚI (đăng nhập đúng sau
+    /// khi quên) bị so với shop cũ — hoặc bị từ chối mãi, hoặc thừa hưởng cờ đã-tự-ghép của shop sai. KHÔNG tự gỡ ghép trên Hub (người dùng vào Product Man
+    /// bấm "Bỏ ghép" — câu báo sau khi quên có nhắc).</para>
     /// </summary>
     public int XoaShopIdCuaTaiKhoan(long accountId)
     {
         using var conn = _db.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "UPDATE account_shops SET shop_id = NULL WHERE account_id = $a AND shop_id IS NOT NULL;";
+        cmd.CommandText = $@"UPDATE account_shops SET shop_id = NULL, {XoaMoiCotSp}
+    WHERE account_id = $a AND (shop_id IS NOT NULL OR {CoCotSpKhacRong});";
         cmd.Parameters.AddWithValue("$a", accountId);
-        return cmd.ExecuteNonQuery();
+        var soDong = cmd.ExecuteNonQuery();
+        // Lượt ĐỌC DẦN dở của tài khoản cũng là bằng chứng "shop cũ" (shop_id đã xác minh, SP đã thấy…): shop mới sau khi quên không được thừa hưởng, nên xoá.
+        // PHANH thì GIỮ (kemPhanh: false): phanh là của TÀI KHOẢN (một trình duyệt, một IP), quên shop không được là cách "rửa" lệnh chặn của Shopee (vòng sửa 1, A5).
+        XoaTienDoDocDanCuaTaiKhoan(accountId, kemPhanh: false);
+        return soDong;
     }
+
+    /// <summary>
+    /// Tài khoản này còn DẤU VẾT gì để "Quên shop" dọn không: có dòng mang <c>shop_id</c> HOẶC có cột <c>sp_*</c> khác mặc định (vòng sửa 2, T9: tài khoản không có
+    /// <c>shop_id</c> mà vẫn còn <c>sp_shop_id</c> / cờ đã-tự-ghép của shop cũ thì "Quên shop" vẫn phải dọn).
+    /// </summary>
+    public bool CoDauVetCanQuenShop(long accountId)
+    {
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT COUNT(*) FROM account_shops WHERE account_id = $a AND (shop_id IS NOT NULL OR {CoCotSpKhacRong});";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        return Convert.ToInt64(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+    }
+
+    /// <summary>Phần <c>SET</c> đưa MỌI cột <c>sp_*</c> về mặc định (dùng chung với <see cref="XoaShopIdCuaTaiKhoan"/>).</summary>
+    private const string XoaMoiCotSp =
+        "sp_sync_at = NULL, sp_sync_thu_at = NULL, sp_sync_loi = NULL, sp_shop_id = NULL, sp_yeu_cau = NULL, sp_yeu_cau_lan = 0, "
+        + "sp_da_tu_ghep = 0, sp_ghep_thu_at = NULL, sp_ten_khop = 0, sp_sync_lan_loi = 0, sp_yeu_cau_luc = NULL, sp_shop_ten = NULL";
+
+    /// <summary>Điều kiện "có ít nhất một cột <c>sp_*</c> khác mặc định" — để UPDATE không đụng dòng đã sạch.</summary>
+    private const string CoCotSpKhacRong =
+        "(sp_sync_at IS NOT NULL OR sp_sync_thu_at IS NOT NULL OR sp_sync_loi IS NOT NULL OR sp_shop_id IS NOT NULL OR sp_yeu_cau IS NOT NULL "
+        + "OR sp_yeu_cau_lan <> 0 OR sp_da_tu_ghep <> 0 OR sp_ghep_thu_at IS NOT NULL OR sp_ten_khop <> 0 OR sp_sync_lan_loi <> 0 OR sp_yeu_cau_luc IS NOT NULL OR sp_shop_ten IS NOT NULL)";
 
     /// <summary>
     /// ĐỔI NHÃN shop (tên đăng nhập của tài khoản vào thẳng đổi) ở mọi bảng khoá theo <c>(account_id, shop_login)</c>:
@@ -186,7 +218,7 @@ public class ResultsRepository
 
         using var conn = _db.OpenConnection();
         using var tx = conn.BeginTransaction();
-        foreach (var bang in new[] { "account_shops", "pickup_address_alerts", "prepare_daily", "km_program_daily" })
+        foreach (var bang in new[] { "account_shops", "pickup_address_alerts", "prepare_daily", "km_program_daily", "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van" })
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -210,7 +242,11 @@ public class ResultsRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM account_shops WHERE account_id = $a;";
         cmd.Parameters.AddWithValue("$a", accountId);
-        return cmd.ExecuteNonQuery();
+        var soDong = cmd.ExecuteNonQuery();
+        // Shop của kiểu cũ biến mất thì lượt đọc dần dở của chúng cũng hết nghĩa — nhưng PHANH (chặn 24 giờ / số trang mỗi lượt ghé) là của TÀI KHOẢN (một trình duyệt, một IP), không phải của shop:
+        // đổi kiểu đăng nhập không được là cách "rửa" lệnh chặn của Shopee (vòng sửa 1, A5). Chỉ xoá TÀI KHOẢN mới xoá phanh.
+        XoaTienDoDocDanCuaTaiKhoan(accountId, kemPhanh: false);
+        return soDong;
     }
 
     /// <summary>

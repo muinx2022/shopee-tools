@@ -58,6 +58,7 @@ public static partial class OrdersModuleHost
             WireKmSync(Services);
             var vm = new MainViewModel(Services);
             _mainVm = vm;
+            KhoiDongMoShop(vm.AccountsVm.BoXuLyMoShop);   // pipe "Mở shop" cho Product Man — lỗi chỉ ghi log, app vẫn chạy
             _ = vm.AccountsVm.KhoiChayTuDongCheckDonSauKhoiDongAsync();
             // Vòng chờ đẩy: dựng SAU khi AppServices (DB + migration) và các hook hub đã sẵn sàng; tự hoãn ~15s
             // rồi chạy lượt đầu (bắt đúng ý "khi client chạy, còn vòng chờ thì đẩy") và lặp mỗi ~2 phút.
@@ -132,6 +133,7 @@ public static partial class OrdersModuleHost
     /// </summary>
     internal static async Task DonDepKhiThoatAsync(AppServices svc, MainViewModel? vm)
     {
+        try { await DungMoShopAsync(); } catch { /* bỏ qua khi thoát */ }      // thôi nhận yêu cầu "Mở shop" từ Product Man
         try { _gsheetTimer?.Dispose(); } catch { /* bỏ qua khi thoát */ }   // dừng nhịp kéo cấu hình GSheet
         try { _mirrorTimer?.Dispose(); } catch { /* bỏ qua khi thoát */ }   // dừng worker đẩy gương danh bạ
         try { DungNhipHoSoKm(); } catch { /* bỏ qua khi thoát */ }          // dừng worker đồng bộ hồ sơ KM

@@ -18,8 +18,78 @@ public sealed class TempDatabase : IDisposable
             $"xlds_test_{Guid.NewGuid():N}.db");
     }
 
-    /// <summary>Tạo một instance Database mới trỏ vào cùng file (mô phỏng đóng/mở lại).</summary>
-    public Database Open() => new(Path);
+    /// <summary>
+    /// Tạo một instance Database mới trỏ vào cùng file (mô phỏng đóng/mở lại). File CHƯA có ⇒ chép từ <see cref="DbMau"/> (DB đã dựng sẵn bằng đúng code <see cref="Database"/>) rồi mở:
+    /// bỏ cả trăm câu DDL tự-commit (mỗi câu một lần fsync) lặp lại ở HÀNG TRĂM bài test, vốn chiếm luồng xUnit làm trễ các continuation của rig cầu nối (điều tra rig 01/12/2026).
+    /// File ĐÃ có (bài test tự dựng schema cũ / mở lại lần hai) ⇒ mở thẳng như trước. Bài kiểm chính việc dựng / nâng cấp DB dùng <c>new Database(Path)</c> — luôn dựng thật.
+    /// </summary>
+    public Database Open()
+    {
+        if (!File.Exists(Path))
+        {
+            File.Copy(DbMau.Value, Path);
+            DaChepTuMau = true;
+        }
+
+        return new(Path);
+    }
+
+    /// <summary>Lần <see cref="Open"/> nào đó của chính file này ĐÃ chép từ <see cref="DbMau"/> (chỉ để test khoá rằng mẫu được dùng — và KHÔNG được dùng khi file đã có).</summary>
+    public bool DaChepTuMau { get; private set; }
+
+    /// <summary>
+    /// DB MẪU: dựng MỘT lần cho cả tiến trình test bằng <c>new Database(...)</c> thật (Lazy, an toàn khi các lớp test chạy song song), rồi nhả pool để chép được; file mẫu bị xoá khi tiến trình thoát.
+    /// </summary>
+    private static readonly Lazy<string> DbMau = new(DungDbMau, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static string DungDbMau()
+    {
+        DonMauCuaTienTrinhDaChet();
+        var duongDan = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"xlds_test_mau_{Environment.ProcessId}_{Guid.NewGuid():N}.db");
+        _ = new Database(duongDan);
+        using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = duongDan }.ToString()))
+        {
+            SqliteConnection.ClearPool(conn);
+        }
+
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { File.Delete(duongDan); } catch { /* dọn file tạm — bỏ qua lỗi */ }
+        };
+        return duongDan;
+    }
+
+    /// <summary>Tiến trình test bị giết giữa chừng (hết giờ / blame-hang) thì <c>ProcessExit</c> không chạy và file mẫu của nó ở lại: lần dựng mẫu sau dọn các file <c>xlds_test_mau_{pid}_*.db</c> của PID không còn sống.</summary>
+    private static void DonMauCuaTienTrinhDaChet()
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(System.IO.Path.GetTempPath(), "xlds_test_mau_*.db"))
+            {
+                var phan = System.IO.Path.GetFileNameWithoutExtension(f).Split('_');   // xlds _ test _ mau _ {pid} _ {guid}
+                if (phan.Length < 5 || !int.TryParse(phan[3], out var pid) || pid == Environment.ProcessId)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var p = System.Diagnostics.Process.GetProcessById(pid);
+                    if (!p.HasExited) { continue; }
+                }
+                catch (ArgumentException)
+                {
+                    // PID không còn tiến trình nào ⇒ dọn.
+                }
+
+                try { File.Delete(f); } catch { /* đang bị giữ / hết quyền — bỏ qua */ }
+            }
+        }
+        catch
+        {
+            // dọn tạm là best-effort
+        }
+    }
 
     /// <summary>
     /// Tạo một tài khoản mang <paramref name="id"/> <b>CHỈ ĐỊNH</b> và trả về chính id đó.

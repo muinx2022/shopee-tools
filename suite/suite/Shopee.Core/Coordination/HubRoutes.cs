@@ -155,6 +155,10 @@ public static class HubRoutes
     /// được ghi từ lúc lượt bắt đầu → đặt <c>gone_at</c>; thiếu phần → 409 <c>sync-incomplete</c>. Lỗi body → 400 (<c>sync-id</c>,
     /// <c>part</c>, <c>items-required</c>, <c>too-many-items</c>, <c>complete-statuses</c>, <c>bad-item</c> kèm <c>index</c> +
     /// <c>reason</c>) — cả phần không ghi gì.</item>
+    /// <item>Đọc dần (app check đơn): <c>sync</c> nhận thêm <see cref="SellerShopSyncRequest.ObservedAgeMs"/> (tuổi của lúc đọc, mili giây; Hub tính observedAt = now() − tuổi; bỏ qua SP mất / gỡ cứng sau lúc đó, trả <c>skipped</c>; sai tuổi → 400 <c>observed-age</c>);
+    /// <c>POST {shopId}/doc-dan-chot</c> body <see cref="SellerShopDocDanChotRequest"/> → <see cref="SellerShopDocDanChotResponse"/>: lệnh CHỐT riêng, đánh mất theo DANH SÁCH id đích danh
+    /// và ghi <c>last_sync_at = asOf</c> (asOf = now() − <see cref="SellerShopDocDanChotRequest.AsOfAgeMs"/>), một transaction (dọn luôn các lượt <c>sync</c> bỏ dở quá 2 ngày của shop), khoá dòng shop (<c>SELECT … FOR UPDATE</c>); 404 <c>shop-unknown</c>, 409 <c>hub-newer</c> (kèm <c>lastSyncAt</c>), 400 <c>sync-id</c> /
+    /// <c>as-of</c> / <c>gone-ids</c> / <c>too-many-gone-ids</c> / <c>complete-statuses</c> — xem <see cref="SellerShopDocDanChotErrors"/>.</item>
     /// <item><c>GET {shopId}/products?status=&amp;includeGone=&amp;afterItemId=&amp;limit=</c> → <see cref="SellerShopProductsPage"/>.</item>
     /// <item><c>POST {shopId}/by-sku</c> body <see cref="SellerShopBySkuRequest"/> → <see cref="SellerShopBySkuResponse"/>: SP khớp SKU
     /// (trim, không phân biệt hoa thường), KỂ CẢ SP đã mất (quá trần → 400 <c>too-many-skus</c>).</item>
@@ -188,7 +192,8 @@ public static class HubRoutes
     /// Client: <c>HubClient.SyncSellerShopAsync</c> / <c>GetSellerShopsAsync</c> / <c>GetSellerShopProductsAsync</c> /
     /// <c>GetSellerShopBySkuAsync</c> / <c>SetSellerShopOrdersShopAsync</c> / <c>GetSellerShopSalesAsync</c> /
     /// <c>GetSellerShopOrdersShopsAsync</c> / <c>CreateSellerShopDeleteRequestAsync</c> / <c>GetSellerShopDeleteCurrentAsync</c> /
-    /// <c>CancelSellerShopDeleteRequestAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
+    /// <c>CancelSellerShopDeleteRequestAsync</c> (workspace); đọc dần (app check đơn, suite): <c>HubClient.ChotDocDanSellerShopAsync</c> + <c>SyncSellerShopAsync</c> (kèm <c>observedAt</c>);
+    /// extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
     public const string SellerShops = "/api/seller-shops";
 
     /// <summary>GET → <see cref="SellerShopOrdersShopListResponse"/>: các shop bên app check đơn (id, tên, username của bảng <c>shops</c> trên

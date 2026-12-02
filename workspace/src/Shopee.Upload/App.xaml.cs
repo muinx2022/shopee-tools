@@ -35,7 +35,8 @@ public partial class App : Application
                 export: export,
                 showBrowserFeatures: UploadFeatures.ShowBrowserFeatures,
                 shopeeShops: new ShopeeShopsService(),
-                uiState: new UploadUiState(UploadUiState.DefaultPath()));
+                uiState: new UploadUiState(UploadUiState.DefaultPath()),
+                moShop: new MoShopClient());   // nút "Mở shop": pipe cục bộ tới app check đơn (chỉ nối khi user bấm)
             if (ExportService.HubInitError is { } hubError) _vm.Log($"Không nối được Hub lúc mở app: {hubError}");
             var window = new MainWindow(_vm);
             MainWindow = window;
@@ -62,7 +63,10 @@ public partial class App : Application
             var (port, warning) = VideoServerSettings.Load(VideoServerSettings.DefaultPath());
             if (warning is not null) _vm?.Log(warning);
             Action<string> log = msg => Dispatcher.BeginInvoke(() => _vm?.Log(msg));
-            var service = new VideoService(export.Store, () => LocalMediaSettingsStore.Shared.Load(), FetchFromHubAsync, log);
+            // Máy xuất không có ổ video của máy cào: SP không có bản cục bộ thì lấy video từ Hub (kho đệm riêng upload\video-cache).
+            var service = new VideoService(export.Store, () => LocalMediaSettingsStore.Shared.Load(), FetchFromHubAsync, log,
+                hubVideos: new HubVideoSource(() => CoordinationRuntime.Client));
+            _ = Task.Run(() => { try { service.CleanCache(); } catch { /* dọn kho đệm là việc phụ */ } });
             (_videoServer, status) = VideoServerStarter.TryStart(service, () => CoordinationRuntime.HarvestHubAccess()?.ApiToken, port,
                 $"chưa cấu hình Hub nên không mở — cấu hình Hub ở app Harvest (file {ExportService.HarvestHubConfigPath}) rồi mở lại app.", log);
         }

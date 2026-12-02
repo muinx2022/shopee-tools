@@ -26,6 +26,12 @@
         </Style>
         <!-- Cầu nối DataContext cho cột ô tick của lưới SP (GridViewColumn không nằm trong cây hiển thị). -->
         <local:BindingProxy x:Key="vmProxy" Data="{Binding}" />
+        <!-- Danh sách gộp ở màn Đồng bộ (plan 2026-12-01 W1): chia hai nhóm theo ShopListRow.GroupName. Source gán ở MainWindow.xaml.cs. -->
+        <CollectionViewSource x:Key="syncRowsView">
+            <CollectionViewSource.GroupDescriptions>
+                <PropertyGroupDescription PropertyName="GroupName" />
+            </CollectionViewSource.GroupDescriptions>
+        </CollectionViewSource>
     </Window.Resources>
 
     <Grid Margin="16,14,16,16">
@@ -381,16 +387,18 @@
                         <Run Text="Shop" />
                         <Run Text="{Binding Accounts.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
                     </TextBlock>
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
-                        <Button Command="{Binding AddCommand}" Margin="0,0,6,0" ToolTip="Thêm shop (mã tự sinh)">
+                    <!-- Thêm / Bật-Tắt / Xoá / Nhập BigSeller chuyển sang màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt (GĐ5) giữ nguyên ở đây. -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10"
+                                Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
+                        <Button Command="{Binding AddCommand}" Margin="0,0,6,0" ToolTip="Thêm shop (mã tự sinh)" AutomationProperties.Name="Thêm shop">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource btnGlyph}" Text="+" FontSize="14" FontWeight="Bold"
                                            Foreground="{StaticResource AccentBrush}" />
                                 <TextBlock Text="Thêm" />
                             </StackPanel>
                         </Button>
-                        <Button Command="{Binding ToggleCommand}" Content="Bật/Tắt" Margin="0,0,6,0" />
-                        <Button Command="{Binding DeleteCommand}" ToolTip="Xoá shop khỏi danh sách">
+                        <Button Command="{Binding ToggleCommand}" Content="Bật/Tắt" Margin="0,0,6,0" AutomationProperties.Name="Bật hoặc tắt shop" />
+                        <Button Command="{Binding DeleteCommand}" ToolTip="Xoá shop khỏi danh sách" AutomationProperties.Name="Xoá shop khỏi danh sách">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
                                 <TextBlock Text="Xoá" />
@@ -398,11 +406,10 @@
                         </Button>
                     </StackPanel>
                     <!-- GĐ5c: chỉ thêm/điền vào form, chưa lưu. -->
-                    <WrapPanel Grid.Row="2" Margin="0,0,0,10">
-                        <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,6,6"
+                    <WrapPanel Grid.Row="2" Margin="0,0,0,10" Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
+                        <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,6,6" AutomationProperties.Name="Nhập shop từ BigSeller"
                                 ToolTip="Mỗi shop trong cấu hình BigSeller chưa có trong danh sách → thêm một shop, điền sẵn file Excel nguồn + sheet (xem trước rồi mới thêm, chưa lưu)" />
                         <Button Command="{Binding ImportPasswordsCommand}" Content="Nhập mật khẩu từ Excel" Margin="0,0,0,6"
-                                Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}"
                                 ToolTip="Đọc cột ACC, Pass, mail, pass Mail của file .xlsx rồi điền vào tài khoản khớp (chưa lưu)" />
                     </WrapPanel>
                     <ListBox Grid.Row="3" ItemsSource="{Binding Accounts}" SelectedItem="{Binding Selected}"
@@ -452,8 +459,19 @@
             <!-- ── Cột phải: sửa tài khoản đang chọn ── -->
             <Border Grid.Column="2" Style="{StaticResource card}" Padding="0">
                 <Grid>
-                    <TextBlock Style="{StaticResource caption}" Margin="16" Text="Chưa có shop nào — bấm Thêm."
-                               Visibility="{Binding Selected, Converter={x:Static local:NullToVisibility.WhenNull}}" />
+                    <TextBlock Margin="16" Visibility="{Binding Selected, Converter={x:Static local:NullToVisibility.WhenNull}}">
+                        <TextBlock.Style>
+                            <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource caption}">
+                                <Setter Property="Text" Value="Chưa có shop nào — bấm Thêm." />
+                                <Style.Triggers>
+                                    <!-- App chỉ xuất file: shop thêm ở tab Đồng bộ Shopee. -->
+                                    <DataTrigger Binding="{Binding ShowExportFeatures}" Value="True">
+                                        <Setter Property="Text" Value="Chưa có shop nào — thêm shop ở tab Đồng bộ Shopee." />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <ScrollViewer VerticalScrollBarVisibility="Auto" DataContext="{Binding Selected}"
                                   Visibility="{Binding Converter={x:Static local:NullToVisibility.WhenNotNull}}">
                         <StackPanel Margin="16,14,16,14">
@@ -464,7 +482,8 @@
                                 <Run Text="(tự sinh, cố định)" Foreground="{StaticResource TextMutedBrush}" />
                             </TextBlock>
 
-                            <Grid>
+                            <!-- Nhãn + Bật chuyển sang chi tiết ở màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt giữ ở đây. -->
+                            <Grid Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -477,48 +496,12 @@
                                           VerticalAlignment="Center" Margin="0,8,0,0" />
                             </Grid>
 
-                            <!-- GĐ10: gắn shop với shop_id Shopee (extension đồng bộ SP lên Hub theo shop_id). -->
-                            <StackPanel Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                                <TextBlock Style="{StaticResource section}" Text="SHOP SHOPEE (XEM SP + CHỐNG XUẤT TRÙNG)" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="150" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Chọn trong các shop đã đồng bộ" />
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <ComboBox ItemsSource="{Binding DataContext.HubShops, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                      SelectedItem="{Binding DataContext.PickedShopeeShop, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                      DisplayMemberPath="Display" AutomationProperties.Name="Shop Shopee đã đồng bộ" />
-                                            <Button Grid.Column="1" Content="Làm mới" Margin="6,0,0,0" AutomationProperties.Name="Làm mới danh sách shop Shopee"
-                                                    Command="{Binding DataContext.RefreshShopeeShopsCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                        </Grid>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="shop_id" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding ShopeeShopId, UpdateSourceTrigger=PropertyChanged}"
-                                                 AutomationProperties.Name="shop_id Shopee" />
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,2" TextWrapping="Wrap"
-                                           Text="{Binding DataContext.ShopeeLinkedText, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                <!-- GĐ10b: tóm tắt đồng bộ của shop đang gắn + nút sang màn "Đồng bộ Shopee". -->
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,2"
-                                            Visibility="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}">
-                                    <TextBlock Style="{StaticResource caption}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                               Text="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                    <Button Content="Xem" Padding="10,1" AutomationProperties.Name="Xem SP của shop trên màn Đồng bộ Shopee"
-                                            ToolTip="Mở màn &quot;Đồng bộ Shopee&quot; và chọn shop này"
-                                            Command="{Binding DataContext.ViewLinkedShopeeShopCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
-                                </StackPanel>
-                                <TextBlock Style="{StaticResource caption}" Margin="0,0,0,6" TextWrapping="Wrap"
-                                           Text="{Binding DataContext.ShopeeShopsStatus, RelativeSource={RelativeSource AncestorType=Window}}" />
-                            </StackPanel>
+                            <!-- Phần gắn shop_id / chọn shop đã đồng bộ chuyển sang màn Đồng bộ Shopee; ở đây chỉ còn lối sang đó. -->
+                            <Button Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"
+                                    Command="{Binding DataContext.GoToSyncScreenCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    Content="Sửa shop ở tab Đồng bộ Shopee" HorizontalAlignment="Left" Margin="0,2,0,6"
+                                    AutomationProperties.Name="Sửa shop ở tab Đồng bộ Shopee"
+                                    ToolTip="Nhãn, bật / tắt, gắn shop Shopee, thêm / xoá shop nay nằm ở tab Đồng bộ Shopee" />
 
                             <StackPanel Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
                             <TextBlock Style="{StaticResource section}" Text="THƯ MỤC PROFILE BRAVE" />
@@ -768,40 +751,78 @@
                 <ColumnDefinition Width="*" MinWidth="420" />
             </Grid.ColumnDefinitions>
 
-            <!-- ── Trái: shop đã đồng bộ trên Hub ── -->
+            <!-- ── Trái: danh sách GỘP (plan 2026-12-01 W1): shop trong danh sách của app (kể cả shop tắt) + shop đã đồng bộ trên Hub mà chưa thêm vào danh sách.
+                 Thêm / Bật-Tắt / Xoá / Nhập BigSeller ở đây (chuyển từ tab Xuất Excel). ── -->
             <Border Style="{StaticResource card}">
                 <Grid>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBlock Style="{StaticResource h2}">
-                        <Run Text="Shop đã đồng bộ" />
-                        <Run Text="{Binding HubShops.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
+                        <Run Text="Shop" />
+                        <Run Text="{Binding Accounts.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
                     </TextBlock>
-                    <TextBlock Grid.Row="1" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeShopsStatus}" />
-                    <ListBox Grid.Row="2" ItemsSource="{Binding HubShops}" SelectedItem="{Binding SelectedHubShop}"
-                             BorderThickness="0" Background="Transparent" ItemContainerStyle="{StaticResource acctListItem}"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Shop đã đồng bộ trên Hub">
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,4">
+                        <Button Command="{Binding AddCommand}" Margin="0,0,6,6" ToolTip="Thêm shop (mã tự sinh), chọn luôn shop mới" AutomationProperties.Name="Thêm shop">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource btnGlyph}" Text="+" FontSize="14" FontWeight="Bold"
+                                           Foreground="{StaticResource AccentBrush}" />
+                                <TextBlock Text="Thêm" />
+                            </StackPanel>
+                        </Button>
+                        <Button Command="{Binding ToggleCommand}" Content="Bật/Tắt" Margin="0,0,6,6" AutomationProperties.Name="Bật hoặc tắt shop"
+                                ToolTip="Bật / tắt shop đang chọn (shop tắt hiện mờ)" />
+                        <Button Command="{Binding DeleteCommand}" Margin="0,0,0,6" AutomationProperties.Name="Xoá shop khỏi danh sách"
+                                ToolTip="Chỉ gỡ shop khỏi danh sách của app — SP trên Hub / Shopee không bị xoá">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
+                                <TextBlock Text="Xoá" />
+                            </StackPanel>
+                        </Button>
+                        <!-- GĐ5c: chỉ thêm/điền vào form, chưa lưu; thêm xong chọn dòng mới. -->
+                        <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,0,6" AutomationProperties.Name="Nhập shop từ BigSeller"
+                                ToolTip="Mỗi shop trong cấu hình BigSeller chưa có trong danh sách → thêm một shop, điền sẵn file Excel nguồn + sheet (xem trước rồi mới thêm, chưa lưu)" />
+                    </WrapPanel>
+                    <TextBlock Grid.Row="2" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeShopsStatus}" />
+                    <ListBox Grid.Row="3" ItemsSource="{Binding Source={StaticResource syncRowsView}}" SelectedItem="{Binding SelectedSyncRow}"
+                             IsSynchronizedWithCurrentItem="False" BorderThickness="0" Background="Transparent" ItemContainerStyle="{StaticResource acctListItem}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Danh sách shop đồng bộ">
+                        <ListBox.GroupStyle>
+                            <GroupStyle>
+                                <GroupStyle.HeaderTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Style="{StaticResource section}" Margin="2,10,0,4" Text="{Binding Name}" TextWrapping="Wrap" />
+                                    </DataTemplate>
+                                </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                        </ListBox.GroupStyle>
                         <ListBox.ItemTemplate>
-                            <DataTemplate DataType="{x:Type local:HubShopRow}">
-                                <StackPanel>
+                            <DataTemplate DataType="{x:Type local:ShopListRow}">
+                                <StackPanel x:Name="rowPanel">
                                     <TextBlock FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap">
-                                        <Run Text="{Binding Name, Mode=OneWay}" />
-                                        <Run Text="{Binding ShopId, Mode=OneWay}" Foreground="{StaticResource TextMutedBrush}" FontWeight="Normal" />
+                                        <Run Text="{Binding Title, Mode=OneWay}" />
+                                        <Run Text="{Binding ShopIdText, Mode=OneWay}" Foreground="{StaticResource TextMutedBrush}" FontWeight="Normal" />
                                     </TextBlock>
                                     <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap">
-                                        <Run Text="{Binding LastSyncText, Mode=OneWay}" />
+                                        <Run Text="{Binding SyncText, Mode=OneWay}" />
                                         <Run Text="{Binding StaleText, Mode=OneWay}" Foreground="{StaticResource WarningBrush}" />
                                     </TextBlock>
-                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap" Text="{Binding LinkedText}" />
+                                    <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="Wrap" Text="{Binding NoteText, Mode=OneWay}"
+                                               Visibility="{Binding NoteText, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
                                 </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsDimmed}" Value="True">
+                                        <Setter TargetName="rowPanel" Property="Opacity" Value="0.5" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
-                    <Border Grid.Row="3" Background="{StaticResource BrandTintBrush}" BorderBrush="{StaticResource BrandTintBorderBrush}"
+                    <Border Grid.Row="4" Background="{StaticResource BrandTintBrush}" BorderBrush="{StaticResource BrandTintBorderBrush}"
                             BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
                         <StackPanel>
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Text="{Binding SyncHintText}" />
@@ -817,7 +838,87 @@
             <Border Grid.Column="2" Style="{StaticResource card}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,0,6,0">
-                        <TextBlock Style="{StaticResource h2}" Text="{Binding SelectedHubShop.Display, FallbackValue='Chọn shop bên trái', TargetNullValue='Chọn shop bên trái'}" />
+                        <TextBlock Style="{StaticResource h2}" Text="{Binding SyncDetailTitle}" AutomationProperties.Name="Tên shop đang chọn" />
+
+                        <!-- Nút "Mở shop" (plan 2026-12-01 W4): nhờ app check đơn mở shop bằng hồ sơ Brave của nó. Bật khi dòng có shop_id hợp lệ. -->
+                        <StackPanel Margin="0,0,0,8" Visibility="{Binding SelectedSyncRow, Converter={x:Static local:NullToVisibility.WhenNotNull}}">
+                            <Button Command="{Binding OpenShopCommand}" HorizontalAlignment="Left" Padding="14,2" AutomationProperties.Name="Mở shop"
+                                    ToolTip="Nhờ app Shopee Check Đơn (đang chạy) mở shop này bằng hồ sơ Brave của nó. Cần có shop_id.">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource btnGlyph}" Text="▶" Foreground="{StaticResource AccentBrush}" />
+                                    <TextBlock Text="Mở shop" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0" Text="{Binding OpenShopEntryText}"
+                                       Visibility="{Binding OpenShopEntryText, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Lối vào shop" />
+                            <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0" Foreground="{StaticResource BrandTextBrush}" Text="{Binding OpenShopProgressText}"
+                                       Visibility="{Binding OpenShopProgressText, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Tiến độ mở shop" />
+                            <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding OpenShopResultText}"
+                                       Visibility="{Binding OpenShopResultText, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}"
+                                       AutomationProperties.Name="Kết quả mở shop">
+                                <TextBlock.Style>
+                                    <Style TargetType="{x:Type TextBlock}">
+                                        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding OpenShopResultIsProblem}" Value="True">
+                                                <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+
+                        <!-- Shop trong danh sách (nhóm 1): Nhãn, Bật, chọn shop Shopee đã đồng bộ, shop_id, trạng thái gắn (chuyển từ tab Xuất Excel). -->
+                        <StackPanel Margin="0,0,0,6" DataContext="{Binding SelectedSyncRow.Account}"
+                                    Visibility="{Binding DataContext.IsAppRowSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"
+                                    AutomationProperties.Name="Sửa shop trong danh sách">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Style="{StaticResource field}" Margin="0,0,12,6">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Nhãn (tên shop)" />
+                                    <TextBox Text="{Binding Label, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Nhãn shop" />
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding Enabled}" Content="Bật" VerticalAlignment="Center" Margin="0,8,0,0"
+                                          AutomationProperties.Name="Bật shop" />
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="110" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Style="{StaticResource field}" Margin="0,0,12,6">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Chọn trong các shop đã đồng bộ" />
+                                    <ComboBox ItemsSource="{Binding DataContext.HubShops, RelativeSource={RelativeSource AncestorType=Window}}"
+                                              SelectedItem="{Binding DataContext.PickedShopeeShop, RelativeSource={RelativeSource AncestorType=Window}}"
+                                              DisplayMemberPath="Display" AutomationProperties.Name="Shop Shopee đã đồng bộ" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,6">
+                                    <TextBlock Style="{StaticResource fieldLabel}" Text="shop_id" />
+                                    <TextBox Style="{StaticResource num}" Text="{Binding ShopeeShopId, UpdateSourceTrigger=PropertyChanged}"
+                                             AutomationProperties.Name="shop_id Shopee" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Style="{StaticResource caption}" Margin="0,-2,0,2" TextWrapping="Wrap"
+                                       Text="{Binding DataContext.ShopeeLinkedText, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       AutomationProperties.Name="Trạng thái gắn shop Shopee" />
+                            <TextBlock Style="{StaticResource caption}" Margin="0,0,0,2" TextWrapping="Wrap"
+                                       Text="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Visibility="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                        </StackPanel>
+
+                        <!-- Shop đã đồng bộ nhưng chưa có trong danh sách (nhóm 2): chỉ xem + thêm vào danh sách; ô sửa khoá (không có `Selected` nào bị đụng tới). -->
+                        <StackPanel Margin="0,0,0,8" Visibility="{Binding IsHubOnlyRowSelected, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap"
+                                       Text="Shop này đã đồng bộ lên Hub nhưng chưa có trong danh sách shop của app (nên chưa chọn được ở tab Xuất Excel)." />
+                            <Button Command="{Binding AddHubShopToListCommand}" Content="Thêm vào danh sách" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="12,2"
+                                    AutomationProperties.Name="Thêm vào danh sách" ToolTip="Tạo shop mới trong danh sách: nhãn = tên shop, gắn sẵn shop_id (chưa lưu)" />
+                        </StackPanel>
 
                         <!-- Thống kê SP của shop đang chọn (trước nằm trong thẻ shop ở cột trái); đỏ khi có SKU trùng; ẩn khi chưa chọn shop. -->
                         <TextBlock FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" Text="{Binding SelectedHubShop.CountsText}"
@@ -834,6 +935,8 @@
                             </TextBlock.Style>
                         </TextBlock>
 
+                        <!-- Dòng chưa gắn / chưa đồng bộ (không có shop Hub): ghép, lọc, chọn / xoá đều mờ. -->
+                        <StackPanel IsEnabled="{Binding HasSelectedHubShop}">
                         <!-- GĐ15: ghép shop bán ↔ shop bên app check đơn (lưu trên Hub, dùng chung mọi máy). Cột hẹp: nhãn, ô chọn, rồi hàng nút xuống dòng. -->
                         <StackPanel Margin="0,2,0,8">
                             <TextBlock Margin="0,0,0,4" Text="Shop bên check đơn:" />
@@ -931,6 +1034,7 @@
                             </Border>
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,4,0,0"
                                        Text="{Binding DeleteStatusError}" Visibility="{Binding DeleteStatusError, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                        </StackPanel>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

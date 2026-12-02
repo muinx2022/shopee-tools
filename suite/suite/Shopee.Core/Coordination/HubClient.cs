@@ -540,6 +540,146 @@ public sealed class HubClient : IDisposable
         catch (NotSupportedException) { return 0; }
     }
 
+    // ── "SP trên Shopee" của từng shop — CHỈ phần app check đơn (suite) cần: đẩy ảnh chụp sau check đơn + tự ghép shop (plans/2026-11-30-dong-bo-sp-sau-check-don.md).
+    //    Bản đầy đủ (đọc SP, by-sku, sales, yêu cầu xoá…) nằm ở workspace/src/Shopee.Core/Coordination/HubClient.cs (app Product Man). ──
+
+    /// <summary>Gửi MỘT phần ảnh chụp của lượt đồng bộ (<see cref="HubRoutes.SellerShops"/>/{shopId}/sync). Lỗi: non-2xx (400 body hỏng, 409 <c>sync-incomplete</c>…) →
+    /// HttpRequestException (kèm <c>StatusCode</c>). Dùng _bulkHttp (body vài trăm KB qua tunnel).</summary>
+    public async Task<SellerShopSyncResponse> SyncSellerShopAsync(long shopId, SellerShopSyncRequest request, CancellationToken ct = default)
+    {
+        // Encoder NỚI (vòng sửa 1, H5): mặc định của System.Text.Json thoát MỌI ký tự ngoài ASCII thành \\uXXXX — tiếng Việt phình gấp ~6 lần và <c>variations</c> (đo bằng ký tự
+        // JSON thô) có thể vượt trần 64KB của Hub dù extension gửi dưới trần. UnsafeRelaxedJsonEscaping giữ nguyên chữ có dấu (body là JSON, không phải HTML).
+        using var r = await _bulkHttp.PostAsJsonAsync(SellerShopUrl(shopId, "/sync"), request, SyncJsonOptions, ct);
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopSyncResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops sync.");
+    }
+
+    /// <summary>
+    /// Lệnh CHỐT RIÊNG của "đọc dần" (<c>POST {shopId}/doc-dan-chot</c>, xem <see cref="SellerShopDocDanChotRequest"/>). Phân loại phản hồi: 2xx ⇒ <see cref="SellerShopDocDanChotKetCuc.ThanhCong"/> (body không phải JSON của lệnh
+    /// ⇒ <see cref="SellerShopDocDanChotKetCuc.HubChuaHoTro"/>); 409 <c>hub-newer</c> ⇒ HubMoiHon kèm mốc; 404 <c>shop-unknown</c> ⇒ ShopChuaCo; 404 / 405 / 501 KHÔNG kèm mã lỗi nhận ra ⇒ HubChuaHoTro (Hub chưa deploy);
+    /// còn lại non-2xx ⇒ HttpRequestException kèm <c>StatusCode</c> (400 = Hub từ chối riêng dữ liệu, 5xx / 401 / 403 / 408 / 429 = đường truyền). Dùng _bulkHttp.
+    /// </summary>
+    public async Task<SellerShopDocDanChotKq> ChotDocDanSellerShopAsync(long shopId, SellerShopDocDanChotRequest request, CancellationToken ct = default)
+    {
+        using var r = await _bulkHttp.PostAsJsonAsync(SellerShopUrl(shopId, "/doc-dan-chot"), request, SyncJsonOptions, ct);
+        if (r.IsSuccessStatusCode)
+        {
+            try
+            {
+                var ph = await r.Content.ReadFromJsonAsync<SellerShopDocDanChotResponse>(SyncJsonOptions, ct);
+                return ph is { SyncId: not null } ? new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.ThanhCong, ph) : new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.HubChuaHoTro);
+            }
+            catch (JsonException) { return new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.HubChuaHoTro); }
+            catch (NotSupportedException) { return new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.HubChuaHoTro); }
+        }
+
+        var (ma, goc) = await ReadErrorBodyAsync(r, ct);
+        if (r.StatusCode == HttpStatusCode.Conflict && ma == SellerShopDocDanChotErrors.HubNewer)
+        {
+            DateTimeOffset? moc = goc is { } g && g.TryGetProperty("lastSyncAt", out var l) && l.ValueKind == JsonValueKind.String && l.TryGetDateTimeOffset(out var t) ? t : null;
+            return new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.HubMoiHon, null, moc);
+        }
+
+        if (r.StatusCode == HttpStatusCode.NotFound && ma == SellerShopDocDanChotErrors.ShopUnknown)
+        {
+            return new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.ShopChuaCo);
+        }
+
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented && ma is null)
+        {
+            return new SellerShopDocDanChotKq(SellerShopDocDanChotKetCuc.HubChuaHoTro);
+        }
+
+        throw new HttpRequestException($"Hub từ chối lệnh chốt đọc dần ({(int)r.StatusCode} {ma ?? r.ReasonPhrase}).", null, r.StatusCode);
+    }
+
+    /// <summary>Mã <c>error</c> + gốc JSON của body lỗi; body không phải JSON object ⇒ (null, null).</summary>
+    private static async Task<(string? Ma, JsonElement? Goc)> ReadErrorBodyAsync(HttpResponseMessage r, CancellationToken ct)
+    {
+        try
+        {
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var goc = doc.RootElement.Clone();
+                return (goc.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null, goc);
+            }
+        }
+        catch (JsonException) { }
+        return (null, null);
+    }
+
+    /// <summary>Các shop đã đồng bộ (GET <see cref="HubRoutes.SellerShops"/>). Lỗi: non-2xx → HttpRequestException. Dùng _http.</summary>
+    public async Task<List<SellerShopInfo>> GetSellerShopsAsync(CancellationToken ct = default) =>
+        (await _http.GetFromJsonAsync<SellerShopListResponse>(HubRoutes.SellerShops, ct)
+         ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops.")).Shops ?? [];
+
+    /// <summary>HẾT SP của shop (lặp các trang <c>products</c>, mỗi trang ≤ <see cref="SellerShopLimits.MaxProductsPage"/>), xếp itemId tăng — bản chép của
+    /// <c>workspace/src/Shopee.Core/Coordination/HubClient.cs</c> (đọc dần: pha đối chiếu + chốt cần danh sách SP Hub đang giữ, KỂ CẢ SP đã mất). <paramref name="status"/> null/rỗng = mọi trạng thái;
+    /// <paramref name="includeGone"/> = kèm SP đã mất. Hub trả con trỏ không tiến → InvalidOperationException. Dùng _bulkHttp.</summary>
+    public async Task<List<SellerShopProduct>> GetSellerShopProductsAsync(long shopId, string? status = null, bool includeGone = false,
+        CancellationToken ct = default)
+    {
+        var all = new List<SellerShopProduct>();
+        long after = 0;
+        while (true)
+        {
+            var url = SellerShopUrl(shopId, "/products") + $"?includeGone={(includeGone ? "true" : "false")}"
+                      + $"&afterItemId={after.ToString(CultureInfo.InvariantCulture)}"
+                      + (string.IsNullOrWhiteSpace(status) ? "" : "&status=" + Uri.EscapeDataString(status.Trim()));
+            var page = await _bulkHttp.GetFromJsonAsync<SellerShopProductsPage>(url, ct)
+                       ?? throw new InvalidOperationException("Hub trả trang rỗng (null) cho seller-shops products.");
+            all.AddRange(page.Items ?? []);
+            if (page.NextAfterItemId is not { } next) return all;
+            if (next <= after) throw new InvalidOperationException("Hub trả con trỏ trang không tiến.");
+            after = next;
+        }
+    }
+
+    /// <summary>Các shop bên app check đơn (bảng <c>shops</c> của Hub; chỉ id / tên / username) để ghép với shop bán
+    /// (<see cref="HubRoutes.SellerShopOrdersShops"/>). Lỗi: non-2xx → HttpRequestException. Dùng _http.</summary>
+    public async Task<List<SellerShopOrdersShop>> GetSellerShopOrdersShopsAsync(CancellationToken ct = default) =>
+        (await _http.GetFromJsonAsync<SellerShopOrdersShopListResponse>(HubRoutes.SellerShopOrdersShops, ct)
+         ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shops.")).Shops ?? [];
+
+    /// <summary>Ghép shop bán <paramref name="shopId"/> với shop check đơn <paramref name="ordersShopId"/> (null = bỏ ghép) —
+    /// <c>PUT {shopId}/orders-shop</c>. Lỗi: 400 <c>orders-shop-not-found</c> / 404 <c>shop-not-found</c> → HttpRequestException kèm mã
+    /// lỗi của Hub trong message. Dùng _http.</summary>
+    public async Task<SellerShopOrdersShopResponse> SetSellerShopOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default)
+    {
+        using var r = await _http.PutAsJsonAsync(SellerShopUrl(shopId, "/orders-shop"), new SellerShopOrdersShopRequest(ordersShopId), ct);
+        if (!r.IsSuccessStatusCode)
+            throw new HttpRequestException($"Hub từ chối ghép shop ({(int)r.StatusCode} {await ReadErrorCodeAsync(r, ct) ?? r.ReasonPhrase}).", null, r.StatusCode);
+        return await r.Content.ReadFromJsonAsync<SellerShopOrdersShopResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shop.");
+    }
+
+    private static readonly JsonSerializerOptions SyncJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private static string SellerShopUrl(long shopId, string tail) =>
+        shopId > 0 ? $"{HubRoutes.SellerShops}/{shopId.ToString(CultureInfo.InvariantCulture)}{tail}"
+            : throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");
+
+    /// <summary>Trường <c>error</c> trong body JSON của phản hồi lỗi; body không phải JSON (proxy/Cloudflare) → null.</summary>
+    private static async Task<string?> ReadErrorCodeAsync(HttpResponseMessage r, CancellationToken ct)
+    {
+        try
+        {
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String)
+                return e.GetString();
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
     /// <summary>Encode từng đoạn tên (giữ '/') để URL an toàn với tên có dấu cách/ký tự lạ.</summary>
     private static string EncodePath(string name) =>
         string.Join('/', name.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));

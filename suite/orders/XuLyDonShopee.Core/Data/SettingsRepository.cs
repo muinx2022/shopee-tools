@@ -69,9 +69,53 @@ public class SettingsRepository
     /// Thiếu/trống = hiện đủ mọi cột. Lựa chọn hiển thị này là của RIÊNG MÁY NÀY (không đẩy lên Hub).</summary>
     private const string OrdersHiddenColumnsKey = "orders_hidden_columns";
 
+    /// <summary>Key: số ngày giữa hai lần ĐỒNG BỘ SP tự động của một shop (thiếu/lạ → 14; kẹp 1–90).</summary>
+    private const string SpSyncNgayKey = "sp_sync_ngay";
+
+    /// <summary>Key: cờ "Tự đồng bộ SP sau khi check đơn" (thiếu/rỗng/lạ → BẬT). Tắt thì chỉ nút "Đồng bộ SP ngay" mới đồng bộ.</summary>
+    private const string SpSyncTuDongKey = "sp_sync_tu_dong";
+
+    /// <summary>Key: TRẦN số việc (trang / lần kiểm SP) mỗi lượt check đơn của bước "Đồng bộ SP" đọc dần (thiếu/lạ → 3; kẹp 1–5). Phanh có thể hạ thấp hơn trần này, không bao giờ cao hơn.</summary>
+    private const string SpTrangMoiLuotKey = "sp_trang_moi_luot";
+
     private readonly Database _db;
 
     public SettingsRepository(Database db) => _db = db;
+
+    /// <summary>Trần số trang mỗi lượt check đơn (đọc dần SP): mặc định <see cref="Services.LichDongBoSp.TrangMoiLuotMacDinh"/> (3), kẹp 1–5.</summary>
+    public int GetSpTrangMoiLuot()
+        => int.TryParse(Get(SpTrangMoiLuotKey)?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            ? Services.LichDongBoSp.ChuanHoaTrangMoiLuot(n)
+            : Services.LichDongBoSp.TrangMoiLuotMacDinh;
+
+    /// <summary>Lưu trần số trang mỗi lượt check đơn (đã kẹp 1–5).</summary>
+    public void SetSpTrangMoiLuot(int n)
+        => Set(SpTrangMoiLuotKey, Services.LichDongBoSp.ChuanHoaTrangMoiLuot(n).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>Số ngày giữa hai lần đồng bộ SP tự động của một shop: mặc định <see cref="LichDongBoSp.SoNgayMacDinh"/> (14), kẹp 1–90.</summary>
+    public int GetSpSyncNgay()
+        => int.TryParse(Get(SpSyncNgayKey)?.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            ? LichDongBoSp.ChuanHoaSoNgay(n)
+            : LichDongBoSp.SoNgayMacDinh;
+
+    /// <summary>Lưu số ngày (đã kẹp 1–90).</summary>
+    public void SetSpSyncNgay(int soNgay)
+        => Set(SpSyncNgayKey, LichDongBoSp.ChuanHoaSoNgay(soNgay).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>Cờ tự đồng bộ SP: "false"/"0" ⇒ tắt; thiếu/rỗng/lạ ⇒ <b>BẬT</b> (khác các cờ khác của app, mặc định của cờ này là bật).</summary>
+    public bool GetSpSyncTuDong()
+    {
+        var v = Get(SpSyncTuDongKey)?.Trim();
+        if (string.IsNullOrEmpty(v))
+        {
+            return true;
+        }
+
+        return bool.TryParse(v, out var b) ? b : v != "0";
+    }
+
+    /// <summary>Lưu cờ tự đồng bộ SP ("true"/"false").</summary>
+    public void SetSpSyncTuDong(bool value) => Set(SpSyncTuDongKey, value ? "true" : "false");
 
     /// <summary>Đọc danh sách API key KiotProxy đã lưu (đã chuẩn hóa).</summary>
     public List<string> GetKiotProxyKeys() => KiotProxyKeyParser.Parse(Get(KiotProxyApiKeys));

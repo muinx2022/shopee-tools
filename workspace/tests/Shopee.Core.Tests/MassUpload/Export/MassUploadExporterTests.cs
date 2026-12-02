@@ -15,7 +15,7 @@ namespace Shopee.Core.Tests.MassUpload.Export;
 /// <summary>GĐ8: lượt "Xuất xlsx" (<see cref="MassUploadExporter"/>) với Hub / CDN / URL công khai GIẢ (<see cref="FakeMediaWorld"/>),
 /// worker + sổ ảnh thật: chia SP theo mẫu đúng ngành, SP chưa cào không xuất, huỷ giữa chừng không để lại file dở mà ảnh vẫn ghi theo
 /// lượt để xoá, worker dừng thì lượt dừng, cấu hình sai thì chưa làm gì.</summary>
-public sealed class MassUploadExporterTests : IAsyncDisposable
+public sealed class MassUploadExporterTests : IAsyncLifetime
 {
     private static readonly DateTimeOffset T0 = new(2026, 11, 17, 0, 0, 0, TimeSpan.Zero);
 
@@ -51,7 +51,11 @@ public sealed class MassUploadExporterTests : IAsyncDisposable
         File.WriteAllBytes(SizePath, ImageTestData.Jpeg);
     }
 
-    public async ValueTask DisposeAsync()
+    // xUnit 2.5.3 KHÔNG gọi IAsyncDisposable.DisposeAsync của lớp test (chỉ IAsyncLifetime): trước đây worker ảnh do Exporter().RunAsync khởi động không bao giờ dừng sau mỗi bài —
+    // vòng nền quét sổ 20 ms một lần trên thư mục đã xoá, chiếm luồng thread pool và làm cả bộ test treo / chập chờn (plan 2026-12-01-harvest-day-media-len-hub.md, mục 9 M8).
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
     {
         await _worker.StopAsync();
         _hub.Dispose();

@@ -126,6 +126,9 @@ public sealed class MainWindowScreensTests
                 w.UpdateLayout();
                 Assert.False(Visible(w, "Ảnh bảng size"));
                 KiemManLocKhongBan(dir);                              // GĐ15 đợt 2: cửa sổ thứ hai, màn lọc + yêu cầu xoá
+                KiemManGopShop(dir);                                  // plan 2026-12-01: danh sách gộp + nút Mở shop + màn Xuất Excel gọn
+                KiemManBatPhanTrinhDuyet(dir);                        // ShowBrowserFeatures = true: màn Tài khoản cũ đầy đủ
+                KiemListBoxThat(dir);                                 // vòng sửa 1 (X9): ListBox thật — nhóm 2 → nhóm 1 không mất chọn, xoá không nhảy, tiêu đề theo nhãn
                 Dispatch(w);
                 w.Close();
             }
@@ -237,6 +240,243 @@ public sealed class MainWindowScreensTests
         Dispatch(w);
         Assert.False(Visible(w, "Chọn SP để yêu cầu xoá"));
         Assert.Equal(0, cot.Width);
+        w.Close();
+    }
+
+    private static SellerAccountStore StoreWith(string dir, string file, bool browser, params SellerAccount[] accounts)
+    {
+        var store = new SellerAccountStore(Path.Combine(dir, file + ".json"), Path.Combine(dir, file + "-p"));
+        store.Save(new SellerAccountsData { Accounts = accounts.ToList() }, browserChecks: browser);
+        return store;
+    }
+
+    private static Button VisibleButton(DependencyObject root, string name) =>
+        All(root).OfType<Button>().First(b => System.Windows.Automation.AutomationProperties.GetName(b) == name && b.IsVisible);
+
+    /// <summary>Plan 2026-12-01: màn Đồng bộ có danh sách gộp (hai nhóm) + 4 nút + nút "Mở shop"; dòng nhóm 2 có "Thêm vào danh sách" và KHÔNG có ô sửa;
+    /// màn Xuất Excel không còn Thêm / Xoá / Bật-Tắt / nhập, có dòng "Sửa shop ở tab Đồng bộ Shopee". Chạy trong luồng STA của test trên.</summary>
+    private static void KiemManGopShop(string dir)
+    {
+        var store = StoreWith(dir, "gop", false,
+            new SellerAccount { Id = "a1", Label = "Shop A", ShopeeShopId = 7 }, new SellerAccount { Id = "a2", Label = "Shop B" });
+        var hub = new FakeHub();
+        hub.Shops.Add(new SellerShopInfo(7, "ngxuanmui", null, DateTimeOffset.Now, ["live"], new() { ["live"] = 1 }, 0));
+        hub.Shops.Add(new SellerShopInfo(9, "Chỉ có trên Hub", null, DateTimeOffset.Now, ["live"], new() { ["live"] = 1 }, 0));
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, moShop: new FakeMoShop());
+        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w.Show();
+        vm.IsSyncScreen = true;
+        w.UpdateLayout();
+        Dispatch(w);
+
+        var list = All(w).OfType<ListBox>().Single(l => System.Windows.Automation.AutomationProperties.GetName(l) == "Danh sách shop đồng bộ");
+        Assert.Equal(3, list.Items.Count);                                           // A, B, shop Hub 9
+        Assert.Equal(2, list.Items.Groups!.Count);                                   // hai nhóm có tiêu đề
+        Assert.Same(vm.SelectedSyncRow, list.SelectedItem);                          // mở app: dòng chọn = shop đầu (A)
+        Assert.Equal("Shop A", vm.SelectedSyncRow!.Account!.Label);
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Mở shop", "Sửa shop trong danh sách",
+                                     "Nhãn shop", "shop_id Shopee", "Shop Shopee đã đồng bộ", "Bật shop" })
+            Assert.True(Visible(w, name), name);
+        Assert.False(Visible(w, "Thêm vào danh sách"));
+        Assert.True(VisibleButton(w, "Mở shop").IsEnabled);                          // A có shop_id
+
+        list.SelectedItem = vm.SyncRows.Single(r => r.IsHubOnly);                    // user bấm dòng nhóm 2
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.True(vm.IsHubOnlyRowSelected);
+        Assert.Same(vm.Accounts[0], vm.Selected);                                    // `Selected` không đổi
+        Assert.True(Visible(w, "Thêm vào danh sách"));
+        Assert.False(Visible(w, "Sửa shop trong danh sách"));                        // ô sửa khoá (ẩn)
+        Assert.True(Visible(w, "Mở shop"));
+        Assert.True(VisibleButton(w, "Mở shop").IsEnabled);
+
+        list.SelectedItem = vm.SyncRows.First(r => r.Account?.Label == "Shop B");    // dòng chưa gắn
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.Same(vm.Accounts[1], vm.Selected);
+        Assert.False(VisibleButton(w, "Mở shop").IsEnabled);                         // chưa có shop_id hợp lệ
+        Assert.True(Visible(w, "Sửa shop trong danh sách"));
+        Assert.False(Visible(w, "Thêm vào danh sách"));
+
+        VisibleButton(w, "Thêm shop").Command.Execute(null);                        // Thêm ở màn Đồng bộ → chọn dòng mới
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.Equal(4, list.Items.Count);
+        Assert.Same(vm.SelectedSyncRow, list.SelectedItem);
+        Assert.Same(vm.Accounts.Last(), vm.Selected);
+
+        vm.IsConfigScreen = true;                                                    // màn Xuất Excel gọn
+        w.UpdateLayout();
+        Dispatch(w);
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Nhãn shop", "Mở shop" })
+            Assert.False(Visible(w, name), name);
+        Assert.True(Visible(w, "Sửa shop ở tab Đồng bộ Shopee"));
+        Assert.True(Visible(w, "Xuất xlsx"));
+        vm.Selected = vm.Accounts[0];
+        VisibleButton(w, "Sửa shop ở tab Đồng bộ Shopee").Command.Execute(null);
+        w.UpdateLayout();
+        Assert.Equal(AppScreen.ShopeeSync, vm.Screen);
+        Assert.Equal("Shop A", vm.SelectedSyncRow!.Account!.Label);
+        vm.IsDirty = false;                                                          // đã Thêm shop: không để OnClosing hiện hộp hỏi lưu (chặn test)
+        w.Close();
+    }
+
+    /// <summary>Vòng sửa 1 (X9) — ListBox THẬT: không tự đồng bộ CurrentItem; dòng nhóm 2 đang chọn được gắn thành nhóm 1 (tự gắn theo tên lúc Làm mới) thì lựa chọn
+    /// sang dòng nhóm 1 cùng shop Hub (ListBox không được bỏ chọn); xoá shop không nhảy sang shop kế; sửa nhãn thì tiêu đề đổi theo; "Thêm vào danh sách" giữ chọn.</summary>
+    private static void KiemListBoxThat(string dir)
+    {
+        static SellerShopInfo Hs(long id, string name) => new(id, name, null, DateTimeOffset.Now, ["live"], new() { ["live"] = 1 }, 0);
+
+        // ── (1) nhóm 2 → nhóm 1 bằng tự gắn theo tên; (2) tiêu đề theo nhãn ──
+        var store = StoreWith(dir, "lb1", false,
+            new SellerAccount { Id = "a1", Label = "Shop A", ShopeeShopId = 7 }, new SellerAccount { Id = "a2", Label = "Shop Chín" });
+        var hub = new FakeHub();
+        hub.Shops.Add(Hs(7, "Shop Bảy"));
+        hub.Shops.Add(Hs(9, "Chín khác"));
+        hub.Products[9] = [new SellerShopProduct(31, "SP 31", "S31", "live", 1000, 1000, 5, null, null, DateTimeOffset.Now, null)];
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
+        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w.Show();
+        vm.IsSyncScreen = true;
+        w.UpdateLayout();
+        Dispatch(w);
+        var list = All(w).OfType<ListBox>().Single(l => System.Windows.Automation.AutomationProperties.GetName(l) == "Danh sách shop đồng bộ");
+        Assert.Equal(false, list.IsSynchronizedWithCurrentItem);
+
+        list.SelectedItem = vm.SyncRows.Single(r => r.IsHubOnly);                    // user bấm dòng nhóm 2 (shop 9 "Chín khác")
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.True(vm.IsHubOnlyRowSelected);
+        Assert.Equal(9, vm.SelectedHubShop!.ShopId);
+        vm.ShopeeProducts.Single().IsSelected = true;                                // đang tick SP của shop 9
+        Assert.Equal(1, vm.SelectedCount);
+
+        hub.Shops[1] = Hs(9, "Shop Chín");                                           // Hub đổi tên → lần Làm mới tự gắn "Shop Chín" ↔ shop 9
+        vm.RefreshShopeeShopsCommand.Execute(null);
+        w.UpdateLayout();
+        Dispatch(w);
+
+        var chin = vm.SyncRows.Single(r => r.Account?.Label == "Shop Chín");
+        Assert.Equal("9", chin.Account!.ShopeeShopId);                               // đã tự gắn
+        Assert.DoesNotContain(vm.SyncRows, r => r.IsHubOnly);                        // dòng nhóm 2 đã chuyển thành nhóm 1
+        Assert.Equal(2, list.Items.Count);
+        Assert.Same(chin, vm.SelectedSyncRow);                                       // lựa chọn sang dòng nhóm 1 cùng shop Hub, KHÔNG mất
+        Assert.Same(chin, list.SelectedItem);                                        // ListBox thật cũng đang chọn nó
+        Assert.Single(list.SelectedItems);
+        Assert.Same(vm.Accounts[1], vm.Selected);
+        Assert.Equal(9, vm.SelectedHubShop!.ShopId);
+        Assert.Equal(0, vm.SelectedCount);                                           // shop Hub làm mới thành đối tượng mới → bỏ tick (an toàn)
+        Assert.True(vm.IsAppRowSelected);
+
+        list.SelectedItem = vm.SyncRows.Single(r => r.Account?.Label == "Shop A");   // tiêu đề chi tiết theo nhãn
+        w.UpdateLayout();
+        Dispatch(w);
+        var title = All(w).OfType<TextBlock>().First(t => System.Windows.Automation.AutomationProperties.GetName(t) == "Tên shop đang chọn");
+        Assert.Equal("Shop A", title.Text);
+        vm.Accounts[0].Label = "A đã đổi tên";
+        Dispatch(w);
+        Assert.Equal("A đã đổi tên", title.Text);
+        vm.IsDirty = false;
+        w.Close();
+
+        // ── (3) xoá shop không nhảy sang shop kế; (4) "Thêm vào danh sách" giữ chọn ──
+        store = StoreWith(dir, "lb2", false,
+            new SellerAccount { Id = "a1", Label = "Shop A", ShopeeShopId = 7 }, new SellerAccount { Id = "a2", Label = "Shop B" }, new SellerAccount { Id = "a3", Label = "Shop C" });
+        hub = new FakeHub();
+        hub.Shops.Add(Hs(7, "Shop Bảy"));
+        hub.Products[7] = [new SellerShopProduct(1, "SP 1", "S1", "live", 1000, 1000, 5, null, null, DateTimeOffset.Now, null)];
+        vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
+        w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w.Show();
+        vm.IsSyncScreen = true;
+        w.UpdateLayout();
+        Dispatch(w);
+        list = All(w).OfType<ListBox>().Single(l => System.Windows.Automation.AutomationProperties.GetName(l) == "Danh sách shop đồng bộ");
+        Assert.Equal("Shop A", vm.SelectedSyncRow!.Account!.Label);
+        vm.ShopeeProducts.Single().IsSelected = true;
+
+        VisibleButton(w, "Xoá shop khỏi danh sách").Command.Execute(null);          // xoá shop A (đã đồng bộ)
+        w.UpdateLayout();
+        Dispatch(w);
+        var roi = vm.SyncRows.Single(r => r.IsHubOnly);                              // shop 7 roi về nhóm 2
+        Assert.Same(roi, vm.SelectedSyncRow);                                        // chọn dòng nhóm 2 vừa roi, không phải shop B
+        Assert.Same(roi, list.SelectedItem);
+        Assert.Equal("Shop B", vm.Selected!.Label);                                  // tab Xuất Excel vẫn chọn shop kế
+        Assert.Equal(7, vm.SelectedHubShop!.ShopId);
+        Assert.Equal(0, vm.SelectedCount);
+
+        list.SelectedItem = vm.SyncRows.Single(r => r.Account?.Label == "Shop C");   // xoá shop C (chưa gắn): không có dòng nhóm 2 nào roi
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.Same(vm.Accounts[1], vm.Selected);
+        VisibleButton(w, "Xoá shop khỏi danh sách").Command.Execute(null);
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.Equal(["Shop B"], vm.Accounts.Select(a => a.Label));
+        Assert.Null(vm.SelectedSyncRow);                                             // bỏ chọn, KHÔNG nhảy sang shop B
+        Assert.Null(list.SelectedItem);
+        Assert.Equal("Shop B", vm.Selected!.Label);
+
+        list.SelectedItem = vm.SyncRows.Single(r => r.IsHubOnly);                    // bấm lại dòng nhóm 2 rồi "Thêm vào danh sách"
+        w.UpdateLayout();
+        Dispatch(w);
+        VisibleButton(w, "Thêm vào danh sách").Command.Execute(null);
+        w.UpdateLayout();
+        Dispatch(w);
+        var moi = vm.SyncRows.Single(r => r.Account?.Label == "Shop Bảy");
+        Assert.Same(moi, vm.SelectedSyncRow);
+        Assert.Same(moi, list.SelectedItem);                                         // ListBox thật chọn dòng nhóm 1 vừa tạo
+        Assert.DoesNotContain(vm.SyncRows, r => r.IsHubOnly);
+        Assert.Equal(7, vm.SelectedHubShop!.ShopId);
+        vm.IsDirty = false;
+        w.Close();
+
+        // ── (5) đổi thứ tự dòng (Move) lúc dòng đang chọn bị dời: ListBox thật không được làm mất lựa chọn ──
+        store = StoreWith(dir, "lb3", false);
+        hub = new FakeHub();
+        hub.Shops.Add(Hs(8, "Aaa"));
+        hub.Shops.Add(Hs(9, "Bbb"));
+        vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
+        w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w.Show();
+        vm.IsSyncScreen = true;
+        w.UpdateLayout();
+        Dispatch(w);
+        list = All(w).OfType<ListBox>().Single(l => System.Windows.Automation.AutomationProperties.GetName(l) == "Danh sách shop đồng bộ");
+        Assert.Equal([8L, 9], vm.SyncRows.Select(r => r.Hub!.ShopId));
+        var chon = vm.SyncRows[1];
+        list.SelectedItem = chon;                                                    // shop 9 "Bbb"
+        Dispatch(w);
+        Assert.Same(chon, vm.SelectedSyncRow);
+
+        hub.Shops[0] = Hs(8, "Ccc");                                                 // sắp xếp theo tên: 9 lên trước 8 → các dòng bị Move
+        vm.RefreshShopeeShopsCommand.Execute(null);
+        w.UpdateLayout();
+        Dispatch(w);
+        Assert.Equal([9L, 8], vm.SyncRows.Select(r => r.Hub!.ShopId));
+        Assert.Same(chon, vm.SelectedSyncRow);
+        Assert.Same(chon, list.SelectedItem);                                        // ListBox vẫn đang chọn đúng dòng đó
+        Assert.Equal(9, vm.SelectedHubShop!.ShopId);
+        vm.IsDirty = false;
+        w.Close();
+    }
+
+    /// <summary><c>ShowBrowserFeatures</c> = true: màn Tài khoản giữ đủ Thêm / Bật-Tắt / Xoá / Nhập như cũ, không có tab Đồng bộ, không có dòng "Sửa shop ở tab…".</summary>
+    private static void KiemManBatPhanTrinhDuyet(string dir)
+    {
+        var store = StoreWith(dir, "trinhduyet", true, new SellerAccount { Id = "a1", Label = "Shop A" });
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: true, shopeeShops: new FakeHub());
+        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w.Show();
+        w.UpdateLayout();
+        Dispatch(w);
+
+        Assert.Equal(AppScreen.Config, vm.Screen);
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Màn Tài khoản" })
+            Assert.True(Visible(w, name), name);
+        Assert.False(Visible(w, "Màn Đồng bộ Shopee"));
+        Assert.False(Visible(w, "Sửa shop ở tab Đồng bộ Shopee"));
+        Assert.False(Visible(w, "Mở shop"));
         w.Close();
     }
 

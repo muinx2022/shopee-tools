@@ -17,6 +17,9 @@ public sealed record SellerShopSyncError(string Error, int? Index = null, string
 /// mốc bắt đầu lượt (tức lượt này không thấy) → <c>gone_at = now()</c>. So theo mốc bắt đầu chứ không theo syncId: lượt khác chạy chen giữa
 /// ghi SP sau mốc đó cũng không bị đánh nhầm là mất. Thiếu phần → không chốt (trả <c>Incomplete</c>), không đánh dấu gì.</item>
 /// <item>SP trạng thái không thuộc <c>completeStatuses</c> không bao giờ bị đánh dấu mất ở lượt đó.</item>
+/// <item>ĐỌC DẦN (app check đơn, vòng sửa 1 phần B + vòng sửa 2): phần tạm có thể mang <c>observedAgeMs</c> (TUỔI của lúc đọc; Hub tự tính <c>observedAt = now() − tuổi</c> bằng đồng hồ của Hub, nên lệch đồng hồ app không
+/// ảnh hưởng) để bỏ qua SP mất / gỡ cứng SAU lúc đọc — <see cref="SellerShopsDaMatSauMoc"/>, và lệnh chốt RIÊNG <see cref="ChotDocDanSellerShopAsync"/> (đánh mất theo danh sách id đích danh,
+/// <c>last_sync_at = asOf</c>) thay cho <c>final</c> — xem các hàm đó.</item>
 /// </list>
 /// SQL viết TAY như các phần khác.
 /// </summary>
@@ -30,6 +33,7 @@ public sealed partial class ProductDb
         if (r.Part is < 0 or >= SellerShopLimits.MaxParts) return new("part");
         if (r.Items is null) return new("items-required");
         if (r.Items.Count > SellerShopLimits.MaxItemsPerPart) return new("too-many-items");
+        if (r.ObservedAgeMs is { } tuoi && !SellerShopLimits.IsValidDocDanTuoiMs(tuoi)) return new("observed-age");
         if (r.Final)
         {
             // Phần cuối bắt buộc nói rõ đã quét đủ những trạng thái nào — thiếu mà coi là "không trạng thái nào" thì vô hại nhưng che lỗi
@@ -52,6 +56,19 @@ public sealed partial class ProductDb
             };
             if (reason is not null) return new("bad-item", i, reason);
         }
+        return null;
+    }
+
+    /// <summary>Kiểm body lệnh chốt đọc dần (hàm thuần). null = hợp lệ. Mã lỗi: <c>body-required</c> / <c>sync-id</c> / <c>as-of</c> / <c>gone-ids</c> / <c>too-many-gone-ids</c> / <c>complete-statuses</c>.</summary>
+    internal static SellerShopSyncError? ValidateSellerShopDocDanChot(SellerShopDocDanChotRequest? r)
+    {
+        if (r is null) return new("body-required");
+        if (!SellerShopLimits.IsValidSyncId(r.SyncId)) return new("sync-id");
+        if (r.AsOfAgeMs is not { } tuoi || !SellerShopLimits.IsValidDocDanTuoiMs(tuoi)) return new("as-of");
+        if (r.GoneIds is null) return new("gone-ids");
+        if (r.GoneIds.Count > SellerShopLimits.MaxDocDanGoneIds) return new("too-many-gone-ids");
+        if (r.GoneIds.Any(i => i <= 0)) return new("gone-ids");
+        if (r.CompleteStatuses is not { Count: > 0 } cs || cs.Any(x => !SellerShopLimits.IsValidStatus(x))) return new("complete-statuses");
         return null;
     }
 
@@ -149,6 +166,17 @@ DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND start
             cmd.Parameters.Add(Param(r.ShopUserId));
             await cmd.ExecuteNonQueryAsync(ct);
         }
+        // ĐỌC DẦN: SP mất / gỡ cứng SAU lúc client đọc thì KHÔNG upsert (dữ liệu đọc trước khi người dùng xoá không được làm SP sống lại).
+        var boQua = 0;
+        if (r.ObservedAgeMs is { } observedAgeMs && items.Count > 0)
+        {
+            var mat = await SellerShopsDaMatSauMoc(conn, tx, shopId, items.Select(i => i.ItemId).ToArray(), observedAgeMs, ct);
+            if (mat.Count > 0)
+            {
+                boQua = items.RemoveAll(i => mat.Contains(i.ItemId));
+            }
+        }
+
         if (items.Count > 0)
         {
             await using var cmd = new NpgsqlCommand(sqlUpsert, conn, tx);
@@ -206,7 +234,149 @@ DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND start
             counts = await CountActiveAsync(conn, tx, shopId, ct);
         }
         await tx.CommitAsync(ct);
-        return new SellerShopSyncOutcome(new SellerShopSyncResponse(r.SyncId!, r.Part, items.Count, finalized, gone, counts), null);
+        return new SellerShopSyncOutcome(new SellerShopSyncResponse(r.SyncId!, r.Part, items.Count, finalized, gone, counts, boQua), null);   // Skipped luôn có mặt (0 nếu không bỏ qua gì) — app dùng sự VẮNG MẶT của nó để nhận ra Hub cũ
+    }
+
+    /// <summary>
+    /// Các id trong <paramref name="itemIds"/> mà SAU lúc đọc (<c>observedAt = now() − <paramref name="observedAgeMs"/></c>, tính bằng đồng hồ của Postgres — cùng đồng hồ đã ghi <c>gone_at</c> / <c>removed_at</c>) đã bị mất:
+    /// (a) dòng còn nhưng <c>gone_at &gt;= observedAt</c>; (b) KHÔNG còn dòng và nằm trong yêu cầu xoá (<c>outcome = 'deleted'</c>) mà MỐC GỠ <c>COALESCE(removed_at, finished_at) &gt;= observedAt</c> (Product Man gỡ cứng
+    /// sau khi xoá thật). <c>removed_at</c> là mốc Hub nhận kết quả xoá của TỪNG SP (migration 13) — yêu cầu bị HUỶ (<c>finished_at</c> = lúc huỷ, rất sớm) mà extension vẫn xoá xong và báo verified về sau thì
+    /// <c>finished_at</c> không phản ánh lúc xoá thật (vòng sửa 2, C3); dòng cũ chưa có <c>removed_at</c> thì rơi về <c>finished_at</c>. Upsert của phần tạm đọc dần bỏ qua các id này.
+    /// </summary>
+    private static async Task<HashSet<long>> SellerShopsDaMatSauMoc(NpgsqlConnection conn, NpgsqlTransaction tx, long shopId, long[] itemIds, long observedAgeMs,
+        CancellationToken ct)
+    {
+        // observedAt = now() − tuổi, tính bằng đồng hồ Postgres (cùng đồng hồ đã ghi gone_at / removed_at) rồi so ở hàm tuyệt đối bên dưới.
+        DateTimeOffset observedAt;
+        await using (var cmd = new NpgsqlCommand("SELECT now() - ($1::float8 * interval '1 millisecond');", conn, tx))
+        {
+            cmd.Parameters.AddWithValue(observedAgeMs);
+            observedAt = Utc((DateTime)(await cmd.ExecuteScalarAsync(ct))!);
+        }
+
+        return await SellerShopsDaMatSauMocTaiMoc(conn, tx, shopId, itemIds, observedAt, ct);
+    }
+
+    /// <summary>
+    /// Phần so mốc của <see cref="SellerShopsDaMatSauMoc"/> với <paramref name="observedAt"/> TUYỆT ĐỐI (đồng hồ Postgres). Tách ra để test biên chính xác (bằng đúng mốc): dòng còn mà <c>gone_at &gt;= observedAt</c> (bằng ⇒ coi là mất SAU
+    /// lúc đọc, an toàn phía KHÔNG sống lại), hoặc id đã gỡ cứng mà <c>COALESCE(removed_at, finished_at) &gt;= observedAt</c> (cùng biên).
+    /// </summary>
+    internal static async Task<HashSet<long>> SellerShopsDaMatSauMocTaiMoc(NpgsqlConnection conn, NpgsqlTransaction? tx, long shopId, long[] itemIds, DateTimeOffset observedAt,
+        CancellationToken ct)
+    {
+        const string sql = @"
+SELECT item_id FROM seller_shop_products WHERE shop_id = $1 AND item_id = ANY($2) AND gone_at >= $3
+UNION
+SELECT i.item_id FROM seller_shop_delete_request_items i JOIN seller_shop_delete_requests q ON q.id = i.request_id
+WHERE q.shop_id = $1 AND i.item_id = ANY($2) AND i.outcome = 'deleted' AND COALESCE(i.removed_at, q.finished_at) >= $3
+  AND NOT EXISTS (SELECT 1 FROM seller_shop_products p WHERE p.shop_id = $1 AND p.item_id = i.item_id);";
+        var kq = new HashSet<long>();
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
+        cmd.Parameters.AddWithValue(shopId);
+        cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, itemIds));
+        cmd.Parameters.Add(ParamTs(observedAt));
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) kq.Add(rd.GetInt64(0));
+        return kq;
+    }
+
+    /// <summary>Hub đã có lượt đồng bộ MỚI HƠN lúc lượt đọc bắt đầu? <c>last_sync_at &gt; asOf</c> NGHIÊM NGẶT: bằng đúng asOf là CHÍNH lệnh chốt trước đó của lượt này (mốc ghi bằng asOf) chứ không phải lượt khác — không được coi là mới hơn.</summary>
+    internal static bool LaHubMoiHon(DateTimeOffset? lastSyncAt, DateTimeOffset asOf) => lastSyncAt is { } moc && moc > asOf;
+
+    /// <summary>Kết cục lệnh chốt đọc dần.</summary>
+    public enum SellerShopDocDanChotKind { Ok, ShopUnknown, HubNewer }
+
+    /// <summary><see cref="Response"/> khi <see cref="Kind"/> = Ok; <see cref="LastSyncAt"/> khi <see cref="SellerShopDocDanChotKind.HubNewer"/>.</summary>
+    public sealed record SellerShopDocDanChotOutcome(SellerShopDocDanChotKind Kind, SellerShopDocDanChotResponse? Response, DateTimeOffset? LastSyncAt);
+
+    /// <summary>
+    /// <b>LỆNH CHỐT RIÊNG của "đọc dần"</b> (thay cho <c>final</c> của <see cref="SyncSellerShopAsync"/>; lệnh <c>sync</c> cũ giữ nguyên hành vi cho Product Man). MỘT transaction:
+    /// <list type="number">
+    /// <item><c>SELECT … FROM seller_shops WHERE shop_id = $1 FOR UPDATE</c> — hai lệnh chốt đua nhau thì nối tiếp. Shop chưa có dòng ⇒ <see cref="SellerShopDocDanChotKind.ShopUnknown"/>, không ghi gì.
+    /// <c>asOf = now() − AsOfAgeMs</c> được tính ở chính câu này bằng đồng hồ Postgres (vòng sửa 2, C2 — không nhận giờ tuyệt đối từ app nên lệch đồng hồ không ảnh hưởng).</item>
+    /// <item><c>last_sync_id</c> = <c>syncId</c> ⇒ lệnh này đã chốt rồi (client gửi lại vì mất phản hồi): thành công như lần đầu, KHÔNG ghi gì thêm.</item>
+    /// <item><c>last_sync_at</c> &gt; <c>asOf</c> ⇒ <see cref="SellerShopDocDanChotKind.HubNewer"/> (Product Man / máy khác đã chốt sau khi lượt đọc bắt đầu), không ghi gì.</item>
+    /// <item>Đánh mất CHỈ các id trong <c>goneIds</c> còn sống, trạng thái thuộc <c>completeStatuses</c> và <c>synced_at &lt; asOf</c> (SP ai đó vừa đồng bộ sau <c>asOf</c> thì không đánh).</item>
+    /// <item><c>last_sync_at = asOf</c>, <c>last_sync_id = syncId</c>, <c>last_complete_statuses</c>, <c>updated_at = now()</c>.</item>
+    /// <item>Dọn <c>seller_shop_sync_runs</c> của shop: lượt <c>sync</c> bỏ dở quá 2 ngày (cùng luật dọn của <c>sync</c> — vòng sửa 2, C8; vòng sửa 3, D9 sửa lại câu chữ). Lệnh chốt này tự nó không đọc / ghi bảng đó, nhưng MỖI phần tạm
+    /// <c>sync</c> (<c>final:false</c>) của đọc dần — mỗi lượt ghé một <c>syncId</c> mới — vẫn thêm một dòng không bao giờ được <c>finalized</c>; shop chỉ chốt bằng lệnh này (không qua <c>sync</c> có <c>final</c>) sẽ không còn
+    /// chỗ nào khác dọn các dòng đó, nên dọn ở đây để chúng không tích mãi qua các lượt đọc dần.</item>
+    /// </list>
+    /// </summary>
+    public async Task<SellerShopDocDanChotOutcome> ChotDocDanSellerShopAsync(long shopId, SellerShopDocDanChotRequest r, CancellationToken ct)
+    {
+        const string sqlLock = "SELECT last_sync_at, last_sync_id, now() - ($2::float8 * interval '1 millisecond') FROM seller_shops WHERE shop_id = $1 FOR UPDATE;";
+        const string sqlRunsCleanup = @"
+DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND started_at < now() - interval '2 days';";
+        const string sqlGone = @"
+UPDATE seller_shop_products SET gone_at = now()
+WHERE shop_id = $1 AND item_id = ANY($2) AND gone_at IS NULL AND status = ANY($3) AND synced_at < $4;";
+        const string sqlShop = @"
+UPDATE seller_shops SET last_sync_at = $2, last_sync_id = $3, last_complete_statuses = $4, updated_at = now() WHERE shop_id = $1;";
+        var trangThai = r.CompleteStatuses!.Distinct(StringComparer.Ordinal).ToArray();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        DateTimeOffset? lastSyncAt;
+        string? lastSyncId;
+        DateTimeOffset asOf;
+        await using (var cmd = new NpgsqlCommand(sqlLock, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.AddWithValue(r.AsOfAgeMs!.Value);
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            if (!await rd.ReadAsync(ct))
+            {
+                return new SellerShopDocDanChotOutcome(SellerShopDocDanChotKind.ShopUnknown, null, null);
+            }
+
+            lastSyncAt = rd.IsDBNull(0) ? null : rd.GetFieldValue<DateTimeOffset>(0);
+            lastSyncId = rd.IsDBNull(1) ? null : rd.GetString(1);
+            asOf = rd.GetFieldValue<DateTimeOffset>(2);
+        }
+
+        if (string.Equals(lastSyncId, r.SyncId, StringComparison.Ordinal))
+        {
+            var daChot = await CountActiveAsync(conn, tx, shopId, ct);
+            await tx.CommitAsync(ct);
+            return new SellerShopDocDanChotOutcome(SellerShopDocDanChotKind.Ok, new SellerShopDocDanChotResponse(r.SyncId!, true, 0, daChot), null);
+        }
+
+        if (lastSyncAt is { } moc && LaHubMoiHon(moc, asOf))
+        {
+            return new SellerShopDocDanChotOutcome(SellerShopDocDanChotKind.HubNewer, null, moc);
+        }
+
+        var gone = 0;
+        var ids = r.GoneIds!.Distinct().ToArray();
+        if (ids.Length > 0)
+        {
+            await using var cmd = new NpgsqlCommand(sqlGone, conn, tx);
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, ids));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, trangThai));
+            cmd.Parameters.Add(ParamTs(asOf));
+            gone = await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var cmd = new NpgsqlCommand(sqlShop, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(ParamTs(asOf));
+            cmd.Parameters.AddWithValue(r.SyncId!);
+            cmd.Parameters.Add(JsonbOf(trangThai));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await using (var cmd = new NpgsqlCommand(sqlRunsCleanup, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.AddWithValue(r.SyncId!);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        var counts = await CountActiveAsync(conn, tx, shopId, ct);
+        await tx.CommitAsync(ct);
+        return new SellerShopDocDanChotOutcome(SellerShopDocDanChotKind.Ok, new SellerShopDocDanChotResponse(r.SyncId!, true, gone, counts), null);
     }
 
     private static async Task<Dictionary<string, long>> CountActiveAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, long shopId,

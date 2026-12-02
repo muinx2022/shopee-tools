@@ -44,6 +44,10 @@ public static class LocalMediaIo
 
     public static string Md5Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(MD5.HashData(bytes)).ToLowerInvariant();
 
+    /// <summary>Bỏ BOM UTF-8 đầu file (nếu có) — <c>File.ReadAllText</c> (<see cref="VideoMeta.TryRead"/>) tự bỏ, còn <c>JsonSerializer</c> đọc thẳng byte thì ném <see cref="JsonException"/> trên BOM.</summary>
+    public static ReadOnlySpan<byte> WithoutBom(byte[] bytes) =>
+        bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? bytes.AsSpan(3) : bytes;
+
     /// <summary>Cho file hợp đồng (manifest, json video): camelCase, thụt dòng, bỏ trường null.</summary>
     public static readonly JsonSerializerOptions JsonOptions = new()
     {

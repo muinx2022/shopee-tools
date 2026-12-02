@@ -1026,6 +1026,104 @@ public sealed class HubClient : IDisposable
         }
     }
 
+    /// <summary>Hạn "không có byte mới" khi tải video Hub cho Product Man (<see cref="DownloadToFileLimitedAsync"/>).</summary>
+    public static readonly TimeSpan LimitedDownloadIdleTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>Hạn TỔNG của một lượt tải video Hub cho Product Man — dưới 120 giây extension chờ file.</summary>
+    public static readonly TimeSpan LimitedDownloadTotalTimeout = TimeSpan.FromSeconds(100);
+
+    /// <summary>
+    /// Tải file từ Hub xuống <paramref name="destPath"/> qua Stream, CÓ TRẦN: <paramref name="maxBytes"/> cắt GIỮA luồng (header khai bao nhiêu cũng không tin; vượt là dừng, xoá
+    /// file dở, ném <see cref="InvalidDataException"/>); <paramref name="idleTimeout"/> = hạn không nhận thêm byte nào; <paramref name="totalTimeout"/> = hạn cả lượt kể từ lúc
+    /// gửi request. Hết hạn (không phải do <paramref name="ct"/> huỷ) → <see cref="TimeoutException"/>. 404 → false. Mọi lỗi khác → ném, file dở bị xoá. Hàm RIÊNG, không đổi
+    /// <see cref="DownloadToFileAsync"/> (workflow BigSeller / scrape dùng hàm đó với file lớn hơn nhiều). Ghi thẳng vào <paramref name="destPath"/> (người gọi đưa đường dẫn tạm
+    /// riêng của mình rồi đổi tên sau khi kiểm). Dùng _bulkHttp.
+    /// </summary>
+    public async Task<bool> DownloadToFileLimitedAsync(string name, string destPath, long maxBytes, TimeSpan idleTimeout, TimeSpan totalTimeout, CancellationToken ct = default)
+    {
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        total.CancelAfter(totalTimeout);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+        var dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var created = false;
+        try
+        {
+            idle.CancelAfter(totalTimeout);   // lúc chờ header: chỉ hạn tổng
+            using var r = await _bulkHttp.GetAsync(HubRoutes.Files + EncodePath(name), HttpCompletionOption.ResponseHeadersRead, idle.Token);
+            if (r.StatusCode == HttpStatusCode.NotFound) return false;
+            r.EnsureSuccessStatusCode();
+            if (r.Content.Headers.ContentLength is { } declared && declared > maxBytes)
+                throw new InvalidDataException($"Hub khai {declared} byte, vượt trần {maxBytes}.");
+            await using var src = await r.Content.ReadAsStreamAsync(idle.Token);
+            await using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            created = true;
+            var buffer = new byte[81920];
+            long sum = 0;
+            while (true)
+            {
+                idle.CancelAfter(idleTimeout);
+                var n = await src.ReadAsync(buffer, idle.Token);
+                if (n == 0) break;
+                sum += n;
+                if (sum > maxBytes) throw new InvalidDataException($"Hub gửi quá trần {maxBytes} byte.");
+                await dst.WriteAsync(buffer.AsMemory(0, n), idle.Token);
+            }
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            DeletePartial(destPath, created);
+            throw new TimeoutException("Hub không gửi đủ file trong thời hạn.");
+        }
+        catch
+        {
+            DeletePartial(destPath, created);
+            throw;
+        }
+
+        static void DeletePartial(string path, bool created)
+        {
+            if (created) try { File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Tải một file NHỎ (meta video ≤ 1 MB) từ Hub vào bộ nhớ, CÓ TRẦN: <paramref name="maxBytes"/> cắt GIỮA luồng (header khai bao nhiêu cũng không tin; vượt → <see cref="InvalidDataException"/>),
+    /// <paramref name="idleTimeout"/> = hạn không nhận thêm byte, <paramref name="totalTimeout"/> = hạn cả lượt. Hết hạn (không phải do <paramref name="ct"/> huỷ) → <see cref="TimeoutException"/>.
+    /// 404 → null. Hàm RIÊNG, không đổi <see cref="DownloadAsync"/>. Dùng _bulkHttp.
+    /// </summary>
+    public async Task<byte[]?> DownloadBytesLimitedAsync(string name, int maxBytes, TimeSpan idleTimeout, TimeSpan totalTimeout, CancellationToken ct = default)
+    {
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        total.CancelAfter(totalTimeout);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+        try
+        {
+            idle.CancelAfter(totalTimeout);   // lúc chờ header: chỉ hạn tổng
+            using var r = await _bulkHttp.GetAsync(HubRoutes.Files + EncodePath(name), HttpCompletionOption.ResponseHeadersRead, idle.Token);
+            if (r.StatusCode == HttpStatusCode.NotFound) return null;
+            r.EnsureSuccessStatusCode();
+            if (r.Content.Headers.ContentLength is { } declared && declared > maxBytes)
+                throw new InvalidDataException($"Hub khai {declared} byte, vượt trần {maxBytes}.");
+            await using var src = await r.Content.ReadAsStreamAsync(idle.Token);
+            using var ms = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            while (true)
+            {
+                idle.CancelAfter(idleTimeout);
+                var n = await src.ReadAsync(buffer, idle.Token);
+                if (n == 0) break;
+                if (ms.Length + n > maxBytes) throw new InvalidDataException($"Hub gửi quá trần {maxBytes} byte.");
+                ms.Write(buffer, 0, n);
+            }
+            return ms.ToArray();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("Hub không gửi đủ file trong thời hạn.");
+        }
+    }
+
     public async Task<FilePutResponse> UploadAsync(string name, byte[] data, int? ifMatch, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Put, HubRoutes.Files + EncodePath(name)) { Content = new ByteArrayContent(data) };

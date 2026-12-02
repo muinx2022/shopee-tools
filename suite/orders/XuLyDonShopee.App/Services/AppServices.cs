@@ -181,6 +181,44 @@ public class AppServices
     /// </summary>
     public Func<long, string, CancellationToken, Task<KetQuaBaoDanhShop>>? BaoDanhShopLenHub { get; set; }
 
+    // ── "Đồng bộ SP" sau check đơn (plans/2026-11-30-dong-bo-sp-sau-check-don.md) — bốn HOOK do shell Suite RÓT (module KHÔNG tham chiếu
+    //    `Shopee.Core` nên dùng record riêng ở XuLyDonShopee.Core). Mặc định null = TẮT: bước đồng bộ SP không bao giờ chạy (app Đơn hàng chạy độc lập).
+
+    /// <summary>
+    /// HOOK đẩy MỘT PHẦN ảnh chụp danh sách SP của một shop lên Hub (<c>POST seller-shops/{shopId}/sync</c>). Tham số: shop_id Shopee, phần đẩy, <c>ct</c>.
+    /// Trả <see cref="KetQuaDayPhanSp"/>: <c>Ok</c> = Hub nhận phần này (HTTP 2xx); <c>Finalized</c> = Hub báo đã CHỐT lượt (chỉ phần cuối có thể true).
+    /// Lỗi HTTP/mạng ⇒ <c>Ok = false</c> kèm lý do (KHÔNG ném, trừ huỷ chủ động). Việc chia phần + dừng khi phần giữa lỗi + kiểm <c>Finalized</c> là của
+    /// <c>DongBoSanPhamVong.DayLenHubAsync</c>, không phải của hook.
+    /// </summary>
+    public Func<long, PhanDaySanPham, CancellationToken, Task<KetQuaDayPhanSp>>? DaySanPhamLenHub { get; set; }
+
+    /// <summary>HOOK đọc danh sách seller shop trên Hub (<c>GET seller-shops</c>: shop_id, tên, <c>lastSyncAt</c>, <c>ordersShopId</c>, số SP còn). null = lỗi/không đọc được.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<SellerShopTrenHub>?>>? LaySellerShopsTuHub { get; set; }
+
+    /// <summary>HOOK đọc danh sách shop CHECK ĐƠN trên Hub (<c>GET seller-shops/orders-shops</c>: id, tên, username) — ứng viên cho tự ghép. null = lỗi.
+    /// (Hook thứ tư ngoài ba hook plan nêu: luật tự ghép cần CẢ hai danh sách, đọc tươi.)</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<ShopCheckDonTrenHub>?>>? LayShopCheckDonTuHub { get; set; }
+
+    /// <summary>HOOK GHÉP seller shop ↔ shop check đơn (<c>PUT seller-shops/{shopId}/orders-shop</c>). Tham số: shop_id Shopee, id shop check đơn, <c>ct</c>.
+    /// <c>true</c> = Hub đã lưu ghép. Hub từ chối / lỗi ⇒ <c>false</c> (không ném, trừ huỷ chủ động).</summary>
+    public Func<long, long, CancellationToken, Task<bool>>? TuGhepShopCheckDon { get; set; }
+
+    /// <summary>
+    /// HOOK đọc MỌI SP của một seller shop như Hub đang giữ — KỂ CẢ SP đã mất (<c>GET seller-shops/{shopId}/products?includeGone=true</c>, lặp các trang). Pha ĐỐI CHIẾU (SP Hub giữ mà lượt đọc không thấy)
+    /// dùng bản đọc TƯƠI này (pha CHỐT chỉ hỏi danh sách seller shop lấy số đếm, rồi gửi lệnh chốt riêng — xem <see cref="ChotDocDanLenHub"/>). null = lỗi / Hub chưa nối (KHÔNG ném, trừ huỷ chủ động) — người gọi coi là "không làm gì, thử lại sau".
+    /// </summary>
+    public Func<long, CancellationToken, Task<IReadOnlyList<SanPhamTrenHub>?>>? LaySanPhamShopTuHub { get; set; }
+
+    /// <summary>
+    /// HOOK CHỐT lượt đọc dần (<c>POST seller-shops/{shopId}/doc-dan-chot</c>) — lệnh RIÊNG của Hub, KHÔNG dùng <c>final</c> của <see cref="DaySanPhamLenHub"/>: đánh mất theo DANH SÁCH id đích danh và ghi
+    /// <c>last_sync_at</c> = lúc lượt đọc bắt đầu. Tham số: shop_id Shopee, yêu cầu, <c>ct</c>. Trả <see cref="KetQuaChotDocDan"/> (không ném, trừ huỷ chủ động). null (chưa rót) ⇒ App coi là "Hub chưa hỗ trợ": KHÔNG chốt,
+    /// giữ tiến độ.
+    /// </summary>
+    public Func<long, YeuCauChotDocDan, CancellationToken, Task<KetQuaChotDocDan>>? ChotDocDanLenHub { get; set; }
+
+    /// <summary>Máy ĐÃ nối Hub và hook đẩy SP đã được rót — điều kiện tối thiểu để bước đồng bộ SP có chỗ đẩy (chưa nối thì không đọc Shopee làm gì).</summary>
+    public bool HubDaNoiChoDongBoSp => DaySanPhamLenHub is not null && !string.IsNullOrWhiteSpace(UrlHubHienTai?.Invoke());
+
     /// <summary>
     /// HOOK hỏi <b>URL gốc của Hub đang dùng</b> (<c>null</c> = chưa nối) — để <see cref="BaoDanhShop"/> nhớ "đã báo" THEO TỪNG HUB: Reconnect sang Hub khác thì
     /// Hub mới chưa biết shop nào, phải báo lại. Shell Suite rót; đọc TƯƠI mỗi lần. Mặc định <c>null</c> = coi như một Hub duy nhất.
@@ -487,6 +525,17 @@ public class AppServices
     /// <summary>Phiên gọi khi vào/ra một shop để tab "Shops" vẽ vòng quay + tick đúng shop.</summary>
     public void RaiseShopCheckChanged(long accountId, string shopLabel, bool checking)
         => ShopCheckChanged?.Invoke(accountId, shopLabel, checking);
+
+    /// <summary>
+    /// Phát khi bước "Đồng bộ SP" của một shop BẮT ĐẦU (<c>true</c>) / XONG hoặc BỎ (<c>false</c>) HOẶC khi trạng thái đồng bộ SP trong DB vừa đổi
+    /// (ghi lỗi / ghi mốc / đặt yêu cầu) — cột "Đồng bộ SP" của tab "Shops" nghe để đọc lại DB và vẽ lại. Tham số: id tài khoản + nhãn shop (khóa
+    /// <c>account_shops.shop_login</c>) + đang-chạy hay không. CỐ Ý bắn từ THREAD NỀN của phiên → người nghe PHẢI marshal về UI thread.
+    /// </summary>
+    public event Action<long, string, bool>? ShopSpSyncChanged;
+
+    /// <summary>Phiên / ViewModel gọi khi bước đồng bộ SP của một shop đổi trạng thái — xem <see cref="ShopSpSyncChanged"/>.</summary>
+    public void RaiseShopSpSyncChanged(long accountId, string shopLabel, bool dangChay)
+        => ShopSpSyncChanged?.Invoke(accountId, shopLabel, dangChay);
 
     /// <summary>
     /// Phát khi vòng KM/Combo BẮT ĐẦU / XONG việc tạo chương trình cho một shop — ba cột "KM | Combo | Flash Sale"

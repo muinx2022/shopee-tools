@@ -85,6 +85,16 @@ public sealed partial class ScrapeViewModel
         var session = new RunSession { SourceUserData = sourceUserData };
         session.Available.AddRange(accounts);
         session.LruTick = AccountStore.Shared.Accounts.Select(a => a.LastUsedTick).DefaultIfEmpty(0).Max();
+        await RunHarvestCoreAsync(session, rt, sheets, accounts.Count, settings, callbacks,
+            (job, id) => RunHarvestSheetAsync(session, rt, job, settings, id, callbacks));
+    }
+
+    /// <summary>Thân của một lượt Chạy sau khi đã qua các kiểm điều kiện (tách ra để test dựng được lượt với vòng sheet GIẢ — không mở Brave): đặt cờ lượt, chạy các sheet qua
+    /// <paramref name="runSheet"/>, rồi (<c>finally</c>) dọn + quyết định tự đẩy media theo ĐÚNG ba cờ của lượt này (bấm Dừng = <c>session.MasterCts</c>, lỗi hạ tầng = <see cref="HarvestRunFatal"/>,
+    /// ô "Tự đẩy khi cào xong" = cấu hình Harvest hiện hành). Không ném.</summary>
+    internal async Task RunHarvestCoreAsync(RunSession session, HarvestRuntime rt, IReadOnlyList<HarvestSheetJob> sheets, int accountCount, HarvestRunSettings settings,
+        HarvestRunCallbacks? callbacks, Func<HarvestSheetJob, string, Task<HarvestSheetEnd>> runSheet)
+    {
         // Mỗi lần bấm Chạy là MỘT lượt: lỗi vĩnh viễn của cùng SP thấy ở 2 sheet trong lượt này chỉ tính một lần.
         var runId = Guid.NewGuid().ToString("N");
         var done = 0;
@@ -95,6 +105,7 @@ public sealed partial class ScrapeViewModel
             IsBusy = true;
             ShopeeAccountUsage.Shared.BeginRun();
             _jobFatal.TryRemove(HarvestSource.AccountId, out _);
+            _harvestRunFatal = false;
             rt.Media.EnsureVideoWorker();   // GĐ8: tải tiếp video còn dở của lượt trước (nếu ổ đã có chỗ / lần Dừng trước)
             OnUi(() =>
             {
@@ -102,9 +113,8 @@ public sealed partial class ScrapeViewModel
                 Instances.Clear();
                 ErroredAccounts.Clear();
             });
-            Log($"▶ Lấy dữ liệu {sheets.Count} sheet · kho {accounts.Count} tk Shopee · lấy lại SP có dữ liệu cũ hơn {HarvestPlanning.ClampMaxAgeDays(settings.MaxAgeDays)} ngày.");
-            done = await RunSheetsAsync(sheets, runId,
-                (job, id) => RunHarvestSheetAsync(session, rt, job, settings, id, callbacks), cancelToken, callbacks);
+            Log($"▶ Lấy dữ liệu {sheets.Count} sheet · kho {accountCount} tk Shopee · lấy lại SP có dữ liệu cũ hơn {HarvestPlanning.ClampMaxAgeDays(settings.MaxAgeDays)} ngày.");
+            done = await RunSheetsAsync(sheets, runId, runSheet, cancelToken, callbacks);
         }
         catch (Exception ex)
         {
@@ -113,8 +123,9 @@ public sealed partial class ScrapeViewModel
         }
         finally
         {
+            var cancelled = session.MasterCts.IsCancellationRequested;
             callbacks?.Running?.Invoke(null);
-            Status = session.MasterCts.IsCancellationRequested ? "Đã dừng." : $"Xong {done}/{sheets.Count} sheet.";
+            Status = cancelled ? "Đã dừng." : $"Xong {done}/{sheets.Count} sheet.";
             if (session.MasterCts.IsCancellationRequested) _ = rt.Media.StopVideoWorkerAsync();   // GĐ8: Dừng cũng dừng tải video nền
             Log($"── {Status} ──");
             try { AccountStore.Shared.SaveOverlayOnly(); } catch { }
@@ -122,6 +133,47 @@ public sealed partial class ScrapeViewModel
             session.MasterCts.Dispose();
             IsBusy = false;
             ShopeeAccountUsage.Shared.EndRun();
+            // Kết thúc TỰ NHIÊN + ô "Tự đẩy khi cào xong" bật → đẩy ảnh + video lên Hub chạy nền (sau IsBusy = false: không chặn lượt cào sau).
+            _ = FinishHarvestRun(rt, cancelled, HarvestSettingsStore.Shared.Current.AutoPushMedia);
+        }
+    }
+
+    /// <summary>Kết thúc một sheet trong thân sheet (tách ra để test): lấy + xoá cờ lỗi hạ tầng toàn cục của job; có thì đánh dấu LƯỢT này gặp lỗi hạ tầng (<see cref="HarvestRunFatal"/> — lượt kết thúc sẽ không tự đẩy
+    /// media); rồi quyết đi tiếp / dừng cả lượt (<see cref="EndAfterRun"/>).</summary>
+    internal HarvestSheetEnd EndHarvestSheet(string account, bool cancelled)
+    {
+        var fatal = _jobFatal.TryRemove(account, out _);
+        if (fatal) _harvestRunFatal = true;
+        return EndAfterRun(fatal, cancelled);
+    }
+
+    /// <summary>Lỗi hạ tầng toàn cục (<c>_jobFatal</c>) đã gặp trong lượt Chạy hiện tại — đặt ở thân sheet, đọc lúc kết thúc lượt để quyết định tự đẩy media.</summary>
+    internal bool HarvestRunFatal { get => _harvestRunFatal; set => _harvestRunFatal = value; }
+    private volatile bool _harvestRunFatal;
+
+    /// <summary>Bước CUỐI của một lượt cào (<see cref="RunHarvestAsync"/> gọi trong <c>finally</c>, test gọi thẳng): quyết định tự đẩy media theo
+    /// (<paramref name="cancelled"/> = bấm Dừng, <see cref="HarvestRunFatal"/>, <paramref name="autoPushEnabled"/> = ô "Tự đẩy khi cào xong") và dặn vòng tự đẩy đọc LẠI ô này trước mỗi lượt thêm
+    /// (bỏ tick giữa chừng → không chạy thêm lượt nào). Trả Task của vòng tự đẩy (null = không đẩy / đã ghi nợ cho vòng đang chạy). Không ném; không hộp thoại.</summary>
+    internal Task? FinishHarvestRun(HarvestRuntime rt, bool cancelled, bool autoPushEnabled)
+    {
+        rt.AutoPushStillEnabled = () => HarvestSettingsStore.Shared.Current.AutoPushMedia;
+        return AfterHarvestRun(rt, autoPushEnabled, cancelled, _harvestRunFatal);
+    }
+
+    /// <summary>Lượt cào vừa kết thúc: tự đẩy media chạy nền nếu đủ điều kiện (<see cref="HarvestRuntime.ShouldAutoPush"/>). Trả Task của vòng tự đẩy (test); null = không đẩy.
+    /// Không ném; không hộp thoại.</summary>
+    internal Task? AfterHarvestRun(HarvestRuntime rt, bool autoPushEnabled, bool cancelled, bool jobFatal)
+    {
+        try
+        {
+            var task = rt.StartAutoPush(autoPushEnabled, cancelled, jobFatal);
+            if (task is not null) Log("▶ Tự đẩy ảnh + video lên Hub (chạy nền, xem dòng \"Đẩy media\" ở màn Lấy dữ liệu).");
+            return task;
+        }
+        catch (Exception ex)
+        {
+            Log($"⚠ Không bật được tự đẩy media: {ex.GetType().Name}.");
+            return null;
         }
     }
 
@@ -269,7 +321,7 @@ public sealed partial class ScrapeViewModel
                 ? $"✔ Xong sheet.{skipNote}"
                 : $"■ Chưa xong (xong tới dòng {(after?.LastRowReached is > 0 and var reached ? showRow(reached) : 0)}) — bấm Chạy để chạy nốt.{skipNote}");
             // Lỗi hạ tầng toàn cục (key proxy chết / chỗ lưu hỏng) → mọi sheet sau cũng hỏng như vậy: dừng cả lượt.
-            return EndAfterRun(_jobFatal.TryRemove(acct, out _), ct.IsCancellationRequested);
+            return EndHarvestSheet(acct, ct.IsCancellationRequested);
         }
         catch (OperationCanceledException)
         {

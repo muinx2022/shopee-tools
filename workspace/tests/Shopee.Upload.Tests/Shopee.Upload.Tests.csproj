@@ -26,6 +26,8 @@
        thay vì %AppData%. Test ở đây đều truyền đường dẫn tạm cho Store; đây là lưới an toàn nếu có chỗ lỡ dùng mặc định. -->
   <ItemGroup>
     <None Update="data-dir.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Bộ JSON mẫu của hợp đồng "Mở shop" (dùng chung hai phía: Product Man và app check đơn). -->
+    <None Include="MauMoShop\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

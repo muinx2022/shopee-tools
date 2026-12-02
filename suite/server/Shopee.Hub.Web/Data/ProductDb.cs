@@ -280,6 +280,11 @@ ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS orders_shop_id 
         // không đọc sales; orders_shop_id lưu null, days lưu 0). Migration 11 đã deploy nên cột mới nằm ở 12. Idempotent: ADD COLUMN IF NOT EXISTS.
         (12, @"
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'unsold';"),
+        // Đọc dần vòng sửa 2 (C3): mốc Hub nhận kết quả xoá thành công của TỪNG SP trong yêu cầu xoá (removed_at). Phần tạm đọc dần mang tuổi của lúc đọc (observedAgeMs) và Hub bỏ qua SP bị gỡ cứng SAU lúc đó;
+        // dùng finished_at của yêu cầu thì sai với yêu cầu đã HUỶ mà extension vẫn xoá xong rồi báo verified muộn (finished_at = lúc huỷ). Dòng cũ để NULL ⇒ so bằng finished_at như trước. Số mới (13) — không đụng
+        // migration đã deploy. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (13, @"
+ALTER TABLE seller_shop_delete_request_items ADD COLUMN IF NOT EXISTS removed_at timestamptz;"),
     };
 
     public ProductDb(string connString)

@@ -41,12 +41,16 @@ public static class HubVideoRetention
         return names;
     }
 
+    /// <summary>Mọi video MÀ NÚT "xoá toàn bộ video trên Hub" được xoá: tên video hợp lệ TRỪ video của Harvest (<see cref="Shopee.Core.Harvest.HubVideoFiles.IsHarvestName"/> — đúng dạng
+    /// <c>videos/hv-{itemId}-{md5}.mp4</c> / <c>…-{md5}-{12 hex}.meta.mp4</c>, cùng MỘT hàm nhận diện với bộ đẩy media của máy cào). Đó là video của luồng Harvest → Product Man, không phải
+    /// video scrape tạm của lượt cào sắp chạy: xoá sẽ làm máy xuất mất video. Tên "hv-" KHÔNG đúng dạng thì vẫn xoá như mọi video khác. Hạn 30 ngày (<see cref="ExpiredNames"/>)
+    /// vẫn áp cho cả video Harvest.</summary>
     public static IReadOnlyList<string> AllVideoNames(IReadOnlyList<FileManifestEntry> entries)
     {
         var names = new List<string>();
         foreach (var entry in entries)
         {
-            if (IsVideoName(entry.Name)) names.Add(entry.Name);
+            if (IsVideoName(entry.Name) && !Shopee.Core.Harvest.HubVideoFiles.IsHarvestName(entry.Name)) names.Add(entry.Name);
         }
         return names;
     }

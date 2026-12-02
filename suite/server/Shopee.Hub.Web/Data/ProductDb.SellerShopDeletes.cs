@@ -226,7 +226,9 @@ UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now()
     {
         const string sqlLock = "SELECT status FROM seller_shop_delete_requests WHERE id = $1 AND shop_id = $2 FOR UPDATE;";
         const string sqlInReq = "SELECT item_id FROM seller_shop_delete_request_items WHERE request_id = $1;";
-        const string sqlOutcome = "UPDATE seller_shop_delete_request_items SET outcome = $3 WHERE request_id = $1 AND item_id = ANY($2);";
+        // removed_at (migration 13) = lúc Hub NHẬN kết quả xoá thành công của TỪNG SP (giữ mốc đầu nếu báo lại): đọc dần (observedAt) cần biết SP bị gỡ cứng lúc nào — finished_at của yêu cầu đã HUỶ là lúc huỷ,
+        // không phải lúc extension xoá xong rồi báo verified về sau (vòng sửa 2, C3).
+        const string sqlOutcome = "UPDATE seller_shop_delete_request_items SET outcome = $3, removed_at = CASE WHEN $3 = 'deleted' THEN COALESCE(removed_at, now()) ELSE removed_at END WHERE request_id = $1 AND item_id = ANY($2);";
         // Báo chưa xác nhận không được đè kết quả đã biết (deleted / not-deleted) của lần báo trước.
         const string sqlAttempted = "UPDATE seller_shop_delete_request_items SET outcome = 'attempted' WHERE request_id = $1 AND item_id = ANY($2) AND outcome IS NULL;";
         const string sqlRemove = "DELETE FROM seller_shop_products WHERE shop_id = $1 AND item_id = ANY($2);";

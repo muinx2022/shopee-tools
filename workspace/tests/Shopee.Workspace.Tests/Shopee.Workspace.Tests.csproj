@@ -22,6 +22,12 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
   </ItemGroup>
 
+  <!-- Cách ly kho dữ liệu như Shopee.Core.Tests: SuitePaths đọc data-dir.txt cạnh .exe → Root của test trỏ vào bin\...\test-data thay vì %AppData%.
+       Test Harvest dùng store `Shared` (HarvestSettingsStore, kho tài khoản…) mà KHÔNG đọc / ghi dữ liệu thật của máy đang chạy. -->
+  <ItemGroup>
+    <None Update="data-dir.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\Shopee.Core\Shopee.Core.csproj" />
     <ProjectReference Include="..\..\src\Shopee.Workspace\Shopee.Workspace.csproj" />

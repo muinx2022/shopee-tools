@@ -165,6 +165,80 @@ internal sealed class ShopFlowRunner
     /// </summary>
     private const int TranTaiLaiPhieuMoiShop = 20;
 
+    // ── "Đồng bộ SP" ĐỌC DẦN sau check đơn mỗi shop (plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md) ─────────────────────────────────────────────────
+    // Sáu callback do App rót (Core không biết DB/Hub). `duocDongBoSp` + `ketThucGheSp` null ⇒ BỎ HẲN bước (đường "Chạy thử", KM/Combo/Flash): chuỗi lệnh gửi xuống extension y hệt trước khi có tính năng này.
+    //  · _duocDongBoSp(shopLogin, nganSach, ct): "lượt ghé này có đọc SP của shop không" — App xét tick / phanh / lịch / yêu cầu / cờ vòng / Hub, ghi lần thử (lượt MỚI), và làm việc không đụng Shopee.
+    //    Trả KeHoachGheSp (K việc tối đa, có cần Shopee không) hoặc null. Ném/hết hạn ⇒ coi như KHÔNG (phía an toàn).
+    //  · _xacMinhShopSp(shopLogin, shopId, shopName, ct): shop_info ĐẦU lượt ghé đọc xong — App xác minh đây có đúng shop không. false ⇒ App đã tự đóng lượt (ghi lỗi của shop): runner dừng, KHÔNG đọc trang nào.
+    //  · _viecKeTiepSp(shopLogin, ct): việc kế tiếp (một trang / một lần kiểm) hoặc null = hết việc / đủ K. Chỉ NHÌN (không tính gì): runner có thể bỏ việc đó vì hết ngân sách.
+    //  · _nhanKetQuaViecSp(shopLogin, ketQua, ct): App nhận kết cục của MỘT việc và nói tiếp / dừng-và-chốt / dừng-hẳn (429, chặn, đăng nhập: không gửi thêm request nào, kể cả shop_info cuối).
+    //  · _ketThucGheSp(shopLogin, ketQuaCuoi, ct): hết việc — kết quả shop_info CUỐI (hoặc không đọc) — App xác minh lại, đẩy Hub MỘT phần tạm, commit tiến độ (hoặc bỏ dữ liệu lượt ghé), chốt nếu đủ điều kiện.
+    //  · _huyDongBoSp(shopLogin, nguoiDungHuy): lượt ghé BỊ BỎ giữa chừng. nguoiDungHuy = ct đã huỷ (người dùng Dừng / khung ngoài) ⇒ App HOÀN lần thử; false = runner tự bỏ callback
+    //    (quá hạn / lỗi lạ) ⇒ App đóng bằng LỖI SHOP (vòng sửa 2, T3). Hạ cờ "đang đồng bộ…" cả hai. KHÔNG nhận ct (ct có thể đã huỷ): đây là việc dọn dẹp, phải chạy được cả khi người dùng vừa bấm Dừng.
+    private readonly Func<string, TimeSpan, CancellationToken, Task<KeHoachGheSp?>>? _duocDongBoSp;
+    private readonly Func<string, long, string?, CancellationToken, Task<bool>>? _xacMinhShopSp;
+    private readonly Func<string, CancellationToken, Task<ViecGheSp?>>? _viecKeTiepSp;
+    private readonly Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? _nhanKetQuaViecSp;
+    private readonly Func<string, KetQuaCuoiGhe, CancellationToken, Task>? _ketThucGheSp;
+    private readonly Func<string, bool, Task>? _huyDongBoSp;
+
+    /// <summary>
+    /// Trần CHỜ callback "được ghé không" / "xác minh shop" / "việc kế tiếp" / "nhận kết quả" của App (vòng sửa 1, S4: <b>45 giây</b>). Bên trong App còn có hạn riêng cho từng lần hỏi Hub (15 giây);
+    /// trần này là LƯỚI DỰ PHÒNG khi callback bỏ qua <c>ct</c> mà treo. Quá hạn ⇒ coi như "không" (phía an toàn) và gọi callback huỷ.
+    /// </summary>
+    internal static readonly TimeSpan HanHoiApp = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// Trần CHỜ callback KẾT THÚC lượt ghé (xác minh lại + đẩy Hub + ghi DB + chốt + tự ghép): <b>4 phút</b>. App tự cắt ở 3 phút (<c>DongBoSanPhamVong.HanDayHub</c>, dùng chung cho đẩy + chốt + ghép) nên
+    /// trần này CAO HƠN một nhịp — runner chỉ cắt khi callback bỏ qua token mà treo. Hub treo KHÔNG được kéo dài vòng check đơn quá hạn này.
+    /// </summary>
+    internal static readonly TimeSpan HanGoiApp = TimeSpan.FromMinutes(4);
+
+    /// <summary>Hạn của callback huỷ (<c>huyDongBoSp</c>) — thuần DB/UI nên ngắn.</summary>
+    internal static readonly TimeSpan HanHuyApp = TimeSpan.FromSeconds(10);
+
+    /// <summary>Hạn chờ gói <c>productPage</c> — mặc định = <see cref="OrdersBridgeChannel.ChoChang.ProductPage"/>; CHỈ test đổi (rút ngắn).</summary>
+    internal TimeSpan HanChoDocTrang { get; set; } = OrdersBridgeChannel.ChoChang.ProductPage;
+
+    /// <summary>Hạn chờ gói <c>productCheck</c> — mặc định = <see cref="OrdersBridgeChannel.ChoChang.ProductCheck"/>; CHỈ test đổi (rút ngắn).</summary>
+    internal TimeSpan HanChoKiemSp { get; set; } = OrdersBridgeChannel.ChoChang.ProductCheck;
+
+    /// <summary>Hạn chờ gói <c>productShop</c> (shop_info) — mặc định <see cref="OrdersBridgeChannel.ChoChang.ProductShop"/>; CHỈ test đổi (rút ngắn).</summary>
+    internal TimeSpan HanChoDocShop { get; set; } = OrdersBridgeChannel.ChoChang.ProductShop;
+
+    /// <summary>Hạn chờ callback KẾT THÚC — mặc định <see cref="HanGoiApp"/>; CHỈ test đổi (rút ngắn).</summary>
+    internal TimeSpan HanChoGoiApp { get; set; } = HanGoiApp;
+
+    /// <summary>Hạn chờ callback HỎI / XÁC MINH / VIỆC KẾ / NHẬN KẾT QUẢ — mặc định <see cref="HanHoiApp"/>; CHỈ test đổi (rút ngắn).</summary>
+    internal TimeSpan HanChoHoiApp { get; set; } = HanHoiApp;
+
+    /// <summary>
+    /// NGÂN SÁCH thời gian của lượt ghé của shop SẮP chạy: phiên đặt TRƯỚC mỗi shop (<see cref="DocDanSp.NganSachLuotGhe"/>: lớn nhất của (quãng nghỉ tối thiểu − 30 giây) và 150 giây — D10).
+    /// Mặc định (mọi caller khác) = hạn cứng <see cref="DocDanSp.HanCungLuotGhe"/>. Runner không gửi một việc nào mà (đã dùng + nghỉ sắp bốc + dự kiến) vượt ngân sách.
+    /// </summary>
+    internal TimeSpan NganSachGheSp { get; set; } = DocDanSp.HanCungLuotGhe;
+
+    /// <summary>HẠN CỨNG của cả lượt ghé đồng bộ SP (mặc định <see cref="DocDanSp.HanCungLuotGhe"/> = 4 phút): quá thì mọi chặng đang chờ bị cắt, dữ liệu của lượt ghé bị bỏ. CHỈ test rút ngắn (không ai chờ 4 phút thật).</summary>
+    internal TimeSpan HanCungGheSp { get; set; } = DocDanSp.HanCungLuotGhe;
+
+    /// <summary>Thời gian lượt ghé đồng bộ SP của shop VỪA CHẠY đã tiêu (từ lúc bắt đầu bước tới lúc xong; 0 = bước không chạy). Phiên đọc để TRỪ vào quãng nghỉ giữa hai shop.</summary>
+    internal TimeSpan ThoiGianGheSpCuoi { get; private set; }
+
+    // ── CHỖ NỐI TEST (production để mặc định): đồng hồ, nghỉ giữa việc, bộ bốc số — để test không ngủ thật. ──
+
+    /// <summary>Đồng hồ của bước đồng bộ SP (đo thời gian lượt ghé, ngân sách, hạn cứng). Production = giờ thật.</summary>
+    internal Func<DateTime> DongHoGhe { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>Nghỉ TRƯỚC mỗi việc (15–25 giây). Production = <c>Task.Delay</c>; test tiêm bản không ngủ và ghi lại các khoảng nghỉ.</summary>
+    internal Func<TimeSpan, CancellationToken, Task> NghiGiuaViecSp { get; set; } = (d, ct) => Task.Delay(d, ct);
+
+    /// <summary>Bộ bốc khoảng nghỉ ngẫu nhiên giữa các việc. Test tiêm bản có hạt giống.</summary>
+    internal Random RngGhe { get; set; } = Random.Shared;
+
+    /// <summary><see cref="ThanShopAsync"/> đã chạy tới CUỐI (không rơi vào 3 nhánh <c>return</c> sớm: captcha khi đọc đơn / captcha khi đặt địa chỉ /
+    /// không đặt được địa chỉ). Reset ở đầu <see cref="RunShopOrdersAsync"/>. Bước đồng bộ SP chỉ chạy khi cờ này bật.</summary>
+    private bool _thanShopChayTron;
+
     public ShopFlowRunner(
         OrdersBridgeChannel channel,
         Action<string>? log,
@@ -180,7 +254,13 @@ internal sealed class ShopFlowRunner
         Func<IReadOnlyList<YeuCauTraHang>, int>? demMaTraChuaBiet = null,
         Func<string, bool>? dangCoCanhBaoDiaChi = null,
         Func<string, bool>? conSotTraHang = null,
-        Action<string, bool, string>? luuConSotTraHang = null)
+        Action<string, bool, string>? luuConSotTraHang = null,
+        Func<string, TimeSpan, CancellationToken, Task<KeHoachGheSp?>>? duocDongBoSp = null,
+        Func<string, KetQuaCuoiGhe, CancellationToken, Task>? ketThucGheSp = null,
+        Func<string, long, string?, CancellationToken, Task<bool>>? xacMinhShopSp = null,
+        Func<string, bool, Task>? huyDongBoSp = null,
+        Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
+        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null)
     {
         _ch = channel;
         _log = log;
@@ -197,6 +277,12 @@ internal sealed class ShopFlowRunner
         _dangCoCanhBaoDiaChi = dangCoCanhBaoDiaChi;
         _conSotTraHang = conSotTraHang;
         _luuConSotTraHang = luuConSotTraHang;
+        _duocDongBoSp = duocDongBoSp;
+        _ketThucGheSp = ketThucGheSp;
+        _xacMinhShopSp = xacMinhShopSp;
+        _huyDongBoSp = huyDongBoSp;
+        _viecKeTiepSp = viecKeTiepSp;
+        _nhanKetQuaViecSp = nhanKetQuaViecSp;
     }
 
     /// <summary>Nhãn shop KHÔNG đặt được địa chỉ lấy hàng (null = chưa dính). Cùng khuôn cờ với
@@ -352,6 +438,8 @@ internal sealed class ShopFlowRunner
         // Shop MỚI bắt đầu ⇒ chưa gửi lệnh chuẩn bị hàng nào. Reset ở đây để MỌI caller (vòng chính, hàng đợi
         // thử lại, đường "Chạy thử") đều sạch cờ, không ai phải nhớ tự dọn — xem xmldoc của DaGuiChuanBiHang.
         DaGuiChuanBiHang = false;
+        _thanShopChayTron = false;
+        ThoiGianGheSpCuoi = TimeSpan.Zero;
 
         var kq = await ThanShopAsync(shopId, shopLogin, toShip, ct).ConfigureAwait(false);
 
@@ -379,7 +467,433 @@ internal sealed class ShopFlowRunner
             }
         }
 
+        // Bước PHỤ CUỐI CÙNG: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) rồi đẩy Hub. Đứng SAU trả hàng và TRƯỚC khi phiên gọi DongTabShopAsync.
+        // Không bao giờ ném (trừ huỷ của người dùng) và không bao giờ đổi `kq` / tín hiệu captcha / địa chỉ — xem DongBoSanPhamAsync.
+        await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false);
+
         return kq;
+    }
+
+    /// <summary>
+    /// <b>Bước "Đồng bộ SP" ĐỌC DẦN của MỘT shop (một LƯỢT GHÉ)</b> — cuối flow shop, trước khi phiên đóng tab. Extension CHỈ GET, không điều hướng/bấm; App quyết định, xác minh, đẩy Hub.
+    /// <para><b>Một lượt ghé:</b> App cho phép (<c>duocDongBoSp</c> → K việc tối đa) → <c>readSyncShop</c> (shop_info ĐẦU) + App xác minh (<c>xacMinhShopSp</c>) → tối đa K việc, mỗi việc là MỘT
+    /// <c>readProductPage</c> hoặc MỘT <c>checkProduct</c>, <b>nghỉ ngẫu nhiên 15–25 giây TRƯỚC mỗi việc</b> (kể cả việc đầu) → <c>readSyncShop</c> LẦN NỮA (shop_info CUỐI) → App xác minh lại, đẩy Hub MỘT phần
+    /// tạm, commit tiến độ (<c>ketThucGheSp</c>). 429 / chặn / đăng nhập ở bất kỳ việc nào ⇒ App trả <see cref="HuongSauViec.DungKhongGhiThem"/>: KHÔNG gửi thêm request nào (kể cả shop_info cuối).</para>
+    /// <para><b>Ngân sách thời gian</b> (<see cref="NganSachGheSp"/>): không gửi việc nào mà <c>đã dùng + nghỉ sắp bốc + dự kiến</c> vượt ngân sách; hạn cứng <see cref="DocDanSp.HanCungLuotGhe"/> (4 phút) cho cả lượt ghé.
+    /// Thời gian đã dùng (<see cref="ThoiGianGheSpCuoi"/>) được phiên TRỪ vào quãng nghỉ giữa hai shop (sàn 30 giây); lượt ghé dài hơn quãng đã bốc thì vòng check đơn dài thêm đúng phần vượt (D10).</para>
+    /// <para><b>RÀNG BUỘC:</b> bước này là việc PHỤ — đường xử đơn là chính. Mọi lỗi (cầu nối, hết giờ, Hub treo, App ném) bị NUỐT + ghi log; shop vẫn "xong", không vào hàng đợi thử lại,
+    /// <see cref="OrdersBridgeRunResult"/> không đổi. Ngoại lệ DUY NHẤT được thoát ra là <see cref="OperationCanceledException"/> của <paramref name="ct"/> (người dùng bấm Dừng).
+    /// <see cref="OrdersBridgeChannel.CaptchaSeen"/> được TRẢ VỀ như trước bước (cùng khuôn khối trả hàng): captcha ở bước phụ này không được dừng cả vòng.</para>
+    /// <para><b>Lọc gói lạc lượt:</b> MỖI VIỆC một <c>token</c> ngẫu nhiên (xem <see cref="OrdersBridgeChannel.ArmProductPage"/>); hết lượt ghé gọi <see cref="OrdersBridgeChannel.DongProductSync"/>
+    /// nên gói muộn của shop này không lọt sang chặng của shop kế.</para>
+    /// <para><b>Sổ lượt:</b> sau khi App trả kế hoạch (lượt ghé đã MỞ), lượt PHẢI được đóng: hoặc App đóng nó qua <c>xacMinhShopSp</c> (từ chối) / <c>ketThucGheSp</c>, hoặc runner gọi <c>huyDongBoSp</c> ở
+    /// <c>finally</c> (Dừng giữa chừng, callback quá hạn / ném, lỗi lạ) — để App đóng lượt (HOÀN nếu người dùng huỷ, LỖI SHOP nếu runner bỏ callback) + hạ cờ UI.</para>
+    /// </summary>
+    private async Task DongBoSanPhamAsync(string shopLogin, CancellationToken ct)
+    {
+        var duoc = _duocDongBoSp;
+        var ketThuc = _ketThucGheSp;
+        if (duoc is null || ketThuc is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(shopLogin))
+        {
+            return;
+        }
+
+        if (_ch.CaptchaSeen)
+        {
+            return;
+        }
+
+        if (!_thanShopChayTron)
+        {
+            L("Đồng bộ SP: bỏ qua — thân flow shop chưa chạy trọn (captcha / lỗi địa chỉ).");
+            return;
+        }
+
+        var t0 = DongHoGhe();
+        var captchaTruocBuoc = _ch.CaptchaSeen;
+        var luotMo = false;           // App đã trả kế hoạch mà lượt CHƯA được đóng
+        Task<KeHoachGheSp?>? taskHoi = null;   // U1: task `duoc` — giữ lại để, nếu runner bỏ bước hỏi mà task xong muộn với một kế hoạch, vẫn có người đóng lượt đó
+        var hoiNhanDuoc = false;
+        string? tokenCuoi = null;     // token của việc gần nhất đang bay (để gửi huỷ best-effort)
+        try
+        {
+            var nganSach = NganSachGheSp;
+            var hoi = await ChayCoHanAsync(c => { taskHoi = duoc(shopLogin, nganSach, c); return taskHoi; }, HanChoHoiApp, ct, "hỏi lịch đồng bộ SP").ConfigureAwait(false);
+            hoiNhanDuoc = hoi.Xong;
+            if (!hoi.Xong || hoi.KetQua is not { } keHoach)
+            {
+                return; // App nói không (chưa tick / chưa tới hạn / bị chặn / vòng đã tắt / Hub chưa nối…) hoặc hỏi lỗi ⇒ phía an toàn: không đọc Shopee
+            }
+
+            luotMo = true;
+            // HẠN CỨNG của cả lượt ghé: quá thì mọi chặng đang chờ bị cắt, dữ liệu của lượt ghé bị bỏ.
+            using var hanGhe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            hanGhe.CancelAfter(HanCungGheSp);
+            KetQuaDocShop? shopCuoi = null;
+            KetQuaDocShop? loiShopDau = null;
+            var hetGio = false;
+            try
+            {
+                if (keHoach.CanDocShopee)
+                {
+                    // ── shop_info ĐẦU: xác minh shop trước khi đụng trang nào ──
+                    if (_xacMinhShopSp is not { } xacMinh)
+                    {
+                        L("Đồng bộ SP: thiếu callback xác minh shop — KHÔNG đọc SP (phía an toàn).");
+                    }
+                    else
+                    {
+                        var kqShop = await DocShopInfoAsync(hanGhe.Token, t => tokenCuoi = t).ConfigureAwait(false);
+                        if (!kqShop.Ok)
+                        {
+                            // Không đọc được shop_info đầu ⇒ KHÔNG đọc trang nào; App đóng lượt đúng loại lỗi (429 / đăng nhập / captcha…) qua kết thúc.
+                            loiShopDau = kqShop;
+                        }
+                        else
+                        {
+                            var xm = await ChayCoHanAsync(c => xacMinh(shopLogin, kqShop.ShopId, kqShop.ShopName, c), HanChoHoiApp, ct, "xác minh shop").ConfigureAwait(false);
+                            if (!xm.Xong)
+                            {
+                                return; // luotMo còn mở ⇒ finally gọi huỷ với cờ: người dùng huỷ ⇒ App hoàn lần thử; xác minh QUÁ HẠN / lỗi lạ ⇒ App đóng bằng lỗi shop (tính lần thử)
+                            }
+
+                            if (!xm.KetQua)
+                            {
+                                luotMo = false; // App từ chối ⇒ ĐÃ tự đóng lượt (ghi lỗi của shop)
+                                L("Đồng bộ SP: shop bị TỪ CHỐI ở bước xác minh — không đọc trang nào.");
+                                return;
+                            }
+
+                            var (daGui, huong) = await ChayCacViecAsync(shopLogin, t0, nganSach, hanGhe.Token, ct, t => tokenCuoi = t).ConfigureAwait(false);
+                            // shop_info CUỐI: chỉ khi đã gửi ít nhất một việc và App không bảo dừng hẳn.
+                            if (daGui && huong != HuongSauViec.DungKhongGhiThem)
+                            {
+                                shopCuoi = await DocShopInfoAsync(hanGhe.Token, t => tokenCuoi = t).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && hanGhe.IsCancellationRequested)
+            {
+                hetGio = true;
+                L($"Đồng bộ SP: lượt ghé quá hạn cứng {HanCungGheSp.TotalMinutes:0.##} phút — dừng, bỏ dữ liệu của lượt ghé.");
+                if (tokenCuoi is not null) { await HuyDongBoSpBestEffortAsync(tokenCuoi).ConfigureAwait(false); }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Hết giờ chặng / cầu nối rớt / extension báo error (gói `error` fault chặng đang chờ): KHÔNG làm hỏng shop.
+                L((ex is TimeoutException ? "Đồng bộ SP: hết giờ chờ extension — " : "Đồng bộ SP lỗi: ") + ex.Message + " — bỏ qua bước này, shop vẫn xong.");
+                if (tokenCuoi is not null) { await HuyDongBoSpBestEffortAsync(tokenCuoi).ConfigureAwait(false); }
+                shopCuoi = null;
+                hetGio = true;
+            }
+
+            var daDung = DongHoGhe() - t0;
+            var hanLuu = TimeSpan.FromTicks(Math.Min(HanChoGoiApp.Ticks, Math.Max(TimeSpan.FromSeconds(30).Ticks, (HanCungGheSp - daDung).Ticks)));
+            var luuXong = await ChayCoHanAsync(async c => { await ketThuc(shopLogin, new KetQuaCuoiGhe(shopCuoi, hetGio, loiShopDau), c).ConfigureAwait(false); return true; },
+                hanLuu, ct, "kết thúc lượt ghé (đẩy Hub / ghi DB)").ConfigureAwait(false);
+            if (luuXong.Xong)
+            {
+                luotMo = false; // callback chạy hết (kể cả khi nó tự ghi lỗi) ⇒ App đã đóng lượt
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            if (tokenCuoi is not null)
+            {
+                await HuyDongBoSpBestEffortAsync(tokenCuoi).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            L("Đồng bộ SP lỗi: " + ex + " — bỏ qua bước này, phần đã xong không bị ảnh hưởng.");
+            if (tokenCuoi is not null)
+            {
+                await HuyDongBoSpBestEffortAsync(tokenCuoi).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ThoiGianGheSpCuoi = DongHoGhe() - t0;
+            _ch.DongProductSync();
+            // Captcha ở bước phụ này KHÔNG được dừng cả vòng (phần chính của shop đã xong) — trả cờ về đúng như trước bước,
+            // cùng khuôn khối check trả hàng. Captcha THẬT vẫn lộ ngay ở shop kế (openShopDetail rơi /verify).
+            _ch.CaptchaSeen = captchaTruocBuoc;
+            if (luotMo)
+            {
+                // Vòng sửa 2, T3: HOÀN chỉ khi người dùng / khung ngoài thật sự huỷ (ct đã huỷ). Runner bỏ callback vì quá hạn / lỗi lạ thì App đóng bằng lỗi shop.
+                await GoiHuyAppAsync(shopLogin, ct.IsCancellationRequested).ConfigureAwait(false);
+            }
+            else if (taskHoi is not null && !hoiNhanDuoc)
+            {
+                // U1: runner KHÔNG nhận được kết quả bước hỏi (huỷ / quá hạn / ném) — nếu task đó xong (hoặc xong SAU) với một kế hoạch thì App đã MỞ một lượt mà không ai biết: phải có người đóng nó.
+                // Cờ = ct đã huỷ TẠI LÚC runner bỏ. (Không đi cùng nhánh `luotMo` ở trên: luotMo chỉ bật khi runner ĐÃ nhận kế hoạch.)
+                await HuyLuotMoMuonAsync(taskHoi, shopLogin, ct.IsCancellationRequested).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>shop_info (lệnh <c>readSyncShop</c>) — MỘT request, không nghỉ trước (nhịp 15–25 giây chỉ áp cho "việc"). Không ném (trừ huỷ / hạn cứng): hết giờ / lỗi cầu nối thành kết quả lỗi.</summary>
+    private async Task<KetQuaDocShop> DocShopInfoAsync(CancellationToken ct, Action<string> datToken)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        datToken(token);
+        var tcs = _ch.ArmProductShop(token);
+        await _ch.SendAsync(new { action = "readSyncShop", token }).ConfigureAwait(false);
+        string? json;
+        try
+        {
+            json = await _ch.AwaitAsync(tcs, HanChoDocShop, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            return new KetQuaDocShop(false, DongBoSanPham.LoiQuaGio, ex.Message, 0, null);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return new KetQuaDocShop(false, DongBoSanPham.LoiKhac, ex.Message, 0, null);
+        }
+
+        return json is null && _ch.CaptchaSeen
+            ? new KetQuaDocShop(false, DongBoSanPham.LoiCaptcha, "trang xác minh/captcha hiện ra giữa lúc đọc shop_info", 0, null)
+            : DongBoSanPham.PhanTichShop(json);
+    }
+
+    /// <summary>
+    /// VÒNG VIỆC của lượt ghé: hỏi App việc kế tiếp → bốc khoảng nghỉ 15–25 giây → kiểm ngân sách → nghỉ → gửi MỘT lệnh → chờ → đưa kết quả cho App → tiếp tục theo hướng App nói.
+    /// Trả (đã gửi ít nhất một việc, hướng cuối). Hết ngân sách / hết hạn cứng ⇒ dừng TRƯỚC khi gửi (việc đó vẫn còn nguyên ở App cho lượt ghé sau).
+    /// </summary>
+    private async Task<(bool DaGui, HuongSauViec Huong)> ChayCacViecAsync(
+        string shopLogin, DateTime t0, TimeSpan nganSach, CancellationToken hanGhe, CancellationToken ct, Action<string> datToken)
+    {
+        var daGui = false;
+        var huong = HuongSauViec.TiepTuc;
+        if (_viecKeTiepSp is not { } viecKe || _nhanKetQuaViecSp is not { } nhan)
+        {
+            return (false, HuongSauViec.DungVaChot);
+        }
+
+        while (true)
+        {
+            hanGhe.ThrowIfCancellationRequested();
+            var hoiViec = await ChayCoHanAsync(c => viecKe(shopLogin, c), HanChoHoiApp, ct, "hỏi việc kế tiếp").ConfigureAwait(false);
+            if (!hoiViec.Xong)
+            {
+                return (daGui, HuongSauViec.DungKhongGhiThem);   // App không trả lời việc kế ⇒ không biết trạng thái ⇒ dừng hẳn, không chạm Shopee thêm
+            }
+
+            if (hoiViec.KetQua is not { } viec)
+            {
+                return (daGui, huong);   // hết việc / đủ K
+            }
+
+            var nghi = TimeSpan.FromMilliseconds(RngGhe.Next((int)DocDanSp.NghiViecToiThieu.TotalMilliseconds, (int)DocDanSp.NghiViecToiDa.TotalMilliseconds + 1));
+            var daDung = DongHoGhe() - t0;
+            if (daDung >= HanCungGheSp || !DocDanSp.DuNganSachChoViec(daDung, nghi, nganSach))
+            {
+                L($"Đồng bộ SP: hết ngân sách thời gian của lượt ghé (đã dùng {daDung.TotalSeconds:0}s + nghỉ {nghi.TotalSeconds:0}s + dự kiến {DocDanSp.UocLuongMotViec.TotalSeconds:0}s > {nganSach.TotalSeconds:0}s) — dừng ở đây, việc kế để lượt ghé sau.");
+                return (daGui, huong);
+            }
+
+            await NghiGiuaViecSp(nghi, hanGhe).ConfigureAwait(false);
+            var kq = await GuiMotViecAsync(viec, hanGhe, datToken).ConfigureAwait(false);
+            daGui = true;
+            var nhanXong = await ChayCoHanAsync(c => nhan(shopLogin, kq, c), HanChoHoiApp, ct, "nhận kết quả việc").ConfigureAwait(false);
+            if (!nhanXong.Xong)
+            {
+                return (daGui, HuongSauViec.DungKhongGhiThem);
+            }
+
+            huong = nhanXong.KetQua;
+            if (huong != HuongSauViec.TiepTuc)
+            {
+                return (daGui, huong);
+            }
+        }
+    }
+
+    /// <summary>Gửi MỘT việc (trang / kiểm) xuống extension và chờ gói kết quả đúng token. Lỗi chặng (hết giờ / cầu nối rớt / extension báo error) thành kết quả LỖI (không ném); huỷ / hạn cứng thì ném.</summary>
+    private async Task<KetQuaViecSp> GuiMotViecAsync(ViecGheSp viec, CancellationToken ct, Action<string> datToken)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        datToken(token);
+        try
+        {
+            if (viec is ViecTrangSp p)
+            {
+                var tcs = _ch.ArmProductPage(token);
+                await _ch.SendAsync(new
+                {
+                    action = "readProductPage",
+                    token,
+                    list = p.List,
+                    cursor = p.List == "live" ? p.Cursor : null,
+                    page = p.List == "draft" ? p.Page : (int?)null,
+                    size = p.Size > 0 ? p.Size : (int?)null,
+                }).ConfigureAwait(false);
+                var json = await _ch.AwaitAsync(tcs, HanChoDocTrang, ct).ConfigureAwait(false);
+                var kq = json is null && _ch.CaptchaSeen
+                    ? DongBoSanPham.LoiTrang(DongBoSanPham.LoiCaptcha, "trang xác minh/captcha hiện ra giữa lúc đọc trang SP")
+                    : DongBoSanPham.PhanTichTrang(json);
+                return new KetQuaViecSp(viec, kq, null);
+            }
+
+            var k = (ViecKiemSp)viec;
+            var tcsK = _ch.ArmProductCheck(token);
+            await _ch.SendAsync(new { action = "checkProduct", token, itemId = k.ItemId, isDraft = k.IsDraft }).ConfigureAwait(false);
+            var jsonK = await _ch.AwaitAsync(tcsK, HanChoKiemSp, ct).ConfigureAwait(false);
+            var kqK = jsonK is null && _ch.CaptchaSeen
+                ? DongBoSanPham.LoiKiem(DongBoSanPham.LoiCaptcha, "trang xác minh/captcha hiện ra giữa lúc kiểm SP")
+                : DongBoSanPham.PhanTichKiem(jsonK);
+            return new KetQuaViecSp(viec, null, kqK);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var hetGio = ex is TimeoutException;
+            L((hetGio ? "Đồng bộ SP: hết giờ chờ extension — " : "Đồng bộ SP lỗi: ") + ex.Message);
+            await HuyDongBoSpBestEffortAsync(token).ConfigureAwait(false);
+            var loai = hetGio ? DongBoSanPham.LoiQuaGio : DongBoSanPham.LoiKhac;
+            // Lỗi chặng của MỘT việc kiểm không phải bằng chứng "SP không còn": thành lỗi (App xử như lỗi của lượt ghé), không bao giờ thành ton=false.
+            return viec is ViecTrangSp
+                ? new KetQuaViecSp(viec, DongBoSanPham.LoiTrang(loai, ex.Message), null)
+                : new KetQuaViecSp(viec, null, DongBoSanPham.LoiKiem(loai, ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Báo App lượt đồng bộ SP của <paramref name="shopLogin"/> BỊ BỎ: <paramref name="nguoiDungHuy"/> = người dùng Dừng ⇒ App hoàn lần thử; ngược lại (callback quá hạn / lỗi lạ)
+    /// App đóng bằng lỗi shop. Hạ cờ UI cả hai. Cố ý KHÔNG nhận <c>ct</c> — người dùng vừa bấm Dừng thì <c>ct</c> đã huỷ mà việc dọn vẫn phải chạy. Hạn <see cref="HanHuyApp"/>, không ném.
+    /// </summary>
+    private async Task GoiHuyAppAsync(string shopLogin, bool nguoiDungHuy)
+    {
+        var huy = _huyDongBoSp;
+        if (huy is null)
+        {
+            return;
+        }
+
+        await ChayCoHanAsync(async _ => { await huy(shopLogin, nguoiDungHuy).ConfigureAwait(false); return true; },
+            HanHuyApp, CancellationToken.None, "báo huỷ lượt đồng bộ SP").ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// U1 — lưới cho lượt "mở muộn": runner đã bỏ bước hỏi (<paramref name="taskHoi"/> chưa xong / bị huỷ / quá hạn), nhưng App vẫn có thể trả <c>true</c> (và đã tính một lần thử, mở lượt) SAU đó.
+    /// Task đã xong sẵn ⇒ gọi huỷ NGAY và chờ (đang ở <c>finally</c>); chưa xong ⇒ gắn continuation, KHÔNG chờ, không để exception rơi. Task trả <c>false</c> / ném ⇒ không gọi gì.
+    /// </summary>
+    internal async Task HuyLuotMoMuonAsync(Task<KeHoachGheSp?> taskHoi, string shopLogin, bool nguoiDungHuy)
+    {
+        if (taskHoi.IsCompleted)
+        {
+            if (taskHoi.IsCompletedSuccessfully && taskHoi.Result is not null)
+            {
+                L($"Đồng bộ SP: bước hỏi của shop \"{shopLogin}\" đã mở lượt dù runner bỏ — báo huỷ lượt đó.");
+                await GoiHuyAppAsync(shopLogin, nguoiDungHuy).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = taskHoi.Exception;   // quan sát exception (nếu có)
+            }
+
+            return;
+        }
+
+        _ = taskHoi.ContinueWith(async t =>
+        {
+            try
+            {
+                if (t.IsCompletedSuccessfully && t.Result is not null)
+                {
+                    L($"Đồng bộ SP: bước hỏi của shop \"{shopLogin}\" xong MUỘN và đã mở lượt sau khi runner bỏ — báo huỷ lượt đó.");
+                    await GoiHuyAppAsync(shopLogin, nguoiDungHuy).ConfigureAwait(false);
+                }
+                else
+                {
+                    _ = t.Exception;
+                }
+            }
+            catch (Exception ex)
+            {
+                try { L("Đồng bộ SP: báo huỷ lượt mở muộn lỗi — " + ex.Message); } catch { /* log cũng hỏng — thôi */ }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    /// <summary>Gửi <c>cancelSyncProducts</c> cho extension (huỷ request đang chạy, pha nào cũng được). BEST-EFFORT: <c>choNoiLai = 0</c> để cầu nối đã chết không
+    /// kéo thêm 90s chờ nối lại; không ném.</summary>
+    private async Task HuyDongBoSpBestEffortAsync(string token)
+    {
+        try
+        {
+            await _ch.SendAsync(new { action = "cancelSyncProducts", token }, TimeSpan.Zero).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            L("Đồng bộ SP: không gửi được lệnh huỷ cho extension (" + ex.Message + ") — bỏ qua.");
+        }
+    }
+
+    /// <summary>
+    /// Chạy <paramref name="viec"/> với hạn <paramref name="han"/>. Trả <c>(Xong, KetQua)</c>: <c>Xong = false</c> khi hết hạn / việc ném (ghi log) —
+    /// người gọi coi đó là "không". Người dùng Dừng (<paramref name="ct"/>) thì NÉM <see cref="OperationCanceledException"/>.
+    /// Có LƯỚI DỰ PHÒNG: việc bỏ qua token huỷ mà treo thì vẫn bị bỏ đi sau <paramref name="han"/> + 5s (task treo được "quan sát" để không sinh
+    /// unobserved exception).
+    /// </summary>
+    private async Task<(bool Xong, T? KetQua)> ChayCoHanAsync<T>(
+        Func<CancellationToken, Task<T>> viec, TimeSpan han, CancellationToken ct, string ten)
+    {
+        using var het = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        het.CancelAfter(han);
+        Task<T> tacVu;
+        try { tacVu = viec(het.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { L($"Đồng bộ SP: {ten} — quá {han.TotalSeconds:0}s, bỏ."); return (false, default); }
+        catch (Exception ex) { L($"Đồng bộ SP: {ten} lỗi — {ex.Message}"); return (false, default); }
+
+        using var dongHo = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lanDuPhong = Task.Delay(han + TimeSpan.FromSeconds(5), dongHo.Token);
+        var xong = await Task.WhenAny(tacVu, lanDuPhong).ConfigureAwait(false);
+        dongHo.Cancel(); // việc đã xong (hoặc đã bỏ) — thôi đếm giờ dự phòng
+        if (xong != tacVu)
+        {
+            ct.ThrowIfCancellationRequested();
+            _ = tacVu.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            L($"Đồng bộ SP: {ten} — không phản hồi trong {han.TotalSeconds:0}s, bỏ.");
+            return (false, default);
+        }
+
+        try
+        {
+            return (true, await tacVu.ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            L($"Đồng bộ SP: {ten} — quá {han.TotalSeconds:0}s, bỏ.");
+            return (false, default);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            L($"Đồng bộ SP: {ten} lỗi — {ex.Message}");
+            return (false, default);
+        }
     }
 
     /// <summary>THÂN flow shop — mọi thứ TRỪ bước phụ check trả hàng (xem <see cref="RunShopOrdersAsync"/>).
@@ -621,6 +1135,8 @@ internal sealed class ShopFlowRunner
             L("Tự tải lại phiếu thiếu lỗi: " + ex.ToString() + " — bỏ qua bước này, phần đã xong không bị ảnh hưởng.");
         }
 
+        // Tới đây = thân shop chạy TRỌN (không qua 3 nhánh return sớm ở trên) — điều kiện để chạy bước đồng bộ SP.
+        _thanShopChayTron = true;
         return (orders.Count, slips);
     }
 

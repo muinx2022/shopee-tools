@@ -92,6 +92,22 @@ public sealed class HarvestMediaService : IDisposable
 
     private static bool CountsAsPendingVideo(MediaJob j) => !j.VideoDone && j.Plan.HasVideo;
 
+    /// <summary>Chỉ ĐỌC: SP còn việc ảnh / việc video chưa xong trong hàng đợi (file của SP đó đang hoặc sắp bị ghi đè). Bộ đẩy lên Hub bỏ qua phần tương ứng của các SP này ở lượt hiện tại.</summary>
+    public MediaBusyItems BusyItems()
+    {
+        lock (_gate)
+        {
+            var images = new HashSet<long>();
+            var videos = new HashSet<long>();
+            foreach (var j in _jobs)
+            {
+                if (!j.ImagesDone) images.Add(j.Plan.ItemId);
+                if (!j.VideoDone) videos.Add(j.Plan.ItemId);
+            }
+            return new MediaBusyItems(images, videos);
+        }
+    }
+
     /// <summary>SP vừa lưu xong: dựng việc ảnh + video từ JSON. true = đã xếp việc mới (hoặc thay việc cũ đổi nội dung); false = JSON không
     /// dùng được, hàng đầy, hoặc đã có đủ trên ổ / đã có việc y hệt. KHÔNG ném.</summary>
     public bool Enqueue(string? json)

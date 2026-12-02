@@ -433,16 +433,18 @@ public partial class AccountsViewModel
         }
 
         var daLuu = _services.Results.LayShopDaLuu(id);
-        if (daLuu.Count == 0)
+        // T9: thoát sớm CHỈ khi thật sự không còn gì để dọn — tài khoản không có shop_id mà còn sp_shop_id / cờ đã-tự-ghép của shop cũ thì "Quên shop" vẫn phải dọn các cột đó.
+        if (daLuu.Count == 0 && !_services.Results.CoDauVetCanQuenShop(id))
         {
             ErrorMessage = null;
             BusyStatus = "Tài khoản chưa lưu shop nào — lần chạy tới sẽ ghim shop đang đăng nhập.";
             return;
         }
 
-        var cau = $"Quên shop đã lưu của tài khoản {acc.Email}: {DungShopDaLuuText(daLuu)}?\n\n"
+        var cau = $"Quên shop đã lưu của tài khoản {acc.Email}: {(daLuu.Count == 0 ? "(chưa có shop_id nào — chỉ dọn dấu vết đồng bộ SP còn lại)" : DungShopDaLuuText(daLuu))}?\n\n"
                   + "Lần chạy kế app sẽ coi shop ĐANG ĐĂNG NHẬP trong trình duyệt là shop của tài khoản này. "
-                  + "Chỉ làm khi shop đã lưu là SAI (lần đầu đăng nhập nhầm tài khoản).";
+                  + "Chỉ làm khi shop đã lưu là SAI (lần đầu đăng nhập nhầm tài khoản).\n\n"
+                  + BoGhepNhac;
         if (!await XacNhanQuenShop(cau))
         {
             return;
@@ -457,11 +459,18 @@ public partial class AccountsViewModel
         }
 
         var soDong = _services.Results.XoaShopIdCuaTaiKhoan(id);
-        _services.Log.Append(acc.Email, $"Đã QUÊN shop đã lưu ({soDong} dòng) — lần chạy kế coi là lần đầu, ghim shop đang đăng nhập.");
+        _services.Log.Append(acc.Email, $"Đã QUÊN shop đã lưu ({soDong} dòng) — lần chạy kế coi là lần đầu, ghim shop đang đăng nhập. "
+            + "Đã xoá luôn mọi dấu vết đồng bộ SP của tài khoản này (shop_id đã xác minh, cờ đã-tự-ghép…). "
+            + BoGhepNhac);
         ErrorMessage = null;
         NapShopDaLuu();
         UpdateSelectedSessionStatus();
+        BusyStatus = "Đã quên shop đã lưu. " + BoGhepNhac;   // SAU UpdateSelectedSessionStatus (nó đặt lại BusyStatus theo phiên) — câu nhắc phải còn trên UI
     }
+
+    /// <summary>Câu nhắc hiện NGAY trên UI (hộp xác nhận + dòng trạng thái) khi quên shop (vòng sửa 2, T9): app không tự gỡ ghép trên Hub.</summary>
+    internal const string BoGhepNhac =
+        "Nếu shop CŨ đã được ghép với một shop check đơn trong Product Man thì vào đó bấm \"Bỏ ghép\" — app KHÔNG tự gỡ ghép trên Hub.";
 
     /// <summary>
     /// Sau khi ĐỔI kiểu đăng nhập đã lưu: xoá các dòng <c>account_shops</c> của kiểu cũ (shop picker của subaccount, hoặc

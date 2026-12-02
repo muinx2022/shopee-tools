@@ -47,6 +47,7 @@ public sealed partial class HarvestViewModel : ObservableObject
         var rest = ScrapeRestWindow.Resolve(s.RestMinSeconds, s.RestMaxSeconds);
         RestMinSeconds = rest.MinSeconds;
         RestMaxSeconds = rest.MaxSeconds;
+        AutoPushMedia = s.AutoPushMedia;
         _loading = false;
         Scrape.PropertyChanged += OnScrapeChanged;
 
@@ -57,6 +58,9 @@ public sealed partial class HarvestViewModel : ObservableObject
                 var st = await rt.GetStatsAsync().ConfigureAwait(false);
                 var err = rt.Worker.LastError ?? "";
                 var media = rt.Media.Progress.Snapshot();
+                var push = rt.MediaPusher.Progress;
+                var pushResult = rt.MediaPusher.LastResult;
+                var autoActive = rt.AutoPushActive;
                 UiThread.Post(() =>
                 {
                     HubSaved = st.HubReceivedTotal;   // GĐ7: outbox app đẩy + extension tự đẩy
@@ -64,10 +68,12 @@ public sealed partial class HarvestViewModel : ObservableObject
                     HubFailed = st.Failed;
                     HubError = err;
                     ApplyMedia(media);
+                    ApplyPush(push, pushResult, autoActive);
                 });
             });
             rt.StatsChanged += RefreshHubStats;
             RefreshHubStats();
+            if (IsHubConnected) _ = RefreshHubSpaceAsync();
         }
         if (HasFile) _ = RefreshAsync();
     }

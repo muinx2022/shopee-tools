@@ -178,6 +178,25 @@
                                                    Text="Số phút giữa các lần tự đọc số &quot;Chờ Lấy Hàng&quot;. Áp dụng cho các phiên mở SAU khi lưu (giá trị ngoài khoảng 1–1440 sẽ tự kẹp lại)." />
                                     </StackPanel>
 
+                                    <!-- Đồng bộ SP sau check đơn (30/11/2026): lưu cùng nút "Lưu" bên dưới (SettingsViewModel.SaveInterval). -->
+                                    <CheckBox Margin="0,14,0,0"
+                                              IsChecked="{Binding Orders.SpSyncTuDong}"
+                                              Content="Tự đồng bộ SP sau khi check đơn" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                        <TextBlock Text="Mỗi" Style="{StaticResource caption}" VerticalAlignment="Center" />
+                                        <TextBox Width="64" Margin="8,0,8,0" Text="{Binding Orders.SpSyncNgay}"
+                                                 ToolTip="Số nguyên ngày, tự kẹp về khoảng 1–90 khi bấm Lưu" />
+                                        <TextBlock Text="ngày / shop" Style="{StaticResource caption}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                        <TextBlock Text="Số trang mỗi lượt check" Style="{StaticResource caption}" VerticalAlignment="Center" />
+                                        <TextBox Width="48" Margin="8,0,8,0" Text="{Binding Orders.SpTrangMoiLuot}"
+                                                 ToolTip="Số nguyên 1–5 (mặc định 3), tự kẹp khi bấm Lưu. Là TRẦN: nếu Shopee trả 429 thì app tự hạ về 1 trang rồi tăng dần lại." />
+                                        <TextBlock Text="(1–5)" Style="{StaticResource caption}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                               Text="Chỉ áp cho các shop đã tick cột &quot;Đồng bộ SP&quot; ở tab Shops (mặc định tắt mọi shop). Mỗi lượt check đơn xong một shop, app đọc vài trang danh sách SP của CHÍNH shop đó (chỉ đọc, ngay trên tab đang mở, cách nhau 15–25 giây, trong quãng nghỉ giữa hai shop) rồi đẩy lên Hub; shop vài nghìn SP sẽ đọc xong dần trong NHIỀU NGÀY (một ngày 6–7 vòng). Đọc đủ thì app đối chiếu và chốt, rồi tự ghép shop với shop check đơn. Nếu Shopee giới hạn tần suất (429) app tự đọc chậm lại, hai vòng liền thì tạm dừng 24 giờ. Mặc định mỗi shop 14 ngày một lần. Nút &quot;Đồng bộ SP ngay&quot; ở tab Shops chỉ đặt cho shop đã tick và vẫn chạy kể cả khi tắt ô tự đồng bộ. Cần máy đã nối Hub." />
+
                                     <CheckBox Margin="0,14,0,0"
                                               IsChecked="{Binding Orders.ChoPhepChayTatCaAccQuaIpMay}"
                                               Content="Cho phép mọi tài khoản chạy qua IP máy này" />

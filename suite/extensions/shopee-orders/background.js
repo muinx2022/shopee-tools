@@ -19,18 +19,27 @@
 //                {action:"redownloadSlip", orderSn}                               (tải lại phiếu 1 đơn)
 //                {action:"readReturnRequests"}                                    (bước CUỐI: trang trả hàng, TRANG ĐẦU)
 //                {action:"readReturnRequestsMore", maxPages}                       (lật thêm trang trên trang đang mở)
-//                {action:"detachDebugger"}                                         (nhả banner gỡ lỗi — KHÔNG trả lời)
+//                {action:"detachDebugger"}                                         (nhả banner gỡ lỗi — KHÔNG trả lời; nhả cả tab picker lẫn tab shop)
+//                {action:"highlightShopRow", rowKey}                               ("Mở shop": về picker, cuộn tới dòng rowKey + tô sáng bằng CSS; trả `pageData` kind=shopHighlighted)
 //                {action:"dumpKm"}                                                 (PHA 1 KM: dò DOM form tạo CT, TẠM)
 //                {action:"chayKm", thamSo:{…}, token}                              ("KM của Shop": tạo CT thật cho shop đang mở)
+//                {action:"readSyncShop", token}                                     (SAU check đơn: chỉ đọc `shop_info` của shop đang mở; trả `pageData` kind=productShop)
+//                {action:"readProductPage", token, list, cursor, page, size}        (ĐÚNG MỘT trang danh sách SP của shop đang mở — chỉ GET, KHÔNG điều hướng/bấm; trả `pageData` kind=productPage)
+//                {action:"checkProduct", token, itemId, isDraft}                    (MỘT GET get_product_info: SP còn tồn tại không; trả `pageData` kind=productCheck)
+//                {action:"cancelSyncProducts", token}                               (huỷ lệnh đúng token — KHÔNG trả lời)
 //                {action:"dumpFlashSale", shop:{viTri,shopId,ten}}                   ("Flash Sale Của Shop": DÒ DOM, CHỈ ĐỌC — không tạo gì)
 //                {action:"chayFlashSale", thamSo:{ngay,thang,nam,soKhungToiDa}, token}  ("Flash Sale Của Shop": TẠO THẬT mọi khung của NGÀY ĐÍCH)
 //   ext -> C#:   {action:"ready"}
 //                {action:"shopOpened"}                                            (openShopDetail xong)
 //                {action:"pageData", kind:"shopList", data:<json-array-string>}
+//                {action:"pageData", kind:"shopHighlighted", data:{ok, reason?}}      (highlightShopRow xong — KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"toShip",   data:<raw-item-title-string>}
 //                {action:"pageData", kind:"returns",  data:<json {soYeuCauText,sortApplied,tabTraHang,list}>}
 //                {action:"pageData", kind:"kmKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,buocHong,buoc}>}
 //                {action:"pageData", kind:"flashDump", data:<json {anSo,buoc}>}      (lượt dò Flash Sale — CHỈ ĐỌC)
+//                {action:"pageData", kind:"productShop", token, data:{ok, shopId?, shopName?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
+//                {action:"pageData", kind:"productPage", token, data:{ok, items?, next?, total?, size?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-product-sync.js)
+//                {action:"pageData", kind:"productCheck", token, data:{ok, ton?, code?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"flashKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,ngayMaiKhongDo,buocHong,buoc}>}
 //                {action:"slipRedownloaded", orderSn, slipBase64}                 (base64 "" = không lấy được)
 //                {action:"progress", message}                                     (chỉ để log)
@@ -46,18 +55,20 @@
 //   flow-shop.js          gotoSellerCentre / readShopList / openShopDetail / readToShip / closeShopTab
 //   flow-km.js            "KM của Shop": chayKm (luồng thật, pha 3) + dumpKm (nút dò của pha 1, cùng chuỗi bước)
 //   flow-flashsale.js     "Flash Sale Của Shop": chayFlashSale (luồng THẬT) + dumpFlashSale (lượt DÒ, CHỈ ĐỌC)
+//   flow-product-sync.js  "Đồng bộ SP" sau check đơn: readSyncShop / readProductPage / checkProduct / cancelSyncProducts (CHỈ ĐỌC, lõi = shared/seller-sync-core.js)
 //   flow-orders.js        syncOrders / syncOrderFinals / prepareNextOrder / redownloadSlip
 //   flow-address.js       setPickupAddress / setPickupAddressToOther
 //   flow-returns.js       readReturnRequests
 
 import { bridge, ctx, send, setCommandHandler } from "./core.js";
-import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doDetachDebugger } from "./flow-shop.js";
+import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doDetachDebugger, doHighlightShopRow } from "./flow-shop.js";
 import { doSyncOrders, doSyncOrderFinals, doPrepareNextOrder, doRedownloadSlip } from "./flow-orders.js";
 import { doSetPickupAddress, doSetPickupAddressToOther } from "./flow-address.js";
 import { doReadReturnRequests, doReadReturnRequestsMore } from "./flow-returns.js";
 import { doDumpKm, doChayKm } from "./flow-km.js";
 import { doDumpCombo, doChayCombo } from "./flow-combo.js";
 import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
+import { doReadSyncShop, doReadProductPage, doCheckProduct, doCancelSyncProducts } from "./flow-product-sync.js";
 
 // ---- Xử lý lệnh từ C# -----------------------------------------------------
 
@@ -81,6 +92,8 @@ async function handleCommand(cmd) {
     case "readReturnRequestsMore": await doReadReturnRequestsMore(Number(cmd.maxPages) || 0); return;
     case "closeShopTab":     await doCloseShopTab(cmd.direct === true, String(cmd.shopId || "")); return;
     case "detachDebugger":   await doDetachDebugger(); return;
+    // "Mở shop" (Product Man nhờ app check đơn): tô sáng dòng shop trên picker khi app không bấm được "Chi tiết". Trả pageData shopHighlighted {ok}.
+    case "highlightShopRow": await doHighlightShopRow(String(cmd.rowKey || "")); return;
     case "dumpKm":           await doDumpKm(); return;
     // ⚠ `cmd`, KHÔNG phải `msg`: tham số của hàm này tên là `cmd`. Bản 19/08/2026 đọc tham số qua biến `msg`
     // (không tồn tại trong scope) ⇒ ReferenceError ở MỌI lệnh chayKm, tức nút "Chạy chương trình" chưa từng
@@ -99,6 +112,13 @@ async function handleCommand(cmd) {
     // Flash chạy thành nhiều GÓI NHỎ rải CẢ NGÀY (mỗi gói chiếm một khe nghỉ của check đơn, shop mới thôi bắt
     // đầu sau 22:15), mỗi shop tới 8 lần bấm Tạo, và thiếu nhánh này thì mỗi shop treo trọn `ChoChang.FlashChay`.
     case "chayFlashSale":    await doChayFlashSale(cmd.thamSo, cmd.token); return;
+    // "Đồng bộ SP" sau check đơn — CHỈ ĐỌC. Hai hàm KHÔNG BAO GIỜ ném (mọi lỗi thành gói pageData kèm loai) vì ném ở đây là
+    // `error` bay lên C# và fault chặng của SHOP KẾ. `cancelSyncProducts` không trả lời; một lệnh đọc đang chạy KHÔNG chặn
+    // nó (handler không được await tuần tự, nhiều lệnh chạy chen nhau) cũng như `ping`.
+    case "readSyncShop":       await doReadSyncShop(cmd); return;
+    case "readProductPage":    await doReadProductPage(cmd); return;
+    case "checkProduct":       await doCheckProduct(cmd); return;
+    case "cancelSyncProducts": await doCancelSyncProducts(cmd); return;
 
     // ⚠ LƯỚI CHO MỌI LỆNH TƯƠNG LAI — ĐỪNG XOÁ, kể cả khi mọi lệnh hiện có đều đã đăng ký.
     //
@@ -119,7 +139,7 @@ async function handleCommand(cmd) {
     // "Extension báo lỗi: lệnh không nhận diện được: ping", và cứ 20 giây lại giết thêm một bước nữa.
     //
     // Bài học: thêm lưới bắt-lệnh-lạ thì phải LIỆT KÊ TRƯỚC mọi lệnh C# gửi mà extension cố ý không xử lý.
-    // Danh sách lấy từ `grep` phía C#: 20 action được gửi, switch này xử lý 18, còn đúng `ping` + `start`.
+    // Danh sách lấy từ `grep` phía C#: 20 action được gửi, switch này xử lý 18, còn đúng `ping` + `start` (nay thêm readProductPage + checkProduct + cancelSyncProducts, đều có nhánh riêng).
     case "ping":  return;   // giữ-sống service worker; không cần trả lời, C# không chờ gì
     case "start": return;   // gói mở phiên; mọi việc dựng cầu đã do `core.js` lo
 

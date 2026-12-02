@@ -927,3 +927,27 @@ export function pageIsLoginForm() {
   }
   return false;
 }
+
+// "Mở shop" (Product Man → app check đơn): TÔ SÁNG dòng shop trên picker để người dùng tự bấm "Chi tiết" khi app không bấm
+// hộ được. CHỈ CSS — không bấm, không đổi DOM của bảng ngoài MỘT thẻ <style> riêng (id cố định, ghi đè nội dung nếu gọi lại).
+// Dùng thẻ <style> (selector theo data-row-key) chứ không gán style inline lên <tr>: bảng React/Vue render lại dòng thì
+// inline style rụng, selector thì sống. Cuộn dòng vào giữa màn. Trả true khi dòng CÓ và đã tô; false = không thấy dòng.
+export function pageHighlightShopRow(rowKey) {
+  const key = String(rowKey == null ? "" : rowKey).replace(/[^0-9A-Za-z_.:\-]/g, "");
+  if (!key) return false;
+  const row = document.querySelector("tr[data-row-key='" + key + "']");
+  if (!row) return false;
+  const ID = "od-mo-shop-highlight";
+  let st = document.getElementById(ID);
+  if (!st) {
+    st = document.createElement("style");
+    st.id = ID;
+    (document.head || document.documentElement).appendChild(st);
+  }
+  const sel = "tr[data-row-key='" + key + "']";
+  st.textContent =
+    sel + " { outline: 3px solid #f59e0b !important; outline-offset: -3px !important; }\n" +
+    sel + " > td { background: #fff3c4 !important; }";
+  try { row.scrollIntoView({ block: "center" }); } catch (e) { /* cuộn hỏng không làm mất việc tô */ }
+  return true;
+}
