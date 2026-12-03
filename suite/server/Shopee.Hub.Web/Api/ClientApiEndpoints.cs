@@ -318,6 +318,13 @@ public static class ClientApiEndpoints
             return Results.Json(new OrdersShopProductCountResult(applied));
         });
 
+        // POST /api/orders/shop-visit → app check đơn báo vừa GHÉ một shop (cờ "shop đang trong vòng check đơn" của Product Man). Báo cũ hơn mốc lưu ⇒ 200 nhưng không ghi. Thiếu username / VisitedAt ⇒ 400.
+        api.MapPost(HubRoutes.OrdersShopVisit, (OrdersShopVisitRequest? r) =>
+        {
+            if (r is null || string.IsNullOrWhiteSpace(r.ShopUsername) || r.VisitedAt == default) return Results.BadRequest();
+            return Results.Json(new { applied = db.SetShopVisit(r.ShopUsername.Trim(), r.ShopName, r.VisitedAt) });
+        });
+
         // GET /api/orders/stats → thống kê đơn dùng chung, trả ảnh chụp gom trên hub để mọi client thấy cùng số.
         // Tham số là hai MỐC UTC (ISO-8601 "o") client tính SẴN từ ngày địa phương của người dùng — hub KHÔNG suy
         // diễn múi giờ (máy chủ chạy giờ UTC, mỗi client một múi giờ). Parse với InvariantCulture + RoundtripKind,

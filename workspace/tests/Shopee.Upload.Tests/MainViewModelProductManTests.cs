@@ -87,19 +87,20 @@ public sealed class MainViewModelProductManTests : IDisposable
         public int CurrentCalls { get; private set; }
         public Exception? CurrentFails { get; set; }
         public List<(long Shop, List<long> Ids, int Days, string? Mode)> CreateCalls { get; } = [];
+        public List<int?> ConfirmedCounts { get; } = [];
         public Exception? CreateFails { get; set; }
         /// <summary>Id mà Hub "loại" lúc tạo (vừa có đơn…): không vào RequestedCount.</summary>
         public HashSet<long> HubExcludes { get; } = [];
         public List<(long Shop, long RequestId)> CancelCalls { get; } = [];
         public Exception? CancelFails { get; set; }
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default)
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default)
         {
-            CreateCalls.Add((shopId, itemIds.ToList(), days, mode));
+            CreateCalls.Add((shopId, itemIds.ToList(), days, mode)); ConfirmedCounts.Add(confirmedCount);
             if (CreateFails is not null) throw CreateFails;
             var loai = itemIds.Count(HubExcludes.Contains);
             return Task.FromResult(Current = new SellerShopDeleteRequestInfo(500 + CreateCalls.Count, shopId, "pending", Now, days, itemIds.Count - loai, loai,
-                null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold));
+                null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold, ConfirmedCount: confirmedCount));
         }
 
         public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default)
@@ -1262,7 +1263,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Equal([1L, 3], tao.Ids);
         Assert.Contains("Đã tạo yêu cầu xoá 2 SP", vm.DeleteMessage);
         Assert.Equal(0, vm.SelectedCount);                          // tạo xong bỏ chọn
-        Assert.Equal($"Đang chờ extension xoá 2 SP (tạo {Now.ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.Equal($"Đang chờ xoá 2 SP (tạo {Now.ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
         Assert.True(vm.HasDeleteStatus);
         Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
         Assert.False(vm.IsDeleteBusy);
@@ -1298,7 +1299,7 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         Assert.Contains("Đã tạo yêu cầu xoá 1 SP; Hub loại 1 SP", vm.DeleteMessage);
         Assert.Equal("pending", f.Current!.Status);
-        Assert.StartsWith("Đang chờ extension xoá 1 SP", vm.DeleteStatusText);
+        Assert.StartsWith("Đang chờ xoá 1 SP", vm.DeleteStatusText);
     }
 
     [Fact]
@@ -1459,7 +1460,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         f.Current = YC("pending");
         await vm.RefreshSyncScreenCommand.ExecuteAsync(null);       // "Làm mới" đọc lại
         Assert.True(f.CurrentCalls > docBanDau);
-        Assert.Equal($"Đang chờ extension xoá 3 SP (tạo {Now.AddHours(-2).ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.Equal($"Đang chờ xoá 3 SP (tạo {Now.AddHours(-2).ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
         Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
 
         f.Current = YC("done", finished: Now.AddHours(-1), del: 2, notDel: 1);
@@ -1537,7 +1538,7 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         Assert.Empty(f.CancelCalls);
         Assert.Contains("Huỷ yêu cầu xoá 3 SP", Assert.Single(_confirms));
-        Assert.StartsWith("Đang chờ extension", vm.DeleteStatusText);
+        Assert.StartsWith("Đang chờ xoá", vm.DeleteStatusText);
     }
 
     [Fact]
@@ -1641,7 +1642,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         f.Current = YC("unconfirmed", req: 5) with { AttemptedCount = 3, Stopped = true };
         var vm = await MoShop(NewVm(f), 7);
 
-        Assert.Equal("Đã gửi xoá 3 SP nhưng chưa xác nhận được — mở extension để xác nhận lại", vm.DeleteStatusText);
+        Assert.Equal("Đã gửi xoá 3 SP nhưng chưa xác nhận được — check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension để xác nhận lại", vm.DeleteStatusText);
         Assert.True(vm.HasDeleteStatus);
         Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));     // chỉ pending mới huỷ được
 
@@ -1939,7 +1940,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Equal([2L, 4], tao.Ids);
         Assert.Contains("Đã tạo yêu cầu xoá 2 SP", vm.DeleteMessage);
         Assert.Equal(0, vm.SelectedCount);
-        Assert.Equal($"Đang chờ extension xoá 2 SP (thủ công) (tạo {Now.ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.Equal($"Đang chờ xoá 2 SP (thủ công) (tạo {Now.ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
         Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
     }
 
@@ -2055,7 +2056,7 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         f.Current = YC("pending", mode: "manual");
         await vm.RefreshShopeeProductsAsync();
-        Assert.Equal($"Đang chờ extension xoá 3 SP (thủ công) (tạo {Now.AddHours(-2).ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
+        Assert.Equal($"Đang chờ xoá 3 SP (thủ công) (tạo {Now.AddHours(-2).ToLocalTime():dd/MM HH:mm})", vm.DeleteStatusText);
 
         f.Current = YC("done", finished: Now.AddHours(-1), del: 2, notDel: 1, mode: "manual");
         await vm.RefreshShopeeProductsAsync();
@@ -2067,7 +2068,7 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         f.Current = YC("unconfirmed", req: 5, mode: "manual") with { AttemptedCount = 3 };
         await vm.RefreshShopeeProductsAsync();
-        Assert.Equal("Đã gửi xoá 3 SP (thủ công) nhưng chưa xác nhận được — mở extension để xác nhận lại", vm.DeleteStatusText);
+        Assert.Equal("Đã gửi xoá 3 SP (thủ công) nhưng chưa xác nhận được — check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension để xác nhận lại", vm.DeleteStatusText);
 
         f.Current = YC("pending");                                                   // unsold: không ghi "(thủ công)"
         await vm.RefreshShopeeProductsAsync();

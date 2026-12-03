@@ -22,6 +22,7 @@ public sealed partial class MainViewModel
     /// <summary>Đang hỏi / nhờ app check đơn mở shop (nút "Mở shop" khoá).</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(OpenShopCommand))]
+    [NotifyCanExecuteChangedFor(nameof(OpenShopForDeleteCommand))]
     private bool _isOpeningShop;
 
     /// <summary>Tiến độ lượt đang chạy (có tên shop); rỗng khi không chạy.</summary>
@@ -54,7 +55,14 @@ public sealed partial class MainViewModel
 
     /// <summary>Nút "Mở shop" ở đầu chi tiết. Xem mô tả lớp.</summary>
     [RelayCommand(CanExecute = nameof(CanOpenShop))]
-    internal async Task OpenShopAsync()
+    internal Task OpenShopAsync() => OpenShopCoreAsync(null);
+
+    /// <summary>Nút "Mở shop để xoá" (khối xoá SP, shop check đơn KHÔNG chạy): như "Mở shop" nhưng kèm ý định <see cref="MoShopRequest.IntentDeleteProducts"/> — check đơn mở shop rồi chuyển sang danh sách SP đang bán
+    /// kèm cờ để extension seller-sync tự kiểm + chuẩn bị xoá (user vẫn tự bấm xoá trong extension). Chỉ cho shop đang xem ở khối xoá.</summary>
+    [RelayCommand(CanExecute = nameof(CanOpenShopForDelete))]
+    internal Task OpenShopForDeleteAsync() => CanOpenShopForDelete() ? OpenShopCoreAsync(MoShopRequest.IntentDeleteProducts) : Task.CompletedTask;
+
+    private async Task OpenShopCoreAsync(string? intent)
     {
         if (!CanOpenShop() || SelectedSyncRow is not { } row || row.ShopId is not { } id) return;
         var label = $"{row.Title} (shop_id {id.ToString(CultureInfo.InvariantCulture)})";
@@ -104,7 +112,7 @@ public sealed partial class MainViewModel
             }
 
             OpenShopProgressText = $"{label}: đang nhờ app check đơn mở shop…";
-            var r = await _moShop.OpenAsync(MoShopRequest.Open(id, username, ordersName),
+            var r = await _moShop.OpenAsync(MoShopRequest.Open(id, username, ordersName, intent),
                 msg => _ui(() => { if (!finished) OpenShopProgressText = $"{label}: {msg}"; }), ct);
             ShowOpenShopResult(label, r, link == OrdersLink.Gone);
         }

@@ -221,8 +221,20 @@ public sealed class HubClientSellerShopTests
 
         Assert.Equal(HttpMethod.Post, hub.Methods.Single());
         Assert.Equal("/api/seller-shops/7/delete-requests", hub.Calls.Single().Url);
-        Assert.Equal("{\"itemIds\":[11,22,33],\"days\":60,\"mode\":null}", hub.Calls.Single().Body);         // mode null = unsold (Hub coi thiếu / null như nhau)
+        Assert.Equal("{\"itemIds\":[11,22,33],\"days\":60,\"mode\":null,\"confirmedCount\":null}", hub.Calls.Single().Body);         // mode null = unsold (Hub coi thiếu / null như nhau)
         Assert.Equal((9L, "pending", 2, 1), (r.RequestId, r.Status, r.RequestedCount, r.ExcludedCount));
+    }
+
+    [Fact]
+    public async Task TaoYeuCauXoa_CoConfirmedCount_GuiLenHub_VaDocLaiTuPhanHoi()
+    {
+        var hub = new FakeHub((_, _, _) => Json(YeuCau() with { ConfirmedCount = 2, ClaimedBy = "orders:M1" }));
+        using var c = Client(hub);
+
+        var r = await c.CreateSellerShopDeleteRequestAsync(7, [1, 2], 30, confirmedCount: 2);
+
+        Assert.Equal("{\"itemIds\":[1,2],\"days\":30,\"mode\":null,\"confirmedCount\":2}", hub.Calls.Single().Body);
+        Assert.Equal((2, "orders:M1"), (r.ConfirmedCount, r.ClaimedBy));
     }
 
     [Fact]
@@ -233,7 +245,7 @@ public sealed class HubClientSellerShopTests
 
         var r = await c.CreateSellerShopDeleteRequestAsync(7, [1, 2], 0, SellerShopDeleteModes.Manual);
 
-        Assert.Equal("{\"itemIds\":[1,2],\"days\":0,\"mode\":\"manual\"}", hub.Calls.Single().Body);
+        Assert.Equal("{\"itemIds\":[1,2],\"days\":0,\"mode\":\"manual\",\"confirmedCount\":null}", hub.Calls.Single().Body);
         Assert.Equal((SellerShopDeleteModes.Manual, 0), (r.Mode, r.Days));
     }
 

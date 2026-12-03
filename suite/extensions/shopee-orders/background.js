@@ -27,6 +27,8 @@
 //                {action:"readProductPage", token, list, cursor, page, size}        (ĐÚNG MỘT trang danh sách SP của shop đang mở — chỉ GET, KHÔNG điều hướng/bấm; trả `pageData` kind=productPage)
 //                {action:"checkProduct", token, itemId, isDraft}                    (MỘT GET get_product_info: SP còn tồn tại không; trả `pageData` kind=productCheck)
 //                {action:"cancelSyncProducts", token}                               (huỷ lệnh đúng token — KHÔNG trả lời)
+//                {action:"deleteLiveItems", token, ids}                              (XOÁ SP đang bán: MỘT POST delete_product ở world MAIN, ids ≤ 20 do C# quyết; trả `pageData` kind=productDelete — xem flow-product-delete.js)
+//                {action:"openProductList"}                                          ("Mở shop để xoá": chuyển tab shop sang danh sách SP đang bán + cờ #shopee-tools=xoa-sp cho extension Product Man — KHÔNG trả lời)
 //                {action:"dumpFlashSale", shop:{viTri,shopId,ten}}                   ("Flash Sale Của Shop": DÒ DOM, CHỈ ĐỌC — không tạo gì)
 //                {action:"chayFlashSale", thamSo:{ngay,thang,nam,soKhungToiDa}, token}  ("Flash Sale Của Shop": TẠO THẬT mọi khung của NGÀY ĐÍCH)
 //   ext -> C#:   {action:"ready"}
@@ -40,6 +42,7 @@
 //                {action:"pageData", kind:"productShop", token, data:{ok, shopId?, shopName?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"productPage", token, data:{ok, items?, next?, total?, size?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-product-sync.js)
 //                {action:"pageData", kind:"productCheck", token, data:{ok, ton?, code?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
+//                {action:"pageData", kind:"productDelete", token, data:{ok, ketCuc?, status?, ly_do?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"flashKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,ngayMaiKhongDo,buocHong,buoc}>}
 //                {action:"slipRedownloaded", orderSn, slipBase64}                 (base64 "" = không lấy được)
 //                {action:"progress", message}                                     (chỉ để log)
@@ -56,6 +59,7 @@
 //   flow-km.js            "KM của Shop": chayKm (luồng thật, pha 3) + dumpKm (nút dò của pha 1, cùng chuỗi bước)
 //   flow-flashsale.js     "Flash Sale Của Shop": chayFlashSale (luồng THẬT) + dumpFlashSale (lượt DÒ, CHỈ ĐỌC)
 //   flow-product-sync.js  "Đồng bộ SP" sau check đơn: readSyncShop / readProductPage / checkProduct / cancelSyncProducts (CHỈ ĐỌC, lõi = shared/seller-sync-core.js)
+//   flow-product-delete.js  Xoá SP đang bán theo yêu cầu đã gõ xác nhận: deleteLiveItems (đường GHI duy nhất cho SP; một POST ở world MAIN)
 //   flow-orders.js        syncOrders / syncOrderFinals / prepareNextOrder / redownloadSlip
 //   flow-address.js       setPickupAddress / setPickupAddressToOther
 //   flow-returns.js       readReturnRequests
@@ -70,6 +74,7 @@ import { doDumpKm, doChayKm } from "./flow-km.js";
 import { doDumpCombo, doChayCombo } from "./flow-combo.js";
 import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
 import { doReadSyncShop, doReadProductPage, doCheckProduct, doCancelSyncProducts } from "./flow-product-sync.js";
+import { doDeleteLiveItems, doOpenProductList } from "./flow-product-delete.js";
 
 // ---- Xử lý lệnh từ C# -----------------------------------------------------
 
@@ -121,6 +126,8 @@ async function handleCommand(cmd) {
     case "readProductPage":    await doReadProductPage(cmd); return;
     case "checkProduct":       await doCheckProduct(cmd); return;
     case "cancelSyncProducts": await doCancelSyncProducts(cmd); return;
+    case "deleteLiveItems":    await doDeleteLiveItems(cmd); return;
+    case "openProductList":    await doOpenProductList(); return;
 
     // ⚠ LƯỚI CHO MỌI LỆNH TƯƠNG LAI — ĐỪNG XOÁ, kể cả khi mọi lệnh hiện có đều đã đăng ký.
     //

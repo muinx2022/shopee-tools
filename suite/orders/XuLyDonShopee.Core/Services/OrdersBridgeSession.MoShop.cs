@@ -73,6 +73,12 @@ public sealed partial class OrdersBridgeSession
         return MoShopMa.Error;
     }
 
+    /// <summary>"Mở shop để xoá": bật thì SAU KHI mở đúng shop (<c>ok</c> / <c>opened-unverified</c>) phiên chuyển tab shop sang danh sách SP đang bán kèm cờ <c>#shopee-tools=xoa-sp</c> (lệnh <c>openProductList</c>) để extension Product Man mở sẵn bảng xoá. Mặc định tắt.</summary>
+    public bool MoTrangXoaSp { get; set; }
+
+    /// <summary>Thời gian chờ extension chuyển trang xong rồi mới trả kết quả (trước khi khung nhả / dọn).</summary>
+    internal TimeSpan ChoSauMoTrangXoa { get; set; } = TimeSpan.FromSeconds(3);
+
     /// <summary>
     /// <b>Mở đúng shop Shopee <paramref name="sellerShopId"/></b> bằng cửa sổ Brave của phiên này rồi ĐỂ CỬA SỔ LẠI (caller giữ <see cref="Process"/> + <c>Dispose</c> kênh
     /// như "Mở list shop"). Đi ĐÚNG <see cref="MoDenDanhSachShopAsync"/> (cùng thứ tự: sạch trước, Playwright chỉ khi cần; nạp Product Man) rồi:
@@ -88,6 +94,32 @@ public sealed partial class OrdersBridgeSession
     /// <param name="tienDo">Nhận các câu tiến độ (client Product Man hiện dưới nút). Gọi từ mọi luồng.</param>
     public async Task<KetQuaMoShop> MoShopAsync(
         OrdersLoginParams login, long sellerShopId, string? nhanTrenPicker, Action<string>? tienDo, CancellationToken ct = default)
+    {
+        var kq = await MoShopCoreAsync(login, sellerShopId, nhanTrenPicker, tienDo, ct).ConfigureAwait(false);
+        if (!MoTrangXoaSp || kq.Code is not (MoShopMa.Ok or MoShopMa.OpenedUnverified)) { return kq; }
+        return await ChuyenSangDanhSachSpAsync(kq, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Gửi <c>openProductList</c> (extension tự dùng URL cố định) rồi chờ vài giây; không ném (lỗi ⇒ giữ kết quả cũ kèm câu báo). Huỷ thì ném.</summary>
+    internal async Task<KetQuaMoShop> ChuyenSangDanhSachSpAsync(KetQuaMoShop kq, CancellationToken ct)
+    {
+        try
+        {
+            TienDoMoShop("Đang chuyển cửa sổ sang danh sách SP đang bán để xoá...");
+            await _channel.SendAsync(new { action = "openProductList" }).ConfigureAwait(false);
+            await Task.Delay(ChoSauMoTrangXoa, ct).ConfigureAwait(false);
+            return kq with { Message = kq.Message + " Đã chuyển cửa sổ sang danh sách SP đang bán — bảng xoá SP của extension sẽ hiện sẵn (gõ số lượng để xoá)." };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            L("Mở shop để xoá: không chuyển được sang danh sách SP: " + ex.Message);
+            return kq with { Message = kq.Message + " (Không tự chuyển được sang danh sách SP đang bán — tự mở \"Sản phẩm\" trong Seller Centre rồi dùng extension.)" };
+        }
+    }
+
+    private async Task<KetQuaMoShop> MoShopCoreAsync(
+        OrdersLoginParams login, long sellerShopId, string? nhanTrenPicker, Action<string>? tienDo, CancellationToken ct)
     {
         _tienDoMoShop = tienDo;
         try

@@ -191,6 +191,7 @@ public partial class AccountsViewModel
                     ? login with { ShopIdDaLuu = idShop.ToString(System.Globalization.CultureInfo.InvariantCulture) }
                     : login;
 
+                phien.MoTrangXoaSp = yeuCau.YDinh == MoShopYeuCau.YDinhXoaSp;   // "Mở shop để xoá": sau khi mở đúng shop, phiên chuyển cửa sổ sang danh sách SP + cờ cho extension
                 var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDo, c);
                 ketQuaThan = MoShopTraLoi.Tao(kq.Code, kq.Message + NhacCheckDonConDung(kq, coGiDeNhac, tim.Entry, cauHoan), tim.Entry, tim.Account, stops, closes);
                 return KetLuanLatCat.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");

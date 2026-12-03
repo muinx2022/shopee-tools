@@ -285,7 +285,17 @@ ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS mode text NOT N
         // migration đã deploy. Idempotent: ADD COLUMN IF NOT EXISTS.
         (13, @"
 ALTER TABLE seller_shop_delete_request_items ADD COLUMN IF NOT EXISTS removed_at timestamptz;"),
+        // Xoá SP tự động bởi app check đơn: (1) confirmed_count = SỐ NGƯỜI DÙNG ĐÃ GÕ xác nhận trên Product Man (null = yêu cầu cũ / app cũ ⇒ check đơn KHÔNG tự xoá; chỉ extension xoá như trước);
+        // (2) claimed_by + claim_until = giữ chỗ (lease) để hai bên (check đơn / extension seller-sync) không xoá cùng lúc — status vẫn 'pending'; kết quả chỉ nhận từ bên giữ chỗ hoặc khi lease hết hạn.
+        // Idempotent: ADD COLUMN IF NOT EXISTS.
+        (14, @"
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS confirmed_count int;
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS claimed_by text;
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS claim_until timestamptz;"),
     };
+
+    /// <summary>Version lớn nhất trong danh sách migration (test so với đây thay vì số cứng).</summary>
+    internal static int LatestMigrationVersion => Migrations.Max(m => m.Version);
 
     public ProductDb(string connString)
     {

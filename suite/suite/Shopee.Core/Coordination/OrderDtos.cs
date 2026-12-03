@@ -77,7 +77,16 @@ public sealed class OrdersShopProductCountRequest
     public DateTimeOffset ReadAt { get; set; }
 }
 
-/// <summary>Kết quả POST shop-product-count: <see cref="Applied"/> = false khi Hub bỏ qua (báo cũ hơn mốc lưu, hoặc cả hai số null).</summary>
+/// <summary>Body POST <see cref="HubRoutes.OrdersShopVisit"/>: app check đơn báo "vừa ghé (chạy xong thân flow) shop này" — Product Man dựa vào đó biết shop có đang trong vòng check đơn không
+/// (<see cref="SellerShopOrdersShop.DangTrongVong"/>). <see cref="ShopUsername"/> = cùng nhãn shop_login của orders/push; <see cref="VisitedAt"/> = giờ ghé (UTC).</summary>
+public sealed class OrdersShopVisitRequest
+{
+    public string ShopUsername { get; set; } = string.Empty;
+    public string? ShopName { get; set; }
+    public DateTimeOffset VisitedAt { get; set; }
+}
+
+/// <summary>Kết quả POST shop-product-count:<see cref="Applied"/> = false khi Hub bỏ qua (báo cũ hơn mốc lưu, hoặc cả hai số null).</summary>
 public sealed record OrdersShopProductCountResult(bool Applied);
 
 /// <summary>Kết quả upsert đơn: số đơn vừa thêm mới + số đơn cập nhật.</summary>

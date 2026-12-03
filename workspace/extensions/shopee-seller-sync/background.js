@@ -1,7 +1,7 @@
 // Service worker của Shopee Seller Sync: đọc cookie Seller Centre cho content script (chrome.cookies chỉ có ở đây), gửi ảnh chụp lên Hub
 // (content script không gọi được Hub khác origin), kiểm kết nối Hub, nhớ kết quả lần đồng bộ gần nhất cho popup.
 // Cookie chỉ đi về content script để gọi CHÍNH Shopee — không bao giờ gửi lên Hub.
-import { pushSnapshot, testHub, getDeletePending, getDeleteCurrent, getDeleteUnconfirmed, reportDeleteResult, createResultQueue, PENDING_RESULTS_KEY } from "./hub-client.js";
+import { pushSnapshot, testHub, getDeletePending, getDeleteCurrent, getDeleteUnconfirmed, reportDeleteResult, claimDeleteRequest, createResultQueue, PENDING_RESULTS_KEY } from "./hub-client.js";
 import { createLockManager, memoryStore, HEARTBEAT_MS } from "./lock.js";
 import { postVideoPlan, fetchVideoFile, APP_SETTINGS_KEY } from "./video-client.js";
 import { createVideoRunner } from "./video-run.js";
@@ -45,6 +45,18 @@ const resultQueue = createResultQueue({
   set: async (v) => chrome.storage.local.set({ [PENDING_RESULTS_KEY]: v }),
 });
 const fromSeller = (sender) => Boolean(sender?.tab?.url?.startsWith(SELLER_URL));
+
+// Tên bên thực thi gửi Hub khi giữ chỗ / báo kết quả xoá: `seller-sync:<mã ngẫu nhiên>` sinh MỘT lần và nhớ ở chrome.storage.local (bền qua lần service worker tắt/bật — kết quả nằm trong hàng đợi vẫn đúng tên).
+const EXECUTOR_KEY = "executorId";
+const executorName = async () => {
+  try {
+    const v = (await chrome.storage.local.get(EXECUTOR_KEY))[EXECUTOR_KEY];
+    if (typeof v === "string" && /^seller-sync:[0-9a-f]{8,32}$/.test(v)) return v;
+    const id = `seller-sync:${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    await chrome.storage.local.set({ [EXECUTOR_KEY]: id });
+    return id;
+  } catch (_) { return `seller-sync:${globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`; }
+};
 
 // MỌI chỗ cần cấu hình Hub đều đi qua hàm này: cấu hình người dùng tự nhập (storage) thắng; không có thì lấy cấu hình do app check đơn cấp (app-config.json) — xem app-config.js.
 const appConfig = createAppConfig({
@@ -114,11 +126,19 @@ const handle = async (msg, sender) => {
       if (r.kind === "none") return { ok: true, none: true, queuedResults };
       return { ok: false, kind: r.kind, error: r.error ?? null, reason: r.reason, queuedResults };
     }
+    case "SELLER_DEL_REQ_CLAIM": {
+      // Giữ chỗ (hoặc gia hạn) yêu cầu xoá trước khi xoá / trước mỗi lô: bên khác (app check đơn) đang giữ ⇒ { ok:false, claimed:true } — content KHÔNG xoá.
+      if (!fromSeller(sender)) return { ok: false, reason: "Không phải trang Seller Centre." };
+      if (!Number.isSafeInteger(msg.shopId) || msg.shopId <= 0 || !Number.isSafeInteger(msg.requestId) || msg.requestId <= 0) return { ok: false, reason: "Thiếu shop_id / requestId." };
+      const r = await claimDeleteRequest(await hubSettings(), msg.shopId, msg.requestId, await executorName());
+      if (r.kind === "ok") return { ok: true, claim: r.claim };
+      return { ok: false, claimed: r.kind === "claimed", kind: r.kind, error: r.error ?? null, reason: r.reason };
+    }
     case "SELLER_DEL_REQ_RESULT": {
       // Báo kết quả xoá SP đang bán: thử lại 3 lần (2 s, 5 s); vẫn lỗi tạm thì xếp hàng đợi (queued:true) — content báo rõ cho user.
       if (!fromSeller(sender)) return { ok: false, queued: false, reason: "Không phải trang Seller Centre." };
       try {
-        return await reportDeleteResult(await hubSettings(), resultQueue, msg);
+        return await reportDeleteResult(await hubSettings(), resultQueue, { ...msg, executor: await executorName() });
       } catch (e) {
         return { ok: false, queued: false, reason: `tin báo kết quả sai dạng: ${e?.message || e}` };
       }

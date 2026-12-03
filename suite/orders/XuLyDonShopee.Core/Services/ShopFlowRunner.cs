@@ -86,7 +86,7 @@ internal enum KetQuaVePicker
 /// <see cref="OrdersBridgeChannel"/> nên test được bằng client WebSocket giả (không cần trình duyệt).
 /// </para>
 /// </summary>
-internal sealed class ShopFlowRunner
+internal sealed partial class ShopFlowRunner
 {
     private readonly OrdersBridgeChannel _ch;
     private readonly Action<string>? _log;
@@ -263,7 +263,8 @@ internal sealed class ShopFlowRunner
         Func<string, long, string?, CancellationToken, Task<bool>>? xacMinhShopSp = null,
         Func<string, bool, Task>? huyDongBoSp = null,
         Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
-        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null)
+        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null,
+        IXoaSpTheoYeuCauHub? xoaSpHub = null)
     {
         _ch = channel;
         _log = log;
@@ -287,6 +288,7 @@ internal sealed class ShopFlowRunner
         _huyDongBoSp = huyDongBoSp;
         _viecKeTiepSp = viecKeTiepSp;
         _nhanKetQuaViecSp = nhanKetQuaViecSp;
+        _xoaSpHub = xoaSpHub;
     }
 
     /// <summary>Nhãn shop KHÔNG đặt được địa chỉ lấy hàng (null = chưa dính). Cùng khuôn cờ với
@@ -493,6 +495,9 @@ internal sealed class ShopFlowRunner
         // Bước PHỤ CUỐI CÙNG: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) rồi đẩy Hub. Đứng SAU trả hàng và TRƯỚC khi phiên gọi DongTabShopAsync.
         // Không bao giờ ném (trừ huỷ của người dùng) và không bao giờ đổi `kq` / tín hiệu captcha / địa chỉ — xem DongBoSanPhamAsync.
         await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false);
+
+        // Bước phụ SAU CÙNG: xoá SP đang bán theo yêu cầu đã gõ xác nhận số lượng ở Product Man (không có yêu cầu / chưa nối Hub ⇒ không làm gì). Cùng luật an toàn: không ném (trừ huỷ), không đổi `kq` / cờ captcha.
+        await XoaSpTheoYeuCauAsync(shopLogin, ct).ConfigureAwait(false);
 
         return kq;
     }

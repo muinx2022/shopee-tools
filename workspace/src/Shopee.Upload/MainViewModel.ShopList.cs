@@ -305,6 +305,7 @@ public sealed partial class MainViewModel
         ToggleCommand.NotifyCanExecuteChanged();
         AddHubShopToListCommand.NotifyCanExecuteChanged();
         OpenShopCommand.NotifyCanExecuteChanged();
+        OpenShopForDeleteCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(OpenShopEntryText));
     }
 

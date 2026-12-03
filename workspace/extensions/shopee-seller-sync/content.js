@@ -555,6 +555,8 @@
 
   /** Trước MỖI lô xoá: trạng thái yêu cầu xoá mới nhất của shop trên Hub (background → GET delete-requests/current). */
   const getCurrent = (shopId) => send({ type: "SELLER_DEL_REQ_CURRENT", shopId });
+  /** Giữ chỗ / gia hạn giữ chỗ yêu cầu xoá trên Hub (background → POST delete-requests/{id}/claim): trước khi xoá và trước MỖI lô; bên khác đang giữ thì { ok:false } và KHÔNG xoá. */
+  const claimRequest = (shopId, requestId) => send({ type: "SELLER_DEL_REQ_CLAIM", shopId, requestId });
   /** Yêu cầu `unconfirmed` của shop (kèm id đã gửi xoá) cho "Xác nhận lại lần xoá trước". */
   const getUnconfirmed = async (shopId) => {
     const r = await send({ type: "SELLER_DEL_REQ_UNCONFIRMED", shopId });
@@ -753,7 +755,7 @@
       if (!lock.ok) { const text = `✗ ${lock.error}`; render(text); return { ok: false, error: lock.error, text }; }
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
       const r = await handle.run({
-        fetchJson, postJson: deleteLivePostJson, bridgePing, getPending, getCurrent, cds: cookies?.cds, sleep, log: logTo(lines), progress: (p) => render(progressText(p)),
+        fetchJson, postJson: deleteLivePostJson, bridgePing, getPending, getCurrent, claim: claimRequest, cds: cookies?.cds, sleep, log: logTo(lines), progress: (p) => render(progressText(p)),
       }, plan, typed);
       if (r.typedMismatch) {                       // gõ sai: chưa xoá gì, kế hoạch còn nguyên để gõ lại
         render(`✗ ${r.error}`);
@@ -1525,9 +1527,23 @@
     }
   });
 
+  /** Cờ trong URL hash báo "mở để xoá SP theo yêu cầu app" (ghép bởi app check đơn khi Product Man nhờ "Mở shop để xoá"). Hash dạng `#shopee-tools=xoa-sp` hoặc ghép với khoá khác bằng `&`. */
+  const DELETE_MARKER = "shopee-tools=xoa-sp";
+  const hasDeleteMarker = (hash) => typeof hash === "string" && hash.replace(/^#/, "").split("&").includes(DELETE_MARKER);
+  /** Tự bước 1 của xoá SP theo yêu cầu app (hỏi Hub + đọc hết SP đang hoạt động) rồi mở bảng gõ số lượng. KHÔNG xoá gì. */
+  const autoOpenDeleteLive = async () => {
+    const r = await prepareDeleteLive();
+    if (r?.ok && !r.empty && !r.none) syncPanel(true);
+    return r;
+  };
+
   mount();
   render();
   showSavedResult();                               // sau khi tải lại: hiện lại kết quả thao tác trước (≤ 2 phút) rồi xoá — KHÔNG tự chạy thao tác nào
   videoHello().catch(() => {});                    // vào trang khu SP: background có việc gắn video cho trang này không? (chỉ khi background xác nhận tab + đúng SP đang chờ mới làm gì)
   checkDeleteLive().catch(() => {});               // vào trang: Hub có yêu cầu xoá SP của shop này không? (chỉ hỏi — hiện nút "Xem & xoá", không đọc / xoá gì). Chế độ im lặng (app check đơn): KHÔNG hỏi — người dùng bấm "Kiểm yêu cầu xoá" ở popup
+  // Cờ "Mở shop để xoá" (Product Man → app check đơn mở shop, rồi chuyển cửa sổ tới danh sách SP đang bán kèm `#shopee-tools=xoa-sp`): CHỈ khi URL có cờ này, kể cả ở chế độ im lặng, extension TỰ đọc yêu cầu xoá + SP đang bán
+  // (chỉ đọc) và mở sẵn bảng xoá để người dùng gõ số lượng. Vẫn KHÔNG tự xoá gì. Không có cờ ⇒ im lặng như cũ.
+  if (hasDeleteMarker(location.hash)) autoOpenDeleteLive().catch(() => {});
+
 })();

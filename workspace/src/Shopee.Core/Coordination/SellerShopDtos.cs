@@ -45,6 +45,18 @@ public static class SellerShopLimits
     /// <summary>Yêu cầu xoá <c>pending</c> tạo quá chừng này giờ thì Hub tự chuyển <c>cancelled</c> (message "hết hạn sau 24 giờ").</summary>
     public const int DeleteRequestTtlHours = 24;
 
+    /// <summary>Thời hạn "giữ chỗ" (lease) mặc định của một lần nhận yêu cầu xoá (<c>POST delete-requests/{id}/claim</c>) — phút. Hết hạn mà chưa báo kết quả thì bên khác nhận được.</summary>
+    public const int DeleteClaimMinutes = 30;
+
+    /// <summary>Trần của <see cref="SellerShopDeleteClaimRequest.LeaseMinutes"/> (phút) — quá thì Hub kẹp về mức này.</summary>
+    public const int MaxDeleteClaimMinutes = 120;
+
+    /// <summary>Độ dài tối đa của tên bên thực thi (<c>executor</c>) khi nhận / báo kết quả xoá.</summary>
+    public const int MaxExecutorLength = 80;
+
+    /// <summary>Shop check đơn được coi là "đang trong vòng" nếu app check đơn ghé nó trong chừng này giờ gần đây (<see cref="SellerShopOrdersShop.LastVisitAt"/>) — vừa quá 24 giờ hạn yêu cầu xoá một nhịp.</summary>
+    public const int OrdersShopActiveHours = 30;
+
     /// <summary>Độ dài tối đa của <see cref="SellerShopSyncRequest.SyncId"/>.</summary>
     public const int MaxSyncIdLength = 64;
 
@@ -139,7 +151,18 @@ public sealed record SellerShopOrdersShopResponse(long ShopId, long? OrdersShopI
 /// <see cref="ProductCount"/> / <see cref="ProductLimit"/> / <see cref="ProductCountAt"/> = số SP đang đăng + hạn mức mà app check đơn đọc từ Shopee (get_product_count_limit)
 /// rồi báo lên Hub, và giờ (UTC) app ĐỌC; null = chưa shop nào báo (Hub cũ / app check đơn cũ). Mặc định null để client cũ + test dựng bản ghi 3 tham số vẫn chạy.</summary>
 public sealed record SellerShopOrdersShop(long Id, string Name, string? Username,
-    int? ProductCount = null, int? ProductLimit = null, DateTimeOffset? ProductCountAt = null);
+    int? ProductCount = null, int? ProductLimit = null, DateTimeOffset? ProductCountAt = null, DateTimeOffset? LastVisitAt = null)
+{
+    /// <summary>App check đơn có ghé shop này gần đây (<see cref="SellerShopLimits.OrdersShopActiveHours"/>) không — tức shop đang nằm trong vòng và sẽ tự xoá SP theo yêu cầu. null = chưa báo lần nào.</summary>
+    public bool DangTrongVong(DateTimeOffset now) => SellerShopOrdersShopRules.DangTrongVong(LastVisitAt, now);
+}
+
+/// <summary>Luật thuần "shop check đơn đang trong vòng" (Product Man chọn đường xoá tự động hay mở shop xoá bằng extension).</summary>
+public static class SellerShopOrdersShopRules
+{
+    public static bool DangTrongVong(DateTimeOffset? lastVisitAt, DateTimeOffset now)
+        => lastVisitAt is { } v && now - v <= TimeSpan.FromHours(SellerShopLimits.OrdersShopActiveHours) && v - now <= TimeSpan.FromHours(1);
+}
 
 /// <summary>Kết quả GET <see cref="HubRoutes.SellerShopOrdersShops"/>.</summary>
 public sealed record SellerShopOrdersShopListResponse(List<SellerShopOrdersShop> Shops);
@@ -264,7 +287,7 @@ public static class SellerShopDeleteModes
 /// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/delete-requests: <see cref="ItemIds"/> (1..<see cref="SellerShopLimits.MaxDeleteItems"/>,
 /// không trùng, đều thuộc shop) + <see cref="Days"/> (1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>) = số ngày "không bán được" mà app đang lọc.
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/>: null / thiếu = <see cref="SellerShopDeleteModes.Unsold"/> (app cũ); mode lạ → 400 <c>mode</c>. Với <see cref="SellerShopDeleteModes.Manual"/> Hub bỏ qua <see cref="Days"/> (lưu 0).</summary>
-public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null);
+public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null, int? ConfirmedCount = null);
 
 /// <summary>Một yêu cầu xoá. <see cref="RequestedCount"/> = số SP ĐÃ LƯU trong yêu cầu (đã qua luật lọc lại của Hub); <see cref="ExcludedCount"/> = số SP
 /// app gửi lên mà Hub loại lúc tạo (tổng app đã gửi = hai số cộng lại). <see cref="FinishedAt"/> / <see cref="DeletedCount"/> /
@@ -273,7 +296,34 @@ public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, 
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu (hàng cũ = <c>unsold</c>).</summary>
 public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
     int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message,
-    int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold);
+    int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, string? ClaimedBy = null, DateTimeOffset? ClaimUntil = null);
+
+/// <summary>Luật thuần quanh số người dùng ĐÃ GÕ xác nhận (<c>ConfirmedCount</c>) và lease (claim) của yêu cầu xoá.</summary>
+public static class SellerShopDeleteConfirm
+{
+    /// <summary>Số gõ hợp lệ khi tạo yêu cầu: dương và bằng đúng số SP gửi lên.</summary>
+    public static bool GoDung(int? confirmedCount, int soSp) => confirmedCount is { } n && n > 0 && n == soSp;
+
+    /// <summary>Bên tự động chỉ được xoá khi có số đã gõ và số SP còn đủ điều kiện KHÔNG vượt số đó (không bao giờ xoá nhiều hơn người dùng đã gõ).</summary>
+    public static bool DuocXoaTuDong(int? confirmedCount, int soSpConDuDieuKien) => confirmedCount is { } n && n > 0 && soSpConDuDieuKien > 0 && soSpConDuDieuKien <= n;
+
+    /// <summary>Yêu cầu đang bị một bên KHÁC giữ chỗ (lease còn hạn)?</summary>
+    public static bool BiBenKhacGiu(string? claimedBy, DateTimeOffset? claimUntil, string? executor, DateTimeOffset now)
+        => !string.IsNullOrEmpty(claimedBy) && claimUntil is { } u && u > now && !string.Equals(claimedBy, executor, StringComparison.Ordinal);
+}
+
+/// <summary>Mã lỗi (<c>error</c>) của đường nhận / báo kết quả xoá khi bị bên khác giữ chỗ.</summary>
+public static class SellerShopDeleteErrors
+{
+    public const string Claimed = "delete-request-claimed";
+}
+
+/// <summary>Body POST <c>delete-requests/{id}/claim</c>: <see cref="Executor"/> = tên bên thực thi (vd <c>orders:MAY1</c>, <c>seller-sync:abc</c>), <see cref="LeaseMinutes"/> = hạn giữ chỗ (null = mặc định, kẹp [1..<see cref="SellerShopLimits.MaxDeleteClaimMinutes"/>]).
+/// Cùng executor gọi lại = gia hạn.</summary>
+public sealed record SellerShopDeleteClaimRequest(string? Executor, int? LeaseMinutes = null);
+
+/// <summary>Kết quả claim thành công: bên thực thi + lúc hết hạn giữ chỗ.</summary>
+public sealed record SellerShopDeleteClaimResponse(string Executor, DateTimeOffset ClaimUntil);
 
 /// <summary>Một SP của yêu cầu xoá (cho extension hiển thị): itemId + SKU + tên.</summary>
 public sealed record SellerShopDeleteItem(long ItemId, string? Sku, string? Name);
@@ -285,7 +335,7 @@ public sealed record SellerShopDeleteExcluded(long ItemId, string Reason);
 /// <see cref="Excluded"/> = SP bị loại kèm lý do (vd vừa có đơn mới). Extension chỉ được xoá SP nằm trong <see cref="Items"/>.
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu — extension ghi rõ "xoá THỦ CÔNG" khác "xoá SP không bán được"; mode lạ → từ chối, không xoá.</summary>
 public sealed record SellerShopDeletePending(long RequestId, long ShopId, DateTimeOffset CreatedAt, int Days,
-    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded, string Mode = SellerShopDeleteModes.Unsold);
+    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null);
 
 /// <summary>Body POST <c>delete-requests/{id}/result</c>. <see cref="Verified"/>=true: extension đã ĐỌC LẠI đủ danh sách và báo SP nào đã xoá thật (<see cref="DeletedItemIds"/>) /
 /// chưa xoá (<see cref="NotDeletedItemIds"/>); Hub gỡ dòng của SP đã xoá, yêu cầu → <c>done</c>. <see cref="Verified"/>=false (mặc định — thiếu cờ coi như false, phía an toàn):
@@ -293,7 +343,7 @@ public sealed record SellerShopDeletePending(long RequestId, long ShopId, DateTi
 /// KHÔNG gỡ dòng nào (hai danh sách Deleted / NotDeleted bị bỏ qua). Id nằm ở cả Deleted và NotDeleted → 400. Id ngoài yêu cầu bị bỏ qua
 /// (đếm ở <see cref="SellerShopDeleteResultResponse.IgnoredNotInRequest"/>). Nhận khi yêu cầu đang pending / unconfirmed / cancelled.</summary>
 public sealed record SellerShopDeleteResultRequest(IReadOnlyList<long> DeletedItemIds, IReadOnlyList<long> NotDeletedItemIds,
-    bool Stopped, string? Message, IReadOnlyList<long>? AttemptedItemIds = null, bool Verified = false);
+    bool Stopped, string? Message, IReadOnlyList<long>? AttemptedItemIds = null, bool Verified = false, string? Executor = null);
 
 /// <summary>Kết quả GET <c>delete-requests/unconfirmed</c>: yêu cầu <c>unconfirmed</c> gần nhất của shop + các id extension đã gửi lệnh xoá (outcome <c>attempted</c>)
 /// — extension đọc lại live + bản nháp để xác nhận từng id, rồi báo <c>verified=true</c>. 404 <c>no-unconfirmed-delete-request</c> nếu không có.</summary>

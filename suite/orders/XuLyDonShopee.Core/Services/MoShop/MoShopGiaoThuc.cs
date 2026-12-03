@@ -55,10 +55,13 @@ public static class MoShopLoiVao
 /// Yêu cầu từ Product Man: <c>{"v":1,"op":"query"|"open","sellerShopId":123,"ordersUsername":"sub.a"|null,"ordersName":"Shop A"|null}</c>.
 /// <c>OrdersUsername/OrdersName</c> lấy từ shop check đơn đã ghép trên Hub (không ghép thì null).
 /// </summary>
-public sealed record MoShopYeuCau(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName)
+public sealed record MoShopYeuCau(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName, string? YDinh = null)
 {
     public const string OpQuery = "query";
     public const string OpOpen = "open";
+
+    /// <summary>Giá trị của trường tuỳ chọn <c>intent</c> trong dòng yêu cầu: "Mở shop để xoá" — sau khi mở đúng shop, chuyển cửa sổ sang danh sách SP đang bán kèm cờ để extension Product Man mở sẵn bảng xoá. Thiếu / giá trị lạ ⇒ null (mở shop như cũ).</summary>
+    public const string YDinhXoaSp = "xoa-sp";
 }
 
 /// <summary>
@@ -202,7 +205,9 @@ public static class MoShopGiaoThuc
                 return (null, "sellerShopId bắt buộc và phải là số nguyên > 0");
             }
 
-            return (new MoShopYeuCau(op, shopId, DocChuoiHoacNull(goc, "ordersUsername"), DocChuoiHoacNull(goc, "ordersName")), null);
+            var yDinh = DocChuoiHoacNull(goc, "intent");
+            return (new MoShopYeuCau(op, shopId, DocChuoiHoacNull(goc, "ordersUsername"), DocChuoiHoacNull(goc, "ordersName"),
+                string.Equals(yDinh, MoShopYeuCau.YDinhXoaSp, StringComparison.Ordinal) ? yDinh : null), null);
         }
     }
 
@@ -228,6 +233,7 @@ public static class MoShopGiaoThuc
             w.WriteNumber("sellerShopId", yeuCau.SellerShopId);
             GhiChuoiHoacNull(w, "ordersUsername", yeuCau.OrdersUsername);
             GhiChuoiHoacNull(w, "ordersName", yeuCau.OrdersName);
+            if (yeuCau.YDinh is not null) { w.WriteString("intent", yeuCau.YDinh); }   // chỉ ghi khi có — dòng yêu cầu cũ giữ nguyên từng chữ
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(ms.ToArray());

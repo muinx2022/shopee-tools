@@ -1318,7 +1318,15 @@
       beforeBatch: async (d, p, i) => {
         let r;
         try { r = await d.getCurrent(p.shopId); } catch (e) { return `không hỏi được Hub trước lô ${i + 1} (${e?.message || e}) — dừng`; }
-        return judgeDeleteCurrent(r, p, i);
+        const bad = judgeDeleteCurrent(r, p, i);
+        if (bad) return bad;
+        // Gia hạn giữ chỗ (lease) trước MỖI lô: bên khác (check đơn) không được chen vào giữa lượt xoá của extension.
+        if (typeof d.claim === "function") {
+          let c;
+          try { c = await d.claim(p.shopId, p.requestId); } catch (e) { return `không gia hạn được giữ chỗ yêu cầu trước lô ${i + 1} (${e?.message || e}) — dừng`; }
+          if (!isObj(c) || c.ok !== true) return `không giữ chỗ được yêu cầu trước lô ${i + 1} (${isObj(c) ? c.reason || c.error || "lỗi không rõ" : "background không trả lời"}) — dừng`;
+        }
+        return null;
       },
       fresh: async (d, p) => {
         const live = await readLive(d);
@@ -1330,6 +1338,11 @@
           throw new SyncError(`yêu cầu xoá đã bị huỷ / thay trên app (lúc đọc #${p.requestId}, bây giờ #${hub.requestId}) — không xoá gì; đọc lại yêu cầu từ app`);
         }
         if (hub.mode !== p.mode) throw new SyncError(`yêu cầu xoá đã bị thay trên app (chế độ lúc xác nhận: ${p.mode}, bây giờ: ${hub.mode}) — không xoá gì; đọc lại yêu cầu từ app`);
+        // GIỮ CHỖ yêu cầu trên Hub TRƯỚC khi gửi lô nào: bên khác (app check đơn tự xoá) đang giữ ⇒ KHÔNG xoá (không xoá song song). Không có deps.claim (test cũ) ⇒ bỏ qua bước này.
+        if (typeof d.claim === "function") {
+          const c = await d.claim(p.shopId, p.requestId);
+          if (!isObj(c) || c.ok !== true) throw new SyncError(`không giữ chỗ được yêu cầu xoá (${isObj(c) ? c.reason || c.error || "lỗi không rõ" : "background không trả lời"}) — không xoá gì`);
+        }
         const hubIds = new Set(hub.items.map((i) => i.id));
         const planIds = p.items.map((i) => i.id);
         const toSend = planIds.filter((id) => hubIds.has(id) && live.liveIds.has(id));

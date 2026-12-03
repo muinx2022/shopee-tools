@@ -25,6 +25,7 @@ internal sealed class FakeHub : IShopeeShopsService
     public Func<long, Task>? ProductsGate { get; set; }
 
     public List<(long Shop, List<long> Ids, int Days, string? Mode)> CreateCalls { get; } = [];
+    public List<int?> ConfirmedCounts { get; } = [];
 
     public Task<IReadOnlyList<SellerShopInfo>> ListShopsAsync(CancellationToken ct = default)
     {
@@ -68,13 +69,13 @@ internal sealed class FakeHub : IShopeeShopsService
     /// <summary>Đặt thì việc tạo yêu cầu xoá ném lỗi này (sau <see cref="CreateGate"/>).</summary>
     public Exception? CreateError { get; set; }
 
-    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default)
+    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default)
     {
-        CreateCalls.Add((shopId, itemIds.ToList(), days, mode));
+        CreateCalls.Add((shopId, itemIds.ToList(), days, mode)); ConfirmedCounts.Add(confirmedCount);
         if (CreateGate is not null) await CreateGate();
         if (CreateError is not null) throw CreateError;
         return Current = new SellerShopDeleteRequestInfo(900 + CreateCalls.Count, shopId, "pending", DateTimeOffset.Now, days, itemIds.Count, 0,
-            null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold);
+            null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold, ConfirmedCount: confirmedCount);
     }
 
     /// <summary>Yêu cầu xoá mới nhất Hub "đang giữ" (mọi shop dùng chung — test chỉ dựng một shop có yêu cầu).</summary>

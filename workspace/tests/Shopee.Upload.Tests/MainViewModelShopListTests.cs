@@ -541,7 +541,7 @@ public sealed class MainViewModelShopListTests : IDisposable
 
         Assert.Equal(7, vm.SelectedHubShop!.ShopId);
         Assert.StartsWith("Shop Bảy (shop_id 7): Đã tạo yêu cầu xoá 1 SP", vm.DeleteMessage);
-        Assert.StartsWith("Đang chờ extension xoá 1 SP", vm.DeleteStatusText);
+        Assert.StartsWith("Đang chờ xoá 1 SP", vm.DeleteStatusText);
         Assert.True(vm.CancelDeleteRequestCommand.CanExecute(null));
         Assert.Equal(0, vm.SelectedCount);
         Assert.False(vm.IsDeleteBusy);

@@ -135,6 +135,7 @@ export const RESULT_RETRY_DELAYS_MS = [2000, 5000];
 export const MAX_QUEUED_RESULTS = 100;
 const MAX_RESULT_IDS = 5000;
 const MAX_RESULT_MESSAGE = 500;
+const MAX_EXECUTOR = 80;
 
 const isSafeId = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const idArray = (v, what) => {
@@ -169,7 +170,8 @@ export function normalizeDeleteResult(msg) {
   if (msg.verified && deletedItemIds.length + notDeletedItemIds.length !== attempted.size) throw new Error("verified:true nhưng deleted + notDeleted không chia đúng attemptedItemIds");
   if (typeof msg.stopped !== "boolean") throw new Error("stopped không phải boolean");
   const message = typeof msg.message === "string" && msg.message.trim() ? msg.message.trim().slice(0, MAX_RESULT_MESSAGE) : null;
-  return { shopId: msg.shopId, requestId: msg.requestId, body: { deletedItemIds, notDeletedItemIds, attemptedItemIds, verified: msg.verified, stopped: msg.stopped, message } };
+  const executor = typeof msg.executor === "string" && msg.executor.trim() ? msg.executor.trim().slice(0, MAX_EXECUTOR) : null;   // bên thực thi giữ chỗ (claim) — Hub chỉ nhận kết quả từ bên đang giữ
+  return { shopId: msg.shopId, requestId: msg.requestId, body: { deletedItemIds, notDeletedItemIds, attemptedItemIds, verified: msg.verified, stopped: msg.stopped, message, ...(executor ? { executor } : {}) } };
 }
 
 /**
@@ -231,6 +233,34 @@ async function getDeleteState(cfg, shopId, suffix, noneCode, field, { fetchImpl,
 export const getDeleteCurrent = (cfg, shopId, opts) => getDeleteState(cfg, shopId, "current", "no-delete-request", "current", opts);
 /** GET yêu cầu unconfirmed gần nhất của shop (kèm attemptedItemIds) cho luồng "Xác nhận lại lần xoá trước". 404 no-unconfirmed-delete-request → none. */
 export const getDeleteUnconfirmed = (cfg, shopId, opts) => getDeleteState(cfg, shopId, "unconfirmed", "no-unconfirmed-delete-request", "unconfirmed", opts);
+
+/** Mặc định giữ chỗ yêu cầu xoá (phút) — gia hạn lại trước mỗi lô, nên không cần dài.
+ */
+export const CLAIM_LEASE_MINUTES = 15;
+
+/**
+ * Giữ chỗ (claim) yêu cầu xoá `pending` trước khi xoá: POST delete-requests/{id}/claim { executor, leaseMinutes }. Cùng executor gọi lại = gia hạn. Trả { kind:"ok", claim } |
+ * { kind:"claimed", reason, claimedBy } (409 delete-request-claimed: bên khác — vd app check đơn — đang xoá) | { kind:"bad", error, reason } (404 / 409 không còn pending / 400) | như classifyHttp.
+ */
+export async function claimDeleteRequest(cfg, shopId, requestId, executor, { fetchImpl, timeoutMs = PART_TIMEOUT_MS } = {}) {
+  if (!isHubConfigured(cfg)) return { kind: "nocfg", reason: "Chưa cấu hình Hub (URL / token) — mở Cài đặt của extension." };
+  if (!isSafeId(shopId) || !isSafeId(requestId)) return { kind: "bad", reason: "Thiếu shop_id / requestId." };
+  if (typeof executor !== "string" || !executor.trim()) return { kind: "bad", reason: "Thiếu tên bên thực thi." };
+  let r;
+  try {
+    r = await call(cfg, "POST", `${SELLER_SHOPS}/${shopId}/delete-requests/${requestId}/claim`, JSON.stringify({ executor: executor.trim().slice(0, MAX_EXECUTOR), leaseMinutes: CLAIM_LEASE_MINUTES }), { fetchImpl, timeoutMs });
+  } catch (e) {
+    return { kind: "temp", status: 0, reason: `Không kết nối được Hub (${e?.name === "AbortError" ? "quá giờ" : e?.message || e})` };
+  }
+  const code = r.json && typeof r.json.error === "string" ? r.json.error : "";
+  if (r.status === 409 && code === "delete-request-claimed") {
+    return { kind: "claimed", status: 409, error: code, claimedBy: typeof r.json?.claimedBy === "string" ? r.json.claimedBy : null, reason: `Yêu cầu xoá đang được bên khác xử lý${typeof r.json?.claimedBy === "string" ? ` (${r.json.claimedBy})` : ""} — không xoá song song; chờ nó xong hoặc hết hạn giữ chỗ` };
+  }
+  if (r.status === 409 && code === "delete-request-not-pending") return { kind: "bad", status: 409, error: code, reason: "Yêu cầu xoá không còn chờ (đã xong / huỷ / hết hạn)" };
+  const c = classifyHttp(r.status, r.json);
+  if (c.kind !== "ok") return c;
+  return { kind: "ok", claim: r.json };
+}
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

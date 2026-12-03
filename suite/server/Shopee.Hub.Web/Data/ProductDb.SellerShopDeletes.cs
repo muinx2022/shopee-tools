@@ -32,12 +32,14 @@ WHERE shop_id = $1 AND status = 'pending' AND created_at < now() - make_interval
     private const string DeleteRequestCols =
         "r.id, r.shop_id, r.status, r.created_at, r.days, (SELECT count(*) FROM seller_shop_delete_request_items i WHERE i.request_id = r.id), " +
         "r.excluded_count, r.finished_at, r.deleted_count, r.not_deleted_count, r.stopped, r.message, " +
-        "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted'), r.mode";
+        "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted'), r.mode, " +
+        "r.confirmed_count, r.claimed_by, r.claim_until";
 
     private static SellerShopDeleteRequestInfo ReadDeleteRequest(NpgsqlDataReader rd) =>
         new(rd.GetInt64(0), rd.GetInt64(1), rd.GetString(2), rd.GetFieldValue<DateTimeOffset>(3), rd.GetInt32(4), (int)rd.GetInt64(5), rd.GetInt32(6),
             rd.IsDBNull(7) ? null : rd.GetFieldValue<DateTimeOffset>(7), rd.IsDBNull(8) ? null : rd.GetInt32(8), rd.IsDBNull(9) ? null : rd.GetInt32(9),
-            rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12), rd.GetString(13));
+            rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12), rd.GetString(13),
+            rd.IsDBNull(14) ? null : rd.GetInt32(14), rd.IsDBNull(15) ? null : rd.GetString(15), rd.IsDBNull(16) ? null : rd.GetFieldValue<DateTimeOffset>(16));
 
     /// <summary>Các dòng SP của shop (kể cả đã mất) có itemId trong <paramref name="itemIds"/> — chỉ phần luật xoá cần. Id không có dòng thì vắng mặt.</summary>
     public async Task<Dictionary<long, SellerShopDeleteProduct>> GetSellerShopDeleteProductsAsync(long shopId, IReadOnlyCollection<long> itemIds,
@@ -61,13 +63,13 @@ SELECT item_id, name, parent_sku, status, gone_at, first_seen_at FROM seller_sho
     /// <summary>Tạo yêu cầu xoá: huỷ yêu cầu <c>pending</c> cũ của shop rồi thêm yêu cầu mới (cùng transaction). Hai lần tạo đồng thời cho một shop: lần
     /// thua đụng unique index (23505) → thử lại tối đa 3 lần; vẫn đụng → null (caller trả 409 <c>delete-request-conflict</c>).</summary>
     public async Task<SellerShopDeleteRequestInfo?> CreateSellerShopDeleteRequestAsync(long shopId, int days,
-        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct)
+        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct, int? confirmedCount = null)
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
         const string sqlCancel = @"
 UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now() WHERE shop_id = $1 AND status = 'pending';";
         const string sqlInsert = @"
-INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id, mode) VALUES ($1, 'pending', $2, $3, $4, $5) RETURNING id;";
+INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id, mode, confirmed_count) VALUES ($1, 'pending', $2, $3, $4, $5, $6) RETURNING id;";
         const string sqlItems = @"
 INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku, name)
 SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::text[]) AS u(item_id, sku, name);";
@@ -90,6 +92,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
                     cmd.Parameters.AddWithValue(excludedCount);
                     cmd.Parameters.Add(Param(ordersShopId));
                     cmd.Parameters.AddWithValue(mode);
+                    cmd.Parameters.Add(Param(confirmedCount));
                     id = (long)(await cmd.ExecuteScalarAsync(ct))!;
                 }
                 await using (var cmd = new NpgsqlCommand(sqlItems, conn, tx))
@@ -151,7 +154,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             if (!await rd.ReadAsync(ct)) return null;
             info = ReadDeleteRequest(rd);
-            ordersShop = rd.IsDBNull(14) ? null : rd.GetInt64(14);
+            ordersShop = rd.IsDBNull(17) ? null : rd.GetInt64(17);
         }
         var items = new List<SellerShopDeleteItem>();
         await using (var cmd = new NpgsqlCommand(sqlItems, conn))
@@ -212,7 +215,66 @@ UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now()
     }
 
 
+    /// <summary>Kết cục <see cref="ClaimSellerShopDeleteRequestAsync"/>.</summary>
+    public enum SellerShopDeleteClaimOutcome { Claimed, NotFound, NotPending, HeldByOther }
+
+    /// <summary>
+    /// NHẬN (giữ chỗ / lease) yêu cầu xoá <c>pending</c> cho <paramref name="executor"/> trong <paramref name="leaseMinutes"/> phút (kẹp [1..<see cref="SellerShopLimits.MaxDeleteClaimMinutes"/>]).
+    /// Status KHÔNG đổi (vẫn <c>pending</c>). Một UPDATE nguyên tử: chỉ ghi khi chưa ai giữ, lease đã hết hạn, hoặc chính <paramref name="executor"/> giữ (gia hạn) — hai bên gọi cùng lúc chỉ MỘT bên thắng.
+    /// Trả kèm bản yêu cầu (có <c>ClaimedBy</c> / <c>ClaimUntil</c> hiện hành).
+    /// </summary>
+    public async Task<(SellerShopDeleteClaimOutcome Outcome, SellerShopDeleteRequestInfo? Info)> ClaimSellerShopDeleteRequestAsync(long shopId, long requestId,
+        string executor, int? leaseMinutes, CancellationToken ct)
+    {
+        await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
+        var phut = Math.Clamp(leaseMinutes ?? SellerShopLimits.DeleteClaimMinutes, 1, SellerShopLimits.MaxDeleteClaimMinutes);
+        const string sql = @"
+UPDATE seller_shop_delete_requests SET claimed_by = $3, claim_until = now() + make_interval(mins => $4)
+WHERE shop_id = $1 AND id = $2 AND status = 'pending'
+  AND (claimed_by IS NULL OR claim_until IS NULL OR claim_until <= now() OR claimed_by = $3);";
+        int n;
+        await using (var conn = await _dataSource.OpenConnectionAsync(ct))
+        await using (var cmd = new NpgsqlCommand(sql, conn))
+        {
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.AddWithValue(requestId);
+            cmd.Parameters.AddWithValue(executor);
+            cmd.Parameters.AddWithValue(phut);
+            n = await cmd.ExecuteNonQueryAsync(ct);
+        }
+        var info = await GetSellerShopDeleteRequestAsync(shopId, requestId, ct);
+        if (info is null) return (SellerShopDeleteClaimOutcome.NotFound, null);
+        if (n > 0) return (SellerShopDeleteClaimOutcome.Claimed, info);
+        return (info.Status != SellerShopDeleteStatuses.Pending ? SellerShopDeleteClaimOutcome.NotPending : SellerShopDeleteClaimOutcome.HeldByOther, info);
+    }
+
+    /// <summary>
+    /// NHẢ giữ chỗ (<c>claimed_by</c> / <c>claim_until</c> về NULL) của yêu cầu <c>pending</c> — chỉ khi CHÍNH <paramref name="executor"/> đang giữ (không nhả được chỗ của bên khác). Check đơn dùng khi bỏ giữa chừng
+    /// TRƯỚC khi gửi lệnh xoá nào, để extension seller-sync claim được ngay thay vì chờ hết lease. true = đã nhả.
+    /// </summary>
+    public async Task<bool> ReleaseSellerShopDeleteClaimAsync(long shopId, long requestId, string executor, CancellationToken ct)
+    {
+        const string sql = @"
+UPDATE seller_shop_delete_requests SET claimed_by = NULL, claim_until = NULL
+WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND claimed_by = $3;";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(shopId);
+        cmd.Parameters.AddWithValue(requestId);
+        cmd.Parameters.AddWithValue(executor);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Báo kết quả bị từ chối vì một bên KHÁC đang giữ chỗ (lease còn hạn) yêu cầu — xem <see cref="ApplySellerShopDeleteResultAsync"/>.</summary>
+    public sealed class SellerShopDeleteClaimedException(string? claimedBy, DateTimeOffset? until) : Exception("delete-request-claimed")
+    {
+        public string? ClaimedBy { get; } = claimedBy;
+        public DateTimeOffset? Until { get; } = until;
+    }
+
     /// <summary>Ghi kết quả extension báo (một transaction, khoá dòng yêu cầu). Nhận khi yêu cầu đang pending / unconfirmed / cancelled.
+    /// <para><b>Giữ chỗ:</b> yêu cầu đang bị bên KHÁC giữ chỗ (<c>claimed_by</c> ≠ <paramref name="executor"/> và lease còn hạn) ⇒ ném <see cref="SellerShopDeleteClaimedException"/> (endpoint trả 409
+    /// <c>delete-request-claimed</c>), không ghi gì. Không ai giữ / lease hết hạn / chính bên giữ báo ⇒ nhận như thường; ghi xong xoá giữ chỗ.</para>
     /// <para><paramref name="verified"/>=false: extension ĐÃ GỬI lệnh xoá nhưng không đọc lại được — chỉ ghi outcome <c>attempted</c> cho <paramref name="attempted"/> ∩ yêu cầu
     /// (không đè kết quả đã biết), yêu cầu → <c>unconfirmed</c>, KHÔNG gỡ dòng nào, hai danh sách <paramref name="deleted"/> / <paramref name="notDeleted"/> bị bỏ qua. Yêu cầu
     /// đã <c>done</c> thì báo chưa xác nhận bị bỏ qua (không lùi trạng thái).</para>
@@ -222,9 +284,9 @@ UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now()
     /// null = yêu cầu không có / không thuộc shop.</summary>
     public async Task<SellerShopDeleteResultResponse?> ApplySellerShopDeleteResultAsync(long shopId, long requestId,
         IReadOnlyCollection<long> deleted, IReadOnlyCollection<long> notDeleted, IReadOnlyCollection<long> attempted, bool verified, bool stopped,
-        string? message, CancellationToken ct)
+        string? message, CancellationToken ct, string? executor = null)
     {
-        const string sqlLock = "SELECT status FROM seller_shop_delete_requests WHERE id = $1 AND shop_id = $2 FOR UPDATE;";
+        const string sqlLock = "SELECT status, claimed_by, claim_until FROM seller_shop_delete_requests WHERE id = $1 AND shop_id = $2 FOR UPDATE;";
         const string sqlInReq = "SELECT item_id FROM seller_shop_delete_request_items WHERE request_id = $1;";
         // removed_at (migration 13) = lúc Hub NHẬN kết quả xoá thành công của TỪNG SP (giữ mốc đầu nếu báo lại): đọc dần (observedAt) cần biết SP bị gỡ cứng lúc nào — finished_at của yêu cầu đã HUỶ là lúc huỷ,
         // không phải lúc extension xoá xong rồi báo verified về sau (vòng sửa 2, C3).
@@ -238,10 +300,10 @@ UPDATE seller_shop_delete_requests SET
   finished_at = COALESCE(finished_at, now()),
   deleted_count = (SELECT count(*) FROM seller_shop_delete_request_items WHERE request_id = $1 AND outcome = 'deleted'),
   not_deleted_count = (SELECT count(*) FROM seller_shop_delete_request_items WHERE request_id = $1 AND outcome = 'not-deleted'),
-  stopped = $2, message = $3
+  stopped = $2, message = $3, claimed_by = NULL, claim_until = NULL
 WHERE id = $1;";
         const string sqlUnconfirmed = @"
-UPDATE seller_shop_delete_requests SET status = 'unconfirmed', finished_at = COALESCE(finished_at, now()), stopped = $2, message = $3 WHERE id = $1;";
+UPDATE seller_shop_delete_requests SET status = 'unconfirmed', finished_at = COALESCE(finished_at, now()), stopped = $2, message = $3, claimed_by = NULL, claim_until = NULL WHERE id = $1;";
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         string status;
@@ -249,8 +311,13 @@ UPDATE seller_shop_delete_requests SET status = 'unconfirmed', finished_at = COA
         {
             cmd.Parameters.AddWithValue(requestId);
             cmd.Parameters.AddWithValue(shopId);
-            if (await cmd.ExecuteScalarAsync(ct) is not string s) return null;
-            status = s;
+            await using var rdLock = await cmd.ExecuteReaderAsync(ct);
+            if (!await rdLock.ReadAsync(ct)) return null;
+            status = rdLock.GetString(0);
+            var heldBy = rdLock.IsDBNull(1) ? null : rdLock.GetString(1);
+            DateTimeOffset? heldUntil = rdLock.IsDBNull(2) ? null : rdLock.GetFieldValue<DateTimeOffset>(2);
+            if (SellerShopDeleteConfirm.BiBenKhacGiu(heldBy, heldUntil, executor, DateTimeOffset.UtcNow))
+                throw new SellerShopDeleteClaimedException(heldBy, heldUntil);
         }
         var inRequest = new HashSet<long>();
         await using (var cmd = new NpgsqlCommand(sqlInReq, conn, tx))

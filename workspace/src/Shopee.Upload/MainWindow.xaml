@@ -1025,6 +1025,11 @@
                                     <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding DeleteStatusText}" />
                                 </DockPanel>
                             </Border>
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding DeleteRouteLine}"
+                                       Visibility="{Binding DeleteRouteLine, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" AutomationProperties.Name="Cách xoá yêu cầu" />
+                            <Button HorizontalAlignment="Left" Margin="0,4,0,0" Padding="10,2" Content="Mở shop để xoá" Command="{Binding OpenShopForDeleteCommand}"
+                                    Visibility="{Binding ShowOpenShopForDelete, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Mở shop để xoá"
+                                    ToolTip="Nhờ app check đơn mở shop rồi chuyển tới danh sách SP đang bán; extension tự kiểm và chuẩn bị xoá — bạn tự bấm xoá." />
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,4,0,0"
                                        Text="{Binding DeleteStatusError}" Visibility="{Binding DeleteStatusError, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
                         </StackPanel>

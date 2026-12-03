@@ -137,6 +137,8 @@ public static partial class OrdersModuleHost
 
         // "ĐỒNG BỘ SP" sau check đơn: năm hook ở WireDongBoSp (tách riêng để test dựng được trên một HubClient trỏ vào Hub giả loopback).
         WireDongBoSp(services, () => CoordinationRuntime.Client);
+        // Check đơn TỰ XOÁ SP đang bán theo yêu cầu đã gõ xác nhận ở Product Man + báo "đã ghé shop" cho Hub (cờ trong vòng check đơn).
+        services.XoaSpTheoYeuCau = new XoaSpTheoYeuCauHub(() => CoordinationRuntime.Client);
 
         // Định danh Hub đang dùng (URL gốc của client đang hoạt động): module nhớ "đã báo" THEO Hub — Reconnect sang Hub khác thì báo lại.
         services.UrlHubHienTai = () => CoordinationRuntime.Client?.BaseUrl;

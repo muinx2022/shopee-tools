@@ -79,11 +79,13 @@ public static class SellerShopEndpoints
         {
             // Số SP đang đăng / hạn mức do app check đơn báo (bảng shops, 3 cột nullable) — client cũ bỏ qua 3 trường thừa.
             var soSp = db.ListShopProductCounts();
+            var ghe = db.ListShopVisits();   // lần ghé gần nhất của app check đơn → Product Man biết shop có đang trong vòng (SellerShopOrdersShop.DangTrongVong)
             return Results.Json(new SellerShopOrdersShopListResponse(
                 db.ListShops().Select(x =>
                 {
                     soSp.TryGetValue(x.Id, out var n);
-                    return new SellerShopOrdersShop(x.Id, x.Name, x.Username, n?.ProductCount, n?.ProductLimit, n?.ReadAt);
+                    DateTimeOffset? luc = ghe.TryGetValue(x.Id, out var g) ? g : null;
+                    return new SellerShopOrdersShop(x.Id, x.Name, x.Username, n?.ProductCount, n?.ProductLimit, n?.ReadAt, luc);
                 }).ToList()));
         });
 
@@ -143,6 +145,9 @@ public static class SellerShopEndpoints
                     return Results.BadRequest(new { error = "days", max = SellerShopLimits.MaxSalesWindowDays });
                 if (ids.Any(i => i <= 0)) return Results.BadRequest(new { error = "item-id" });
                 if (ids.Distinct().Count() != ids.Count) return Results.BadRequest(new { error = "duplicate-items" });
+                // Số người dùng ĐÃ GÕ xác nhận trên Product Man (tuỳ chọn — app cũ không gửi ⇒ check đơn không tự xoá yêu cầu này): phải đúng bằng số SP gửi lên.
+                if (r.ConfirmedCount is not null && !SellerShopDeleteConfirm.GoDung(r.ConfirmedCount, ids.Count))
+                    return Results.BadRequest(new { error = "confirmed-count" });
                 // T5: cửa sổ ngắn không chứng minh được dữ liệu đơn đủ dày (luật khoảng trống cố định 7 ngày) → không cho tạo yêu cầu xoá. Trước khi đụng tới sales.
                 if (!thuCong && r.Days < SellerShopLimits.MinDeleteDays)
                     return Results.BadRequest(new { error = "days-too-short", min = SellerShopLimits.MinDeleteDays });
@@ -158,7 +163,7 @@ public static class SellerShopEndpoints
                     if (duyet.Eligible.Count == 0)
                         return Results.Json(new { error = "no-eligible-items", excluded = duyet.Excluded }, statusCode: StatusCodes.Status409Conflict);
                     var spThuCong = duyet.Eligible.Select(i => new SellerShopDeleteItem(i, rows[i].ParentSku, rows[i].Name)).ToList();
-                    var yc = await pdb.CreateSellerShopDeleteRequestAsync(id, 0, spThuCong, duyet.Excluded.Count, null, SellerShopDeleteModes.Manual, ct);
+                    var yc = await pdb.CreateSellerShopDeleteRequestAsync(id, 0, spThuCong, duyet.Excluded.Count, null, SellerShopDeleteModes.Manual, ct, r.ConfirmedCount);
                     return yc is null
                         ? Results.Json(new { error = "delete-request-conflict" }, statusCode: StatusCodes.Status409Conflict)
                         : Results.Json(yc);
@@ -171,7 +176,7 @@ public static class SellerShopEndpoints
                 if (verdict.Eligible.Count == 0)
                     return Results.Json(new { error = "no-eligible-items", excluded = verdict.Excluded }, statusCode: StatusCodes.Status409Conflict);
                 var items = verdict.Eligible.Select(i => new SellerShopDeleteItem(i, rows[i].ParentSku, rows[i].Name)).ToList();
-                var info = await pdb.CreateSellerShopDeleteRequestAsync(id, r.Days, items, verdict.Excluded.Count, os, SellerShopDeleteModes.Unsold, ct);
+                var info = await pdb.CreateSellerShopDeleteRequestAsync(id, r.Days, items, verdict.Excluded.Count, os, SellerShopDeleteModes.Unsold, ct, r.ConfirmedCount);
                 return info is null
                     ? Results.Json(new { error = "delete-request-conflict" }, statusCode: StatusCodes.Status409Conflict)
                     : Results.Json(info);
@@ -215,7 +220,7 @@ public static class SellerShopEndpoints
                     var conTc = duyetTc.Eligible.ToHashSet();
                     var itemsTc = pending.Items.Where(i => conTc.Contains(i.ItemId))
                         .Select(i => rowsTc.TryGetValue(i.ItemId, out var p) ? new SellerShopDeleteItem(i.ItemId, p.ParentSku ?? i.Sku, p.Name ?? i.Name) : i).ToList();
-                    return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, itemsTc, duyetTc.Excluded, SellerShopDeleteModes.Manual));
+                    return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, itemsTc, duyetTc.Excluded, SellerShopDeleteModes.Manual, pending.Info.ConfirmedCount));
                 }
                 // T5: yêu cầu cũ (tạo trước khi có luật) mà Days < MinDeleteDays: không giao. 409 (không phải 404: extension báo rõ "yêu cầu không còn hợp lệ", không im lặng như chưa có yêu cầu).
                 if (pending.Info.Days < SellerShopLimits.MinDeleteDays)
@@ -234,7 +239,7 @@ public static class SellerShopEndpoints
                 // SKU / tên lấy từ dòng SP hiện tại, thiếu thì dùng bản chụp lúc tạo yêu cầu.
                 var items = pending.Items.Where(i => con.Contains(i.ItemId))
                     .Select(i => rows.TryGetValue(i.ItemId, out var p) ? new SellerShopDeleteItem(i.ItemId, p.ParentSku ?? i.Sku, p.Name ?? i.Name) : i).ToList();
-                return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, items, verdict.Excluded, SellerShopDeleteModes.Unsold));
+                return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, items, verdict.Excluded, SellerShopDeleteModes.Unsold, pending.Info.ConfirmedCount));
             }));
 
         // Extension báo kết quả. verified=true: xoá cứng các dòng SP đã xoá thật → done. verified=false (hoặc thiếu cờ): chỉ ghi attempted → unconfirmed, KHÔNG gỡ dòng nào.
@@ -249,9 +254,47 @@ public static class SellerShopEndpoints
                 if (deleted.Count > SellerShopLimits.MaxDeleteItems || notDeleted.Count > SellerShopLimits.MaxDeleteItems || attempted.Count > SellerShopLimits.MaxDeleteItems)
                     return Results.BadRequest(new { error = "too-many-items", max = SellerShopLimits.MaxDeleteItems });
                 if (deleted.Intersect(notDeleted).Any()) return Results.BadRequest(new { error = "ids-overlap" });
-                return await pdb.ApplySellerShopDeleteResultAsync(id, rid, deleted, notDeleted, attempted, r.Verified, r.Stopped, r.Message, ct) is { } res
-                    ? Results.Json(res)
-                    : Results.Json(new { error = "delete-request-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                var executor = CleanExecutor(r.Executor);
+                try
+                {
+                    return await pdb.ApplySellerShopDeleteResultAsync(id, rid, deleted, notDeleted, attempted, r.Verified, r.Stopped, r.Message, ct, executor) is { } res
+                        ? Results.Json(res)
+                        : Results.Json(new { error = "delete-request-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                }
+                catch (ProductDb.SellerShopDeleteClaimedException ex)
+                {
+                    // Bên KHÁC đang giữ chỗ (check đơn / extension) và lease còn hạn: không ghi gì. Bên giữ chỗ báo xong thì yêu cầu hết pending.
+                    return Results.Json(new { error = SellerShopDeleteErrors.Claimed, claimedBy = ex.ClaimedBy, claimUntil = ex.Until }, statusCode: StatusCodes.Status409Conflict);
+                }
+            }));
+
+        // Nhận (giữ chỗ) yêu cầu pending trước khi xoá — check đơn và extension seller-sync CÙNG gọi để không xoá song song. Status vẫn pending; cùng executor gọi lại = gia hạn lease.
+        // 400 executor / body-required; 404 delete-request-not-found; 409 delete-request-not-pending (đã xong / huỷ / quá hạn) hoặc delete-request-claimed (bên khác giữ, kèm claimedBy / claimUntil).
+        api.MapPost("{shopId}/delete-requests/{requestId}/claim", (string shopId, string requestId, SellerShopDeleteClaimRequest? r, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                if (ShopId(requestId) is not { } rid) return Results.Json(new { error = "delete-request-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                if (r is null) return Results.BadRequest(new { error = "body-required" });
+                if (CleanExecutor(r.Executor) is not { } executor) return Results.BadRequest(new { error = "executor" });
+                var (outcome, info) = await pdb.ClaimSellerShopDeleteRequestAsync(id, rid, executor, r.LeaseMinutes, ct);
+                return outcome switch
+                {
+                    ProductDb.SellerShopDeleteClaimOutcome.Claimed => Results.Json(new SellerShopDeleteClaimResponse(info!.ClaimedBy!, info.ClaimUntil!.Value)),
+                    ProductDb.SellerShopDeleteClaimOutcome.NotPending => Results.Json(new { error = "delete-request-not-pending", status = info!.Status }, statusCode: StatusCodes.Status409Conflict),
+                    ProductDb.SellerShopDeleteClaimOutcome.HeldByOther => Results.Json(new { error = SellerShopDeleteErrors.Claimed, claimedBy = info!.ClaimedBy, claimUntil = info.ClaimUntil }, statusCode: StatusCodes.Status409Conflict),
+                    _ => Results.Json(new { error = "delete-request-not-found" }, statusCode: StatusCodes.Status404NotFound),
+                };
+            }));
+
+        // Nhả giữ chỗ của CHÍNH executor (query ?executor=): check đơn bỏ giữa chừng trước khi gửi lệnh xoá nào. 200 {released}; 400 executor.
+        api.MapDelete("{shopId}/delete-requests/{requestId}/claim", (string shopId, string requestId, string? executor, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                if (ShopId(requestId) is not { } rid) return Results.Json(new { error = "delete-request-not-found" }, statusCode: StatusCodes.Status404NotFound);
+                if (CleanExecutor(executor) is not { } ex) return Results.BadRequest(new { error = "executor" });
+                return Results.Json(new { released = await pdb.ReleaseSellerShopDeleteClaimAsync(id, rid, ex, ct) });
             }));
 
         // Huỷ yêu cầu pending (app bấm "Huỷ yêu cầu").
@@ -283,6 +326,13 @@ public static class SellerShopEndpoints
         var ban = new Dictionary<long, SellerShopSaleItem>();
         foreach (var i in sales.Items) ban.TryAdd(i.ItemId, i);
         return (SellerShopDeleteRules.Loc(itemIds, rows, ban, days, now), SellerShopDataWarnings.Tinh(sales, days, now));
+    }
+
+    /// <summary>Tên bên thực thi sạch: trim, 1..<see cref="SellerShopLimits.MaxExecutorLength"/> ký tự không điều khiển; rỗng / quá dài / có ký tự lạ → null.</summary>
+    internal static string? CleanExecutor(string? s)
+    {
+        var t = s?.Trim();
+        return string.IsNullOrEmpty(t) || t.Length > SellerShopLimits.MaxExecutorLength || t.Any(char.IsControl) ? null : t;
     }
 
     /// <summary>shopId trên đường dẫn: số nguyên dương thuần chữ số; khác đi → null (400).</summary>

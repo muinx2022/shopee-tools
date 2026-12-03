@@ -395,7 +395,7 @@ public sealed class Migration13Tests
                 await using var cmd = new NpgsqlCommand(sql, c);
                 return await cmd.ExecuteScalarAsync();
             }
-            Assert.Equal(13, (int)(await One("SELECT max(version) FROM schema_version"))!);
+            Assert.Equal(ProductDb.LatestMigrationVersion, (int)(await One("SELECT max(version) FROM schema_version"))!);
             // Đưa về hình DB đã deploy bản 12: bỏ cột + bản ghi version 13, có một yêu cầu xoá cũ đã xoá xong (chưa có removed_at).
             await Exec("ALTER TABLE seller_shop_delete_request_items DROP COLUMN removed_at; DELETE FROM schema_version WHERE version = 13;");
             await Exec("WITH q AS (INSERT INTO seller_shop_delete_requests (shop_id, status, days, finished_at, mode) VALUES (1, 'done', 0, now(), 'manual') RETURNING id) INSERT INTO seller_shop_delete_request_items (request_id, item_id, outcome) SELECT id, 5, 'deleted' FROM q;");

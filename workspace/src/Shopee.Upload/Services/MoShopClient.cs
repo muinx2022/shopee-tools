@@ -41,16 +41,19 @@ public static class MoShopCodes
 
 /// <summary>Yêu cầu gửi app check đơn. <paramref name="Op"/> = <see cref="MoShopRequest.Query"/> hoặc <see cref="MoShopRequest.Open"/>.
 /// <c>OrdersUsername/OrdersName</c> lấy từ shop check đơn đã ghép trên Hub (không ghép thì null).</summary>
-public sealed record MoShopRequest(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName)
+public sealed record MoShopRequest(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName, string? Intent = null)
 {
     public const string QueryOp = "query";
     public const string OpenOp = "open";
 
+    /// <summary>Giá trị của <see cref="Intent"/>: "Mở shop để xoá" — app check đơn mở đúng shop rồi chuyển cửa sổ sang danh sách SP đang bán kèm cờ cho extension (xoá SP theo yêu cầu).</summary>
+    public const string IntentDeleteProducts = "xoa-sp";
+
     public static MoShopRequest Query(long sellerShopId, string? ordersUsername, string? ordersName) =>
         new(QueryOp, sellerShopId, ordersUsername, ordersName);
 
-    public static MoShopRequest Open(long sellerShopId, string? ordersUsername, string? ordersName) =>
-        new(OpenOp, sellerShopId, ordersUsername, ordersName);
+    public static MoShopRequest Open(long sellerShopId, string? ordersUsername, string? ordersName, string? intent = null) =>
+        new(OpenOp, sellerShopId, ordersUsername, ordersName, intent);
 }
 
 /// <summary>Dòng kết quả cuối (hoặc kết quả do client tự dựng — xem <see cref="MoShopCodes"/>). <paramref name="Entry"/> = <c>truc-tiep</c> / <c>subacc</c> / null.</summary>
@@ -120,6 +123,7 @@ public static class MoShopWire
             ["ordersUsername"] = r.OrdersUsername,
             ["ordersName"] = r.OrdersName,
         };
+        if (r.Intent is not null) o["intent"] = r.Intent;   // chỉ ghi khi có — yêu cầu thường giữ nguyên từng chữ như hợp đồng cũ
         return o.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     }
 

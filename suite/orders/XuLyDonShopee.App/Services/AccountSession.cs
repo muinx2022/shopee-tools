@@ -620,7 +620,9 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         xacMinhShopSp: dongBoSp.XacMinhShopAsync,
                         huyDongBoSp: dongBoSp.HuyAsync,
                         viecKeTiepSp: dongBoSp.ViecKeTiepAsync,
-                        nhanKetQuaViecSp: dongBoSp.NhanKetQuaViecAsync);
+                        nhanKetQuaViecSp: dongBoSp.NhanKetQuaViecAsync,
+                        // Bước phụ SAU CÙNG: tự xoá SP đang bán theo yêu cầu đã gõ xác nhận số lượng ở Product Man (null = tắt) — xem ShopFlowRunner.XoaSpTheoYeuCauAsync.
+                        xoaSpHub: _services.XoaSpTheoYeuCau);
                     // KHÔNG truyền layCauHinhHub: vòng nền KHÔNG nạp Product Man (chỉ "Mở list shop" nạp — xem OrdersBridgeSession.MoDenDanhSachShopAsync).
                     DungPhienChoTest?.Invoke(bridge);
                     _bridge = bridge;

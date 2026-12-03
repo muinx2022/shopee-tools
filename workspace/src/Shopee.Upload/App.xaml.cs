@@ -38,7 +38,8 @@ public partial class App : Application
                 shopeeShops: new ShopeeShopsService(),
                 uiState: new UploadUiState(UploadUiState.DefaultPath()),
                 moShop: new MoShopClient(),
-                autoThemShopCheckDon: true);   // nút "Mở shop": pipe cục bộ tới app check đơn (chỉ nối khi user bấm)
+                autoThemShopCheckDon: true,
+                typedConfirm: (question, count) => TypedCountDialog.Ask(question, count, MainWindow));   // nút "Mở shop": pipe cục bộ tới app check đơn (chỉ nối khi user bấm)
             if (ExportService.HubInitError is { } hubError) _vm.Log($"Không nối được Hub lúc mở app: {hubError}");
             var window = new MainWindow(_vm);
             MainWindow = window;

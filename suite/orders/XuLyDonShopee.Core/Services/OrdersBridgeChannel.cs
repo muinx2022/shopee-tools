@@ -388,6 +388,9 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// <summary>Hạn tổng extension tự áp cho <c>checkProduct</c> (<c>HAN_DONG_BO.kiemMs</c>). Nhỏ hơn <see cref="ProductCheck"/>.</summary>
         internal static readonly TimeSpan ProductCheckExtensionMax = TimeSpan.FromSeconds(35);
 
+        /// <summary>Xoá SP đang bán (<c>deleteLiveItems</c> → gói <c>productDelete</c>, MỘT POST): <b>90 giây</b> &gt; hạn extension (60 giây fetch + 5 giây biên SW), cùng lý do với <see cref="ProductPage"/>.</summary>
+        internal static readonly TimeSpan ProductDelete = TimeSpan.FromSeconds(90);
+
         /// <summary>
         /// "Đồng bộ SP" đọc <c>shop_info</c> (<c>readSyncShop</c>, chỉ đọc <c>shop_info</c> — một request): hạn chặng chờ gói <c>productShop</c>. <b>45 giây, và PHẢI lớn hơn
         /// <see cref="ProductShopExtensionMax"/> (30 giây)</b> mà trang tự áp cho request (có test khoá) — trang dừng ở 30 giây rồi extension trả gói lỗi <c>qua-gio</c>, C# chờ thêm 15 giây
@@ -446,6 +449,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
     private TaskCompletionSource<string?> _productPageTcs = NewTcs<string?>();   // readProductPage → productPage
     private TaskCompletionSource<string?> _productCheckTcs = NewTcs<string?>();   // checkProduct → productCheck
     private TaskCompletionSource<string?> _productShopTcs = NewTcs<string?>();    // readSyncShop → productShop
+    private TaskCompletionSource<string?> _productDeleteTcs = NewTcs<string?>();  // deleteLiveItems → productDelete
     private string? _productSyncToken;   // nhãn của VIỆC đang chờ (mỗi việc một token mới) — gói mang token khác / không token / không có việc nào chờ đều BỊ BỎ
 
     /// <summary>Nhãn lượt KM đang chờ (thường là <c>shopId</c>) — xem <see cref="ArmKmChay"/>. null = không lọc.</summary>
@@ -583,6 +587,16 @@ internal sealed class OrdersBridgeChannel : IDisposable
         {
             _productSyncToken = token;
             return _productShopTcs = NewTcs<string?>();
+        }
+    }
+
+    /// <summary>Chặng <b>"xoá một lô SP đang bán"</b> (<c>deleteLiveItems</c> → gói <c>productDelete</c>): cùng khuôn + cùng luật lọc token với <see cref="ArmProductPage"/>.</summary>
+    public TaskCompletionSource<string?> ArmProductDelete(string token)
+    {
+        lock (_productSyncKhoa)
+        {
+            _productSyncToken = token;
+            return _productDeleteTcs = NewTcs<string?>();
         }
     }
 
@@ -816,7 +830,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
         _flashChayTcs = NewTcs<string?>();
         _flashChayToken = null;
         DongProductSync();
-        lock (_productSyncKhoa) { _productPageTcs = NewTcs<string?>(); _productCheckTcs = NewTcs<string?>(); _productShopTcs = NewTcs<string?>(); }
+        lock (_productSyncKhoa) { _productPageTcs = NewTcs<string?>(); _productCheckTcs = NewTcs<string?>(); _productShopTcs = NewTcs<string?>(); _productDeleteTcs = NewTcs<string?>(); }
         CaptchaSeen = false;
         PrepareBlockedSeen = false;
         LyDoChoDangNhap = null;
@@ -895,7 +909,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     {
                         NhanGoiTheoToken(root, data, "flashKetQua", _flashChayToken, _flashChayTcs);
                     }
-                    else if (kind == "productPage" || kind == "productCheck" || kind == "productShop")
+                    else if (kind == "productPage" || kind == "productCheck" || kind == "productShop" || kind == "productDelete")
                     {
                         NhanGoiProductSync(root, data, kind);
                     }
@@ -998,7 +1012,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     _flashChayTcs.TrySetResult(null);
                     // Và các chặng đọc SP: hạn tới 100 giây, không đánh thức thì ngồi chờ cho một trang verify đã hiện từ giây đầu.
                     // (Runner thấy kết quả null + CaptchaSeen ⇒ lỗi "captcha" cho App, rồi TRẢ cờ về như trước bước.)
-                    lock (_productSyncKhoa) { _productPageTcs.TrySetResult(null); _productCheckTcs.TrySetResult(null); _productShopTcs.TrySetResult(null); }
+                    lock (_productSyncKhoa) { _productPageTcs.TrySetResult(null); _productCheckTcs.TrySetResult(null); _productShopTcs.TrySetResult(null); _productDeleteTcs.TrySetResult(null); }
                     // "Mở shop": lệnh tô sáng dòng cũng phải được đánh thức (hạn 60s) — captcha lúc về picker thì C# báo captcha ngay, không chờ hết hạn.
                     _highlightShopTcs.TrySetResult(null);
                     break;
@@ -1079,6 +1093,9 @@ internal sealed class OrdersBridgeChannel : IDisposable
             {
                 case "productShop":
                     _productShopTcs.TrySetResult(data);
+                    break;
+                case "productDelete":
+                    _productDeleteTcs.TrySetResult(data);
                     break;
                 case "productPage":
                     _productPageTcs.TrySetResult(data);

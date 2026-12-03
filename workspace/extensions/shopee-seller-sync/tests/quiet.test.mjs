@@ -36,7 +36,7 @@ const realAppConfig = (file, stored) => createAppConfig({
 
 // ───────────────────────────── content.js ─────────────────────────────
 
-const loadContent = ({ appMode, hubPending = null }) => {
+const loadContent = ({ appMode, hubPending = null, hash = "" }) => {
   const state = { sent: [], fetches: [], hubCalls: 0, pushes: 0, listener: null, reloads: 0 };
   const els = new Map();
   const mk = () => { const h = {}; return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
@@ -60,7 +60,7 @@ const loadContent = ({ appMode, hubPending = null }) => {
     navigator: { clipboard: { writeText: async () => {} } },
     document: { body: host, createElement: () => host },
     localStorage: { getItem: () => null }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    location: { origin: "https://banhang.shopee.vn", pathname: "/portal/product/list/live/all", reload: () => { state.reloads++; } },
+    location: { origin: "https://banhang.shopee.vn", pathname: "/portal/product/list/live/all", hash, reload: () => { state.reloads++; } },
     chrome: {
       runtime: {
         sendMessage: async (msg) => {
@@ -374,7 +374,7 @@ test("nguồn content.js: lượt hỏi tự động duy nhất là khối khở
   assert.deepEqual(calls.sort(), ["", "{ manual: true }", "{ manual: true }", "{ manual: true }"]);
   const start = src.slice(src.lastIndexOf("  mount();\n  render();"));
   assert.match(start, /checkDeleteLive\(\)\.catch/);
-  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
+  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch", "autoOpenDeleteLive"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
   assert.match(src, /send\(\{ type: "SELLER_APP_MODE" \}\)/);
   assert.equal(/app-config|getURL/.test(src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);          // content script không đọc file trong gói extension
   // chỉ MỘT điểm gác trong checkDeleteLive, trước khi gọi Shopee / Hub
@@ -390,4 +390,38 @@ test("nguồn popup / trang Cài đặt: chữ nguồn lấy từ HUB_INFO (back
   for (const id of ["dlCheck", "hubSrc"]) assert.match(html, new RegExp(`id="${id}"[^>]*\\bhidden\\b`));
   assert.match(read("options.html"), /id="appCfg"[^>]*\bhidden\b/);
   assert.match(read("options.js"), /sendMessage\(\{ type: "HUB_INFO" \}\)/);
+});
+
+// ── Cờ URL hash "Mở shop để xoá" (#shopee-tools=xoa-sp) ──────────────────────────────────────────────────────────────
+test("im lặng + CÓ cờ #shopee-tools=xoa-sp: tự kiểm + đọc SP đang bán (chỉ đọc), mở sẵn kế hoạch chờ gõ số — KHÔNG xoá (không POST nào)", async () => {
+  const c = loadContent({ appMode: async () => ({ quiet: true }), hubPending, hash: "#shopee-tools=xoa-sp" });
+  await settle();
+  assert.ok(c.state.sent.includes("SELLER_DEL_REQ_PENDING"), "phải hỏi Hub yêu cầu xoá");
+  assert.ok(c.state.fetches.some((p) => p.endsWith("/search_product_list")), "phải đọc SP đang hoạt động");
+  const st = await c.call({ type: "SELLER_DELLIVE_STATUS" });
+  assert.equal(st.running, false);
+  assert.ok(!c.state.sent.includes("SELLER_DEL_REQ_CLAIM"), "chưa gõ số thì chưa giữ chỗ / chưa xoá");
+  assert.ok(!c.state.sent.includes("SELLER_DEL_REQ_RESULT"));
+});
+
+test("im lặng + cờ ghép với khoá khác (#a=1&shopee-tools=xoa-sp) vẫn nhận", async () => {
+  const c = loadContent({ appMode: async () => ({ quiet: true }), hubPending, hash: "#a=1&shopee-tools=xoa-sp" });
+  await settle();
+  assert.ok(c.state.sent.includes("SELLER_DEL_REQ_PENDING"));
+});
+
+test("im lặng + hash KHÁC / gần giống: KHÔNG làm gì (0 fetch, 0 tin Hub) — chỉ cờ đúng mới đánh thức", async () => {
+  for (const hash of ["", "#", "#shopee-tools=xoa", "#shopee-tools=xoa-sp-x", "#x-shopee-tools=xoa-sp", "#SHOPEE-TOOLS=XOA-SP"]) {
+    const c = loadContent({ appMode: async () => ({ quiet: true }), hubPending, hash });
+    await settle();
+    assert.deepEqual(c.state.fetches, [], `hash ${JSON.stringify(hash)}`);
+    assert.deepEqual(HUB_NET(c.state), [], `hash ${JSON.stringify(hash)}`);
+  }
+});
+
+test("có cờ nhưng Hub không có yêu cầu: không bảng xoá, không lỗi", async () => {
+  const c = loadContent({ appMode: async () => ({ quiet: true }), hubPending: null, hash: "#shopee-tools=xoa-sp" });
+  await settle();
+  assert.ok(c.state.sent.includes("SELLER_DEL_REQ_PENDING"));
+  assert.ok(!c.state.fetches.some((p) => p.endsWith("/search_product_list")), "không có yêu cầu thì không đọc SP");
 });

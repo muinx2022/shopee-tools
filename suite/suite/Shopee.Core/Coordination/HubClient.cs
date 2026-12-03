@@ -665,6 +665,66 @@ public sealed class HubClient : IDisposable
                ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shop.");
     }
 
+    // ── Xoá SP đang bán theo yêu cầu của Product Man — phía APP CHECK ĐƠN tự thực thi (token Hub không rời process; extension chỉ nói chuyện với Shopee) ──
+
+    /// <summary>App check đơn báo vừa ghé shop <paramref name="req"/> (<c>POST orders/shop-visit</c>). Lỗi HTTP ném (404 = Hub cũ). Dùng _http.</summary>
+    public async Task<bool> PushOrdersShopVisitAsync(OrdersShopVisitRequest req, CancellationToken ct = default)
+    {
+        using var r = await _http.PostAsJsonAsync(HubRoutes.OrdersShopVisit, req, ct);
+        r.EnsureSuccessStatusCode();
+        return true;
+    }
+
+    /// <summary>Yêu cầu xoá MỚI NHẤT của shop (mọi trạng thái; <c>GET delete-requests/current</c>); null = chưa có (404 <c>no-delete-request</c>). Lỗi khác ném. Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo?> GetSellerShopDeleteCurrentAsync(long shopId, CancellationToken ct = default)
+    {
+        using var r = await _http.GetAsync(SellerShopUrl(shopId, "/delete-requests/current"), ct);
+        if (r.StatusCode == System.Net.HttpStatusCode.NotFound && await ReadErrorCodeAsync(r, ct) == "no-delete-request") return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/current.");
+    }
+
+    /// <summary>Yêu cầu <c>pending</c> của shop, Hub LỌC LẠI ngay lúc gọi (<c>GET delete-requests/pending</c>). null = không có (404) hoặc Hub CHẶN giao (409: dữ liệu đơn xấu / đổi ghép shop / days-too-short) — bên tự động coi như "không xoá".
+    /// Lỗi khác (5xx, mạng) ném. Dùng _http.</summary>
+    public async Task<SellerShopDeletePending?> GetSellerShopDeletePendingAsync(long shopId, CancellationToken ct = default)
+    {
+        using var r = await _http.GetAsync(SellerShopUrl(shopId, "/delete-requests/pending"), ct);
+        if (r.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict) return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeletePending>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/pending.");
+    }
+
+    /// <summary>Nhận (giữ chỗ) yêu cầu xoá (<c>POST delete-requests/{id}/claim</c>) — cùng <paramref name="executor"/> gọi lại = gia hạn. Trả null khi bị bên KHÁC giữ chỗ / yêu cầu không còn pending (409), hoặc không có (404).
+    /// Lỗi khác ném. Dùng _http.</summary>
+    public async Task<SellerShopDeleteClaimResponse?> ClaimSellerShopDeleteAsync(long shopId, long requestId, string executor, int? leaseMinutes = null, CancellationToken ct = default)
+    {
+        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture) + "/claim"),
+            new SellerShopDeleteClaimRequest(executor, leaseMinutes), ct);
+        if (r.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict) return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteClaimResponse>(ct);
+    }
+
+    /// <summary>NHẢ giữ chỗ yêu cầu xoá của CHÍNH <paramref name="executor"/> (<c>DELETE delete-requests/{id}/claim?executor=</c>). true = đã nhả; false = không phải chỗ của mình / không còn pending. Lỗi khác ném. Dùng _http.</summary>
+    public async Task<bool> ReleaseSellerShopDeleteClaimAsync(long shopId, long requestId, string executor, CancellationToken ct = default)
+    {
+        using var r = await _http.DeleteAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture) + "/claim?executor=" + Uri.EscapeDataString(executor)), ct);
+        if (r.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict) return false;
+        r.EnsureSuccessStatusCode();
+        return (await r.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct)).TryGetProperty("released", out var v) && v.GetBoolean();
+    }
+
+    /// <summary>Báo kết quả xoá (<c>POST delete-requests/{id}/result</c>). 409 <c>delete-request-claimed</c> (bên khác đang giữ chỗ) → trả null. Lỗi khác ném. Dùng _bulkHttp (body có thể tới nghìn id).</summary>
+    public async Task<SellerShopDeleteResultResponse?> PostSellerShopDeleteResultAsync(long shopId, long requestId, SellerShopDeleteResultRequest body, CancellationToken ct = default)
+    {
+        using var r = await _bulkHttp.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture) + "/result"), body, ct);
+        if (r.StatusCode == System.Net.HttpStatusCode.Conflict) return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteResultResponse>(ct);
+    }
+
     private static readonly JsonSerializerOptions SyncJsonOptions = new(JsonSerializerDefaults.Web)
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

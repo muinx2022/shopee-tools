@@ -234,6 +234,9 @@ public class AppServices
     /// <summary>Bộ đẩy số SP lên Hub (nền, best-effort) — xem <see cref="DaySoSpShopHub"/>.</summary>
     public DaySoSpShopHub DaySoSpShop { get; }
 
+    /// <summary>HOOK bước tự xoá SP theo yêu cầu đã gõ xác nhận ở Product Man (và báo "đã ghé shop" cho Hub). Shell Suite rót; mặc định <c>null</c> = TẮT. Chỉ vòng check đơn liên tục rót cho phiên (xem <c>AccountSession</c>).</summary>
+    public IXoaSpTheoYeuCauHub? XoaSpTheoYeuCau { get; set; }
+
     /// <summary>
     /// Bước cuối flow shop đọc được số SP / hạn mức: <b>(1)</b> lưu SQLite cục bộ + báo UI, <b>(2)</b> đẩy lên Hub chạy nền (không chặn, không ném — lỗi chỉ ghi <paramref name="log"/>).
     /// Hub chưa nối ⇒ bước (2) im lặng. Dùng chung cho đường check đơn liên tục và phiên "Mở list shop"/lát cắt.

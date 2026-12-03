@@ -68,15 +68,17 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="now">Đồng hồ (cảnh báo đồng bộ quá 24 giờ); null = giờ máy.</param>
     /// <param name="delay">Độ trễ có huỷ được (debounce ô "Tự nhập" của bộ lọc không bán được); null = <see cref="Task.Delay(TimeSpan, CancellationToken)"/>.</param>
     /// <param name="autoThemShopCheckDon">true = tự thêm vào danh sách mọi shop của app check đơn (đọc từ Hub) chưa có — lúc mở app, "Làm mới" và mỗi 5 phút (<see cref="TickDongBoNenAsync"/>). Mặc định false (test cũ không bị thêm shop lạ).</param>
+    /// <param name="typedConfirm">Hộp "gõ đúng số SP để xác nhận xoá" (câu hỏi, số SP → chữ user gõ; null = huỷ). null = dùng hộp Có/Không (<paramref name="confirm"/>) như cũ.</param>
     /// <param name="moShop">Client nút "Mở shop" (nhờ app check đơn mở shop qua named pipe). null = <see cref="DisabledMoShopClient"/> (báo chưa mở app check đơn, không chạm pipe).</param>
     public MainViewModel(SellerAccountStore store, Action<Action> ui, Func<string, bool> confirm,
         Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener>? openerFactory = null,
         IImportPrompts? prompts = null, Func<IReadOnlyList<BigSellerShopInfo>>? bigSellerShops = null,
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false, Func<string, int, string?>? typedConfirm = null)
     {
         _autoThemShopCheckDon = autoThemShopCheckDon;
+        _typedConfirm = typedConfirm;
         ShowBrowserFeatures = showBrowserFeatures;
         _moShop = moShop ?? DisabledMoShopClient.Instance;
         Accounts.CollectionChanged += (_, _) => RebuildSyncRows();     // danh sách gộp ở màn Đồng bộ theo Accounts
