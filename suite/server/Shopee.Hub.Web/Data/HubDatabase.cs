@@ -151,6 +151,11 @@ public sealed partial class HubDatabase : IDisposable
         // đang giữ CHO tài khoản đó. '' = không có — cũng là giá trị dòng cũ nhận, và cũng là thứ client bản cũ
         // (không gửi field này) ghi lên, nên hành vi trước bản vá giữ nguyên.
         AddColumnIfMissing("orders_accounts", "lat_cat", "TEXT DEFAULT ''");
+        // SỐ SP ĐANG ĐĂNG / HẠN MỨC của shop do app check đơn đọc từ Shopee (get_product_count_limit) rồi báo lên — Product Man hiện "Đang hoạt động: x/y".
+        // CỐ Ý không DEFAULT: NULL = chưa shop nào báo (khác 0 = "đọc được 0 sp"). product_count_at = ISO UTC lúc app ĐỌC (không phải lúc Hub nhận).
+        AddColumnIfMissing("shops", "product_count", "INTEGER");
+        AddColumnIfMissing("shops", "product_limit", "INTEGER");
+        AddColumnIfMissing("shops", "product_count_at", "TEXT");
     }
 
     /// <summary>Thêm cột nếu thiếu; trả true nếu VỪA thêm (để chạy backfill 1 lần).</summary>

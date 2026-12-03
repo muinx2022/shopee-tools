@@ -144,6 +144,60 @@ public sealed class SellerAccountStore
         }
     }
 
+    /// <summary>Đọc LẠI file từ đĩa, gắn shop Shopee cho các tài khoản do <paramref name="plan"/> chọn (nhận dữ liệu vừa đọc), CHỈ đặt hai trường
+    /// <see cref="SellerAccount.ShopeeShopId"/> (khi trên đĩa còn null) và <see cref="SellerAccount.OrdersShopId"/> (khi trên đĩa còn null) của đúng
+    /// các mã đó rồi ghi nguyên tử — không đụng gì khác (không lưu thay form đang sửa). Trả những tài khoản THỰC SỰ được gắn; rỗng = không ghi.
+    /// File hỏng (bị đổi tên) → trả rỗng. Cùng khoá với <see cref="Save"/>.</summary>
+    public IReadOnlyList<(string Id, long ShopeeShopId, long OrdersShopId)> LinkShopeeShops(
+        Func<SellerAccountsData, IReadOnlyList<(string AccountId, long ShopeeShopId, long OrdersShopId)>> plan)
+    {
+        lock (_lock)
+        {
+            var data = Load();
+            if (LastCorruptBackupPath is not null) return [];
+            var applied = new List<(string Id, long ShopeeShopId, long OrdersShopId)>();
+            foreach (var (id, shopId, ordersId) in plan(data))
+            {
+                var acc = data.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (acc is null || acc.ShopeeShopId is not null) continue;
+                acc.ShopeeShopId = shopId;
+                acc.OrdersShopId ??= ordersId;
+                applied.Add((acc.Id, shopId, acc.OrdersShopId.Value));
+            }
+            if (applied.Count == 0) return [];
+            if (!JsonAtomicFile.Save(_path, data, JsonOpts, _log))
+            {
+                _log?.Invoke($"Không ghi được {Path.GetFileName(_path)} khi tự gắn shop Shopee.");
+                return [];
+            }
+            return applied;
+        }
+    }
+
+    /// <summary>Đọc LẠI file từ đĩa, gỡ các tài khoản do <paramref name="pick"/> chọn (nhận dữ liệu vừa đọc) rồi ghi nguyên tử — như nút Xoá: mã bị gỡ được
+    /// thêm vào <see cref="SellerAccountsData.RetiredIds"/> (không bao giờ cấp lại). KHÔNG đụng gì khác trong file (không lưu form đang sửa), KHÔNG xoá
+    /// thư mục profile. Trả các tài khoản đã gỡ (bản trên đĩa); rỗng = không ghi. File hỏng (bị đổi tên) → trả rỗng.</summary>
+    public IReadOnlyList<SellerAccount> RemoveAccounts(Func<SellerAccountsData, IReadOnlyList<string>> pick)
+    {
+        lock (_lock)
+        {
+            var data = Load();
+            if (LastCorruptBackupPath is not null) return [];
+            var ids = new HashSet<string>(pick(data), StringComparer.OrdinalIgnoreCase);
+            var removed = data.Accounts.Where(a => ids.Contains(a.Id)).ToList();
+            if (removed.Count == 0) return [];
+            data.Accounts.RemoveAll(a => ids.Contains(a.Id));
+            foreach (var a in removed)
+                if (!data.RetiredIds.Contains(a.Id, StringComparer.OrdinalIgnoreCase)) data.RetiredIds.Add(a.Id);
+            if (!JsonAtomicFile.Save(_path, data, JsonOpts, _log))
+            {
+                _log?.Invoke($"Không ghi được {Path.GetFileName(_path)} khi tự xoá shop.");
+                return [];
+            }
+            return removed;
+        }
+    }
+
     /// <summary>Kiểm rồi ghi nguyên tử. Có lỗi → KHÔNG ghi. <paramref name="browserChecks"/>: xem <see cref="Validate"/>.</summary>
     public SellerAccountsSaveResult Save(SellerAccountsData data, bool browserChecks = true)
     {

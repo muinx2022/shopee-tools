@@ -36,9 +36,45 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
 
     public long ActiveCount => Info.Counts.Values.Sum();
 
+    /// <summary>Dòng tóm tắt SP của shop. "Đang hoạt động" lấy số Shopee BÁO (đang đăng / hạn mức, app check đơn đọc rồi qua Hub) khi đã có — xem <see cref="DinhDangHoatDong"/>;
+    /// chưa có thì đếm theo SP Hub đang giữ như trước.</summary>
     public string CountsText =>
-        $"Đang hoạt động {Count(SellerShopStatuses.Live)} · Bản nháp {Count(SellerShopStatuses.Draft)} · Không còn {Info.GoneCount}" +
+        DinhDangHoatDong(ShopeeCount, ShopeeLimit, Count(SellerShopStatuses.Live)) +
+        $" · Bản nháp {Count(SellerShopStatuses.Draft)} · Không còn {Info.GoneCount}" +
         (Info.DuplicateSkuCount > 0 ? $" · SKU trùng {Info.DuplicateSkuCount}" : "");
+
+    /// <summary>Số SP đang đăng trên Shopee do app check đơn báo (null = chưa có).</summary>
+    public int? ShopeeCount { get; private set; }
+
+    /// <summary>Hạn mức đăng SP của shop do app check đơn báo (null = chưa có).</summary>
+    public int? ShopeeLimit { get; private set; }
+
+    /// <summary>Lúc app check đơn ĐỌC số trên (UTC); null = chưa có.</summary>
+    public DateTimeOffset? ShopeeCountAt { get; private set; }
+
+    /// <summary>Tooltip của dòng tóm tắt: nguồn + giờ của số Shopee báo; rỗng khi dòng đang dùng số đếm của Hub.</summary>
+    public string CountsTooltip => ShopeeCount is null || ShopeeCountAt is not { } at ? ""
+        : $"Số Shopee báo lúc {at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)} (app check đơn)";
+
+    /// <summary>Đặt số Shopee báo (từ shop check đơn đã ghép) rồi báo UI vẽ lại dòng tóm tắt. Truyền null khi chưa ghép / chưa có số.</summary>
+    public void DatSoShopeeBao(int? count, int? limit, DateTimeOffset? at)
+    {
+        ShopeeCount = count;
+        ShopeeLimit = limit;
+        ShopeeCountAt = at;
+        OnPropertyChanged(nameof(CountsText));
+        OnPropertyChanged(nameof(CountsTooltip));
+    }
+
+    /// <summary>PURE — vế "Đang hoạt động" của dòng tóm tắt. Có số Shopee báo: "Đang hoạt động: 2.996/3.000" (thiếu hạn mức thì chỉ "…: 2.996"); không có: "Đang hoạt động {số Hub đếm}".</summary>
+    internal static string DinhDangHoatDong(int? shopeeCount, int? shopeeLimit, long hubLiveCount)
+    {
+        if (shopeeCount is not { } c) return $"Đang hoạt động {hubLiveCount}";
+        var vi = CultureInfo.GetCultureInfo("vi-VN");
+        return shopeeLimit is { } l
+            ? $"Đang hoạt động: {c.ToString("N0", vi)}/{l.ToString("N0", vi)}"
+            : $"Đang hoạt động: {c.ToString("N0", vi)}";
+    }
 
     public bool HasDuplicates => Info.DuplicateSkuCount > 0;
 
@@ -282,7 +318,7 @@ public sealed partial class MainViewModel
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsShopeeTabAll), nameof(IsShopeeTabLive), nameof(IsShopeeTabDraft), nameof(IsShopeeTabGone))]
-    private ShopeeProductTab _shopeeTab = ShopeeProductTab.All;
+    private ShopeeProductTab _shopeeTab = ShopeeProductTab.Live;      // mặc định "Đang hoạt động" (lúc mở màn VÀ mỗi lần đổi sang shop khác)
 
     /// <summary>Lọc "Chỉ SKU trùng" (trong tab đang chọn).</summary>
     [ObservableProperty] private bool _shopeeDuplicatesOnly;
@@ -496,6 +532,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(HasSelectedHubShop));
         if (!_applyingRows) AlignRowToHub(value);            // gán thẳng (không qua dòng): kéo dòng chọn theo
         _shopeeAll = [];
+        if (value?.ShopId != _prevHubShopId) ShopeeTab = ShopeeProductTab.Live;   // đổi sang shop khác thì về tab "Đang hoạt động" (làm mới cùng shop thì giữ tab đang xem)
         _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
         _salesCts?.Cancel();
         SetSales(null, "", loading: value?.OrdersShopId is not null, loadingDays: UnsoldDays);
@@ -629,7 +666,12 @@ public sealed partial class MainViewModel
             return;
         }
         await LoadOrdersShopsAsync();
-        if (!_ordersShopsLoadFailed) ThemShopTuCheckDon(shops);     // trước khi dựng danh sách: shop mới có mặt ngay ở lượt gắn theo tên bên dưới
+        if (!_ordersShopsLoadFailed)
+        {
+            ThemShopTuCheckDon(shops);                       // trước khi dựng danh sách: shop mới có mặt ngay ở lượt gắn theo tên bên dưới
+            GanShopTheoGhepHub(shops);                       // SAU khi thêm: shop vừa thêm (có OrdersShopId) được gắn shop Shopee ngay lượt này
+            DonShopKhongCoBenCheckDon(shops);                // cuối cùng: shop đã có cơ hội được thêm / gắn trước khi xét "không có bên check đơn"
+        }
         if (ticket != _hubListLoad) return;                  // có lượt làm mới mới hơn: kết quả cũ về muộn không được đè lên
         var now = _now();
         var matched = new List<string>();
@@ -638,6 +680,7 @@ public sealed partial class MainViewModel
         {
             HubShops.Clear();
             foreach (var s in shops.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)) HubShops.Add(new HubShopRow(s, now));
+            foreach (var h in HubShops) ApDungSoShopeeBao(h);
             foreach (var f in Accounts.Where(a => a.ShopeeShopId.Trim().Length == 0 && !_autoLinked.Contains(a.Id)))
             {
                 var keys = new[] { f.ShopeeLogin, f.Label }.Select(k => k.Trim()).Where(k => k.Length > 0).ToList();
@@ -733,6 +776,14 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>Lấy số SP đang đăng / hạn mức mà app check đơn báo qua Hub, từ shop check đơn đã ghép với <paramref name="shop"/>, đặt vào dòng tóm tắt. Chưa ghép / chưa có số ⇒ xoá (dòng quay về số Hub đếm).</summary>
+    private void ApDungSoShopeeBao(HubShopRow shop)
+    {
+        var o = shop.OrdersShopId is { } id ? OrdersShops.FirstOrDefault(x => x.Id == id)?.Shop : null;
+        if (o?.ProductCount is null) shop.DatSoShopeeBao(null, null, null);
+        else shop.DatSoShopeeBao(o.ProductCount, o.ProductLimit, o.ProductCountAt);
+    }
+
     /// <summary>Đặt ô chọn + dòng gợi ý / nhắc theo shop đang xem (không lưu gì lên Hub).</summary>
     private void SyncOrdersPick()
     {
@@ -818,6 +869,7 @@ public sealed partial class MainViewModel
         finally { IsSavingOrdersShop = false; }
         OrdersShopError = "";
         shop.OrdersShopId = target?.Id;
+        ApDungSoShopeeBao(shop);
         Log(target is null ? $"{shop.Name}: bỏ ghép shop check đơn." : $"{shop.Name}: ghép với shop check đơn {target.Display}.");
         if (!ReferenceEquals(shop, SelectedHubShop)) return;
         _salesLoad++;                                        // số liệu của lần ghép cũ không còn dùng được

@@ -65,6 +65,21 @@ public sealed class OrdersPushRequest
     public List<OrderPushItem> Orders { get; set; } = [];
 }
 
+/// <summary>Body POST <see cref="HubRoutes.OrdersShopProductCount"/>: số SP đang đăng + hạn mức của một shop check đơn, như app ĐỌC được từ Shopee.
+/// <see cref="ShopUsername"/> = CÙNG nhãn shop_login mà <see cref="OrdersPushRequest.ShopUsername"/> dùng. Trường null = lần đọc đó không có số ấy (Hub không ghi đè số đã có bằng null).
+/// <see cref="ReadAt"/> = giờ app đọc (UTC); Hub bỏ qua báo CŨ hơn mốc đang lưu.</summary>
+public sealed class OrdersShopProductCountRequest
+{
+    public string ShopUsername { get; set; } = string.Empty;
+    public string? ShopName { get; set; }
+    public int? ProductCount { get; set; }
+    public int? ProductLimit { get; set; }
+    public DateTimeOffset ReadAt { get; set; }
+}
+
+/// <summary>Kết quả POST shop-product-count: <see cref="Applied"/> = false khi Hub bỏ qua (báo cũ hơn mốc lưu, hoặc cả hai số null).</summary>
+public sealed record OrdersShopProductCountResult(bool Applied);
+
 /// <summary>Kết quả upsert đơn: số đơn vừa thêm mới + số đơn cập nhật.</summary>
 public sealed record OrdersPushResult(int Added, int Updated);
 

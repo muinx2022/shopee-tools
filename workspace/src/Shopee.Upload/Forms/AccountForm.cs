@@ -26,7 +26,7 @@ public sealed partial class AccountForm : ObservableObject
     [
         nameof(DisplayName), nameof(ProxySummary), nameof(OwnKiotKeyMask), nameof(IsSharedProxy), nameof(IsKiotOwnProxy),
         nameof(IsStaticProxy), nameof(IsOwnRegionRandom), nameof(ResolvedProfileDir), nameof(StaticProxyPreview),
-        nameof(ShopeePasswordMask), nameof(VerifyEmailPasswordMask),
+        nameof(ShopeePasswordMask), nameof(VerifyEmailPasswordMask), nameof(GoiYXoa),
     ];
 
     public event Action? Edited;
@@ -89,6 +89,13 @@ public sealed partial class AccountForm : ObservableObject
 
     /// <summary>(GĐ10) shop_id Shopee của shop (<see cref="SellerAccount.ShopeeShopId"/>), dạng chuỗi như các ô số; rỗng = chưa gắn.</summary>
     [ObservableProperty] private string _shopeeShopId = "";
+
+    /// <summary>Shop do nút "Thêm" tạo tay (<see cref="SellerAccount.ThemTay"/>): app không tự xoá, chỉ gợi ý.</summary>
+    [ObservableProperty] private bool _themTay;
+
+    /// <summary>Gợi ý xoá hiện trên dòng shop (app tự đặt khi shop không có bên app check đơn nhưng không được tự xoá); rỗng = không gợi ý.
+    /// Chỉ để hiện — không lưu, không tính là sửa form.</summary>
+    [ObservableProperty] private string _goiYXoa = "";
 
     /// <summary>(GĐ8) File Excel nguồn (link SP, như app Harvest đọc).</summary>
     [ObservableProperty] private string _workbookPath = "";

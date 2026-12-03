@@ -218,6 +218,45 @@ public class HubClientSellerShopTests
     }
 
     [Fact]
+    public async Task GetSellerShopOrdersShops_DocBaTruongSoSp_BodyCuThiNull()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = _ => (200, """{"shops":[{"id":5,"name":"A","username":"a","productCount":2996,"productLimit":3000,"productCountAt":"2026-12-03T08:00:00+00:00"},{"id":6,"name":"B","username":"b"}]}""");
+        using var client = Client(hub);
+
+        var ds = await client.GetSellerShopOrdersShopsAsync();
+
+        Assert.Equal((2996, 3000), (ds[0].ProductCount, ds[0].ProductLimit));
+        Assert.Equal(new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero), ds[0].ProductCountAt);
+        Assert.Null(ds[1].ProductCount);
+        Assert.Null(ds[1].ProductCountAt);
+    }
+
+    [Fact]
+    public async Task PushShopProductCount_PostDungDuongDanVaBody_DocKetQua_LoiThiNem()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = _ => (200, """{"applied":true}""");
+        using var client = Client(hub);
+        var luc = new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
+
+        var res = await client.PushShopProductCountAsync(new OrdersShopProductCountRequest
+        { ShopUsername = "sub.a", ShopName = "sub.a", ProductCount = 2996, ProductLimit = null, ReadAt = luc });
+
+        Assert.True(res!.Applied);
+        var y = Assert.Single(hub.Goi);
+        Assert.Equal("POST", y.Method);
+        Assert.Equal("/api/orders/shop-product-count", y.Path);
+        using var doc = System.Text.Json.JsonDocument.Parse(y.Body);
+        Assert.Equal("sub.a", doc.RootElement.GetProperty("shopUsername").GetString());
+        Assert.Equal(2996, doc.RootElement.GetProperty("productCount").GetInt32());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, doc.RootElement.GetProperty("productLimit").ValueKind);
+
+        hub.TraLoi = _ => (404, "");                                   // Hub cũ chưa có route
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.PushShopProductCountAsync(new OrdersShopProductCountRequest { ShopUsername = "x", ProductCount = 1, ReadAt = luc }));
+    }
+
+    [Fact]
     public async Task SetSellerShopOrdersShop_PutDungDuongDanVaBody_DocPhanHoi()
     {
         await using var hub = new HubGia();

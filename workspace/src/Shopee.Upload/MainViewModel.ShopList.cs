@@ -25,7 +25,7 @@ public sealed class ShopListRow : ObservableObject
         {
             account.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName is nameof(AccountForm.Label) or nameof(AccountForm.DisplayName) or nameof(AccountForm.Enabled) or nameof(AccountForm.ShopeeShopId))
+                if (e.PropertyName is nameof(AccountForm.Label) or nameof(AccountForm.DisplayName) or nameof(AccountForm.Enabled) or nameof(AccountForm.ShopeeShopId) or nameof(AccountForm.GoiYXoa))
                     OnPropertyChanged(string.Empty);
             };
         }
@@ -65,7 +65,9 @@ public sealed class ShopListRow : ObservableObject
     public string StaleText => Hub?.StaleText ?? "";
 
     /// <summary>Ghi chú thêm: nhóm 2 ghi rõ chưa có trong danh sách; shop tắt ghi "đang tắt".</summary>
-    public string NoteText => IsHubOnly ? "chưa thêm vào danh sách" : Account is { Enabled: false } ? "đang tắt" : "";
+    public string NoteText => IsHubOnly ? "chưa thêm vào danh sách"
+        : Account is { GoiYXoa.Length: > 0 } g ? g.GoiYXoa
+        : Account is { Enabled: false } ? "đang tắt" : "";
 
     /// <summary>Shop bị tắt hiện mờ.</summary>
     public bool IsDimmed => Account is { Enabled: false };

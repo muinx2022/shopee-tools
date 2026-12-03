@@ -309,6 +309,15 @@ public static class ClientApiEndpoints
             return Results.Json(new OrdersPushResult(res.Added, res.Updated));
         });
 
+        // POST /api/orders/shop-product-count → app check đơn báo số SP đang đăng / hạn mức của shop (đọc từ Shopee). Cùng nhóm "Client" + cùng khoá shop (username) với orders/push.
+        // Báo cũ hơn mốc đang lưu hoặc cả hai số null ⇒ 200 Applied=false (không phải lỗi — client không thử lại). Thiếu username / ReadAt ⇒ 400.
+        api.MapPost(HubRoutes.OrdersShopProductCount, (OrdersShopProductCountRequest? r) =>
+        {
+            if (r is null || string.IsNullOrWhiteSpace(r.ShopUsername) || r.ReadAt == default) return Results.BadRequest();
+            var applied = db.SetShopProductCount(r.ShopUsername.Trim(), r.ShopName, r.ProductCount, r.ProductLimit, r.ReadAt);
+            return Results.Json(new OrdersShopProductCountResult(applied));
+        });
+
         // GET /api/orders/stats → thống kê đơn dùng chung, trả ảnh chụp gom trên hub để mọi client thấy cùng số.
         // Tham số là hai MỐC UTC (ISO-8601 "o") client tính SẴN từ ngày địa phương của người dùng — hub KHÔNG suy
         // diễn múi giờ (máy chủ chạy giờ UTC, mỗi client một múi giờ). Parse với InvariantCulture + RoundtripKind,

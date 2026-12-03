@@ -921,7 +921,7 @@
                         </StackPanel>
 
                         <!-- Thống kê SP của shop đang chọn (trước nằm trong thẻ shop ở cột trái); đỏ khi có SKU trùng; ẩn khi chưa chọn shop. -->
-                        <TextBlock FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" Text="{Binding SelectedHubShop.CountsText}"
+                        <TextBlock FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" Text="{Binding SelectedHubShop.CountsText}" ToolTip="{Binding SelectedHubShop.CountsTooltip}"
                                    Visibility="{Binding SelectedHubShop, Converter={x:Static local:NullToVisibility.WhenNotNull}}"
                                    AutomationProperties.Name="Thống kê SP của shop đang chọn">
                             <TextBlock.Style>

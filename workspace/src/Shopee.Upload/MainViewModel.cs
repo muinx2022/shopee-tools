@@ -214,6 +214,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void OnEdited()
     {
+        if (_silentEdits > 0) return;                        // app tự ghi (đã lưu thẳng vào file): KHÔNG đánh dấu "chưa lưu"
         if (_editBatch > 0)
         {
             _editPending = true;
@@ -354,6 +355,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void Add()
     {
         var f = SellerFormMapper.NewAccountForm(NewAccountId());
+        f.ThemTay = true;                                    // dấu "thêm tay": app không bao giờ tự xoá shop này
         AddForm(f);
         Selected = f;
         OnEdited();

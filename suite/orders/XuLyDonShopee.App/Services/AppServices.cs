@@ -225,6 +225,26 @@ public class AppServices
     /// </summary>
     public Func<string?>? UrlHubHienTai { get; set; }
 
+    /// <summary>
+    /// HOOK đẩy SỐ SP đang đăng / hạn mức của MỘT shop lên Hub (<c>POST orders/shop-product-count</c>) — số bước cuối flow shop vừa đọc từ Shopee. Tham số: nhãn shop (CÙNG nhãn báo danh / đẩy đơn dùng), số SP, hạn mức
+    /// (có thể null), giờ ĐỌC (UTC), <c>ct</c>. Trả <see cref="KetQuaDaySoSp"/>. Shell Suite rót; mặc định <c>null</c> = TẮT (app Đơn hàng chạy độc lập). Gọi qua <see cref="GhiSoSpShopDocDuoc"/>.
+    /// </summary>
+    public Func<string, int?, int?, DateTimeOffset, CancellationToken, Task<KetQuaDaySoSp>>? DaySoSpLenHub { get; set; }
+
+    /// <summary>Bộ đẩy số SP lên Hub (nền, best-effort) — xem <see cref="DaySoSpShopHub"/>.</summary>
+    public DaySoSpShopHub DaySoSpShop { get; }
+
+    /// <summary>
+    /// Bước cuối flow shop đọc được số SP / hạn mức: <b>(1)</b> lưu SQLite cục bộ + báo UI, <b>(2)</b> đẩy lên Hub chạy nền (không chặn, không ném — lỗi chỉ ghi <paramref name="log"/>).
+    /// Hub chưa nối ⇒ bước (2) im lặng. Dùng chung cho đường check đơn liên tục và phiên "Mở list shop"/lát cắt.
+    /// </summary>
+    public void GhiSoSpShopDocDuoc(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log)
+    {
+        Results.SaveProductCount(accountId, shopLogin, tongSp, gioiHanSp);
+        RaiseProductCountChanged(accountId, shopLogin, tongSp, gioiHanSp);
+        DaySoSpShop.DayNen(shopLogin, tongSp, gioiHanSp, log);
+    }
+
     /// <summary>Bộ báo danh shop lên Hub (nhớ "mỗi nhãn một lần mỗi phiên app") — xem <see cref="BaoDanhShopHub"/>.</summary>
     public BaoDanhShopHub BaoDanhShop { get; }
 
@@ -618,6 +638,7 @@ public class AppServices
         PickupAlerts = new PickupAddressAlertsRepository(Database);
         ReturnCodes = new ReturnCodesRepository(Database);
         BaoDanhShop = new BaoDanhShopHub(() => BaoDanhShopLenHub, () => UrlHubHienTai?.Invoke());
+        DaySoSpShop = new DaySoSpShopHub(() => DaySoSpLenHub);
 
         // Migration MỘT LẦN (idempotent qua cờ settings): gộp ProxyKey cố định của tài khoản (cơ chế cũ) vào
         // pool KiotProxy CHUNG để không mất key sẵn có khi chuyển sang cấp phát key theo pool lúc chạy.

@@ -106,6 +106,35 @@ public static partial class OrdersModuleHost
             }
         };
 
+        // ĐẨY SỐ SP đang đăng / hạn mức của shop (bước cuối flow shop đọc từ Shopee) lên Hub: Product Man (có thể ở máy khác) hiện "Đang hoạt động: x/y".
+        // Hub chưa kết nối → ChuaCauHinh (im). Mọi lỗi (mạng, 404 Hub cũ, 5xx) → Loi (module ghi một dòng log); chỉ huỷ chủ động mới xuyên ra. Chạy NỀN do DaySoSpShopHub lo.
+        services.DaySoSpLenHub = async (shopLogin, tongSp, gioiHanSp, docLuc, ct) =>
+        {
+            try
+            {
+                if (!CoordinationRuntime.Active || CoordinationRuntime.Client is null)
+                {
+                    return KetQuaDaySoSp.ChuaCauHinh;
+                }
+
+                var res = await CoordinationRuntime.Client.PushShopProductCountAsync(
+                    new OrdersShopProductCountRequest
+                    {
+                        ShopUsername = shopLogin, ShopName = shopLogin, ProductCount = tongSp, ProductLimit = gioiHanSp, ReadAt = docLuc,
+                    }, ct).ConfigureAwait(false);
+                return res is not null ? KetQuaDaySoSp.Ok : KetQuaDaySoSp.Loi;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Đẩy số SP shop lên hub lỗi: " + ex.Message);
+                return KetQuaDaySoSp.Loi;
+            }
+        };
+
         // "ĐỒNG BỘ SP" sau check đơn: năm hook ở WireDongBoSp (tách riêng để test dựng được trên một HubClient trỏ vào Hub giả loopback).
         WireDongBoSp(services, () => CoordinationRuntime.Client);
 
