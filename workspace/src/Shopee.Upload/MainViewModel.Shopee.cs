@@ -1025,8 +1025,20 @@ public sealed partial class MainViewModel
         // GĐ15 đợt 2: tập chọn xoá chỉ có nghĩa khi lọc đang áp được; SP không còn trong lưới (hết đạt / bị ô tìm, tab che) tự bỏ khỏi tập.
         var shown = rows.ToList();
         // Đợt 2b: chế độ thủ công (lọc tắt, đang xem một shop) cũng giữ tập chọn — chỉ SP tick được (đang hoạt động, chưa mất) và đang hiện trên lưới.
-        if (UnsoldFilterOn ? block is null : SelectedHubShop is not null) _selectedUnsold.IntersectWith(shown.Where(LaSpXoaDuoc).Select(p => p.ItemId));
+        // Xoá nhiều SP qua check đơn: lựa chọn GIỮ qua bộ lọc / tab / trang — chỉ rơi SP không còn xoá được (hết đạt "không bán được", đã mất, không còn đang hoạt động), KHÔNG rơi vì bị bộ lọc ẩn.
+        var cheDoChon = UnsoldFilterOn ? block is null : SelectedHubShop is not null;
+        if (cheDoChon)
+        {
+            IEnumerable<SellerShopProduct> hopLe = UnsoldFilterOn ? unsold!.KhongBanDuoc : _shopeeAll;
+            _selectedUnsold.IntersectWith(hopLe.Where(LaSpXoaDuoc).Select(p => p.ItemId));
+        }
         else _selectedUnsold.Clear();
+        if (_chiXemDaChon)                                   // "Xem đã chọn": lưới chỉ hiện SP đã chọn (bất kể tab / ô tìm / lọc SKU); hết chọn thì tự thoát chế độ xem
+        {
+            if (!cheDoChon || _selectedUnsold.Count == 0) { _chiXemDaChon = false; OnPropertyChanged(nameof(ChiXemDaChon)); }
+            else shown = _shopeeAll.Where(p => _selectedUnsold.Contains(p.ItemId)).ToList();
+        }
+        _filteredIds = shown.Select(p => p.ItemId).ToHashSet();
         _filteredRows = shown.Select(p => new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy)).ToList();
         ShowPage();                                          // lưới chỉ giữ trang hiện tại; lựa chọn nằm ở _selectedUnsold nên không mất khi sang trang
         var dang = SpDangTai;                                // đang đọc: chưa biết số → "…" chứ không phải 0

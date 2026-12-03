@@ -63,15 +63,18 @@ internal sealed class FakeHub : IShopeeShopsService
     public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
         Task.FromResult<SellerShopSalesResponse?>(null);
 
+    /// <summary>Cờ <c>mergeWithPending</c> của từng lần tạo (cùng thứ tự <see cref="CreateCalls"/>).</summary>
+    public List<bool> MergeFlags { get; } = [];
+
     /// <summary>Chặn việc tạo yêu cầu xoá (dựng "đang gửi"). Chạy SAU khi ghi vào <see cref="CreateCalls"/>.</summary>
     public Func<Task>? CreateGate { get; set; }
 
     /// <summary>Đặt thì việc tạo yêu cầu xoá ném lỗi này (sau <see cref="CreateGate"/>).</summary>
     public Exception? CreateError { get; set; }
 
-    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default)
+    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default)
     {
-        CreateCalls.Add((shopId, itemIds.ToList(), days, mode)); ConfirmedCounts.Add(confirmedCount);
+        CreateCalls.Add((shopId, itemIds.ToList(), days, mode)); ConfirmedCounts.Add(confirmedCount); MergeFlags.Add(mergeWithPending);
         if (CreateGate is not null) await CreateGate();
         if (CreateError is not null) throw CreateError;
         return Current = new SellerShopDeleteRequestInfo(900 + CreateCalls.Count, shopId, "pending", DateTimeOffset.Now, days, itemIds.Count, 0,

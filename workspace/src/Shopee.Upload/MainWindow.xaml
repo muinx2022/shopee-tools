@@ -998,6 +998,9 @@
                                             AutomationProperties.Name="Chọn tất cả SP đang hiện" />
                                     <Button Padding="10,2" Margin="0,0,10,0" Content="Bỏ chọn" Command="{Binding ClearUnsoldSelectionCommand}"
                                             AutomationProperties.Name="Bỏ chọn tất cả" />
+                                    <ToggleButton Padding="10,2" Margin="0,0,10,0" Content="Xem đã chọn" IsChecked="{Binding ChiXemDaChon}" IsEnabled="{Binding CoTheXemDaChon}"
+                                                  AutomationProperties.Name="Chỉ xem SP đã chọn"
+                                                  ToolTip="Lưới chỉ hiện các SP đã chọn (kể cả SP đang bị bộ lọc ẩn) — bỏ tick được; bấm lại để quay về lưới thường." />
                                     <TextBlock VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
                                                AutomationProperties.Name="Số SP đã chọn" />
                                     <Button Padding="12,2" Foreground="{StaticResource DangerBrush}" FontWeight="Medium"

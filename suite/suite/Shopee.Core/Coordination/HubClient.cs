@@ -685,6 +685,16 @@ public sealed class HubClient : IDisposable
                ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/current.");
     }
 
+    /// <summary>Yêu cầu <c>unconfirmed</c> gần nhất của shop + id đã gửi lệnh xoá (<c>GET delete-requests/unconfirmed</c>); null = không có (404). Lỗi khác ném. Dùng _http.</summary>
+    public async Task<SellerShopDeleteUnconfirmed?> GetSellerShopDeleteUnconfirmedAsync(long shopId, CancellationToken ct = default)
+    {
+        using var r = await _http.GetAsync(SellerShopUrl(shopId, "/delete-requests/unconfirmed"), ct);
+        if (r.StatusCode == System.Net.HttpStatusCode.NotFound && await ReadErrorCodeAsync(r, ct) == "no-unconfirmed-delete-request") return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteUnconfirmed>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/unconfirmed.");
+    }
+
     /// <summary>Yêu cầu <c>pending</c> của shop, Hub LỌC LẠI ngay lúc gọi (<c>GET delete-requests/pending</c>). null = không có (404) hoặc Hub CHẶN giao (409: dữ liệu đơn xấu / đổi ghép shop / days-too-short) — bên tự động coi như "không xoá".
     /// Lỗi khác (5xx, mạng) ném. Dùng _http.</summary>
     public async Task<SellerShopDeletePending?> GetSellerShopDeletePendingAsync(long shopId, CancellationToken ct = default)
@@ -723,6 +733,16 @@ public sealed class HubClient : IDisposable
         if (r.StatusCode == System.Net.HttpStatusCode.Conflict) return null;
         r.EnsureSuccessStatusCode();
         return await r.Content.ReadFromJsonAsync<SellerShopDeleteResultResponse>(ct);
+    }
+
+    /// <summary>Báo kết quả MỘT LÔ xoá (<c>POST delete-requests/{id}/progress</c>) — yêu cầu vẫn <c>pending</c> (Hub tự chốt khi mọi SP đã có kết quả). 409 (bên khác giữ chỗ / không còn pending) hoặc 404 → null.
+    /// Lỗi khác ném. Dùng _http (body nhỏ: ≤ 20 id).</summary>
+    public async Task<SellerShopDeleteProgressResponse?> PostSellerShopDeleteProgressAsync(long shopId, long requestId, SellerShopDeleteProgressRequest body, CancellationToken ct = default)
+    {
+        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture) + "/progress"), body, ct);
+        if (r.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict) return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteProgressResponse>(ct);
     }
 
     private static readonly JsonSerializerOptions SyncJsonOptions = new(JsonSerializerDefaults.Web)

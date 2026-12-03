@@ -492,12 +492,17 @@ internal sealed partial class ShopFlowRunner
             }
         }
 
-        // Bước PHỤ CUỐI CÙNG: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) rồi đẩy Hub. Đứng SAU trả hàng và TRƯỚC khi phiên gọi DongTabShopAsync.
-        // Không bao giờ ném (trừ huỷ của người dùng) và không bao giờ đổi `kq` / tín hiệu captcha / địa chỉ — xem DongBoSanPhamAsync.
-        await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false);
+        // Bước phụ: QUYẾT ĐỊNH lượt ghé này có việc xoá SP không (yêu cầu đã gõ xác nhận số lượng ở Product Man còn phần chưa xoá, hoặc cần xác nhận lại) — CHƯA đụng Shopee. Có việc xoá ⇒ đồng bộ SP NHƯỜNG lượt:
+        // mỗi lượt ghé chỉ một loại tải nặng lên Shopee (đọc dần giữ nguyên con trỏ, lượt sau đọc tiếp). Không bao giờ ném (trừ huỷ của người dùng).
+        var viecXoa = await TimViecXoaSpAsync(shopLogin, ct).ConfigureAwait(false);
 
-        // Bước phụ SAU CÙNG: xoá SP đang bán theo yêu cầu đã gõ xác nhận số lượng ở Product Man (không có yêu cầu / chưa nối Hub ⇒ không làm gì). Cùng luật an toàn: không ném (trừ huỷ), không đổi `kq` / cờ captcha.
-        await XoaSpTheoYeuCauAsync(shopLogin, ct).ConfigureAwait(false);
+        // Bước PHỤ: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) rồi đẩy Hub. Đứng SAU trả hàng và TRƯỚC khi phiên gọi DongTabShopAsync.
+        // Không bao giờ ném (trừ huỷ của người dùng) và không bao giờ đổi `kq` / tín hiệu captcha / địa chỉ — xem DongBoSanPhamAsync.
+        if (viecXoa is null) { await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false); }
+        else if (_duocDongBoSp is not null && _ketThucGheSp is not null) { L("Đồng bộ SP: nhường lượt cho xoá SP."); }
+
+        // Bước phụ SAU CÙNG: xoá SP đang bán theo yêu cầu (mỗi lượt ghé một phần, quota) / xác nhận lại yêu cầu chưa kết luận. Cùng luật an toàn: không ném (trừ huỷ), không đổi `kq` / cờ captcha.
+        if (viecXoa is not null) { await XoaSpTheoYeuCauAsync(shopLogin, viecXoa, ct).ConfigureAwait(false); }
 
         return kq;
     }

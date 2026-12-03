@@ -668,6 +668,41 @@ test("B1 checkProduct: itemId rác → ton null, không request; ketLuanTonTai t
   }
 });
 
+test("B1b checkProduct: trangThai = vài trường vô hướng khớp status/delete/draft/unlist/ban; hàm thuần khớp hàm trong trang", async () => {
+  const to = "x".repeat(60);
+  const nhieu = {};
+  for (let i = 0; i < 15; i++) nhieu["status_" + i] = i;
+  const ca = [
+    [{ id: 1, name: "SP", status: 4, is_deleted: false, unlisted: true, ban_info: "ok", price: 10 }, { status: 4, is_deleted: false, unlisted: true, ban_info: "ok" }],
+    [{ status: { a: 1 }, delete_time: [1], draft: null, deleted_at: 17000 }, { deleted_at: 17000 }],   // đối tượng / mảng / null bị bỏ
+    [{ status: to, deleted: "x" }, { deleted: "x" }],                                                    // chuỗi dài > 40 bị bỏ
+    [{ status: NaN, unlist: Infinity }, null],                                                           // số không hữu hạn bị bỏ
+    [{ id: 1, name: "SP" }, null],
+    [nhieu, Object.fromEntries(Array.from({ length: 10 }, (_, i) => ["status_" + i, i]))],              // trần 10 khoá
+    [null, null], [[], null], ["x", null],
+  ];
+  for (const [info, mong] of ca) {
+    assert.deepEqual(ps.trichTrangThai(info), mong, "thuần: " + JSON.stringify(info));
+    datLai(); moTabShop();
+    const json = { code: 0, data: { product_info: info } };
+    globalThis.fetch = async (url) => ({ ok: true, status: 200, url, redirected: false, json: async () => json });
+    const k = await kiem(1001);
+    if (info !== null && typeof info === "object" && !Array.isArray(info)) {
+      assert.equal(k.kq[0].data.ton, true);
+      assert.deepEqual(k.kq[0].data.trangThai ?? null, mong, "trong trang lệch hàm thuần với " + JSON.stringify(info));
+    }
+  }
+  // Không bao giờ mang cả sản phẩm.
+  datLai(); moTabShop();
+  globalThis.fetch = async (url) => ({ ok: true, status: 200, url, redirected: false, json: async () => ({ code: 0, data: { product_info: { id: 1, name: "bí mật", status: 1 } } }) });
+  const g = await kiem(1001);
+  assert.equal(JSON.stringify(g.kq[0].data).includes("bí mật"), false);
+  // code ≠ 0 / không có product_info → không có khoá trangThai
+  datLai(); moTabShop();
+  globalThis.fetch = async (url) => ({ ok: true, status: 200, url, redirected: false, json: async () => ({ code: 4 }) });
+  assert.equal("trangThai" in (await kiem(1001)).kq[0].data, false);
+});
+
 // ── 7. readSyncShop (giữ nguyên hành vi) ─────────────────────────────────────────────────────────────────
 
 test("readSyncShop: đúng MỘT request (shop_info), gói productShop kèm token + shopId + tên, KHÔNG error, KHÔNG nạp danh sách SP", async () => {

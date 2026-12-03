@@ -10,8 +10,8 @@ namespace Shopee.Upload;
 /// GĐ15 đợt 2 — màn "Đồng bộ Shopee": chọn SP trong kết quả lọc "không bán được" → tạo YÊU CẦU XOÁ trên Hub (extension trên Seller Centre của đúng
 /// shop sẽ xoá thật) + khối trạng thái yêu cầu của shop. App KHÔNG xoá gì trên Shopee.
 /// <list type="bullet">
-/// <item>Lựa chọn giữ trong <see cref="_selectedUnsold"/> (theo itemId) vì lưới dựng lại hoàn toàn mỗi lần lọc; chỉ SP đang hiện trên lưới mới được chọn
-/// (<c>ApplyShopeeFilter</c> tự bỏ phần còn lại); đổi shop / bật-tắt lọc / đổi số ngày thì xoá hết.</item>
+/// <item>Lựa chọn giữ trong <see cref="_selectedUnsold"/> (theo itemId) vì lưới dựng lại hoàn toàn mỗi lần lọc; lựa chọn GIỮ qua bộ lọc / tab / trang (xoá hàng trăm SP bằng nhiều lần lọc SKU) —
+/// <c>ApplyShopeeFilter</c> chỉ bỏ SP không còn xoá được; "Xem đã chọn" lọc lưới chỉ còn SP đã chọn. Đổi shop / bật-tắt lọc / đổi số ngày thì xoá hết.</item>
 /// <item>Nút "Yêu cầu xoá" mờ khi: chưa chọn, đang xử lý, hoặc <see cref="CoCanhBaoDuLieu"/> — MỌI cảnh báo dữ liệu đều chặn, không có ngoại lệ (vòng sửa 3 bỏ ô "shop bán chậm").</item>
 /// <item>Bấm nút: đọc lại số liệu bán NGAY LÚC NÀY, áp lại luật lọc + cảnh báo (cảnh báo bật → dừng; SP không còn đạt → bỏ chọn kèm thông báo), hỏi xác
 /// nhận, rồi mới <c>POST delete-requests</c> (Hub còn lọc lại một lần nữa).</item>
@@ -21,6 +21,27 @@ public sealed partial class MainViewModel
 {
     /// <summary>Số SP chọn xoá (itemId). Chỉ có nghĩa khi bộ lọc "không bán được" đang áp được.</summary>
     private readonly HashSet<long> _selectedUnsold = [];
+
+    /// <summary>itemId của mọi dòng đang trên lưới (mọi trang) — để đếm SP đã chọn nhưng đang bị bộ lọc ẩn.</summary>
+    private HashSet<long> _filteredIds = [];
+
+    private bool _chiXemDaChon;
+
+    /// <summary>"Xem đã chọn": lưới chỉ hiện SP đã chọn (mọi tab / bộ lọc), bỏ tick được. Đổi giá trị là dựng lại lưới.</summary>
+    public bool ChiXemDaChon
+    {
+        get => _chiXemDaChon;
+        set { if (SetProperty(ref _chiXemDaChon, value)) ApplyShopeeFilter(); }
+    }
+
+    /// <summary>Nút "Xem đã chọn" bấm được: có SP đã chọn (hoặc đang ở chế độ xem để thoát ra) và không bận.</summary>
+    public bool CoTheXemDaChon => !IsDeleteBusy && (_selectedUnsold.Count > 0 || _chiXemDaChon);
+
+    /// <summary>Số SP đã chọn nhưng KHÔNG nằm trên lưới hiện tại (bị tab / ô tìm / lọc SKU ẩn).</summary>
+    public int SoChonDangAn => _selectedUnsold.Count(id => !_filteredIds.Contains(id));
+
+    /// <summary>Hộp chọn khi gộp (xem <see cref="_mergeConfirm"/>).</summary>
+    private Func<string, int, int, KetQuaGopXoa?>? _mergeConfirm;
 
     /// <summary>Yêu cầu xoá mới nhất của shop đang xem (đọc từ Hub); null = chưa có / chưa đọc.</summary>
     private SellerShopDeleteRequestInfo? _deleteCurrent;
@@ -91,7 +112,7 @@ public sealed partial class MainViewModel
 
     public int SelectedCount => _selectedUnsold.Count;
 
-    public string SelectedCountText => $"Đã chọn {_selectedUnsold.Count:N0} SP";
+    public string SelectedCountText => $"Đã chọn {_selectedUnsold.Count:N0} SP" + (SoChonDangAn is > 0 and var an ? $" ({an:N0} đang ẩn do bộ lọc)" : "");
 
     public string SelectAllText => $"Chọn tất cả ({_filteredRows.Count(r => r.CanSelect):N0})";
 
@@ -137,6 +158,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(SelectColumnWidth));
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(SelectedCountText));
+        OnPropertyChanged(nameof(CoTheXemDaChon));
         OnPropertyChanged(nameof(SelectAllText));
         OnPropertyChanged(nameof(DeleteButtonText));
         OnPropertyChanged(nameof(DeleteBlockReason));
@@ -174,6 +196,7 @@ public sealed partial class MainViewModel
     {
         _selectedUnsold.Clear();
         foreach (var row in _filteredRows) row.SetSelectedSilently(false);
+        if (_chiXemDaChon) { _chiXemDaChon = false; OnPropertyChanged(nameof(ChiXemDaChon)); ApplyShopeeFilter(); }     // đang xem "đã chọn" mà hết chọn: dựng lại lưới thường
         OnDeleteSelectionChanged();
     }
 
@@ -201,12 +224,7 @@ public sealed partial class MainViewModel
 
     /// <summary>Nút "Bỏ chọn".</summary>
     [RelayCommand(CanExecute = nameof(CanClearSelection))]
-    private void ClearUnsoldSelection()
-    {
-        _selectedUnsold.Clear();
-        foreach (var row in _filteredRows) row.SetSelectedSilently(false);
-        OnDeleteSelectionChanged();
-    }
+    private void ClearUnsoldSelection() => ResetDeleteSelection();   // bỏ cả SP đang bị bộ lọc ẩn (không chỉ dòng đang hiện)
 
     // ─────────────── xác nhận gõ số + chọn đường xoá ───────────────
 
@@ -227,6 +245,26 @@ public sealed partial class MainViewModel
     {
         if (_typedConfirm is null) return _confirm(cauHoi) ? soSp : null;
         return GoDungSoSp(_typedConfirm(cauHoi, soSp), soSp);
+    }
+
+    /// <summary>Số SP CÒN LẠI của yêu cầu <c>pending</c> cùng chế độ đang chờ ở Hub (check đơn xoá dần, chưa xong); null = không có gì để gộp (không có yêu cầu pending, hết SP còn lại, khác chế độ, Hub cũ không báo số).</summary>
+    internal int? SoConLaiCoTheGop(string? mode) =>
+        _deleteCurrent is { Status: SellerShopDeleteStatuses.Pending, RemainingCount: > 0 and var conLai } cur && cur.Mode == (mode ?? SellerShopDeleteModes.Unsold) ? conLai : null;
+
+    /// <summary>Hỏi xác nhận tạo yêu cầu xoá <paramref name="soSp"/> SP MỚI. Shop đang có yêu cầu dở thì hỏi thêm: GỘP (thêm vào yêu cầu đang chờ, gõ TỔNG = mới + còn lại) hay TẠO MỚI (huỷ phần còn lại, gõ số SP mới).
+    /// Trả (số đã gõ đúng — gửi Hub làm <c>confirmedCount</c>, có gộp không) hoặc null = huỷ / gõ sai.</summary>
+    private (int DaGo, bool Gop)? HoiXacNhanXoa(string cauHoi, int soSp, string? mode)
+    {
+        if (SoConLaiCoTheGop(mode) is not { } conLai || _deleteCurrent is not { } cur)
+            return XacNhanXoa(cauHoi, soSp) is { } n ? (n, false) : null;
+        var tong = soSp + conLai;
+        var hoi = cauHoi +
+            $"\n\nShop đang có yêu cầu xoá #{cur.RequestId} chưa xong: còn {conLai:N0}/{cur.RequestedCount:N0} SP chưa xoá.\n" +
+            $"• Thêm vào yêu cầu đang chờ: tổng {tong:N0} SP (SP trùng chỉ tính một lần, check đơn xoá tiếp cả hai phần).\n" +
+            $"• Tạo mới: huỷ phần còn lại của yêu cầu cũ, chỉ xoá {soSp:N0} SP vừa chọn.";
+        if (_mergeConfirm is null) return XacNhanXoa(hoi, tong) is { } m ? (m, true) : null;
+        if (_mergeConfirm(hoi, soSp, conLai) is not { } kq) return null;
+        return GoDungSoSp(kq.DaGo, kq.Gop ? tong : soSp) is { } d ? (d, kq.Gop) : null;
     }
 
     /// <summary>Shop check đơn đã ghép với shop đang xem có đang nằm trong vòng lặp check đơn (ghé shop trong <see cref="SellerShopLimits.OrdersShopActiveHours"/> giờ gần đây) không.
@@ -314,9 +352,9 @@ public sealed partial class MainViewModel
         }
 
         // 3) Hộp xác nhận.
-        var chon = _filteredRows.Where(r => _selectedUnsold.Contains(r.ItemId)).ToList();
-        var ids = chon.Select(r => r.ItemId).ToList();
-        var skus = string.Join(", ", chon.Take(5).Select(r => r.Sku.Length > 0 ? r.Sku : "(không SKU)"));
+        var chon = _shopeeAll.Where(p => _selectedUnsold.Contains(p.ItemId)).ToList();       // gồm cả SP đang bị bộ lọc ẩn
+        var ids = chon.Select(p => p.ItemId).ToList();
+        var skus = string.Join(", ", chon.Take(5).Select(p => string.IsNullOrEmpty(p.ParentSku) ? "(không SKU)" : p.ParentSku));
         var cauHoi = $"Tạo yêu cầu xoá {ids.Count:N0} SP khỏi Shopee?\n\n" +
                      $"Shop: {shop.Name} (shop_id {shop.ShopId})\n" +
                      $"SP: {ids.Count:N0} SP đang hoạt động, không bán được trong {days} ngày.\n" +
@@ -324,7 +362,7 @@ public sealed partial class MainViewModel
                      "Xoá trên Shopee không hoàn tác được." +
                      "\n\nShop có trong vòng check đơn thì check đơn tự xoá khi ghé shop; không thì xoá bằng extension trên Seller Centre của ĐÚNG shop này (\"Xoá SP theo yêu cầu app\"). " +
                      "Yêu cầu hết hạn sau 24 giờ. Trước khi xoá, Hub tự kiểm lại dữ liệu đơn và từng SP: nếu dữ liệu đơn có cảnh báo hoặc ghép shop đã đổi thì extension không được xoá; SP vừa có đơn bị bỏ ra.";
-        if (XacNhanXoa(cauHoi, ids.Count) is not { } daGo)
+        if (HoiXacNhanXoa(cauHoi, ids.Count, null) is not { } xn)
         {
             SetDeleteMessage(shop, ghiChu + "Đã huỷ (hoặc gõ sai số SP) — chưa tạo yêu cầu nào.");
             return;
@@ -335,21 +373,21 @@ public sealed partial class MainViewModel
             SetDeleteMessage(shop, ghiChu + "Danh sách vừa đổi / được làm mới trong lúc xác nhận — chưa tạo yêu cầu. Chọn lại rồi bấm lại.");
             return;
         }
-        await GuiYeuCauXoaAsync(shop, ids, days, null, ghiChu, daGo);
+        await GuiYeuCauXoaAsync(shop, ids, days, null, ghiChu, xn.DaGo, xn.Gop);
     }
 
     /// <summary>Đợt 2b — xoá THỦ CÔNG: không đọc lại sales, không kiểm cảnh báo dữ liệu / số ngày; chỉ hỏi xác nhận (nói rõ KHÔNG kiểm số liệu bán) rồi gửi <c>mode = manual</c>.</summary>
     private async Task RequestManualDeleteCoreAsync(HubShopRow shop)
     {
         DeleteMessage = "";
-        var chon = _filteredRows.Where(r => r.CanSelect && _selectedUnsold.Contains(r.ItemId)).ToList();
+        var chon = _shopeeAll.Where(p => LaSpXoaDuoc(p) && _selectedUnsold.Contains(p.ItemId)).ToList();   // gồm cả SP đang bị bộ lọc ẩn
         if (chon.Count == 0)
         {
             SetDeleteMessage(shop, "Chưa chọn SP nào — chưa tạo yêu cầu.");
             return;
         }
-        var ids = chon.Select(r => r.ItemId).ToList();
-        var skus = string.Join(", ", chon.Take(5).Select(r => r.Sku.Length > 0 ? r.Sku : "(không SKU)"));
+        var ids = chon.Select(p => p.ItemId).ToList();
+        var skus = string.Join(", ", chon.Take(5).Select(p => string.IsNullOrEmpty(p.ParentSku) ? "(không SKU)" : p.ParentSku));
         var cauHoi = $"Xoá {ids.Count:N0} SP khỏi Shopee (THỦ CÔNG)?\n\n" +
                      $"Shop: {shop.Name} (shop_id {shop.ShopId})\n" +
                      $"SP: {ids.Count:N0} SP đang hoạt động do bạn tự tick.\n" +
@@ -358,7 +396,7 @@ public sealed partial class MainViewModel
                      "Xoá trên Shopee không hoàn tác được." +
                      "\n\nShop có trong vòng check đơn thì check đơn tự xoá khi ghé shop; không thì xoá bằng extension trên Seller Centre của ĐÚNG shop này (\"Xoá SP theo yêu cầu app\"). " +
                      "Yêu cầu hết hạn sau 24 giờ.";
-        if (XacNhanXoa(cauHoi, ids.Count) is not { } daGo)
+        if (HoiXacNhanXoa(cauHoi, ids.Count, SellerShopDeleteModes.Manual) is not { } xn)
         {
             SetDeleteMessage(shop, "Đã huỷ (hoặc gõ sai số SP) — chưa tạo yêu cầu nào.");
             return;
@@ -368,22 +406,22 @@ public sealed partial class MainViewModel
             SetDeleteMessage(shop, "Danh sách vừa đổi / được làm mới trong lúc xác nhận — chưa tạo yêu cầu. Chọn lại rồi bấm lại.");
             return;
         }
-        await GuiYeuCauXoaAsync(shop, ids, 0, SellerShopDeleteModes.Manual, "", daGo);
+        await GuiYeuCauXoaAsync(shop, ids, 0, SellerShopDeleteModes.Manual, "", xn.DaGo, xn.Gop);
     }
 
     /// <summary>Gửi yêu cầu lên Hub (cả hai chế độ), báo kết quả, bỏ chọn và đọc lại khối trạng thái.</summary>
-    private async Task GuiYeuCauXoaAsync(HubShopRow shop, List<long> ids, int days, string? mode, string ghiChu, int confirmedCount)
+    private async Task GuiYeuCauXoaAsync(HubShopRow shop, List<long> ids, int days, string? mode, string ghiChu, int confirmedCount, bool gop = false)
     {
         SellerShopDeleteRequestInfo tao;
-        try { tao = await _shopee.CreateDeleteRequestAsync(shop.ShopId, ids, days, mode, confirmedCount); }
+        try { tao = await _shopee.CreateDeleteRequestAsync(shop.ShopId, ids, days, mode, confirmedCount, gop); }
         catch (Exception ex)
         {
             SetDeleteMessage(shop, ghiChu + "Hub không tạo được yêu cầu xoá: " + LoiYeuCauXoa(ex, mode));
             await LoadDeleteStatusAsync(shop);
             return;
         }
-        Log($"{shop.Name}: tạo yêu cầu xoá {tao.RequestedCount} SP" + (tao.ExcludedCount > 0 ? $" (Hub loại {tao.ExcludedCount})." : "."));
-        SetDeleteMessage(shop, ghiChu + $"Đã tạo yêu cầu xoá {tao.RequestedCount:N0} SP" +
+        Log($"{shop.Name}: {(gop ? "gộp vào yêu cầu xoá" : "tạo yêu cầu xoá")} {tao.RequestedCount} SP" + (tao.ExcludedCount > 0 ? $" (Hub loại {tao.ExcludedCount})." : "."));
+        SetDeleteMessage(shop, ghiChu + (gop ? $"Đã gộp vào yêu cầu đang chờ: tổng {tao.RequestedCount:N0} SP" : $"Đã tạo yêu cầu xoá {tao.RequestedCount:N0} SP") +
                         (tao.ExcludedCount > 0 ? $"; Hub loại {tao.ExcludedCount:N0} SP vì không còn đủ điều kiện." : ".") +
                         " " + (tao.ConfirmedCount is > 0 ? DeleteRouteText(tao) : "Mở Seller Centre của đúng shop → extension → \"Xoá SP theo yêu cầu app\"."));
         if (IsSameShop(shop))
@@ -398,6 +436,10 @@ public sealed partial class MainViewModel
         // Hub cũ (chưa có mode) bỏ qua trường lạ rồi kiểm Days = 0 → 400 days: báo đúng nguyên nhân thay vì lỗi thô.
         mode == SellerShopDeleteModes.Manual && ex is HttpRequestException && ex.Message.Contains("(400 days", StringComparison.Ordinal)
             ? "Hub chưa cập nhật bản hỗ trợ xoá thủ công — cần deploy Hub."
+        : ex.Message.Contains("merge-mode-mismatch", StringComparison.Ordinal)
+            ? "Yêu cầu đang chờ khác chế độ (thủ công / không bán được) — không gộp được. Chọn \"Tạo mới\" hoặc huỷ yêu cầu cũ trước. " + ex.Message
+        : ex.Message.Contains("confirmed-count", StringComparison.Ordinal)
+            ? "Số đã gõ không khớp tổng SP của yêu cầu — chưa tạo gì. " + ex.Message
         : ex.Message.Contains("no-eligible-items", StringComparison.Ordinal)
             ? "Hub lọc lại và loại hết SP (vừa có đơn / không còn đủ điều kiện) — không tạo yêu cầu. " + ex.Message
             : ex.Message.Contains("sales-data-warning", StringComparison.Ordinal)
@@ -426,7 +468,7 @@ public sealed partial class MainViewModel
     private void SetDeleteStatus(SellerShopDeleteRequestInfo? info)
     {
         _deleteCurrent = info;
-        DeleteStatusText = info is null ? "" : FormatDeleteStatus(info);
+        DeleteStatusText = info is null ? "" : FormatDeleteStatus(info, ShopDangTrongVongCheckDon(SelectedHubShop));
         OnPropertyChanged(nameof(DeleteRouteLine));
         OnPropertyChanged(nameof(ShowOpenShopForDelete));
         OpenShopForDeleteCommand.NotifyCanExecuteChanged();
@@ -434,13 +476,17 @@ public sealed partial class MainViewModel
         CancelDeleteRequestCommand.NotifyCanExecuteChanged();
     }
 
-    /// <summary>Chữ của khối trạng thái: pending / done / cancelled (chưa có yêu cầu nào thì khối ẩn).</summary>
-    internal static string FormatDeleteStatus(SellerShopDeleteRequestInfo r)
+    /// <summary>Chữ của khối trạng thái: pending / done / cancelled (chưa có yêu cầu nào thì khối ẩn). <paramref name="trongVongCheckDon"/> = shop đang trong vòng check đơn: yêu cầu unconfirmed có số đã gõ
+    /// (check đơn là bên xoá) sẽ được check đơn xác nhận lại ở lần ghé sau — không cần người dùng mở extension.</summary>
+    internal static string FormatDeleteStatus(SellerShopDeleteRequestInfo r, bool trongVongCheckDon = false)
     {
         static string Gio(DateTimeOffset t) => t.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture);
         var tc = r.Mode == SellerShopDeleteModes.Manual ? " (thủ công)" : "";
         return r.Status switch
         {
+            SellerShopDeleteStatuses.Pending when r.ProgressAt is not null || r.DoneCount is > 0 =>
+                $"Check đơn đang xoá dần{tc}: đã xoá {r.DoneCount ?? 0:N0}/{r.RequestedCount:N0}, còn {r.RemainingCount ?? Math.Max(0, r.RequestedCount - (r.DoneCount ?? 0)):N0} — chờ lượt ghé shop kế tiếp" +
+                (r.ProgressAt is { } pa ? $" (cập nhật {Gio(pa)})" : ""),
             SellerShopDeleteStatuses.Pending => $"Đang chờ xoá {r.RequestedCount:N0} SP{tc} (tạo {Gio(r.CreatedAt)})" + (r.ClaimedBy is { } cb && cb.StartsWith("orders:", StringComparison.Ordinal) ? " — check đơn đang xoá" : r.ClaimedBy is { Length: > 0 } ? " — extension đang xoá" : ""),
             SellerShopDeleteStatuses.Done =>
                 $"Lần xoá gần nhất{tc} {Gio(r.FinishedAt ?? r.CreatedAt)}: đã xoá {r.DeletedCount ?? 0:N0}, không xoá {r.NotDeletedCount ?? 0:N0}" +
@@ -449,6 +495,8 @@ public sealed partial class MainViewModel
             SellerShopDeleteStatuses.Cancelled => $"Yêu cầu{tc} {r.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.InvariantCulture)} đã huỷ" +
                 (r.DeletedCount is > 0 ? $" (đã xoá {r.DeletedCount:N0} SP trước khi dừng)" : "") +
                 (string.IsNullOrWhiteSpace(r.Message) ? "" : $" — {r.Message.Trim()}"),
+            SellerShopDeleteStatuses.Unconfirmed when trongVongCheckDon && r.ConfirmedCount is > 0 =>
+                $"Đã gửi xoá {r.AttemptedCount ?? r.RequestedCount:N0} SP{tc} — Shopee đã nhận, chờ check đơn xác nhận ở lần ghé sau",
             SellerShopDeleteStatuses.Unconfirmed =>
                 $"Đã gửi xoá {r.AttemptedCount ?? r.RequestedCount:N0} SP{tc} nhưng chưa xác nhận được — check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension để xác nhận lại",
             _ => $"Yêu cầu xoá {r.CreatedAt.ToLocalTime().ToString("dd/MM", CultureInfo.InvariantCulture)}: {r.Status}",

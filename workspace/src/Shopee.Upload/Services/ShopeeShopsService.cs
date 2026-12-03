@@ -37,7 +37,8 @@ public interface IShopeeShopsService
     /// <summary>Tạo yêu cầu xoá <paramref name="itemIds"/> (SP đã lọc "không bán được trong <paramref name="days"/> ngày"); Hub lọc lại, chỉ lưu SP còn đủ điều kiện
     /// và huỷ yêu cầu pending cũ của shop. Ném khi Hub từ chối
     /// (vd 409 <c>no-eligible-items</c> / <c>sales-data-warning</c> — message có mã lỗi và chữ các cảnh báo).</summary>
-    Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default);
+    /// <param name="mergeWithPending">true = <paramref name="itemIds"/> là phần MỚI, gộp với SP còn lại của yêu cầu pending đang chờ (không huỷ rồi tạo lại); <paramref name="confirmedCount"/> khi đó là TỔNG đã gộp.</param>
+    Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default);
 
     /// <summary>Yêu cầu xoá mới nhất của shop (mọi trạng thái); <b>null</b> = chưa có yêu cầu nào.</summary>
     Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default);
@@ -83,8 +84,8 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeSh
     public async Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
         await Client.GetSellerShopSalesAsync(shopId, days, ct).ConfigureAwait(false);
 
-    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default) =>
-        await Client.CreateSellerShopDeleteRequestAsync(shopId, itemIds, days, mode, ct, confirmedCount).ConfigureAwait(false);
+    public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default) =>
+        await Client.CreateSellerShopDeleteRequestAsync(shopId, itemIds, days, mode, ct, confirmedCount, mergeWithPending).ConfigureAwait(false);
 
     public async Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
         await Client.GetSellerShopDeleteCurrentAsync(shopId, ct).ConfigureAwait(false);
@@ -124,7 +125,7 @@ public sealed class DisabledShopeeShopsService : IShopeeShopsService
     public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
         throw new InvalidOperationException(HubProblem);
 
-    public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default) =>
+    public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default) =>
         throw new InvalidOperationException(HubProblem);
 
     public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>

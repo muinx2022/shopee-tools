@@ -174,6 +174,53 @@ public sealed class MainViewModelXoaTuDongTests : IDisposable
         Assert.Contains("check đơn sẽ kiểm lại", MainViewModel.FormatDeleteStatus(Info(SellerShopDeleteStatuses.Unconfirmed)));
     }
 
+    [Fact]
+    public void FormatDeleteStatus_Unconfirmed_TrongVongCheckDon_NoiChoCheckDonXacNhanLaiLanGheSau()
+    {
+        const string moi = "Đã gửi xoá 3 SP (thủ công) — Shopee đã nhận, chờ check đơn xác nhận ở lần ghé sau";
+        Assert.Equal(moi, MainViewModel.FormatDeleteStatus(Info(SellerShopDeleteStatuses.Unconfirmed), trongVongCheckDon: true));
+        // Ngoài vòng, hoặc yêu cầu không có số đã gõ (của extension): giữ nguyên chữ cũ.
+        Assert.Contains("check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension", MainViewModel.FormatDeleteStatus(Info(SellerShopDeleteStatuses.Unconfirmed), trongVongCheckDon: false));
+        Assert.Contains("hoặc mở extension", MainViewModel.FormatDeleteStatus(Info(SellerShopDeleteStatuses.Unconfirmed, confirmed: null), trongVongCheckDon: true));
+    }
+
+    [Theory]
+    [InlineData(-2, true)]
+    [InlineData(null, false)]
+    public async Task KhoiTrangThai_Unconfirmed_ChuTheoShopTrongVongHayKhong(int? gioTruoc, bool trongVong)
+    {
+        var (vm, hub, _, _) = Setup((_, n) => n.ToString(), gioTruoc is { } g ? Now.AddHours(g) : null);
+        hub.Current = Info(SellerShopDeleteStatuses.Unconfirmed);
+
+        await vm.RefreshShopeeProductsAsync();
+
+        Assert.Equal(trongVong, vm.DeleteStatusText.Contains("chờ check đơn xác nhận ở lần ghé sau"));
+        Assert.Equal(!trongVong, vm.DeleteStatusText.Contains("hoặc mở extension"));
+    }
+
+    [Fact]
+    public async Task LamMoiTrangThaiXoaNen_PendingDoiSangUnconfirmedTrenHub_KhoiTuCapNhat_KhongCanChonLaiShop()
+    {
+        var (vm, hub, _, _) = Setup((_, n) => n.ToString(), Now.AddHours(-2));
+        await vm.RequestDeleteAsync();
+        Assert.StartsWith("Đang chờ xoá 3 SP", vm.DeleteStatusText);
+
+        hub.Current = Info(SellerShopDeleteStatuses.Unconfirmed);          // check đơn đã gửi lệnh xoá rồi báo chưa xác nhận
+        await vm.LamMoiTrangThaiXoaNenAsync();
+
+        Assert.Contains("chờ check đơn xác nhận ở lần ghé sau", vm.DeleteStatusText);
+        Assert.False(vm.CanCancelDeleteRequest);
+
+        hub.Current = Info(SellerShopDeleteStatuses.Done) with { DeletedCount = 3, NotDeletedCount = 0, FinishedAt = Now };   // check đơn xác nhận lại xong
+        await vm.LamMoiTrangThaiXoaNenAsync();
+        Assert.Contains("đã xoá 3", vm.DeleteStatusText);
+
+        var truoc = vm.DeleteStatusText;
+        hub.Current = Info(SellerShopDeleteStatuses.Pending);              // trạng thái cuối (done) không đọc lại nữa
+        await vm.LamMoiTrangThaiXoaNenAsync();
+        Assert.Equal(truoc, vm.DeleteStatusText);
+    }
+
     // ─────────────── pipe: ý định ───────────────
 
     [Fact]

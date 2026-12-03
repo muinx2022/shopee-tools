@@ -94,7 +94,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         public List<(long Shop, long RequestId)> CancelCalls { get; } = [];
         public Exception? CancelFails { get; set; }
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default)
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default)
         {
             CreateCalls.Add((shopId, itemIds.ToList(), days, mode)); ConfirmedCounts.Add(confirmedCount);
             if (CreateFails is not null) throw CreateFails;
@@ -1143,18 +1143,19 @@ public sealed class MainViewModelProductManTests : IDisposable
     }
 
     [Fact]
-    public async Task ChonSp_SpKhongConTrongLuoi_TuBoKhoiTapChon()
+    public async Task ChonSp_SpBiOTimKiemAn_VanConTrongTapChon_KhiNaoConDatLoc()
     {
         var (vm, _) = await LocSan();
         Tick(vm, 1, 3);
 
-        vm.ShopeeNameFilter = "SP 1";                                   // ô tìm che mất SP 3 khỏi lưới
+        vm.ShopeeNameFilter = "SP 1";                                   // ô tìm che SP 3 khỏi lưới — nhưng KHÔNG bỏ chọn (xoá nhiều SP qua nhiều lần lọc)
 
         Assert.Equal([1L], vm.ShopeeProducts.Select(r => r.ItemId));
-        Assert.Equal(1, vm.SelectedCount);
+        Assert.Equal(2, vm.SelectedCount);
+        Assert.Equal("Đã chọn 2 SP (1 đang ẩn do bộ lọc)", vm.SelectedCountText);
         vm.ShopeeNameFilter = "";
-        Assert.Equal([true, false], vm.ShopeeProducts.Select(r => r.IsSelected));   // SP 3 không tự chọn lại
-        Assert.Equal(1, vm.SelectedCount);
+        Assert.Equal([true, true], vm.ShopeeProducts.Select(r => r.IsSelected));    // SP 3 vẫn còn tick
+        Assert.Equal(2, vm.SelectedCount);
     }
 
     [Fact]
@@ -2002,7 +2003,7 @@ public sealed class MainViewModelProductManTests : IDisposable
     }
 
     [Fact]
-    public async Task ThuCong_OTimKiem_ChiGiuDongDangHien_TapChonRotKhiBiChe()
+    public async Task ThuCong_OTimKiem_TapChonGiuQuaBoLoc_ChiRotSpKhongXoaDuoc()
     {
         var (vm, _) = await ThuCong();
         vm.SelectAllUnsoldCommand.Execute(null);
@@ -2010,10 +2011,11 @@ public sealed class MainViewModelProductManTests : IDisposable
         vm.ShopeeNameFilter = "SP 2";
 
         Assert.Equal([2L], vm.ShopeeProducts.Select(r => r.ItemId));
-        Assert.Equal(1, vm.SelectedCount);
+        Assert.Equal(4, vm.SelectedCount);                                          // vẫn giữ 4 SP tick được (3 đang bị ô tìm ẩn)
+        Assert.Equal("Đã chọn 4 SP (3 đang ẩn do bộ lọc)", vm.SelectedCountText);
         vm.ShopeeNameFilter = "";
-        Assert.Equal(1, vm.SelectedCount);
-        Assert.Equal([false, true, false, false, false], vm.ShopeeProducts.Select(r => r.IsSelected));
+        Assert.Equal(4, vm.SelectedCount);
+        Assert.Equal([true, true, true, true, false], vm.ShopeeProducts.Select(r => r.IsSelected));
     }
 
     [Fact]

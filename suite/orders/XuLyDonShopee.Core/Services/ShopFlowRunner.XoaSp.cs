@@ -1,84 +1,149 @@
 namespace XuLyDonShopee.Core.Services;
 
-// Bước PHỤ CUỐI của một lượt shop: nếu Hub có yêu cầu xoá SP đang bán của shop này MÀ người dùng đã gõ xác nhận số lượng ở Product Man, check đơn tự xoá (xem IXoaSpTheoYeuCauHub).
-// Cùng khuôn an toàn với DongBoSanPhamAsync: bước phụ, KHÔNG ném (trừ huỷ của người dùng), không đổi kết quả shop / cờ captcha, bỏ qua khi captcha hoặc thân shop chưa chạy trọn, có hạn cứng.
+// Bước PHỤ của một lượt shop: nếu Hub có yêu cầu xoá SP đang bán của shop này MÀ người dùng đã gõ xác nhận số lượng ở Product Man, check đơn tự xoá DẦN qua các lượt ghé (xem IXoaSpTheoYeuCauHub,
+// plans/2026-12-03-xoa-nhieu-sp-qua-check-don.md). Cùng khuôn an toàn với DongBoSanPhamAsync: bước phụ, KHÔNG ném (trừ huỷ của người dùng), không đổi kết quả shop / cờ captcha, bỏ qua khi captcha hoặc thân shop chưa
+// chạy trọn, có hạn cứng.
+//
+// KHÔNG BAO GIỜ đọc trọn danh sách SP (live / bản nháp) ở bước này — trước cũng như sau khi xoá: mỗi lượt ghé chỉ một loại tải nặng lên Shopee. Trước xoá chỉ: shop_info (xác minh shop) → Hub lọc lại → giữ chỗ → hỏi Hub trước mỗi lô.
+// Sau mỗi lô coi theo gói trả về của Shopee (200 + code 0 = đã xoá; từ chối rõ = chưa xoá; không rõ = attempted) và BÁO HUB NGAY (/progress). Xác nhận lại yêu cầu unconfirmed chỉ kiểm từng SP, có trần và cách quãng.
 internal sealed partial class ShopFlowRunner
 {
     private readonly IXoaSpTheoYeuCauHub? _xoaSpHub;
 
-    /// <summary>HẠN CỨNG của cả bước xoá (đọc live + tối đa 50 lô + đọc lại): quá thì dừng, báo "không xác nhận được" nếu đã gửi lệnh xoá.</summary>
-    internal TimeSpan HanCungXoaSp { get; set; } = TimeSpan.FromMinutes(25);
+    /// <summary>HẠN CỨNG của cả bước xoá (quota ngân sách 3 phút + chờ Hub): quá thì dừng; lô đang bay thì báo "không rõ" (attempted) nếu còn báo được.</summary>
+    internal TimeSpan HanCungXoaSp { get; set; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>Nghỉ giữa hai lần chạm Shopee của bước xoá (đọc trang, gửi lô, đọc lại). Production = <c>Task.Delay</c>; test tiêm bản không ngủ và ghi lại.</summary>
+    /// <summary>Nghỉ giữa hai lần chạm Shopee của bước xoá (giữa các lô / các lần kiểm). Production = <c>Task.Delay</c>; test tiêm bản không ngủ và ghi lại.</summary>
     internal Func<TimeSpan, CancellationToken, Task> NghiXoaSp { get; set; } = (d, ct) => Task.Delay(d, ct);
 
     /// <summary>Hạn chờ gói <c>productDelete</c> — mặc định <see cref="OrdersBridgeChannel.ChoChang.ProductDelete"/>; CHỈ test rút ngắn.</summary>
     internal TimeSpan HanChoXoaSp { get; set; } = OrdersBridgeChannel.ChoChang.ProductDelete;
 
-    /// <summary>TRẦN CỨNG số trang mỗi lần đọc danh sách (chặn vòng lặp vô tận khi con trỏ lặp). Trần thật của một lần đọc suy từ Total + cỡ trang của trang đầu (<see cref="SoTrangUocTinh"/> + <see cref="TrangDuPhongDocXoa"/>),
-    /// không vượt trần này — shop tối đa 3000 SP / 48 mỗi trang = 63 trang vẫn lọt.</summary>
-    internal const int TranCungTrangDocXoa = 120;
+    /// <summary>QUOTA mỗi lượt ghé: tối đa chừng này SP (5 lô × 20) — hết cái này HOẶC <see cref="NganSachXoaMoiLuotGhe"/> trước thì dừng, phần còn lại để lượt ghé sau. Ước lượng an toàn, chưa biết ngưỡng 429 của API xoá — chỉnh sau khi chạy thật.</summary>
+    internal const int TranSpXoaMoiLuotGhe = 100;
 
-    /// <summary>Số trang dư cho phép ngoài ceil(Total / cỡ trang) (SP mới thêm / xoá giữa lúc đọc làm Total lệch).</summary>
-    internal const int TrangDuPhongDocXoa = 3;
+    /// <summary>NGÂN SÁCH thời gian của phần xoá trong một lượt ghé: không bắt đầu lô mới khi đã dùng chừng này (kể từ lúc bắt đầu gửi lô đầu của bước).</summary>
+    internal static readonly TimeSpan NganSachXoaMoiLuotGhe = TimeSpan.FromMinutes(3);
 
-    /// <summary>Cỡ trang live mặc định của Seller Centre khi gói trả không nói cỡ trang.</summary>
-    internal const int CoTrangLiveMacDinh = 48;
+    /// <summary>Ngân sách thời gian đang áp dụng (mặc định <see cref="NganSachXoaMoiLuotGhe"/>); CHỈ test rút ngắn.</summary>
+    internal TimeSpan NganSachXoa { get; set; } = NganSachXoaMoiLuotGhe;
 
-    /// <summary>Số trang ước tính của danh sách DRAFT khi chưa đọc (bản nháp thường rất ít) — cộng vào số trang đọc-hết để so với số id khi chọn kiểm từng SP sau khi xoá.</summary>
-    internal const int TrangDraftUocTinh = 1;
+    /// <summary>Số lượt ghé kế tiếp của shop mà bước xoá bị BỎ QUA sau khi gặp 429 / 403 / chặn / captcha / đăng nhập ở lệnh xoá hoặc lúc kiểm. Lượt ghé thứ 3 sau đó xoá tiếp.</summary>
+    internal const int LuotNghiSauPhanhXoa = 2;
 
-    /// <summary>Ước số trang của một danh sách: ceil(total / cỡ trang) (≥ 1; cỡ trang ≤ 0 → <see cref="CoTrangLiveMacDinh"/>).</summary>
-    internal static int SoTrangUocTinh(long? total, int coTrang)
-    {
-        var size = coTrang > 0 ? coTrang : CoTrangLiveMacDinh;
-        return total is > 0 ? (int)Math.Min(int.MaxValue / 2, (total.Value + size - 1) / size) : 1;
-    }
+    /// <summary>Yêu cầu có TỪNG này SP trở xuống thì kiểm từng SP (<c>get_product_info</c>) TRƯỚC khi xoá — chỉ để bỏ SP "đã mất trước khi xoá" (ton=false). Nhiều hơn thì không kiểm gì (không đọc danh sách, không kiểm từng SP).</summary>
+    internal const int TranSpKiemTungSpTruocXoa = 5;
+
+    /// <summary>Xác nhận lại yêu cầu <c>unconfirmed</c>: kiểm TỐI ĐA chừng này SP mỗi lần (mỗi SP một lần hỏi live, ton=false mới hỏi thêm bản nháp) — KHÔNG đọc danh sách.</summary>
+    internal const int TranIdXacNhanLaiMoiLuot = 10;
+
+    /// <summary>Xác nhận lại cùng MỘT yêu cầu cách nhau ít nhất chừng này (theo bộ nhớ của phiên; khởi động lại thì được thử lại).</summary>
+    internal static readonly TimeSpan GianCachXacNhanLai = TimeSpan.FromHours(6);
+
+    /// <summary>Nghỉ giữa các lô xoá / các lần kiểm: ngẫu nhiên trong [<see cref="NghiXoaToiThieu"/>, <see cref="NghiXoaToiDa"/>].</summary>
+    internal static readonly TimeSpan NghiXoaToiThieu = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan NghiXoaToiDa = TimeSpan.FromSeconds(6);
 
     /// <summary>Bước xoá đã gặp lỗi chặn / 429 / đăng nhập / captcha / hết giờ ở một lần đọc hay kiểm: KHÔNG gửi thêm request Shopee nào nữa trong bước (tương đương <see cref="HuongSauViec.DungKhongGhiThem"/>).</summary>
     private bool _xoaDung;
 
-    /// <summary>Số trang live ước tính (từ trang đầu của lần đọc trước khi xoá) — căn cứ chọn "kiểm từng SP" thay vì đọc hết danh sách.</summary>
-    private int _xoaSoTrangLive = 1;
+    /// <summary>Nhãn shop của bước xoá đang chạy (để đặt phanh).</summary>
+    private string _xoaShop = "";
 
-    /// <summary>Nghỉ giữa các lô xoá / các trang đọc: ngẫu nhiên trong [<see cref="NghiXoaToiThieu"/>, <see cref="NghiXoaToiDa"/>].</summary>
-    internal static readonly TimeSpan NghiXoaToiThieu = TimeSpan.FromSeconds(3);
-    internal static readonly TimeSpan NghiXoaToiDa = TimeSpan.FromSeconds(6);
+    /// <summary>Phanh theo shop: số lượt ghé kế tiếp còn phải bỏ bước xoá (đặt <see cref="LuotNghiSauPhanhXoa"/> khi dính 429 / chặn).</summary>
+    private readonly Dictionary<string, int> _phanhXoa = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Chờ cho Shopee cập nhật trước khi đọc lại sau khi xoá (khớp <c>settleMs</c> của lõi seller-sync) và số lần đọc lại tối đa (<c>settleTries</c>).</summary>
-    internal static readonly TimeSpan ChoSauXoa = TimeSpan.FromSeconds(3);
-    internal const int SoLanDocLaiSauXoa = 2;
+    /// <summary>Sổ xác nhận lại theo yêu cầu: lần thử cuối, các id đã kiểm (không kiểm lại), các id đã kết luận "đã xoá".</summary>
+    private sealed class SoXacNhanLai
+    {
+        public DateTime LanCuoi = DateTime.MinValue;
+        public readonly HashSet<long> DaKiem = new();
+        public readonly HashSet<long> DaXoa = new();
+    }
+
+    private readonly Dictionary<long, SoXacNhanLai> _xacNhanLai = new();
+
+    /// <summary>Việc xoá của lượt ghé này (đã quyết TRƯỚC khi đồng bộ SP để đồng bộ nhường lượt): yêu cầu pending còn phần chưa xoá, hoặc yêu cầu unconfirmed cần xác nhận lại (kèm các id sẽ kiểm lượt này).</summary>
+    private sealed record ViecXoaSp(YeuCauXoaSp? Xoa, YeuCauXacNhanLaiXoaSp? XacNhanLai, IReadOnlyList<long> IdKiem);
 
     private Task NghiNgauNhienXoaAsync(CancellationToken ct)
         => NghiXoaSp(TimeSpan.FromMilliseconds(RngGhe.Next((int)NghiXoaToiThieu.TotalMilliseconds, (int)NghiXoaToiDa.TotalMilliseconds + 1)), ct);
 
-    private async Task XoaSpTheoYeuCauAsync(string shopLogin, CancellationToken ct)
+    private void DatPhanhXoa(string lyDo)
+    {
+        if (string.IsNullOrWhiteSpace(_xoaShop)) { return; }
+        _phanhXoa[_xoaShop] = LuotNghiSauPhanhXoa;
+        L($"Xoá SP: {lyDo} — phanh: bỏ bước xoá {LuotNghiSauPhanhXoa} lượt ghé kế của shop này.");
+    }
+
+    /// <summary>QUYẾT ĐỊNH (không đụng Shopee) lượt ghé này có việc xoá không — gọi TRƯỚC <see cref="DongBoSanPhamAsync"/>: có việc ⇒ đồng bộ SP nhường lượt (mỗi lượt ghé chỉ một loại tải nặng).
+    /// Có việc khi: (a) yêu cầu <c>pending</c> còn SP chưa xoá, hoặc (b) yêu cầu <c>unconfirmed</c> còn id phải xác nhận lại VÀ chưa bị cách quãng chặn (xác nhận lại luôn gửi ít nhất một request Shopee). Shop đang phanh ⇒ không có việc
+    /// (và trừ một lượt phanh). Báo Hub "vừa ghé shop" ở đây. Không ném (trừ huỷ của người dùng).</summary>
+    private async Task<ViecXoaSp?> TimViecXoaSpAsync(string shopLogin, CancellationToken ct)
     {
         var hub = _xoaSpHub;
-        if (hub is null || string.IsNullOrWhiteSpace(shopLogin)) { return; }
-        if (_ch.CaptchaSeen) { return; }
+        if (hub is null || string.IsNullOrWhiteSpace(shopLogin)) { return null; }
+        if (_ch.CaptchaSeen) { return null; }
         if (!_thanShopChayTron)
         {
             L("Xoá SP: bỏ qua — thân flow shop chưa chạy trọn (captcha / lỗi địa chỉ).");
-            return;
+            return null;
         }
 
+        try { hub.BaoGheShop(shopLogin); } catch (Exception ex) { L("Xoá SP: báo ghé shop lỗi — " + ex.Message); }
+        try
+        {
+            if (_phanhXoa.TryGetValue(shopLogin, out var con) && con > 0)
+            {
+                _phanhXoa[shopLogin] = con - 1;
+                L($"Xoá SP: bỏ qua lượt ghé này — đang phanh sau 429 / chặn (còn {con - 1} lượt nghỉ nữa).");
+                return null;
+            }
+
+            var tim = await ChayCoHanAsync(c => hub.TimYeuCauAsync(shopLogin, c), HanChoHoiApp, ct, "tìm yêu cầu xoá SP").ConfigureAwait(false);
+            if (tim.Xong && tim.KetQua is { SoDaGo: > 0 } yc) { return new ViecXoaSp(yc, null, []); }
+
+            var timXn = await ChayCoHanAsync(c => hub.TimYeuCauChuaXacNhanAsync(shopLogin, c), HanChoHoiApp, ct, "tìm yêu cầu xoá chưa xác nhận").ConfigureAwait(false);
+            if (timXn.Xong && timXn.KetQua is { } xn && xn.IdDaGui.Count > 0)
+            {
+                var ids = ChonIdXacNhanLai(xn);
+                if (ids.Count > 0) { return new ViecXoaSp(null, xn, ids); }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            L("Xoá SP: tìm việc xoá lỗi — " + ex.Message + " — bỏ qua bước này.");
+        }
+
+        return null;
+    }
+
+    /// <summary>Các id sẽ kiểm ở lần xác nhận lại này: chưa kiểm lần nào, tối đa <see cref="TranIdXacNhanLaiMoiLuot"/>; rỗng nếu cùng yêu cầu vừa được thử trong <see cref="GianCachXacNhanLai"/> hoặc đã kiểm hết.</summary>
+    private List<long> ChonIdXacNhanLai(YeuCauXacNhanLaiXoaSp xn)
+    {
+        if (_xacNhanLai.TryGetValue(xn.YeuCau.RequestId, out var so) && DongHoGhe() - so.LanCuoi < GianCachXacNhanLai) { return []; }
+        so ??= new SoXacNhanLai();
+        return xn.IdDaGui.Distinct().Where(i => !so.DaKiem.Contains(i)).Take(TranIdXacNhanLaiMoiLuot).ToList();
+    }
+
+    private async Task XoaSpTheoYeuCauAsync(string shopLogin, ViecXoaSp viec, CancellationToken ct)
+    {
+        var hub = _xoaSpHub;
+        if (hub is null) { return; }
         _xoaDung = false;
-        _xoaSoTrangLive = 1;
+        _xoaShop = shopLogin;
+        var t0 = DongHoGhe();
         var captchaTruocBuoc = _ch.CaptchaSeen;
         string? tokenCuoi = null;
         try
         {
-            try { hub.BaoGheShop(shopLogin); } catch (Exception ex) { L("Xoá SP: báo ghé shop lỗi — " + ex.Message); }
-            var tim = await ChayCoHanAsync(c => hub.TimYeuCauAsync(shopLogin, c), HanChoHoiApp, ct, "tìm yêu cầu xoá SP").ConfigureAwait(false);
-            if (!tim.Xong || tim.KetQua is not { } yc) { return; }
-            if (yc.SoDaGo <= 0) { return; }
-
             using var han = CancellationTokenSource.CreateLinkedTokenSource(ct);
             han.CancelAfter(HanCungXoaSp);
             try
             {
-                await ChayXoaSpAsync(hub, yc, shopLogin, han.Token, ct, t => tokenCuoi = t).ConfigureAwait(false);
+                if (viec.XacNhanLai is { } xn) { await XacNhanLaiXoaSpAsync(hub, xn, viec.IdKiem, han.Token, ct, t => tokenCuoi = t).ConfigureAwait(false); }
+                else if (viec.Xoa is { } yc) { await ChayXoaSpAsync(hub, yc, han.Token, ct, t => tokenCuoi = t).ConfigureAwait(false); }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && han.IsCancellationRequested)
             {
@@ -98,23 +163,80 @@ internal sealed partial class ShopFlowRunner
         }
         finally
         {
+            ThoiGianGheSpCuoi += DongHoGhe() - t0;   // thời gian xoá trừ vào quãng nghỉ giữa hai shop như đồng bộ SP (nhịp vòng không dài thêm)
             _ch.DongProductSync();
             _ch.CaptchaSeen = captchaTruocBuoc;
         }
     }
 
-    private async Task ChayXoaSpAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, string shopLogin, CancellationToken han, CancellationToken ct, Action<string> datToken)
+    /// <summary>Xác nhận lại yêu cầu <c>unconfirmed</c> (lần xoá trước đã gửi lệnh mà chưa kết luận): KHÔNG đọc danh sách, chỉ kiểm TỪNG SP (<paramref name="idKiem"/> ≤ <see cref="TranIdXacNhanLaiMoiLuot"/>): id chỉ coi là đã xoá khi
+    /// <c>get_product_info</c> báo <c>ton=false</c> ở CẢ live lẫn bản nháp (<c>ton=true</c> / không biết ⇒ chưa kết luận — Shopee có thể vẫn trả product_info cho SP đã xoá). Chỉ khi MỌI id của yêu cầu đã kết luận "đã xoá" mới báo Hub
+    /// (verified); còn lại yêu cầu vẫn unconfirmed. Mỗi id kiểm tối đa một lần cho mỗi yêu cầu (theo phiên). Ghi nhật ký trạng thái product_info để học giá trị "đã xoá". Không ném (trừ huỷ / hạn cứng).</summary>
+    private async Task XacNhanLaiXoaSpAsync(IXoaSpTheoYeuCauHub hub, YeuCauXacNhanLaiXoaSp xn, IReadOnlyList<long> idKiem, CancellationToken han, CancellationToken ct, Action<string> datToken)
+    {
+        var yc = xn.YeuCau;
+        if (!_xacNhanLai.TryGetValue(yc.RequestId, out var so)) { _xacNhanLai[yc.RequestId] = so = new SoXacNhanLai(); }
+        so.LanCuoi = DongHoGhe();
+        var tatCa = xn.IdDaGui.Distinct().ToList();
+        L($"Xoá SP: yêu cầu #{yc.RequestId} đang chờ xác nhận ({tatCa.Count} SP đã gửi lệnh xoá) — kiểm {idKiem.Count} SP (không đọc danh sách).");
+
+        var kqShop = await DocShopInfoAsync(han, datToken).ConfigureAwait(false);
+        if (!kqShop.Ok)
+        {
+            L($"Xoá SP: không đọc được shop_info ({DongBoSanPham.MoTaLoi(kqShop.Loai)}) — không xác nhận lại.");
+            if (DongBoSanPham.LaLoiTatVongNgay(kqShop.Loai)) { DatPhanhXoa("shop_info bị chặn / 429"); }
+            return;
+        }
+
+        if (kqShop.ShopId != yc.SellerShopId)
+        {
+            L($"Xoá SP: shop đang mở (id {kqShop.ShopId}) KHÁC shop của yêu cầu (id {yc.SellerShopId}) — không xác nhận lại.");
+            return;
+        }
+
+        var dau = true;
+        foreach (var id in idKiem)
+        {
+            if (!dau) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
+            dau = false;
+            var live = await KiemMotSpAsync(id, false, han, datToken, "xác nhận lại").ConfigureAwait(false);
+            if (!live.Ok) { return; }
+            so.DaKiem.Add(id);
+            if (live.Ton != false) { continue; }   // ton=true / không biết ⇒ chưa kết luận
+            await NghiNgauNhienXoaAsync(han).ConfigureAwait(false);
+            var nhap = await KiemMotSpAsync(id, true, han, datToken, "xác nhận lại").ConfigureAwait(false);
+            if (!nhap.Ok) { return; }
+            if (nhap.Ton == false) { so.DaXoa.Add(id); }
+        }
+
+        if (tatCa.All(so.DaXoa.Contains))
+        {
+            var bao = new KetQuaBaoXoaSp(tatCa, [], tatCa, true, false, $"check đơn xác nhận lại: đã xoá {tatCa.Count}/{tatCa.Count} (kiểm từng SP, ton=false ở live và bản nháp)");
+            await BaoXoaAsync(hub, yc, bao, ct).ConfigureAwait(false);
+            return;
+        }
+
+        L($"Xoá SP: yêu cầu #{yc.RequestId} CHƯA kết luận hết ({so.DaXoa.Count}/{tatCa.Count} SP đã xác nhận xoá, {so.DaKiem.Count} SP đã kiểm) — giữ nguyên chờ xác nhận.");
+    }
+
+    private async Task ChayXoaSpAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, CancellationToken han, CancellationToken ct, Action<string> datToken)
     {
         // 1) Đúng shop? shop_id Shopee đọc được PHẢI bằng shop_id của yêu cầu (seller shop id = shop_id Shopee).
         var kqShop = await DocShopInfoAsync(han, datToken).ConfigureAwait(false);
-        if (!kqShop.Ok) { L($"Xoá SP: không đọc được shop_info ({DongBoSanPham.MoTaLoi(kqShop.Loai)}) — không xoá."); return; }
+        if (!kqShop.Ok)
+        {
+            L($"Xoá SP: không đọc được shop_info ({DongBoSanPham.MoTaLoi(kqShop.Loai)}) — không xoá.");
+            if (DongBoSanPham.LaLoiTatVongNgay(kqShop.Loai)) { DatPhanhXoa("shop_info bị chặn / 429"); }
+            return;
+        }
+
         if (kqShop.ShopId != yc.SellerShopId)
         {
             L($"Xoá SP: shop đang mở (id {kqShop.ShopId}) KHÁC shop của yêu cầu (id {yc.SellerShopId}) — không xoá.");
             return;
         }
 
-        // 2) Danh sách đủ điều kiện (Hub lọc lại) — KHÔNG BAO GIỜ nhiều hơn số người dùng đã gõ.
+        // 2) Phần CÒN LẠI đủ điều kiện (Hub lọc lại; SP đã có kết quả ở các lượt trước không trả lại) — KHÔNG BAO GIỜ nhiều hơn số người dùng đã gõ.
         var hoi = await ChayCoHanAsync(c => hub.LayDanhSachXoaAsync(yc, c), HanChoHoiApp, ct, "lấy danh sách SP cần xoá").ConfigureAwait(false);
         if (!hoi.Xong || hoi.KetQua is not { Count: > 0 } ds) { return; }
         var duDieuKien = ds.Distinct().ToList();
@@ -124,126 +246,127 @@ internal sealed partial class ShopFlowRunner
             return;
         }
 
-        // 3) Giữ chỗ (extension seller-sync không được xoá song song).
+        // 3) Giữ chỗ (extension seller-sync không được xoá song song). Luôn NHẢ khi hết lượt ghé (còn phần chưa xoá thì lượt sau / extension giữ được; Hub đã chốt thì nhả không làm gì).
         var giu = await ChayCoHanAsync(c => hub.GiuChoAsync(yc, c), HanChoHoiApp, ct, "giữ chỗ yêu cầu xoá").ConfigureAwait(false);
         if (!giu.Xong || !giu.KetQua) { L($"Xoá SP: không giữ chỗ được yêu cầu #{yc.RequestId} (bên khác đang xử lý / không còn chờ) — không xoá."); return; }
 
-        // Từ đây tới lúc gửi lệnh xoá ĐẦU TIÊN: bỏ giữa chừng (lỗi đọc, 429, huỷ, hạn cứng, Hub không cho) thì phải NHẢ giữ chỗ để user xoá bằng extension ngay (không bị khoá tới hết lease).
-        var canNha = true;
         try
         {
-            await XoaSauKhiGiuChoAsync(hub, yc, duDieuKien, han, ct, datToken, () => canNha = false).ConfigureAwait(false);
+            await XoaTheoPhanAsync(hub, yc, duDieuKien, han, ct, datToken).ConfigureAwait(false);
         }
         finally
         {
-            if (canNha)
-            {
-                var nha = await ChayCoHanAsync(c => hub.NhaChoAsync(yc, c), HanChoHoiApp, CancellationToken.None, "nhả giữ chỗ yêu cầu xoá").ConfigureAwait(false);
-                L(nha.Xong && nha.KetQua ? $"Xoá SP: đã nhả giữ chỗ yêu cầu #{yc.RequestId} (chưa xoá gì)." : $"Xoá SP: KHÔNG nhả được giữ chỗ yêu cầu #{yc.RequestId} — tự hết hạn sau vài chục phút.");
-            }
+            var nha = await ChayCoHanAsync(c => hub.NhaChoAsync(yc, c), HanChoHoiApp, CancellationToken.None, "nhả giữ chỗ yêu cầu xoá").ConfigureAwait(false);
+            L(nha.Xong && nha.KetQua ? $"Xoá SP: đã nhả giữ chỗ yêu cầu #{yc.RequestId}." : $"Xoá SP: không nhả được giữ chỗ yêu cầu #{yc.RequestId} (đã chốt / tự hết hạn sau vài chục phút).");
         }
     }
 
-    private async Task XoaSauKhiGiuChoAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, List<long> duDieuKien, CancellationToken han, CancellationToken ct, Action<string> datToken, Action daGuiLenh)
+    private async Task XoaTheoPhanAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, List<long> duDieuKien, CancellationToken han, CancellationToken ct, Action<string> datToken)
     {
-        // 4) Đang bán thật? Trang live ĐẦU cho biết Total + cỡ trang ⇒ ước số trang đọc-hết; ít id hơn số trang thì kiểm từng SP (checkProduct) rẻ hơn.
-        var kqTrang0 = await GuiViecXoaAsync(new ViecTrangSp("live", null, 0, 0), han, datToken).ConfigureAwait(false);
-        if (kqTrang0.Trang is not { Ok: true, SoKhongDocDuoc: 0 } trang0)
-        {
-            L($"Xoá SP: không đọc được trang danh sách đang bán ({kqTrang0.LoiChu ?? "dữ liệu không dùng được"}) — không xoá gì.");
-            return;
-        }
+        var t0 = DongHoGhe();
+        var canXoa = duDieuKien;
 
-        _xoaSoTrangLive = SoTrangUocTinh(trang0.Total, trang0.Size > 0 ? trang0.Size : trang0.Items.Count);
-        var canXoa = new List<long>();
-        var khongConLive = new List<long>();
-        if (!string.IsNullOrEmpty(trang0.Tiep) && duDieuKien.Count <= _xoaSoTrangLive)
+        // 4) Yêu cầu ít SP (≤ TranSpKiemTungSpTruocXoa): kiểm từng SP, CHỈ để bỏ SP không còn đang bán (ton=false) / không biết (null) — báo "chưa xoá", không gửi lệnh xoá cho chúng.
+        if (duDieuKien.Count <= TranSpKiemTungSpTruocXoa)
         {
-            L($"Xoá SP: {duDieuKien.Count} SP ≤ ~{_xoaSoTrangLive} trang danh sách — kiểm từng SP thay vì đọc hết.");
-            var trangDau = trang0.Items.Select(i => i.ItemId).ToHashSet();
-            var first = true;
+            canXoa = [];
+            var khongXoa = new List<long>();
+            var dau = true;
             foreach (var id in duDieuKien)
             {
-                if (trangDau.Contains(id)) { canXoa.Add(id); continue; }
-                if (!first) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
-                first = false;
-                var k = await KiemMotSpAsync(id, false, han, datToken).ConfigureAwait(false);
+                if (!dau) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
+                dau = false;
+                var k = await KiemMotSpAsync(id, false, han, datToken, "trước xoá").ConfigureAwait(false);
                 if (!k.Ok) { L("Xoá SP: kiểm SP lỗi — dừng, không xoá gì."); return; }
-                if (k.Ton == true) { canXoa.Add(id); } else { khongConLive.Add(id); }   // false = không còn đang bán; null = không biết ⇒ KHÔNG đụng tới
+                if (k.Ton == true) { canXoa.Add(id); } else { khongXoa.Add(id); }   // false = không còn đang bán; null = không biết ⇒ KHÔNG đụng tới
             }
-        }
-        else
-        {
-            var live = await DocHetDanhSachAsync("live", han, datToken, trang0).ConfigureAwait(false);
-            if (live is null) { L("Xoá SP: không đọc đủ danh sách đang bán — không xoá gì."); return; }
-            canXoa.AddRange(duDieuKien.Where(live.Contains));
-            khongConLive.AddRange(duDieuKien.Where(i => !live.Contains(i)));
+
+            L($"Xoá SP: yêu cầu #{yc.RequestId} — {duDieuKien.Count} SP đủ điều kiện, {canXoa.Count} đang bán, {khongXoa.Count} không còn đang bán / chưa rõ.");
+            if (khongXoa.Count > 0 && !await BaoTienDoAsync(hub, yc, new TienDoXoaSp([], khongXoa, []), ct).ConfigureAwait(false)) { return; }
         }
 
-        L($"Xoá SP: yêu cầu #{yc.RequestId} — {duDieuKien.Count} SP đủ điều kiện, {canXoa.Count} đang bán, {khongConLive.Count} không còn đang bán / chưa rõ.");
+        if (canXoa.Count == 0) { return; }
 
-        if (canXoa.Count == 0)
-        {
-            await BaoXoaAsync(hub, yc, new KetQuaBaoXoaSp([], khongConLive, [], true, false, $"không có SP nào còn đang bán trong {duDieuKien.Count} SP của yêu cầu"), ct).ConfigureAwait(false);
-            daGuiLenh();
-            return;
-        }
-
-        // 5) Từng lô (≤ 20): hỏi Hub lại + gia hạn giữ chỗ → xoá → nghỉ.
-        var daGui = new List<long>();
-        var lo2KetCuc = new Dictionary<long, KetCucLoXoa>();
+        // 5) QUOTA mỗi lượt ghé; từng lô (≤ 20): hỏi Hub lại + gia hạn giữ chỗ → xoá → BÁO HUB NGAY → nghỉ. Hết quota / ngân sách thì dừng, phần còn lại để lượt ghé sau.
+        var phanNay = canXoa.Take(TranSpXoaMoiLuotGhe).ToList();
+        if (canXoa.Count > phanNay.Count) { L($"Xoá SP: quota {TranSpXoaMoiLuotGhe} SP mỗi lượt ghé — {canXoa.Count - phanNay.Count} SP còn lại để lượt ghé sau."); }
+        var lo = XoaSpTheoYeuCau.ChiaLo(phanNay);
+        int daXoa = 0, chuaXoa = 0, khongRo = 0, soLoDaGui = 0;
         string? dungVi = null;
-        var lo = XoaSpTheoYeuCau.ChiaLo(canXoa);
         for (var i = 0; i < lo.Count; i++)
         {
             han.ThrowIfCancellationRequested();
-            if (i > 0) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
+            if (i > 0)
+            {
+                await NghiNgauNhienXoaAsync(han).ConfigureAwait(false);
+                if (DongHoGhe() - t0 >= NganSachXoa) { dungVi = $"hết ngân sách thời gian {NganSachXoa.TotalMinutes:0.##} phút của lượt ghé"; break; }
+            }
+
             var van = await ChayCoHanAsync(async c => await hub.VanDuocXoaAsync(yc, c).ConfigureAwait(false) && await hub.GiuChoAsync(yc, c).ConfigureAwait(false), HanChoHoiApp, ct, "hỏi Hub trước lô xoá").ConfigureAwait(false);
             if (!van.Xong || !van.KetQua) { dungVi = $"Hub không còn cho xoá trước lô {i + 1} (đã huỷ / bên khác giữ / không hỏi được)"; break; }
 
-            KetCucLoXoa kc; string? lyDo;
-            try { (kc, lyDo) = await GuiMotLoXoaAsync(lo[i], han, datToken).ConfigureAwait(false); }
-            catch (OperationCanceledException) { daGuiLenh(); throw; }       // huỷ giữa lúc gửi: lệnh CÓ THỂ đã tới Shopee ⇒ không nhả giữ chỗ
-            if (kc != KetCucLoXoa.ChuaGui) { daGuiLenh(); }                  // từ đây lệnh xoá CÓ THỂ đã tới Shopee: không nhả giữ chỗ nữa, báo kết quả thật
-            if (kc == KetCucLoXoa.ChuaGui) { dungVi = $"lô {i + 1} chưa gửi được: {lyDo}"; break; }
-            daGui.AddRange(lo[i]);
-            foreach (var id in lo[i]) { lo2KetCuc[id] = kc; }
-            if (kc != KetCucLoXoa.Ok) { dungVi = $"lô {i + 1}: {(kc == KetCucLoXoa.TuChoi ? "Shopee từ chối" : "không rõ kết quả")} ({lyDo})"; break; }
-        }
-
-        if (daGui.Count == 0)
-        {
-            L("Xoá SP: không gửi được lô nào — " + dungVi + ". Yêu cầu vẫn chờ.");
-            return;
-        }
-
-        // 6) Xác nhận: ít id thì kiểm từng SP (live + bản nháp), nhiều thì đọc lại cả danh sách. Id chỉ coi là mất khi vắng ở CẢ HAI; không biết ⇒ chưa xác nhận.
-        var conLai = await DocLaiSauXoaAsync(daGui, han, datToken).ConfigureAwait(false);
-        KetQuaBaoXoaSp bao;
-        if (conLai is null)
-        {
-            bao = new KetQuaBaoXoaSp([], [], daGui, false, dungVi is not null,
-                $"chưa xác nhận được kết quả xoá (đã gửi {daGui.Count} id)" + (dungVi is null ? "" : "; dừng: " + dungVi) + " — xác nhận lại sau");
-        }
-        else
-        {
-            var chuaKetLuan = conLai.Where(id => lo2KetCuc.GetValueOrDefault(id) is KetCucLoXoa.Ok or KetCucLoXoa.KhongRo).ToList();
-            if (chuaKetLuan.Count > 0)
+            XoaSpTheoYeuCau.GoiXoa goi;
+            try { goi = await GuiMotLoXoaAsync(lo[i], han, datToken).ConfigureAwait(false); }
+            catch (OperationCanceledException)
             {
-                bao = new KetQuaBaoXoaSp([], [], daGui, false, dungVi is not null,
-                    $"chưa kết luận: {chuaKetLuan.Count} SP Shopee báo đã xoá nhưng vẫn còn hiện / chưa kiểm được sau khi chờ" + (dungVi is null ? "" : "; dừng: " + dungVi) + " — xác nhận lại sau vài phút");
+                // Huỷ / hạn cứng giữa lúc gửi: lệnh CÓ THỂ đã tới Shopee ⇒ báo Hub "không rõ" (best-effort, không phụ thuộc ct đã huỷ) để lô không bị gửi lại mù.
+                await ChayCoHanAsync(c => hub.BaoTienDoAsync(yc, new TienDoXoaSp([], [], lo[i]), c), HanChoHoiApp, CancellationToken.None, "báo Hub lô đang bay").ConfigureAwait(false);
+                throw;
             }
-            else
+
+            if (goi.KetCuc == KetCucLoXoa.ChuaGui) { dungVi = $"lô {i + 1} chưa gửi được: {goi.LyDo}"; break; }
+            soLoDaGui++;
+            if (goi.LaChanTanSuat)
             {
-                var daXoa = daGui.Where(id => !conLai.Contains(id)).ToList();
-                var chua = conLai.Concat(khongConLive).Distinct().ToList();
-                var chuaGuiHet = canXoa.Count > daGui.Count;
-                bao = new KetQuaBaoXoaSp(daXoa, chua, daGui, true, dungVi is not null || chuaGuiHet,
-                    $"check đơn: đã xoá {daXoa.Count}/{duDieuKien.Count}; còn {chua.Count} chưa xoá" + (dungVi is null ? "" : "; dừng: " + dungVi));
+                // 429 / 403: lô này CHƯA xoá nhưng sẽ thử lại ⇒ KHÔNG báo gì (Hub giữ chưa có kết quả), dừng ngay và phanh.
+                dungVi = $"lô {i + 1}: Shopee giới hạn / chặn ({goi.LyDo})";
+                _xoaDung = true;
+                DatPhanhXoa("lệnh xoá bị Shopee giới hạn / chặn");
+                break;
+            }
+
+            var captcha = _ch.CaptchaSeen;   // trang xác minh hiện ra giữa lúc xoá: lô CÓ THỂ đã xoá ⇒ báo "không rõ", rồi dừng và phanh
+            var td = captcha ? new TienDoXoaSp([], [], lo[i]) : PhanLoaiLo(lo[i], goi);
+            daXoa += td.DaXoa.Count; chuaXoa += td.ChuaXoa.Count; khongRo += td.DaGui.Count;
+            if (!await BaoTienDoAsync(hub, yc, td, ct).ConfigureAwait(false)) { dungVi = $"không báo được Hub tiến độ lô {i + 1}"; break; }
+            if (captcha) { dungVi = $"lô {i + 1}: trang xác minh / captcha"; _xoaDung = true; DatPhanhXoa("captcha giữa lúc xoá"); break; }
+            if (goi.KetCuc is KetCucLoXoa.TuChoi or KetCucLoXoa.KhongRo) { dungVi = $"lô {i + 1}: {(goi.KetCuc == KetCucLoXoa.TuChoi ? "Shopee từ chối" : "không rõ kết quả")} ({goi.LyDo})"; break; }
+        }
+
+        L($"Xoá SP: yêu cầu #{yc.RequestId} — lượt ghé này gửi {soLoDaGui} lô: đã xoá {daXoa}, chưa xoá {chuaXoa}, không rõ {khongRo}" + (dungVi is null ? "." : "; dừng: " + dungVi + "."));
+    }
+
+    /// <summary>Chia kết cục của MỘT lô thành tiến độ báo Hub: ok ⇒ đã xoá cả lô; lỗi theo id đọc được ⇒ id lỗi chưa xoá, còn lại đã xoá; Shopee từ chối rõ ⇒ chưa xoá cả lô; không rõ (kể cả lỗi theo id không phân biệt được) ⇒ attempted cả lô.</summary>
+    internal static TienDoXoaSp PhanLoaiLo(IReadOnlyList<long> lo, XoaSpTheoYeuCau.GoiXoa goi)
+    {
+        switch (goi.KetCuc)
+        {
+            case KetCucLoXoa.Ok:
+                return new TienDoXoaSp(lo, [], []);
+            case KetCucLoXoa.MotPhan when goi.IdLoi is { Count: > 0 } loi && loi.All(lo.Contains):
+                return new TienDoXoaSp(lo.Where(i => !loi.Contains(i)).ToList(), loi, []);
+            case KetCucLoXoa.TuChoi:
+                return new TienDoXoaSp([], lo, []);
+            default:
+                return new TienDoXoaSp([], [], lo);
+        }
+    }
+
+    /// <summary>Báo Hub tiến độ một lô (thử hai lần). false = không báo được (dừng bước: kết quả đã xoá chưa ghi nhận thì Hub còn coi là chưa xoá và lượt sau sẽ gửi lại — Shopee từ chối id đã mất thì ghi "chưa xoá", vô hại).</summary>
+    private async Task<bool> BaoTienDoAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, TienDoXoaSp td, CancellationToken ct)
+    {
+        for (var lan = 0; lan < 2; lan++)
+        {
+            var r = await ChayCoHanAsync(c => hub.BaoTienDoAsync(yc, td, c), HanChoGoiApp, ct, "báo tiến độ xoá SP").ConfigureAwait(false);
+            if (r.Xong && r.KetQua)
+            {
+                L($"Xoá SP: đã báo Hub tiến độ yêu cầu #{yc.RequestId} (xoá {td.DaXoa.Count}, chưa xoá {td.ChuaXoa.Count}, không rõ {td.DaGui.Count}).");
+                return true;
             }
         }
 
-        await BaoXoaAsync(hub, yc, bao, ct).ConfigureAwait(false);
+        L($"Xoá SP: BÁO TIẾN ĐỘ THẤT BẠI cho yêu cầu #{yc.RequestId} (xoá {td.DaXoa.Count}, chưa xoá {td.ChuaXoa.Count}, không rõ {td.DaGui.Count}) — dừng bước.");
+        return false;
     }
 
     private async Task BaoXoaAsync(IXoaSpTheoYeuCauHub hub, YeuCauXoaSp yc, KetQuaBaoXoaSp bao, CancellationToken ct)
@@ -255,7 +378,7 @@ internal sealed partial class ShopFlowRunner
     }
 
     /// <summary>Gửi MỘT lô xuống extension (<c>deleteLiveItems</c>) và chờ gói <c>productDelete</c> đúng token. Lỗi chặng (hết giờ / cầu nối rớt) ⇒ <see cref="KetCucLoXoa.KhongRo"/> (đã có thể gửi). Huỷ / hạn cứng thì ném.</summary>
-    private async Task<(KetCucLoXoa KetCuc, string? LyDo)> GuiMotLoXoaAsync(IReadOnlyList<long> ids, CancellationToken han, Action<string> datToken)
+    private async Task<XoaSpTheoYeuCau.GoiXoa> GuiMotLoXoaAsync(IReadOnlyList<long> ids, CancellationToken han, Action<string> datToken)
     {
         var token = Guid.NewGuid().ToString("N");
         datToken(token);
@@ -264,7 +387,7 @@ internal sealed partial class ShopFlowRunner
             var tcs = _ch.ArmProductDelete(token);
             await _ch.SendAsync(new { action = "deleteLiveItems", token, ids }).ConfigureAwait(false);
             var json = await _ch.AwaitAsync(tcs, HanChoXoaSp, han).ConfigureAwait(false);
-            if (json is null && _ch.CaptchaSeen) { return (KetCucLoXoa.KhongRo, "trang xác minh/captcha hiện ra giữa lúc xoá"); }
+            if (json is null && _ch.CaptchaSeen) { return new XoaSpTheoYeuCau.GoiXoa(KetCucLoXoa.KhongRo, "trang xác minh/captcha hiện ra giữa lúc xoá"); }
             return XoaSpTheoYeuCau.PhanTichGoiXoa(json);
         }
         catch (OperationCanceledException) { throw; }
@@ -272,11 +395,11 @@ internal sealed partial class ShopFlowRunner
         {
             L("Xoá SP: lỗi chặng gửi lô — " + ex.Message);
             await HuyDongBoSpBestEffortAsync(token).ConfigureAwait(false);
-            return (KetCucLoXoa.KhongRo, ex.Message);
+            return new XoaSpTheoYeuCau.GoiXoa(KetCucLoXoa.KhongRo, ex.Message);
         }
     }
 
-    /// <summary>MỘT việc đọc / kiểm tới extension, có phanh: lỗi bất kỳ (429, chặn, đăng nhập, captcha, hết giờ…) ⇒ đặt <see cref="_xoaDung"/> và từ đó MỌI việc kế tiếp trả lỗi NGAY, không gửi gì tới Shopee.</summary>
+    /// <summary>MỘT việc kiểm tới extension, có phanh: lỗi bất kỳ (429, chặn, đăng nhập, captcha, hết giờ…) ⇒ đặt <see cref="_xoaDung"/> (từ đó MỌI việc kế tiếp trả lỗi NGAY, không gửi gì tới Shopee) và, với lỗi chặn / 429, đặt phanh của shop.</summary>
     private async Task<KetQuaViecSp> GuiViecXoaAsync(ViecGheSp viec, CancellationToken han, Action<string> datToken)
     {
         if (_xoaDung)
@@ -290,114 +413,24 @@ internal sealed partial class ShopFlowRunner
         if (kq.Loi || _ch.CaptchaSeen)
         {
             _xoaDung = true;
-            L($"Xoá SP: {DongBoSanPham.MoTaLoi(kq.Loai)} khi đọc / kiểm Shopee ({kq.LoiChu}) — dừng bước, không gửi thêm request nào.");
+            L($"Xoá SP: {DongBoSanPham.MoTaLoi(kq.Loai)} khi kiểm Shopee ({kq.LoiChu}) — dừng bước, không gửi thêm request nào.");
+            if (DongBoSanPham.LaLoiTatVongNgay(kq.Loai) || _ch.CaptchaSeen) { DatPhanhXoa("kiểm SP bị chặn / 429"); }
         }
 
         return kq;
     }
 
-    /// <summary>Kiểm MỘT SP (<c>checkProduct</c>): Ok=false ⇒ lỗi (đã dừng bước); Ton true = còn, false = không còn, null = không biết (KHÔNG BAO GIỜ coi là đã xoá).</summary>
-    private async Task<(bool Ok, bool? Ton)> KiemMotSpAsync(long itemId, bool laDraft, CancellationToken han, Action<string> datToken)
+    /// <summary>Kiểm MỘT SP (<c>checkProduct</c>): Ok=false ⇒ lỗi (đã dừng bước); Ton true = còn, false = không còn, null = không biết (KHÔNG BAO GIỜ coi là đã xoá). GHI NHẬT KÝ mọi lần kiểm (ton / code / trạng thái product_info)
+    /// — để học giá trị trạng thái "đã xoá" của Shopee (get_product_info có thể vẫn trả product_info cho SP đã xoá). <paramref name="boiCanh"/> = "trước xoá" / "xác nhận lại".</summary>
+    private async Task<(bool Ok, bool? Ton)> KiemMotSpAsync(long itemId, bool laDraft, CancellationToken han, Action<string> datToken, string boiCanh)
     {
         var kq = await GuiViecXoaAsync(new ViecKiemSp(itemId, laDraft, false), han, datToken).ConfigureAwait(false);
-        return kq.Kiem is { Ok: true } k ? (true, k.Ton) : (false, null);
-    }
-
-    /// <summary>Đọc HẾT một danh sách (<c>live</c> theo con trỏ / <c>draft</c> theo số trang), mỗi trang một lệnh, nghỉ ngẫu nhiên giữa các trang. <paramref name="trangDauSan"/> = trang đầu đã đọc (live) — không đọc lại.
-    /// Trần số trang = ceil(Total / cỡ trang) + <see cref="TrangDuPhongDocXoa"/> (từ trang đầu), không vượt <see cref="TranCungTrangDocXoa"/>. null = không đọc đủ (lỗi trang, dòng không đọc được id, vượt trần trang, tổng không khớp).</summary>
-    private async Task<HashSet<long>?> DocHetDanhSachAsync(string list, CancellationToken han, Action<string> datToken, KetQuaTrangSp? trangDauSan = null)
-    {
-        var ids = new HashSet<long>();
-        string? tiep = null;
-        long? tong = null;
-        var tran = TranCungTrangDocXoa;
-        for (var trang = 0; trang < tran; trang++)
+        if (kq.Kiem is { Ok: true } k)
         {
-            KetQuaTrangSp? t;
-            if (trang == 0 && trangDauSan is not null) { t = trangDauSan; }
-            else
-            {
-                if (trang > 0) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
-                var viec = list == "live"
-                    ? new ViecTrangSp("live", tiep, 0, 0)
-                    : new ViecTrangSp("draft", null, trang + 1, 0);
-                t = (await GuiViecXoaAsync(viec, han, datToken).ConfigureAwait(false)).Trang;
-            }
-
-            if (t is null || !t.Ok)
-            {
-                L($"Xoá SP: đọc danh sách {list} lỗi — {t?.Loi ?? "không có dữ liệu"}.");
-                return null;
-            }
-
-            if (t.SoKhongDocDuoc > 0) { L($"Xoá SP: danh sách {list} có {t.SoKhongDocDuoc} dòng không đọc được id — không tin."); return null; }
-            foreach (var sp in t.Items) { ids.Add(sp.ItemId); }
-            if (tong is null)
-            {
-                tong = t.Total;
-                if (t.Total is > 0) { tran = Math.Min(TranCungTrangDocXoa, SoTrangUocTinh(t.Total, t.Size > 0 ? t.Size : t.Items.Count) + TrangDuPhongDocXoa); }
-            }
-
-            if (list == "live")
-            {
-                tiep = t.Tiep;
-                if (string.IsNullOrEmpty(tiep)) { return TongKhop(ids, tong) ? ids : null; }
-            }
-            else if (t.Items.Count == 0 || (tong is { } n && ids.Count >= n))
-            {
-                return ids;
-            }
+            L($"Xoá SP: kiểm {itemId}{(laDraft ? " (nháp)" : "")} {boiCanh} → ton={(k.Ton is { } t ? (t ? "true" : "false") : "null")}, code={(k.Code is { } c ? c.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null")}, trạng thái {k.TrangThai ?? "(không có)"}");
+            return (true, k.Ton);
         }
 
-        L($"Xoá SP: danh sách {list} dài quá {tran} trang — không đọc đủ.");
-        return null;
-    }
-
-    private static bool TongKhop(HashSet<long> ids, long? tong) => tong is not { } n || ids.Count >= n;
-
-    /// <summary>Sau khi xoá: chờ rồi xác nhận (tối đa <see cref="SoLanDocLaiSauXoa"/> lần cho tới khi hết id còn lại). Ít id (≤ số trang live ước tính + <see cref="TrangDraftUocTinh"/>) ⇒ kiểm TỪNG SP (live rồi bản nháp);
-    /// nhiều ⇒ đọc lại cả live + bản nháp. Trả các id ĐÃ GỬI mà còn hiện HOẶC chưa biết (không bao giờ coi "không biết" là đã xoá); null = đọc / kiểm lỗi (đã dừng bước).</summary>
-    private async Task<List<long>?> DocLaiSauXoaAsync(IReadOnlyList<long> daGui, CancellationToken han, Action<string> datToken)
-    {
-        var tungSp = daGui.Count <= _xoaSoTrangLive + TrangDraftUocTinh;
-        List<long>? con = null;
-        var conLai = daGui.ToList();
-        for (var lan = 0; lan < SoLanDocLaiSauXoa; lan++)
-        {
-            await NghiXoaSp(ChoSauXoa, han).ConfigureAwait(false);
-            if (tungSp)
-            {
-                var tiep = new List<long>();
-                var dau = true;
-                foreach (var id in conLai)
-                {
-                    if (!dau) { await NghiNgauNhienXoaAsync(han).ConfigureAwait(false); }
-                    dau = false;
-                    var live = await KiemMotSpAsync(id, false, han, datToken).ConfigureAwait(false);
-                    if (!live.Ok) { return null; }
-                    if (live.Ton == true) { tiep.Add(id); continue; }
-                    await NghiNgauNhienXoaAsync(han).ConfigureAwait(false);
-                    var nhap = await KiemMotSpAsync(id, true, han, datToken).ConfigureAwait(false);
-                    if (!nhap.Ok) { return null; }
-                    if (live.Ton is null || nhap.Ton is not false) { tiep.Add(id); }
-                }
-
-                conLai = tiep;
-                con = tiep;
-            }
-            else
-            {
-                var live = await DocHetDanhSachAsync("live", han, datToken).ConfigureAwait(false);
-                if (live is null) { return null; }
-                await NghiNgauNhienXoaAsync(han).ConfigureAwait(false);
-                var nhap = await DocHetDanhSachAsync("draft", han, datToken).ConfigureAwait(false);
-                if (nhap is null) { return null; }
-                con = daGui.Where(id => live.Contains(id) || nhap.Contains(id)).ToList();
-            }
-
-            if (con.Count == 0) { return con; }
-        }
-
-        return con;
+        return (false, null);
     }
 }

@@ -26,7 +26,8 @@ public sealed record KetQuaTrangSp(
     bool Ok, string? Loai, string? Loi, IReadOnlyList<SanPhamAnhChup> Items, string? Tiep, long? Total, int Size, int SoDong, int SoKhongDocDuoc, int SoThieuKhoaSku, string? PageInfo);
 
 /// <summary>Kết quả kiểm MỘT SP (gói <c>productCheck</c>): <see cref="Ton"/> true = còn, false = không còn, null = không biết. <c>Ok = false</c> ⇒ lỗi chặn / đăng nhập kèm <see cref="Loai"/>.</summary>
-public sealed record KetQuaKiemSp(bool Ok, string? Loai, string? Loi, bool? Ton, int? Code);
+/// <see cref="TrangThai"/> = (tuỳ chọn) vài trường vô hướng trạng thái của <c>product_info</c> đã định dạng sẵn <c>{status:4, …}</c> — CHỈ để ghi nhật ký (học giá trị "đã xoá" của Shopee), KHÔNG ảnh hưởng <see cref="Ton"/>.</summary>
+public sealed record KetQuaKiemSp(bool Ok, string? Loai, string? Loi, bool? Ton, int? Code, string? TrangThai = null);
 
 /// <summary>Kết cục MỘT việc (đúng một trong <see cref="Trang"/> / <see cref="Kiem"/> khác null, theo loại việc).</summary>
 public sealed record KetQuaViecSp(ViecGheSp Viec, KetQuaTrangSp? Trang, KetQuaKiemSp? Kiem)

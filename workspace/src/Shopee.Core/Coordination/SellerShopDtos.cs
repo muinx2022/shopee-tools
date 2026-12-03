@@ -287,16 +287,26 @@ public static class SellerShopDeleteModes
 /// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/delete-requests: <see cref="ItemIds"/> (1..<see cref="SellerShopLimits.MaxDeleteItems"/>,
 /// không trùng, đều thuộc shop) + <see cref="Days"/> (1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>) = số ngày "không bán được" mà app đang lọc.
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/>: null / thiếu = <see cref="SellerShopDeleteModes.Unsold"/> (app cũ); mode lạ → 400 <c>mode</c>. Với <see cref="SellerShopDeleteModes.Manual"/> Hub bỏ qua <see cref="Days"/> (lưu 0).</summary>
-public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null, int? ConfirmedCount = null);
+public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null, int? ConfirmedCount = null, bool MergeWithPending = false);
+
+/// <summary>Luật thuần của GỘP yêu cầu xoá (<see cref="SellerShopDeleteCreateRequest.MergeWithPending"/>): <c>ItemIds</c> của body là phần MỚI; Hub gộp với các SP CÒN LẠI (chưa có kết quả) của yêu cầu <c>pending</c> đang chờ
+/// (trùng id chỉ tính một lần). <c>ConfirmedCount</c> PHẢI bằng đúng số SP của tập đã gộp (người dùng gõ TỔNG); sai ⇒ 400 <c>confirmed-count</c> kèm <c>expected</c>.</summary>
+public static class SellerShopDeleteMerge
+{
+    /// <summary>Tập id gộp: phần mới rồi tới phần còn lại, bỏ trùng, giữ thứ tự.</summary>
+    public static List<long> Gop(IEnumerable<long> moi, IEnumerable<long> conLai) => moi.Concat(conLai).Distinct().ToList();
+}
 
 /// <summary>Một yêu cầu xoá. <see cref="RequestedCount"/> = số SP ĐÃ LƯU trong yêu cầu (đã qua luật lọc lại của Hub); <see cref="ExcludedCount"/> = số SP
 /// app gửi lên mà Hub loại lúc tạo (tổng app đã gửi = hai số cộng lại). <see cref="FinishedAt"/> / <see cref="DeletedCount"/> /
 /// <see cref="NotDeletedCount"/> / <see cref="Stopped"/> / <see cref="Message"/> có khi yêu cầu đã huỷ hoặc extension đã báo kết quả; null khi chưa.
 /// <see cref="AttemptedCount"/> = số SP extension đã GỬI lệnh xoá mà chưa xác nhận được (outcome <c>attempted</c>; chỉ có nghĩa với trạng thái <c>unconfirmed</c>).
-/// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu (hàng cũ = <c>unsold</c>).</summary>
+/// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu (hàng cũ = <c>unsold</c>). Xoá theo phần (check đơn báo <c>/progress</c> từng lô): <see cref="DoneCount"/> = số SP đã có kết quả <c>deleted</c>,
+/// <see cref="RemainingCount"/> = số SP CHƯA có kết quả nào (còn phải xoá), <see cref="ProgressAt"/> = lần báo tiến độ gần nhất (hạn 24 giờ tính từ đây nếu có, không thì từ lúc tạo).</summary>
 public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
     int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message,
-    int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, string? ClaimedBy = null, DateTimeOffset? ClaimUntil = null);
+    int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, string? ClaimedBy = null, DateTimeOffset? ClaimUntil = null,
+    int? DoneCount = null, int? RemainingCount = null, DateTimeOffset? ProgressAt = null);
 
 /// <summary>Luật thuần quanh số người dùng ĐÃ GÕ xác nhận (<c>ConfirmedCount</c>) và lease (claim) của yêu cầu xoá.</summary>
 public static class SellerShopDeleteConfirm
@@ -348,6 +358,16 @@ public sealed record SellerShopDeleteResultRequest(IReadOnlyList<long> DeletedIt
 /// <summary>Kết quả GET <c>delete-requests/unconfirmed</c>: yêu cầu <c>unconfirmed</c> gần nhất của shop + các id extension đã gửi lệnh xoá (outcome <c>attempted</c>)
 /// — extension đọc lại live + bản nháp để xác nhận từng id, rồi báo <c>verified=true</c>. 404 <c>no-unconfirmed-delete-request</c> nếu không có.</summary>
 public sealed record SellerShopDeleteUnconfirmed(long RequestId, long ShopId, DateTimeOffset CreatedAt, IReadOnlyList<long> AttemptedItemIds);
+
+/// <summary>Body POST <c>delete-requests/{id}/progress</c> — check đơn báo kết quả TỪNG LÔ khi xoá dần qua nhiều lượt ghé. Chỉ nhận khi yêu cầu <c>pending</c> và bên gọi không bị bên khác giữ chỗ (cùng luật 409 như <c>result</c>).
+/// <see cref="DeletedItemIds"/> = đã xoá (Hub gỡ dòng SP + ghi <c>removed_at</c>); <see cref="NotDeletedItemIds"/> = chắc chắn chưa xoá (Shopee từ chối rõ / SP không còn đang bán); <see cref="AttemptedItemIds"/> = đã gửi lệnh
+/// nhưng không rõ kết quả (đường xác nhận lại xử lý). KHÔNG đổi status trừ khi mọi SP đã có kết quả: khi đó Hub tự chốt <c>done</c> (không còn <c>attempted</c>) hoặc <c>unconfirmed</c> (còn). Không đè kết quả cuối đã có
+/// (chỉ <c>attempted</c> / chưa có → kết quả mới). Id ngoài yêu cầu bị bỏ qua; id ở cả Deleted và NotDeleted → 400.</summary>
+public sealed record SellerShopDeleteProgressRequest(IReadOnlyList<long>? DeletedItemIds, IReadOnlyList<long>? NotDeletedItemIds, IReadOnlyList<long>? AttemptedItemIds, string? Executor = null);
+
+/// <summary>Kết quả POST progress: <see cref="Removed"/> = số dòng SP Hub đã gỡ; <see cref="IgnoredNotInRequest"/> = id không thuộc yêu cầu; <see cref="Status"/> = trạng thái yêu cầu SAU khi ghi (<c>pending</c> / <c>done</c> / <c>unconfirmed</c>);
+/// <see cref="RemainingCount"/> = số SP còn chưa có kết quả.</summary>
+public sealed record SellerShopDeleteProgressResponse(int Removed, int IgnoredNotInRequest, string Status, int RemainingCount);
 
 /// <summary>Kết quả POST result: <see cref="Removed"/> = số dòng SP Hub đã gỡ hẳn khỏi danh sách shop; <see cref="IgnoredNotInRequest"/> = số id
 /// báo lên mà không thuộc yêu cầu.</summary>

@@ -33,7 +33,7 @@
 // Gói gửi về C# (đều kèm `token`, mỗi lệnh đúng MỘT gói):
 //   {action:"pageData", kind:"productShop",  token, data:{ok:true, shopId, shopName} | {ok:false, loai, error}}
 //   {action:"pageData", kind:"productPage",  token, data:{ok:true, items, next, pageInfo, total, size, soDong, soKhongDocDuoc, soThieuKhoaSku} | {ok:false, loai, error}}
-//   {action:"pageData", kind:"productCheck", token, data:{ok:true, ton:true|false|null, code} | {ok:false, loai, error}}
+//   {action:"pageData", kind:"productCheck", token, data:{ok:true, ton:true|false|null, code, trangThai?:{...}} | {ok:false, loai, error}}
 //   {action:"progress", message}
 // `loai` ∈ LOAI_LOI_DONG_BO. Lệnh huỷ KHÔNG trả lời gì, và lệnh bị huỷ cũng IM LẶNG (C# đã bỏ chặng đó).
 
@@ -136,6 +136,27 @@ export function ketLuanTonTai(json) {
   if (!isObj(json) || typeof json.code !== "number") return null;
   if (json.code === 0) return isObj(json.data) && isObj(json.data.product_info) ? true : null;
   return false;
+}
+
+/** Khoá tối đa và độ dài chuỗi tối đa của `trangThai` (chỉ để GHI NHẬT KÝ học giá trị "đã xoá" của Shopee — không bao giờ gửi cả sản phẩm). */
+export const TRAN_KHOA_TRANG_THAI = 10;
+export const TRAN_DO_DAI_TRANG_THAI = 40;
+
+/**
+ * `checkProduct`: trích `trangThai` từ `data.product_info` = các trường VÔ HƯỚNG ở mức trên cùng mà tên khớp /status|delete|draft|unlist|ban/i (số hữu hạn / boolean / chuỗi ngắn), tối đa
+ * `TRAN_KHOA_TRANG_THAI` khoá. null khi không có gì. Hàm thuần (hàm trong trang chép đúng luật này — hàm trong trang phải tự chứa — và có test chạy cả hai bản trên cùng bộ ca).
+ */
+export function trichTrangThai(info) {
+  if (info === null || typeof info !== "object" || Array.isArray(info)) return null;
+  const out = {};
+  let n = 0;
+  for (const k of Object.keys(info)) {
+    if (n >= TRAN_KHOA_TRANG_THAI) break;
+    if (!/status|delete|draft|unlist|ban/i.test(k)) continue;
+    const v = info[k];
+    if ((typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean" || (typeof v === "string" && v.length <= TRAN_DO_DAI_TRANG_THAI)) { out[k] = v; n++; }
+  }
+  return n > 0 ? out : null;
 }
 
 // ── Trạng thái lệnh đang chạy (một lệnh một lúc; lệnh mới thay lệnh cũ) ───────────────────────────────────
@@ -302,7 +323,21 @@ async function pageChayDongBoSanPham(token, cds, shopUserId, maxMs, motYeuCauMs,
       if (isObj(json) && typeof json.code === "number") {
         ton = json.code === 0 ? (isObj(json.data) && isObj(json.data.product_info) ? true : null) : false;
       }
-      return { ok: true, kiem: { ton, code: isObj(json) && typeof json.code === "number" ? json.code : null } };
+      // Cùng luật `trichTrangThai` (hàm thuần ở ngoài, có test): chỉ vài trường vô hướng tên khớp status/delete/draft/unlist/ban của product_info — để C# GHI NHẬT KÝ (học trạng thái "đã xoá").
+      let trangThai = null;
+      if (isObj(json) && isObj(json.data) && isObj(json.data.product_info)) {
+        const info = json.data.product_info;
+        const out = {};
+        let n = 0;
+        for (const k of Object.keys(info)) {
+          if (n >= 10) break;
+          if (!/status|delete|draft|unlist|ban/i.test(k)) continue;
+          const v = info[k];
+          if ((typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean" || (typeof v === "string" && v.length <= 40)) { out[k] = v; n++; }
+        }
+        if (n > 0) trangThai = out;
+      }
+      return { ok: true, kiem: { ton, code: isObj(json) && typeof json.code === "number" ? json.code : null, trangThai } };
     }
 
     // ── "trang": ĐÚNG MỘT trang danh sách ──
@@ -553,7 +588,7 @@ export async function doCheckProduct(cmd) {
     return;
   }
   await chayMotViec(cmd, "productCheck", "kiem", { itemId, isDraft: cmd && cmd.isDraft === true },
-    HAN_DONG_BO.kiemMs, (r) => ({ data: { ok: true, ton: r.kiem.ton, code: r.kiem.code } }), "kiểm SP");
+    HAN_DONG_BO.kiemMs, (r) => ({ data: { ok: true, ton: r.kiem.ton, code: r.kiem.code, ...(r.kiem.trangThai ? { trangThai: r.kiem.trangThai } : {}) } }), "kiểm SP");
 }
 
 /** Huỷ lệnh đang chạy (bất kể token) — dùng khi lệnh mới thay chỗ. */

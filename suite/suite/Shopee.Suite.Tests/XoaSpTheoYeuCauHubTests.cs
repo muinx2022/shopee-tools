@@ -69,8 +69,8 @@ public class XoaSpTheoYeuCauHubTests
 
     private static string J(object o) => JsonSerializer.Serialize(o, Web);
 
-    private static (int, string) Cur(string status = "pending", int? confirmed = 3, string? claimedBy = null, DateTimeOffset? claimUntil = null, DateTimeOffset? created = null, string mode = "manual") =>
-        (200, J(new SellerShopDeleteRequestInfo(5, 7, status, created ?? Now.AddHours(-1), 0, 3, 0, null, null, null, null, null, Mode: mode, ConfirmedCount: confirmed, ClaimedBy: claimedBy, ClaimUntil: claimUntil)));
+    private static (int, string) Cur(string status = "pending", int? confirmed = 3, string? claimedBy = null, DateTimeOffset? claimUntil = null, DateTimeOffset? created = null, string mode = "manual", DateTimeOffset? progress = null) =>
+        (200, J(new SellerShopDeleteRequestInfo(5, 7, status, created ?? Now.AddHours(-1), 0, 3, 0, null, null, null, null, null, Mode: mode, ConfirmedCount: confirmed, ClaimedBy: claimedBy, ClaimUntil: claimUntil, ProgressAt: progress)));
 
     /// <summary>Hub giả chuẩn: shop check đơn "sub.a" (id 1) ↔ shop bán 7; <paramref name="cur"/> là phản hồi của delete-requests/current.</summary>
     private static Func<Yeu, (int, string)> HubChuan(Func<(int, string)> cur, string orders = null!) => y => y.Path switch
@@ -100,6 +100,68 @@ public class XoaSpTheoYeuCauHubTests
 
         Assert.Equal(new YeuCauXoaSp(5, 7, "manual", 3), yc);
         Assert.Equal("orders:MAY1", h.Executor);
+    }
+
+    // ───────── yêu cầu unconfirmed (xác nhận lại ở lần ghé sau) ─────────
+
+    private static Func<Yeu, (int, string)> HubUnconf(Func<(int, string)> cur, Func<(int, string)> unconf)
+    {
+        var chuan = HubChuan(cur);
+        return y => y.Path == "/api/seller-shops/7/delete-requests/unconfirmed" ? unconf() : chuan(y);
+    }
+
+    private static (int, string) Unc(long requestId = 5, params long[] ids) => (200, J(new SellerShopDeleteUnconfirmed(requestId, 7, Now.AddHours(-1), ids.Length == 0 ? [11, 12] : ids)));
+
+    [Fact]
+    public async Task TimYeuCauChuaXacNhan_Unconfirmed_CoSoDaGo_TraYeuCauVaIdDaGui()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = HubUnconf(() => Cur("unconfirmed", confirmed: 2), () => Unc());
+        var h = Dung(hub, out var c);
+        using var _ = c;
+
+        var kq = await h.TimYeuCauChuaXacNhanAsync(" SUB.A ", default);
+
+        Assert.NotNull(kq);
+        Assert.Equal(new YeuCauXoaSp(5, 7, "manual", 2), kq!.YeuCau);
+        Assert.Equal(new long[] { 11, 12 }, kq.IdDaGui.ToArray());
+    }
+
+    public static IEnumerable<object[]> KhongXacNhanLai()
+    {
+        yield return [(Func<(int, string)>)(() => Cur("pending")), (Func<(int, string)>)(() => Unc()), "đang pending"];
+        yield return [(Func<(int, string)>)(() => Cur("done")), (Func<(int, string)>)(() => Unc()), "đã xong"];
+        yield return [(Func<(int, string)>)(() => Cur("unconfirmed", confirmed: null)), (Func<(int, string)>)(() => Unc()), "không có số đã gõ (của extension)"];
+        yield return [(Func<(int, string)>)(() => Cur("unconfirmed", created: Now.AddDays(-4))), (Func<(int, string)>)(() => Unc()), "quá cũ"];
+        yield return [(Func<(int, string)>)(() => Cur("unconfirmed")), (Func<(int, string)>)(() => (404, """{"error":"no-unconfirmed-delete-request"}""")), "không có unconfirmed"];
+        yield return [(Func<(int, string)>)(() => Cur("unconfirmed")), (Func<(int, string)>)(() => Unc(requestId: 99)), "unconfirmed không phải yêu cầu mới nhất"];
+        yield return [(Func<(int, string)>)(() => Cur("unconfirmed", confirmed: 1)), (Func<(int, string)>)(() => Unc(5, 1, 2, 3)), "nhiều id hơn số đã gõ"];
+        yield return [(Func<(int, string)>)(() => (404, """{"error":"no-delete-request"}""")), (Func<(int, string)>)(() => Unc()), "chưa có yêu cầu"];
+    }
+
+    [Theory]
+    [MemberData(nameof(KhongXacNhanLai))]
+    public async Task TimYeuCauChuaXacNhan_KhongDuDieuKien_Null(Func<(int, string)> cur, Func<(int, string)> unconf, string lyDo)
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = HubUnconf(cur, unconf);
+        var h = Dung(hub, out var c);
+        using var _ = c;
+
+        Assert.True(await h.TimYeuCauChuaXacNhanAsync("sub.a", default) is null, lyDo);
+    }
+
+    [Fact]
+    public async Task TimYeuCauChuaXacNhan_HubChuaNoiHoacMoHoShop_NullKhongNem()
+    {
+        var h = new XoaSpTheoYeuCauHub(() => null, "MAY1", () => Now);
+        Assert.Null(await h.TimYeuCauChuaXacNhanAsync("sub.a", default));
+
+        await using var hub = new HubGia();
+        hub.TraLoi = HubUnconf(() => Cur("unconfirmed"), () => Unc());
+        var h2 = Dung(hub, out var c);
+        using var _ = c;
+        Assert.Null(await h2.TimYeuCauChuaXacNhanAsync("khong-co", default));
     }
 
     public static IEnumerable<object[]> KhongNhan()
@@ -138,6 +200,46 @@ public class XoaSpTheoYeuCauHubTests
 
         cur = Cur(claimedBy: "seller-sync:abc", claimUntil: Now.AddMinutes(-1));              // lease bên khác đã hết
         Assert.NotNull(await h.TimYeuCauAsync("sub.a", default));
+    }
+
+    [Fact]
+    public async Task TimYeuCau_Han24GioGiaHanTheoLanBaoTienDoCuoi()
+    {
+        await using var hub = new HubGia();
+        var cur = Cur(created: Now.AddHours(-30), progress: Now.AddHours(-2));                // tạo 30 giờ trước nhưng mới có tiến độ 2 giờ trước ⇒ còn hạn
+        hub.TraLoi = HubChuan(() => cur);
+        var h = Dung(hub, out var c);
+        using var _ = c;
+        Assert.NotNull(await h.TimYeuCauAsync("sub.a", default));
+
+        cur = Cur(created: Now.AddHours(-30), progress: Now.AddHours(-25));                   // tiến độ cuối cũng quá 24 giờ ⇒ hết hạn
+        Assert.Null(await h.TimYeuCauAsync("sub.a", default));
+    }
+
+    [Fact]
+    public async Task BaoTienDo_GuiDungDuongDanVaThan_409Hoac5xxLaFalse_HubChuaNoiLaFalse()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = y => y.Path.EndsWith("/progress") ? (200, J(new SellerShopDeleteProgressResponse(2, 0, "pending", 5))) : (404, "{}");
+        var h = Dung(hub, out var c);
+        using var _ = c;
+        var yc = new YeuCauXoaSp(5, 7, "manual", 3);
+
+        Assert.True(await h.BaoTienDoAsync(yc, new TienDoXoaSp([1, 2], [3], [4]), default));
+        var y = Assert.Single(hub.Goi);
+        Assert.Equal("POST", y.Method);
+        Assert.Equal("/api/seller-shops/7/delete-requests/5/progress", y.Path);
+        var body = JsonDocument.Parse(y.Body).RootElement;
+        Assert.Equal("orders:MAY1", body.GetProperty("executor").GetString());
+        Assert.Equal([1L, 2], body.GetProperty("deletedItemIds").EnumerateArray().Select(e => e.GetInt64()));
+        Assert.Equal([3L], body.GetProperty("notDeletedItemIds").EnumerateArray().Select(e => e.GetInt64()));
+        Assert.Equal([4L], body.GetProperty("attemptedItemIds").EnumerateArray().Select(e => e.GetInt64()));
+
+        hub.TraLoi = _ => (409, """{"error":"delete-request-claimed"}""");
+        Assert.False(await h.BaoTienDoAsync(yc, new TienDoXoaSp([1], [], []), default));
+        hub.TraLoi = _ => (500, "{}");
+        Assert.False(await h.BaoTienDoAsync(yc, new TienDoXoaSp([1], [], []), default));
+        Assert.False(await new XoaSpTheoYeuCauHub(() => null, "MAY1", () => Now).BaoTienDoAsync(yc, new TienDoXoaSp([1], [], []), default));
     }
 
     [Fact]

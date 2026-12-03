@@ -47,7 +47,7 @@ public sealed class MainWindowScreensTests
         public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
             Task.FromResult<SellerShopSalesResponse?>(null);
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default) =>
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
@@ -181,7 +181,7 @@ public sealed class MainWindowScreensTests
         public SellerShopDeleteRequestInfo? Current { get; set; } =
             new(41, 7, "pending", DateTimeOffset.Now.AddHours(-1), 30, 2, 0, null, null, null, null, null);
 
-        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, CancellationToken ct = default) =>
+        public Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default) =>
             Task.FromResult(Current = new SellerShopDeleteRequestInfo(42, shopId, "pending", DateTimeOffset.Now, days, itemIds.Count, 0, null, null, null, null, null));
 
         public Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) => Task.FromResult(Current);

@@ -256,12 +256,33 @@ public static class DongBoSanPham
 
             bool? ton = goc.TryGetProperty("ton", out var t) && (t.ValueKind == JsonValueKind.True || t.ValueKind == JsonValueKind.False) ? t.ValueKind == JsonValueKind.True : null;
             int? code = goc.TryGetProperty("code", out var c) && LaSoNguyen(c, out var cn) && cn >= int.MinValue && cn <= int.MaxValue ? (int)cn : null;
-            return new KetQuaKiemSp(true, null, null, ton, code);
+            return new KetQuaKiemSp(true, null, null, ton, code, DinhDangTrangThai(goc));
         }
         catch (Exception)
         {
             return new KetQuaKiemSp(true, null, null, null, null);
         }
+    }
+
+    /// <summary>Định dạng khoá <c>trangThai</c> của gói <c>productCheck</c> (object phẳng vài trường vô hướng) thành <c>{status:4, deleted:false}</c> để ghi nhật ký; không có / hỏng ⇒ null. Chỉ số / boolean / chuỗi ngắn, tối đa 10 khoá (đề phòng extension cũ gửi thừa).</summary>
+    internal static string? DinhDangTrangThai(JsonElement goc)
+    {
+        if (!goc.TryGetProperty("trangThai", out var tt) || tt.ValueKind != JsonValueKind.Object) { return null; }
+        var cac = new List<string>();
+        foreach (var p in tt.EnumerateObject())
+        {
+            if (cac.Count >= 10) { break; }
+            var v = p.Value;
+            switch (v.ValueKind)
+            {
+                case JsonValueKind.Number: cac.Add(p.Name + ":" + v.GetRawText()); break;
+                case JsonValueKind.True: cac.Add(p.Name + ":true"); break;
+                case JsonValueKind.False: cac.Add(p.Name + ":false"); break;
+                case JsonValueKind.String when (v.GetString()?.Length ?? 99) <= 40: cac.Add(p.Name + ":\"" + v.GetString() + "\""); break;
+            }
+        }
+
+        return cac.Count == 0 ? null : "{" + string.Join(", ", cac) + "}";
     }
 
     private static int DocSoNguyenKep(JsonElement e, string ten)

@@ -54,23 +54,58 @@ public sealed class XoaSpTheoYeuCauHub : IXoaSpTheoYeuCauHub
         catch (Exception ex) { Trace.WriteLine("[XoaSpTheoYeuCauHub] Báo ghé shop lỗi: " + ex.Message); }
     }
 
+    /// <summary>Seller shop id ghép với shop check đơn <paramref name="shopLogin"/> (nhãn so không phân biệt hoa/thường; PHẢI duy nhất ở cả hai phía), hoặc null.</summary>
+    private static async Task<long?> TimSellerShopAsync(HubClient client, string shopLogin, CancellationToken ct)
+    {
+        var ordersShops = await client.GetSellerShopOrdersShopsAsync(ct).ConfigureAwait(false);
+        var nhan = shopLogin.Trim();
+        var khop = ordersShops.Where(s => string.Equals(s.Username?.Trim(), nhan, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (khop.Count != 1) { return null; }
+        var seller = (await client.GetSellerShopsAsync(ct).ConfigureAwait(false)).Where(s => s.OrdersShopId == khop[0].Id).ToList();
+        return seller.Count == 1 ? seller[0].ShopId : null;
+    }
+
+    /// <summary>Yêu cầu <c>unconfirmed</c> chỉ được check đơn xác nhận lại trong chừng này ngày kể từ lúc tạo (quá cũ ⇒ bỏ — tránh đọc Shopee mãi cho yêu cầu bị quên).</summary>
+    internal const int NgayXacNhanLaiToiDa = 3;
+
+    public async Task<YeuCauXacNhanLaiXoaSp?> TimYeuCauChuaXacNhanAsync(string shopLogin, CancellationToken ct)
+    {
+        try
+        {
+            var client = _layClient();
+            if (client is null || string.IsNullOrWhiteSpace(shopLogin)) { return null; }
+            if (await TimSellerShopAsync(client, shopLogin, ct).ConfigureAwait(false) is not { } sellerShopId) { return null; }
+            // Yêu cầu MỚI NHẤT phải chính là yêu cầu unconfirmed và có số đã gõ (claimed_by đã bị xoá khi báo unconfirmed nên không dùng được để nhận ra yêu cầu của check đơn;
+            // yêu cầu không có số đã gõ là của extension — nút "Xác nhận lại" của extension lo).
+            var cur = await client.GetSellerShopDeleteCurrentAsync(sellerShopId, ct).ConfigureAwait(false);
+            if (cur is null || cur.Status != SellerShopDeleteStatuses.Unconfirmed || cur.ConfirmedCount is not > 0) { return null; }
+            if (cur.CreatedAt.AddDays(NgayXacNhanLaiToiDa) <= _now()) { return null; }
+            var u = await client.GetSellerShopDeleteUnconfirmedAsync(sellerShopId, ct).ConfigureAwait(false);
+            if (u is null || u.RequestId != cur.RequestId || u.ShopId != sellerShopId) { return null; }
+            var ids = u.AttemptedItemIds.Distinct().ToList();
+            if (ids.Count == 0 || ids.Count > cur.ConfirmedCount.Value) { return null; }
+            return new YeuCauXacNhanLaiXoaSp(new YeuCauXoaSp(cur.RequestId, sellerShopId, cur.Mode, cur.ConfirmedCount.Value), ids);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            Trace.WriteLine("[XoaSpTheoYeuCauHub] Tìm yêu cầu chưa xác nhận lỗi: " + ex.Message);
+            return null;
+        }
+    }
+
     public async Task<YeuCauXoaSp?> TimYeuCauAsync(string shopLogin, CancellationToken ct)
     {
         try
         {
             var client = _layClient();
             if (client is null || string.IsNullOrWhiteSpace(shopLogin)) { return null; }
-            var ordersShops = await client.GetSellerShopOrdersShopsAsync(ct).ConfigureAwait(false);
-            var nhan = shopLogin.Trim();
-            var khop = ordersShops.Where(s => string.Equals(s.Username?.Trim(), nhan, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (khop.Count != 1) { return null; }
-            var seller = (await client.GetSellerShopsAsync(ct).ConfigureAwait(false)).Where(s => s.OrdersShopId == khop[0].Id).ToList();
-            if (seller.Count != 1) { return null; }
-            var cur = await client.GetSellerShopDeleteCurrentAsync(seller[0].ShopId, ct).ConfigureAwait(false);
+            if (await TimSellerShopAsync(client, shopLogin, ct).ConfigureAwait(false) is not { } sellerShopId) { return null; }
+            var cur = await client.GetSellerShopDeleteCurrentAsync(sellerShopId, ct).ConfigureAwait(false);
             if (cur is null || cur.Status != SellerShopDeleteStatuses.Pending || cur.ConfirmedCount is not > 0) { return null; }
             if (cur.ClaimedBy is not null && SellerShopDeleteConfirm.BiBenKhacGiu(cur.ClaimedBy, cur.ClaimUntil, Executor, _now())) { return null; }
-            if (cur.CreatedAt.AddHours(SellerShopLimits.DeleteRequestTtlHours) <= _now()) { return null; }
-            return new YeuCauXoaSp(cur.RequestId, seller[0].ShopId, cur.Mode, cur.ConfirmedCount.Value);
+            if ((cur.ProgressAt ?? cur.CreatedAt).AddHours(SellerShopLimits.DeleteRequestTtlHours) <= _now()) { return null; }   // hạn 24 giờ gia hạn theo lần báo tiến độ cuối
+            return new YeuCauXoaSp(cur.RequestId, sellerShopId, cur.Mode, cur.ConfirmedCount.Value);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
@@ -151,6 +186,23 @@ public sealed class XoaSpTheoYeuCauHub : IXoaSpTheoYeuCauHub
         catch (Exception ex)
         {
             Trace.WriteLine("[XoaSpTheoYeuCauHub] Báo kết quả xoá lỗi: " + ex.Message);
+            return false;
+        }
+    }
+
+    public async Task<bool> BaoTienDoAsync(YeuCauXoaSp yeuCau, TienDoXoaSp tienDo, CancellationToken ct)
+    {
+        try
+        {
+            var client = _layClient();
+            if (client is null) { return false; }
+            var body = new SellerShopDeleteProgressRequest(tienDo.DaXoa.ToList(), tienDo.ChuaXoa.ToList(), tienDo.DaGui.ToList(), Executor);
+            return await client.PostSellerShopDeleteProgressAsync(yeuCau.SellerShopId, yeuCau.RequestId, body, ct).ConfigureAwait(false) is not null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            Trace.WriteLine("[XoaSpTheoYeuCauHub] Báo tiến độ xoá lỗi: " + ex.Message);
             return false;
         }
     }

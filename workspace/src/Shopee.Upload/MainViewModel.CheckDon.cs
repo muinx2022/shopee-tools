@@ -30,9 +30,19 @@ public sealed partial class MainViewModel
         try
         {
             await RefreshShopeeShopsAsync();                 // đọc cả hai danh sách (shop Shopee + shop check đơn); chỉ khi cả hai thành công mới tự thêm
+            await LamMoiTrangThaiXoaNenAsync();              // khối trạng thái yêu cầu xoá: check đơn xoá / xác nhận xong sau khi người dùng chọn shop thì khối vẫn tự cập nhật
         }
         catch (Exception ex) { Log($"Đồng bộ nền với Hub lỗi: {ex.Message}"); }
         finally { _tickBusy = false; }
+    }
+
+    /// <summary>Đọc lại (MỘT GET <c>current</c>) khối trạng thái yêu cầu xoá của shop đang xem khi nó còn dang dở (pending / unconfirmed) — check đơn hay extension có thể đã đổi trạng thái trên Hub.
+    /// Bỏ qua khi đang tạo / huỷ yêu cầu. Không ném.</summary>
+    internal async Task LamMoiTrangThaiXoaNenAsync()
+    {
+        if (IsDeleteBusy || SelectedHubShop is not { } shop || _deleteCurrent is not { Status: SellerShopDeleteStatuses.Pending or SellerShopDeleteStatuses.Unconfirmed }) return;
+        try { await LoadDeleteStatusAsync(shop); }
+        catch (Exception ex) { Log($"Làm mới trạng thái xoá lỗi: {ex.Message}"); }
     }
 
     /// <summary>&gt; 0: ô form đang được app tự ghi (đã nằm trong file) → <see cref="OnEdited"/> không đặt <see cref="IsDirty"/>.</summary>

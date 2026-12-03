@@ -15,13 +15,13 @@ public enum SellerShopDeleteCancelOutcome { Cancelled, NotFound, NotPending }
 /// </summary>
 public sealed partial class ProductDb
 {
-    /// <summary>Yêu cầu <c>pending</c> của shop tạo quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ → <c>cancelled</c> kèm message "hết hạn sau 24 giờ" (R1c).
+    /// <summary>Yêu cầu <c>pending</c> của shop quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ (tính từ lần báo tiến độ cuối <c>progress_at</c>, không có thì từ lúc tạo) → <c>cancelled</c> kèm message "hết hạn sau 24 giờ" (R1c).
     /// Gọi đầu mọi đường đọc / tạo / huỷ để trạng thái luôn nhất quán; một UPDATE rẻ, dùng index <c>(shop_id, created_at)</c>.</summary>
     public async Task ExpireSellerShopDeleteRequestsAsync(long shopId, CancellationToken ct)
     {
         const string sql = @"
 UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now(), message = 'hết hạn sau 24 giờ'
-WHERE shop_id = $1 AND status = 'pending' AND created_at < now() - make_interval(hours => $2);";
+WHERE shop_id = $1 AND status = 'pending' AND COALESCE(progress_at, created_at) < now() - make_interval(hours => $2);";
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue(shopId);
@@ -33,13 +33,16 @@ WHERE shop_id = $1 AND status = 'pending' AND created_at < now() - make_interval
         "r.id, r.shop_id, r.status, r.created_at, r.days, (SELECT count(*) FROM seller_shop_delete_request_items i WHERE i.request_id = r.id), " +
         "r.excluded_count, r.finished_at, r.deleted_count, r.not_deleted_count, r.stopped, r.message, " +
         "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted'), r.mode, " +
-        "r.confirmed_count, r.claimed_by, r.claim_until";
+        "r.confirmed_count, r.claimed_by, r.claim_until, " +
+        "(SELECT count(*) FROM seller_shop_delete_request_items d WHERE d.request_id = r.id AND d.outcome = 'deleted'), " +
+        "(SELECT count(*) FROM seller_shop_delete_request_items m WHERE m.request_id = r.id AND m.outcome IS NULL), r.progress_at";
 
     private static SellerShopDeleteRequestInfo ReadDeleteRequest(NpgsqlDataReader rd) =>
         new(rd.GetInt64(0), rd.GetInt64(1), rd.GetString(2), rd.GetFieldValue<DateTimeOffset>(3), rd.GetInt32(4), (int)rd.GetInt64(5), rd.GetInt32(6),
             rd.IsDBNull(7) ? null : rd.GetFieldValue<DateTimeOffset>(7), rd.IsDBNull(8) ? null : rd.GetInt32(8), rd.IsDBNull(9) ? null : rd.GetInt32(9),
             rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12), rd.GetString(13),
-            rd.IsDBNull(14) ? null : rd.GetInt32(14), rd.IsDBNull(15) ? null : rd.GetString(15), rd.IsDBNull(16) ? null : rd.GetFieldValue<DateTimeOffset>(16));
+            rd.IsDBNull(14) ? null : rd.GetInt32(14), rd.IsDBNull(15) ? null : rd.GetString(15), rd.IsDBNull(16) ? null : rd.GetFieldValue<DateTimeOffset>(16),
+            (int)rd.GetInt64(17), (int)rd.GetInt64(18), rd.IsDBNull(19) ? null : rd.GetFieldValue<DateTimeOffset>(19));
 
     /// <summary>Các dòng SP của shop (kể cả đã mất) có itemId trong <paramref name="itemIds"/> — chỉ phần luật xoá cần. Id không có dòng thì vắng mặt.</summary>
     public async Task<Dictionary<long, SellerShopDeleteProduct>> GetSellerShopDeleteProductsAsync(long shopId, IReadOnlyCollection<long> itemIds,
@@ -61,9 +64,13 @@ SELECT item_id, name, parent_sku, status, gone_at, first_seen_at FROM seller_sho
     }
 
     /// <summary>Tạo yêu cầu xoá: huỷ yêu cầu <c>pending</c> cũ của shop rồi thêm yêu cầu mới (cùng transaction). Hai lần tạo đồng thời cho một shop: lần
-    /// thua đụng unique index (23505) → thử lại tối đa 3 lần; vẫn đụng → null (caller trả 409 <c>delete-request-conflict</c>).</summary>
+    /// thua đụng unique index (23505) → thử lại tối đa 3 lần; vẫn đụng → null (caller trả 409 <c>delete-request-conflict</c>).
+    /// <para><paramref name="merge"/> (GỘP với yêu cầu đang chờ): trong CÙNG transaction khoá dòng yêu cầu <c>pending</c> cũ, kiểm nó đúng là <see cref="SellerShopDeleteMergeFrom.OldRequestId"/> và tập SP CHƯA có kết quả của nó
+    /// vẫn đúng bằng <see cref="SellerShopDeleteMergeFrom.ExpectedRemaining"/> (check đơn có thể vừa báo tiến độ — lệch ⇒ null, caller trả 409 để làm lại); bên KHÁC đang giữ chỗ yêu cầu cũ ⇒ ném
+    /// <see cref="SellerShopDeleteClaimedException"/>. Yêu cầu cũ → <c>cancelled</c> message "đã gộp vào #N"; SP <c>attempted</c> của nó được chép sang (vẫn <c>attempted</c>) để đường xác nhận lại không mất dấu.</para></summary>
     public async Task<SellerShopDeleteRequestInfo?> CreateSellerShopDeleteRequestAsync(long shopId, int days,
-        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct, int? confirmedCount = null)
+        IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct, int? confirmedCount = null,
+        SellerShopDeleteMergeFrom? merge = null)
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
         const string sqlCancel = @"
@@ -79,6 +86,31 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
             {
                 await using var conn = await _dataSource.OpenConnectionAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
+                if (merge is not null)
+                {
+                    long? cuId = null; string? heldBy = null; DateTimeOffset? heldUntil = null;
+                    await using (var cmd = new NpgsqlCommand("SELECT id, claimed_by, claim_until FROM seller_shop_delete_requests WHERE shop_id = $1 AND status = 'pending' FOR UPDATE;", conn, tx))
+                    {
+                        cmd.Parameters.AddWithValue(shopId);
+                        await using var rd = await cmd.ExecuteReaderAsync(ct);
+                        if (await rd.ReadAsync(ct))
+                        {
+                            cuId = rd.GetInt64(0);
+                            heldBy = rd.IsDBNull(1) ? null : rd.GetString(1);
+                            heldUntil = rd.IsDBNull(2) ? null : rd.GetFieldValue<DateTimeOffset>(2);
+                        }
+                    }
+                    if (cuId != merge.OldRequestId) return null;
+                    if (SellerShopDeleteConfirm.BiBenKhacGiu(heldBy, heldUntil, null, DateTimeOffset.UtcNow)) throw new SellerShopDeleteClaimedException(heldBy, heldUntil);
+                    var conLai = new HashSet<long>();
+                    await using (var cmd = new NpgsqlCommand("SELECT item_id FROM seller_shop_delete_request_items WHERE request_id = $1 AND outcome IS NULL;", conn, tx))
+                    {
+                        cmd.Parameters.AddWithValue(merge.OldRequestId);
+                        await using var rd = await cmd.ExecuteReaderAsync(ct);
+                        while (await rd.ReadAsync(ct)) conLai.Add(rd.GetInt64(0));
+                    }
+                    if (!conLai.SetEquals(merge.ExpectedRemaining)) return null;
+                }
                 await using (var cmd = new NpgsqlCommand(sqlCancel, conn, tx))
                 {
                     cmd.Parameters.AddWithValue(shopId);
@@ -102,6 +134,24 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
                     cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => Cut(i.Sku)).ToArray()));
                     cmd.Parameters.Add(Arr(NpgsqlDbType.Text, items.Select(i => Cut(i.Name)).ToArray()));
                     await cmd.ExecuteNonQueryAsync(ct);
+                }
+                if (merge is not null)
+                {
+                    await using (var cmd = new NpgsqlCommand("UPDATE seller_shop_delete_requests SET message = $2 WHERE id = $1;", conn, tx))
+                    {
+                        cmd.Parameters.AddWithValue(merge.OldRequestId);
+                        cmd.Parameters.AddWithValue("đã gộp vào #" + id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        await cmd.ExecuteNonQueryAsync(ct);
+                    }
+                    await using (var cmd = new NpgsqlCommand(@"
+INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku, name, outcome)
+SELECT $1, item_id, sku, name, 'attempted' FROM seller_shop_delete_request_items WHERE request_id = $2 AND outcome = 'attempted' AND item_id <> ALL($3::bigint[]);", conn, tx))
+                    {
+                        cmd.Parameters.AddWithValue(id);
+                        cmd.Parameters.AddWithValue(merge.OldRequestId);
+                        cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, items.Select(i => i.ItemId).ToArray()));
+                        await cmd.ExecuteNonQueryAsync(ct);
+                    }
                 }
                 await tx.CommitAsync(ct);
                 return await GetSellerShopDeleteRequestAsync(shopId, id, ct);
@@ -136,7 +186,8 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
         return await rd.ReadAsync(ct) ? ReadDeleteRequest(rd) : null;
     }
 
-    /// <summary>Yêu cầu <c>pending</c> của shop + các SP đã lưu (itemId tăng) + cờ / ghép lúc tạo — CHƯA lọc lại. <c>OrdersShopId</c> null = không rõ (yêu cầu cũ).</summary>
+    /// <summary>Yêu cầu <c>pending</c> của shop + các SP CHƯA CÓ KẾT QUẢ (itemId tăng; SP đã <c>deleted</c> / <c>not-deleted</c> / <c>attempted</c> không trả lại — xoá theo phần, không xoá lần hai) + cờ / ghép lúc tạo — CHƯA lọc lại.
+    /// <c>OrdersShopId</c> null = không rõ (yêu cầu cũ).</summary>
     public sealed record SellerShopDeletePendingRow(SellerShopDeleteRequestInfo Info, List<SellerShopDeleteItem> Items, long? OrdersShopId);
 
     /// <summary>Yêu cầu <c>pending</c> còn hạn của shop (quá hạn thì đã tự <c>cancelled</c> — <see cref="ExpireSellerShopDeleteRequestsAsync"/>); null = không có.</summary>
@@ -144,7 +195,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
         const string sqlReq = "SELECT " + DeleteRequestCols + ", r.orders_shop_id FROM seller_shop_delete_requests r WHERE r.shop_id = $1 AND r.status = 'pending';";
-        const string sqlItems = "SELECT item_id, sku, name FROM seller_shop_delete_request_items WHERE request_id = $1 ORDER BY item_id;";
+        const string sqlItems = "SELECT item_id, sku, name FROM seller_shop_delete_request_items WHERE request_id = $1 AND outcome IS NULL ORDER BY item_id;";
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         SellerShopDeleteRequestInfo info;
         long? ordersShop;
@@ -154,7 +205,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             if (!await rd.ReadAsync(ct)) return null;
             info = ReadDeleteRequest(rd);
-            ordersShop = rd.IsDBNull(17) ? null : rd.GetInt64(17);
+            ordersShop = rd.IsDBNull(20) ? null : rd.GetInt64(20);
         }
         var items = new List<SellerShopDeleteItem>();
         await using (var cmd = new NpgsqlCommand(sqlItems, conn))
@@ -263,6 +314,109 @@ WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND claimed_by = $3;";
         cmd.Parameters.AddWithValue(requestId);
         cmd.Parameters.AddWithValue(executor);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Gộp yêu cầu (<see cref="CreateSellerShopDeleteRequestAsync"/>): yêu cầu <c>pending</c> cũ phải đúng là <see cref="OldRequestId"/> và các SP chưa có kết quả của nó đúng bằng <see cref="ExpectedRemaining"/>.</summary>
+    public sealed record SellerShopDeleteMergeFrom(long OldRequestId, IReadOnlyCollection<long> ExpectedRemaining);
+
+    /// <summary>Kết cục <see cref="ApplySellerShopDeleteProgressAsync"/>.</summary>
+    public enum SellerShopDeleteProgressOutcome { Applied, NotFound, NotPending }
+
+    /// <summary>
+    /// Ghi kết quả MỘT LÔ xoá theo phần (<c>POST …/progress</c>) — xem <see cref="SellerShopDeleteProgressRequest"/>. Một transaction, khoá dòng yêu cầu. Yêu cầu không phải <c>pending</c> (kể cả vừa hết hạn) ⇒ <see cref="SellerShopDeleteProgressOutcome.NotPending"/>;
+    /// bên KHÁC đang giữ chỗ ⇒ ném <see cref="SellerShopDeleteClaimedException"/> (409 <c>delete-request-claimed</c>), không ghi gì. <c>deleted</c> → outcome <c>deleted</c> + <c>removed_at</c> + gỡ cứng dòng SP; <c>notDeleted</c> → <c>not-deleted</c>
+    /// (cả hai chỉ ghi lên SP chưa có kết quả hoặc đang <c>attempted</c>, không đè kết quả cuối); <c>attempted</c> → <c>attempted</c> chỉ cho SP chưa có kết quả. Luôn đặt <c>progress_at</c> (gia hạn 24 giờ). Khi KHÔNG còn SP nào chưa có kết quả:
+    /// tự chốt <c>done</c> (không còn <c>attempted</c>) hoặc <c>unconfirmed</c> (còn), xoá giữ chỗ, tính lại số đếm.
+    /// </summary>
+    public async Task<(SellerShopDeleteProgressOutcome Outcome, SellerShopDeleteProgressResponse? Response)> ApplySellerShopDeleteProgressAsync(long shopId, long requestId,
+        IReadOnlyCollection<long> deleted, IReadOnlyCollection<long> notDeleted, IReadOnlyCollection<long> attempted, string? executor, CancellationToken ct)
+    {
+        await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
+        const string sqlLock = "SELECT status, claimed_by, claim_until FROM seller_shop_delete_requests WHERE id = $1 AND shop_id = $2 FOR UPDATE;";
+        const string sqlInReq = "SELECT item_id FROM seller_shop_delete_request_items WHERE request_id = $1;";
+        const string sqlDeleted = "UPDATE seller_shop_delete_request_items SET outcome = 'deleted', removed_at = COALESCE(removed_at, now()) WHERE request_id = $1 AND item_id = ANY($2) AND (outcome IS NULL OR outcome = 'attempted');";
+        const string sqlNot = "UPDATE seller_shop_delete_request_items SET outcome = 'not-deleted' WHERE request_id = $1 AND item_id = ANY($2) AND (outcome IS NULL OR outcome = 'attempted');";
+        const string sqlAttempted = "UPDATE seller_shop_delete_request_items SET outcome = 'attempted' WHERE request_id = $1 AND item_id = ANY($2) AND outcome IS NULL;";
+        const string sqlRemove = "DELETE FROM seller_shop_products WHERE shop_id = $1 AND item_id = ANY($2);";
+        const string sqlCount = @"
+SELECT count(*) FILTER (WHERE outcome IS NULL), count(*) FILTER (WHERE outcome = 'attempted'),
+       count(*) FILTER (WHERE outcome = 'deleted'), count(*) FILTER (WHERE outcome = 'not-deleted')
+FROM seller_shop_delete_request_items WHERE request_id = $1;";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        string status;
+        await using (var cmd = new NpgsqlCommand(sqlLock, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(requestId);
+            cmd.Parameters.AddWithValue(shopId);
+            await using var rdLock = await cmd.ExecuteReaderAsync(ct);
+            if (!await rdLock.ReadAsync(ct)) return (SellerShopDeleteProgressOutcome.NotFound, null);
+            status = rdLock.GetString(0);
+            var heldBy = rdLock.IsDBNull(1) ? null : rdLock.GetString(1);
+            DateTimeOffset? heldUntil = rdLock.IsDBNull(2) ? null : rdLock.GetFieldValue<DateTimeOffset>(2);
+            if (SellerShopDeleteConfirm.BiBenKhacGiu(heldBy, heldUntil, executor, DateTimeOffset.UtcNow))
+                throw new SellerShopDeleteClaimedException(heldBy, heldUntil);
+        }
+        if (status != SellerShopDeleteStatuses.Pending) return (SellerShopDeleteProgressOutcome.NotPending, null);
+
+        var inRequest = new HashSet<long>();
+        await using (var cmd = new NpgsqlCommand(sqlInReq, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(requestId);
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            while (await rd.ReadAsync(ct)) inRequest.Add(rd.GetInt64(0));
+        }
+        var ignored = deleted.Concat(notDeleted).Concat(attempted).Distinct().Count(i => !inRequest.Contains(i));
+        var okDeleted = deleted.Where(inRequest.Contains).Distinct().ToArray();
+        var okNot = notDeleted.Where(inRequest.Contains).Distinct().ToArray();
+        var okAttempted = attempted.Where(inRequest.Contains).Except(okDeleted).Except(okNot).Distinct().ToArray();
+        foreach (var (sql, ids) in new[] { (sqlDeleted, okDeleted), (sqlNot, okNot), (sqlAttempted, okAttempted) })
+        {
+            if (ids.Length == 0) continue;
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue(requestId);
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, ids));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        var removed = 0;
+        if (okDeleted.Length > 0)
+        {
+            await using var cmd = new NpgsqlCommand(sqlRemove, conn, tx);
+            cmd.Parameters.AddWithValue(shopId);
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Bigint, okDeleted));
+            removed = await cmd.ExecuteNonQueryAsync(ct);
+        }
+        int conLai, conAttempted, daXoa, chuaXoa;
+        await using (var cmd = new NpgsqlCommand(sqlCount, conn, tx))
+        {
+            cmd.Parameters.AddWithValue(requestId);
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            await rd.ReadAsync(ct);
+            conLai = (int)rd.GetInt64(0); conAttempted = (int)rd.GetInt64(1); daXoa = (int)rd.GetInt64(2); chuaXoa = (int)rd.GetInt64(3);
+        }
+        var newStatus = SellerShopDeleteStatuses.Pending;
+        if (conLai == 0)
+        {
+            // Mọi SP đã có kết quả ⇒ tự chốt (không cần bên báo gọi thêm /result).
+            newStatus = conAttempted > 0 ? SellerShopDeleteStatuses.Unconfirmed : SellerShopDeleteStatuses.Done;
+            await using var cmd = new NpgsqlCommand(@"
+UPDATE seller_shop_delete_requests SET status = $2, finished_at = COALESCE(finished_at, now()), progress_at = now(), deleted_count = $3, not_deleted_count = $4, stopped = false, message = $5,
+  claimed_by = NULL, claim_until = NULL WHERE id = $1;", conn, tx);
+            cmd.Parameters.AddWithValue(requestId);
+            cmd.Parameters.AddWithValue(newStatus);
+            cmd.Parameters.AddWithValue(daXoa);
+            cmd.Parameters.AddWithValue(chuaXoa);
+            cmd.Parameters.Add(Param(Cut($"xoá theo từng lô: đã xoá {daXoa}, chưa xoá {chuaXoa}" + (conAttempted > 0 ? $", chưa rõ {conAttempted} (cần xác nhận lại)" : ""))));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        else
+        {
+            await using var cmd = new NpgsqlCommand("UPDATE seller_shop_delete_requests SET progress_at = now() WHERE id = $1;", conn, tx);
+            cmd.Parameters.AddWithValue(requestId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return (SellerShopDeleteProgressOutcome.Applied, new SellerShopDeleteProgressResponse(removed, ignored, newStatus, conLai));
     }
 
     /// <summary>Báo kết quả bị từ chối vì một bên KHÁC đang giữ chỗ (lease còn hạn) yêu cầu — xem <see cref="ApplySellerShopDeleteResultAsync"/>.</summary>

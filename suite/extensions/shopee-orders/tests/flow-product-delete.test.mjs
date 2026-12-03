@@ -61,7 +61,14 @@ test("phanLoaiPhanHoiXoa: ok / tu-choi / khong-ro", () => {
   assert.equal(pd.phanLoaiPhanHoiXoa(500, {}).ketCuc, "khong-ro");
   assert.equal(pd.phanLoaiPhanHoiXoa(200, null).ketCuc, "khong-ro");
   assert.equal(pd.phanLoaiPhanHoiXoa(200, { message: "gì đó" }).ketCuc, "khong-ro");
-  assert.equal(pd.phanLoaiPhanHoiXoa(200, { code: 0, data: { failed_ids: [1] } }).ketCuc, "khong-ro");
+  // Lỗi theo id: đọc được hết id (và code === 0 tường minh) ⇒ mot-phan kèm id lỗi; còn lại khong-ro (bảo thủ — cả lô có thể đã xoá).
+  const mp = pd.phanLoaiPhanHoiXoa(200, { code: 0, data: { failed_ids: [1, { item_id: 7 }] } });
+  assert.equal(mp.ketCuc, "mot-phan");
+  assert.deepEqual(mp.loiIds, [1, 7]);
+  assert.equal(pd.phanLoaiPhanHoiXoa(200, { code: 0, data: { failed_ids: [1, { message: "x" }] } }).ketCuc, "khong-ro");   // một phần tử không đọc được id
+  assert.equal(pd.phanLoaiPhanHoiXoa(200, { code: 0, errors: ["lỗi gì đó"] }).ketCuc, "khong-ro");
+  assert.equal(pd.phanLoaiPhanHoiXoa(200, { code: 0, failed_ids: [3, 3] }).ketCuc, "khong-ro");                               // trùng
+  assert.equal(pd.phanLoaiPhanHoiXoa(200, { message: "x", failed_ids: [3] }).ketCuc, "khong-ro");                              // không có code === 0 tường minh
 });
 
 test("lệnh hợp lệ: đúng MỘT POST, URL cố định, body chỉ product_id_list, kết cục ok", async () => {

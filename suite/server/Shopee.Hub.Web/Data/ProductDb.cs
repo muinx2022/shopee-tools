@@ -292,6 +292,10 @@ ALTER TABLE seller_shop_delete_request_items ADD COLUMN IF NOT EXISTS removed_at
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS confirmed_count int;
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS claimed_by text;
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS claim_until timestamptz;"),
+        // Xoá NHIỀU SP theo phần (plans/2026-12-03-xoa-nhieu-sp-qua-check-don.md): progress_at = lần check đơn báo tiến độ (POST …/progress) gần nhất của yêu cầu — hạn 24 giờ của yêu cầu pending
+        // tính từ mốc này (không có thì từ created_at). Chỉ thêm cột nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (15, @"
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS progress_at timestamptz;"),
     };
 
     /// <summary>Version lớn nhất trong danh sách migration (test so với đây thay vì số cứng).</summary>

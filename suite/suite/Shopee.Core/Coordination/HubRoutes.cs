@@ -183,6 +183,8 @@ public static class HubRoutes
     /// <c>GET {shopId}/delete-requests/pending</c> → <see cref="SellerShopDeletePending"/> (lọc lại ngay lúc gọi; 404 <c>no-pending-delete-request</c>,
     /// 409 <c>days-too-short</c> (yêu cầu cũ có Days &lt; MinDeleteDays) / <c>orders-shop-not-linked</c> / <c>orders-shop-changed</c> (ghép đã đổi so với lúc tạo) / <c>sales-data-warning</c>, các 409 này KHÔNG trả <c>Items</c>);
     /// <c>GET {shopId}/delete-requests/unconfirmed</c> → <see cref="SellerShopDeleteUnconfirmed"/> (yêu cầu <c>unconfirmed</c> gần nhất + id đã gửi lệnh xoá; 404 <c>no-unconfirmed-delete-request</c>);
+    /// <c>POST {shopId}/delete-requests</c> với <c>mergeWithPending=true</c>: gộp phần SP MỚI với phần CÒN LẠI (chưa có kết quả) của yêu cầu pending đang chờ thành yêu cầu mới (cũ → <c>cancelled</c> "đã gộp vào #N"); <c>confirmedCount</c> = tổng của tập gộp.
+    /// <c>POST {shopId}/delete-requests/{id}/progress</c> body <see cref="SellerShopDeleteProgressRequest"/> → <see cref="SellerShopDeleteProgressResponse"/> (check đơn báo từng lô; yêu cầu vẫn <c>pending</c> tới khi mọi SP có kết quả; 409 khi bên khác giữ chỗ / không còn pending).
     /// <c>POST {shopId}/delete-requests/{id}/result</c> body <see cref="SellerShopDeleteResultRequest"/> → <see cref="SellerShopDeleteResultResponse"/>
     /// (<c>verified=true</c>: gỡ hẳn dòng SP đã xoá, → <c>done</c>; <c>verified=false</c>: chỉ ghi <c>attempted</c>, → <c>unconfirmed</c>, không gỡ dòng; gửi lại vô hại;
     /// 404 <c>delete-request-not-found</c>, 400 <c>ids-overlap</c> / <c>too-many-items</c>);

@@ -163,17 +163,17 @@ public sealed class PhanTrangSpTests : IDisposable
     }
 
     [Fact]
-    public async Task LocBoChon_SpKhongConTrongTapLoc_RoiKhoiTapChon()
+    public async Task LocBoChon_SpBiLocAn_VanConTrongTapChon()
     {
         var (vm, _) = Setup(120);
         await vm.RefreshShopeeProductsAsync();
         vm.ShopeeProducts.First(r => r.ItemId == 5).IsSelected = true;
         vm.NextPageCommand.Execute(null);
         vm.ShopeeProducts.First(r => r.ItemId == 110).IsSelected = true;
-        vm.ShopeeSkuFilter = "sku11";                              // còn SKU11, SKU110-119: 5 rơi, 110 ở lại
-        Assert.Equal(1, vm.SelectedCount);
+        vm.ShopeeSkuFilter = "sku11";                              // còn SKU11, SKU110-119 trên lưới; SP 5 bị ẩn nhưng VẪN được chọn
+        Assert.Equal(2, vm.SelectedCount);
         vm.ShopeeSkuFilter = "";
-        Assert.Equal(1, vm.SelectedCount);
+        Assert.Equal(2, vm.SelectedCount);
     }
 
     [Fact]

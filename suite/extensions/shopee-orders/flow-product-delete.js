@@ -11,6 +11,7 @@
 // Lệnh:  {action:"deleteLiveItems", token, ids:[…]}
 // Gói:   {action:"pageData", kind:"productDelete", token, data:{ok:false, loai, error}}                      — CHƯA gửi POST (tab sai / thiếu cookie / id sai): chắc chắn chưa xoá
 //        {action:"pageData", kind:"productDelete", token, data:{ok:true, ketCuc:"ok"|"tu-choi"|"khong-ro", status, ly_do}}
+//          mot-phan = HTTP 200 + code/error === 0 kèm danh sách id LỖI mà MỌI phần tử đều đọc được thành id nguyên dương (thêm `loi_ids`): C# coi id lỗi là chưa xoá, id còn lại trong lô là đã xoá (chỉ khi mọi id lỗi thuộc lô).
 //          ok = HTTP 200 + code/error === 0 và không có danh sách lỗi theo id; tu-choi = Shopee TỪ CHỐI RÕ (200 + code/error là số ≠ 0, hoặc 403 / 429): chắc chắn chưa xoá;
 //          khong-ro = đã gửi nhưng không kết luận được (mạng rớt giữa chừng, 5xx, không phải JSON…): lô CÓ THỂ đã xoá — C# đọc lại danh sách để biết.
 
@@ -48,6 +49,17 @@ export function urlXoaSp(cds) {
   return `${BANHANG_GOC}/api/v3/product/delete_product/?version=3.1.0&SPC_CDS=${encodeURIComponent(cds)}&SPC_CDS_VER=2`;
 }
 
+/** PURE — danh sách phần tử lỗi → mảng id nguyên dương không trùng, hoặc null nếu CÓ phần tử không đọc được / trùng. */
+function idLoiTuDanhSach(arr) {
+  const out = [];
+  for (const e of arr) {
+    const v = typeof e === "number" ? e : e !== null && typeof e === "object" ? (e.item_id ?? e.product_id ?? e.id) : undefined;
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0 || out.includes(v)) return null;
+    out.push(v);
+  }
+  return out;
+}
+
 /**
  * PURE — đổi phản hồi của API xoá thành kết cục (cùng luật `deleteLiveOutcome` của lõi seller-sync): HTTP 200 + `code`/`error` === 0 và không có danh sách lỗi theo id ⇒ ok;
  * 429 / 403 / (200 + code|error là số ≠ 0) ⇒ tu-choi (chắc chắn chưa xoá); còn lại ⇒ khong-ro (có thể đã xoá).
@@ -65,7 +77,12 @@ export function phanLoaiPhanHoiXoa(status, json) {
   const data = json.data !== null && typeof json.data === "object" ? json.data : {};
   for (const holder of [json, data]) {
     for (const k of ["failed_ids", "fail_ids", "failed_list", "fail_list", "failed", "failures", "errors", "error_list", "error_ids"]) {
-      if (Array.isArray(holder[k]) && holder[k].length > 0) return { ketCuc: "khong-ro", lyDo: "response có danh sách lỗi theo id" };
+      if (Array.isArray(holder[k]) && holder[k].length > 0) {
+        // Bảo thủ: chỉ "mot-phan" khi code/error === 0 TƯỜNG MINH và MỌI phần tử đọc được thành id (số nguyên dương, hoặc object có item_id / product_id / id như vậy). Không thì khong-ro (cả lô có thể đã xoá).
+        const ids = idLoiTuDanhSach(holder[k]);
+        if ((json.code === 0 || json.error === 0) && ids) return { ketCuc: "mot-phan", lyDo: "response có danh sách lỗi theo id", loiIds: ids };
+        return { ketCuc: "khong-ro", lyDo: "response có danh sách lỗi theo id" };
+      }
     }
   }
   if (json.code === 0 || json.error === 0) return { ketCuc: "ok", lyDo: "" };
@@ -155,7 +172,7 @@ export async function doDeleteLiveItems(cmd) {
     if (!r.sent) { loi("khac", String(r.error || "không gửi được")); return; }
     if (r.status === 0) { traKetQua(token, { ok: true, ketCuc: "khong-ro", status: 0, ly_do: String(r.error || "lỗi mạng").slice(0, 300) }); return; }
     const p = phanLoaiPhanHoiXoa(r.status, r.json);
-    traKetQua(token, { ok: true, ketCuc: p.ketCuc, status: r.status, ly_do: p.lyDo });
+    traKetQua(token, { ok: true, ketCuc: p.ketCuc, status: r.status, ly_do: p.lyDo, ...(p.loiIds ? { loi_ids: p.loiIds } : {}) });
   } catch (e) {
     traKetQua(token, { ok: true, ketCuc: "khong-ro", status: 0, ly_do: String((e && e.message) || e).slice(0, 300) });
   } finally {
