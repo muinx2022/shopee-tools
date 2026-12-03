@@ -2212,4 +2212,136 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.DoesNotContain("deploy Hub", vm.DeleteMessage);
         Assert.Contains("Hub lọc lại và loại hết SP", vm.DeleteMessage);
     }
+
+    // ─────────────── trạng thái đọc SP (lớp phủ trên lưới) ───────────────
+
+    private static FakeShopee HaiShop()
+    {
+        var f = new FakeShopee();
+        f.Shops.Add(Shop(7, "Shop Bảy"));
+        f.Shops.Add(Shop(8, "Shop Tám"));
+        f.Products[7] = [P(1), P(2)];
+        f.Products[8] = [P(3)];
+        return f;
+    }
+
+    [Fact]
+    public async Task TaiSp_DangTai_DemHienDauBaCham_RoiCoDuLieu()
+    {
+        var f = HaiShop();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.ProductsGate = _ => gate.Task;
+        var vm = NewVm(f);
+        await vm.RefreshShopeeShopsAsync();
+        Assert.Equal(TrangThaiTaiSp.ChuaChon, vm.TrangThaiTaiSp);
+
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 7);        // lượt đọc bắt đầu, treo ở cổng
+        Assert.Equal(TrangThaiTaiSp.DangTai, vm.TrangThaiTaiSp);
+        Assert.True(vm.SpDangTai);
+        Assert.True(vm.SpHienLopPhu);
+        Assert.Equal("Tất cả (…)", vm.ShopeeTabAllText);
+        Assert.Equal("Đang hoạt động (…)", vm.ShopeeTabLiveText);
+        Assert.Equal("… SP", vm.ShopeeTotalText);
+
+        gate.SetResult();
+        await Dang(vm, TrangThaiTaiSp.CoDuLieu);
+        Assert.False(vm.SpHienLopPhu);
+        Assert.Equal("Tất cả (2)", vm.ShopeeTabAllText);
+        Assert.Equal("2 SP", vm.ShopeeTotalText);
+    }
+
+    /// <summary>Đợi (tối đa vài giây) tới khi VM vào trạng thái mong muốn — lượt đọc do chọn shop chạy nền (fire-and-forget).</summary>
+    private static async Task Dang(MainViewModel vm, TrangThaiTaiSp muon)
+    {
+        for (var i = 0; i < 500 && vm.TrangThaiTaiSp != muon; i++) await Task.Delay(10);
+        Assert.Equal(muon, vm.TrangThaiTaiSp);
+    }
+
+    [Fact]
+    public async Task TaiSp_ShopKhongCoSp_LaRong()
+    {
+        var f = HaiShop();
+        f.Products[8] = [];
+        var vm = await MoShop(NewVm(f), 8);
+        Assert.Equal(TrangThaiTaiSp.Rong, vm.TrangThaiTaiSp);
+        Assert.True(vm.SpRong);
+        Assert.True(vm.SpHienLopPhu);
+    }
+
+    [Fact]
+    public async Task TaiSp_Loi_HienLoi_ThuLaiChayLaiVaThanhCong()
+    {
+        var f = HaiShop();
+        var fail = true;
+        f.ProductsGate = _ => fail ? Task.FromException(new InvalidOperationException("Hub sập")) : Task.CompletedTask;
+        var vm = NewVm(f);
+        await vm.RefreshShopeeShopsAsync();
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 7);
+        await Dang(vm, TrangThaiTaiSp.Loi);
+        Assert.Equal("Hub sập", vm.LoiTaiSp);
+        Assert.True(vm.SpLoi);
+        Assert.Equal("Tất cả (0)", vm.ShopeeTabAllText);                    // lỗi: không còn "…" treo mãi
+
+        fail = false;
+        await vm.RefreshShopeeProductsCommand.ExecuteAsync(null);           // nút "Thử lại"
+        Assert.Equal(TrangThaiTaiSp.CoDuLieu, vm.TrangThaiTaiSp);
+        Assert.Equal("", vm.LoiTaiSp);
+        Assert.Equal(2, vm.ShopeeProducts.Count);
+    }
+
+    [Fact]
+    public async Task TaiSp_LuotCuVeMuon_KhongDeLuotMoi_VaSpinnerOLaiToiLuotMoiNhat()
+    {
+        var f = HaiShop();
+        var cong = new Dictionary<int, TaskCompletionSource>();
+        var goi = 0;
+        f.ProductsGate = _ =>
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            cong[++goi] = tcs;
+            return tcs.Task;
+        };
+        var vm = NewVm(f);
+        await vm.RefreshShopeeShopsAsync();
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 7);        // lượt 1 (shop 7)
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 8);        // lượt 2 (shop 8) — bấm sang shop khác ngay
+        await Task.Delay(50);
+        Assert.Equal(2, goi);
+
+        cong[1].SetResult();                                                // lượt cũ xong trước
+        await Task.Delay(100);
+        Assert.Equal(TrangThaiTaiSp.DangTai, vm.TrangThaiTaiSp);            // vẫn quay: lượt mới nhất chưa xong
+        Assert.Empty(vm.ShopeeProducts);
+
+        cong[2].SetResult();
+        await Dang(vm, TrangThaiTaiSp.CoDuLieu);
+        Assert.Equal(["SP 3"], vm.ShopeeProducts.Select(r => r.Name).ToList());
+    }
+
+    [Fact]
+    public async Task TaiSp_LuotCuLoiVeMuon_KhongDeLuotMoiDangTai()
+    {
+        var f = HaiShop();
+        var cong = new List<TaskCompletionSource>();
+        f.ProductsGate = _ =>
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            cong.Add(tcs);
+            return tcs.Task;
+        };
+        var vm = NewVm(f);
+        await vm.RefreshShopeeShopsAsync();
+        vm.SelectedHubShop = vm.HubShops.Single(s => s.ShopId == 7);
+        await Task.Delay(30);
+        var lam = vm.RefreshShopeeProductsAsync();                          // "Làm mới" lúc lượt 1 còn bay
+        await Task.Delay(30);
+        cong[0].SetException(new InvalidOperationException("lỗi lượt cũ"));
+        await Task.Delay(100);
+        Assert.Equal(TrangThaiTaiSp.DangTai, vm.TrangThaiTaiSp);
+        Assert.Equal("", vm.LoiTaiSp);
+
+        cong[1].SetResult();
+        await lam;
+        Assert.Equal(TrangThaiTaiSp.CoDuLieu, vm.TrangThaiTaiSp);
+    }
 }

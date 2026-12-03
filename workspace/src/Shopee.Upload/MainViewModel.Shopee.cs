@@ -87,6 +87,10 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
     private long Count(string status) => Info.Counts.TryGetValue(status, out var n) ? n : 0;
 }
 
+/// <summary>Trạng thái đọc SP của shop đang xem (một nguồn duy nhất cho lớp phủ trên lưới): <see cref="ChuaChon"/> = chưa chọn shop Hub; <see cref="DangTai"/> = đang đọc từ Hub;
+/// <see cref="Loi"/> = lượt MỚI NHẤT lỗi; <see cref="Rong"/> = đọc xong mà shop thật sự chưa có SP nào; <see cref="CoDuLieu"/> = có SP.</summary>
+public enum TrangThaiTaiSp { ChuaChon, DangTai, Loi, Rong, CoDuLieu }
+
 /// <summary>Tab trạng thái của màn "Đồng bộ Shopee". <see cref="All"/> = mọi SP CÒN trên shop.</summary>
 public enum ShopeeProductTab { All, Live, Draft, Gone }
 
@@ -308,6 +312,22 @@ public sealed partial class MainViewModel
     [ObservableProperty] private HubShopRow? _pickedShopeeShop;
 
     [ObservableProperty] private string _shopeeShopsStatus = "";
+
+    /// <summary>Trạng thái đọc SP của shop đang xem; điều khiển lớp phủ (vòng quay / lỗi + "Thử lại" / rỗng) trên lưới.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SpDangTai), nameof(SpLoi), nameof(SpRong), nameof(SpHienLopPhu))]
+    private TrangThaiTaiSp _trangThaiTaiSp = TrangThaiTaiSp.ChuaChon;
+
+    /// <summary>Lỗi của lượt đọc SP mới nhất (chỉ có nghĩa khi <see cref="TrangThaiTaiSp"/> = <c>Loi</c>).</summary>
+    [ObservableProperty] private string _loiTaiSp = "";
+
+    public bool SpDangTai => TrangThaiTaiSp == TrangThaiTaiSp.DangTai;
+    public bool SpLoi => TrangThaiTaiSp == TrangThaiTaiSp.Loi;
+    public bool SpRong => TrangThaiTaiSp == TrangThaiTaiSp.Rong;
+    public bool SpHienLopPhu => TrangThaiTaiSp is TrangThaiTaiSp.DangTai or TrangThaiTaiSp.Loi or TrangThaiTaiSp.Rong;
+
+    /// <summary>Đang đọc danh sách shop đã đồng bộ từ Hub (vòng quay nhỏ cạnh dòng trạng thái ở cột trái).</summary>
+    [ObservableProperty] private bool _dangTaiShops;
     [ObservableProperty] private string _shopeeProductsStatus = "";
     [ObservableProperty] private string _shopeeLinkedText = "";
 
@@ -532,6 +552,8 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(HasSelectedHubShop));
         if (!_applyingRows) AlignRowToHub(value);            // gán thẳng (không qua dòng): kéo dòng chọn theo
         _shopeeAll = [];
+        LoiTaiSp = "";
+        TrangThaiTaiSp = value is null ? TrangThaiTaiSp.ChuaChon : TrangThaiTaiSp.DangTai;   // lớp phủ hiện NGAY, trước cả lượt đọc (đếm hiện "…" thay vì 0)
         if (value?.ShopId != _prevHubShopId) ShopeeTab = ShopeeProductTab.Live;   // đổi sang shop khác thì về tab "Đang hoạt động" (làm mới cùng shop thì giữ tab đang xem)
         _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
         _salesCts?.Cancel();
@@ -651,8 +673,9 @@ public sealed partial class MainViewModel
     internal async Task RefreshShopeeShopsAsync()
     {
         _refreshing++;
+        DangTaiShops = true;
         try { await RefreshShopeeShopsCoreAsync(); }
-        finally { _refreshing--; }
+        finally { _refreshing--; DangTaiShops = _refreshing > 0; }
     }
 
     private async Task RefreshShopeeShopsCoreAsync()
@@ -717,10 +740,14 @@ public sealed partial class MainViewModel
         if (SelectedHubShop is not { } shop)
         {
             _shopeeAll = [];
+            LoiTaiSp = "";
+            TrangThaiTaiSp = TrangThaiTaiSp.ChuaChon;
             ApplyShopeeFilter();
             UpdateNoHubStatus();
             return;
         }
+        LoiTaiSp = "";
+        TrangThaiTaiSp = TrangThaiTaiSp.DangTai;             // lượt MỚI NHẤT đang chạy: lớp phủ ở lại tới khi chính lượt này xong (lượt cũ về muộn bị bỏ theo `mine`)
         ResetDeleteSelection();                              // "Làm mới": xoá tập chọn (kể cả chế độ thủ công, nơi lưới không qua trạng thái "đang đọc số liệu bán")
         ShopeeProductsStatus = "Đang đọc từ Hub…";
         await LoadDeleteStatusAsync(shop);                   // khối trạng thái yêu cầu xoá (đọc `current` mỗi khi chọn shop / Làm mới)
@@ -731,7 +758,10 @@ public sealed partial class MainViewModel
             if (mine == _shopeeLoad)
             {
                 ShopeeProductsStatus = "Không đọc được SP trên Shopee từ Hub: " + ex.Message;
-                if (_salesLoading) { SetSales(null, "chưa đọc được SP của shop nên chưa có số liệu bán."); ApplyShopeeFilter(); }
+                LoiTaiSp = ex.Message;
+                TrangThaiTaiSp = TrangThaiTaiSp.Loi;
+                if (_salesLoading) SetSales(null, "chưa đọc được SP của shop nên chưa có số liệu bán.");
+                ApplyShopeeFilter();                         // trả số đếm về số thật (0) thay vì "…"
             }
             return;
         }
@@ -748,6 +778,7 @@ public sealed partial class MainViewModel
         if (mine != _shopeeLoad) return;
         _shopeeAll = products.ToList();
         _sourceSkus = skus;
+        TrangThaiTaiSp = _shopeeAll.Count == 0 ? TrangThaiTaiSp.Rong : TrangThaiTaiSp.CoDuLieu;   // trước ApplyShopeeFilter để số đếm hiện số thật
         ApplyShopeeFilter();
         var last = shop.Info.LastSyncAt is { } at ? BatchRow.Short(at) : "chưa có";
         ShopeeProductsStatus = $"Lần đồng bộ cuối: {last}" + (shop.IsStale ? " — quá 24 giờ hoặc chưa đồng bộ, nên đồng bộ lại" : "") + "." + sourceNote;
@@ -998,10 +1029,11 @@ public sealed partial class MainViewModel
         else _selectedUnsold.Clear();
         _filteredRows = shown.Select(p => new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy)).ToList();
         ShowPage();                                          // lưới chỉ giữ trang hiện tại; lựa chọn nằm ở _selectedUnsold nên không mất khi sang trang
-        ShopeeTabAllText = $"Tất cả ({active.Count})";
-        ShopeeTabLiveText = $"Đang hoạt động ({active.Count(p => p.Status == SellerShopStatuses.Live)})";
-        ShopeeTabDraftText = $"Bản nháp ({active.Count(p => p.Status == SellerShopStatuses.Draft)})";
-        ShopeeTabGoneText = $"Không còn ({_shopeeAll.Count - active.Count})";
+        var dang = SpDangTai;                                // đang đọc: chưa biết số → "…" chứ không phải 0
+        ShopeeTabAllText = $"Tất cả ({(dang ? "…" : active.Count.ToString())})";
+        ShopeeTabLiveText = $"Đang hoạt động ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Live).ToString())})";
+        ShopeeTabDraftText = $"Bản nháp ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Draft).ToString())})";
+        ShopeeTabGoneText = $"Không còn ({(dang ? "…" : (_shopeeAll.Count - active.Count).ToString())})";
     }
 
     /// <summary>Đổ trang hiện tại (đã kẹp) từ <see cref="_filteredRows"/> vào <see cref="ShopeeProducts"/> + cập nhật chữ trang / tổng / nút.</summary>
@@ -1011,8 +1043,8 @@ public sealed partial class MainViewModel
         if (page != ShopeePage) ShopeePage = page;
         ShopeeProducts.Clear();
         foreach (var row in PhanTrangSp.Cat(_filteredRows, page, ShopeePageSize)) ShopeeProducts.Add(row);
-        ShopeePageText = $"Trang {page} / {ShopeePageCount}";
-        ShopeeTotalText = $"{_filteredRows.Count:N0} SP";
+        ShopeePageText = SpDangTai ? "Trang … / …" : $"Trang {page} / {ShopeePageCount}";
+        ShopeeTotalText = SpDangTai ? "… SP" : $"{_filteredRows.Count:N0} SP";
         PrevPageCommand.NotifyCanExecuteChanged();
         NextPageCommand.NotifyCanExecuteChanged();
         OnDeleteSelectionChanged();

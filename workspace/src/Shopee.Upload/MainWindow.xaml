@@ -787,7 +787,13 @@
                         <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,0,6" AutomationProperties.Name="Nhập shop từ BigSeller"
                                 ToolTip="Mỗi shop trong cấu hình BigSeller chưa có trong danh sách → thêm một shop, điền sẵn file Excel nguồn + sheet (xem trước rồi mới thêm, chưa lưu)" />
                     </WrapPanel>
-                    <TextBlock Grid.Row="2" Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeShopsStatus}" />
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
+                        <Ellipse Style="{StaticResource spinner}" Width="14" Height="14" StrokeThickness="2.5" StrokeDashArray="7.2 7.2" Margin="0,0,6,0" VerticalAlignment="Center"
+                                 Visibility="{Binding DangTaiShops, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Đang đọc danh sách shop">
+                            <Ellipse.RenderTransform><RotateTransform /></Ellipse.RenderTransform>
+                        </Ellipse>
+                        <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" VerticalAlignment="Center" Text="{Binding ShopeeShopsStatus}" />
+                    </StackPanel>
                     <ListBox Grid.Row="3" ItemsSource="{Binding Source={StaticResource syncRowsView}}" SelectedItem="{Binding SelectedSyncRow}"
                              IsSynchronizedWithCurrentItem="False" BorderThickness="0" Background="Transparent" ItemContainerStyle="{StaticResource acctListItem}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Danh sách shop đồng bộ">
@@ -1108,6 +1114,28 @@
                             </GridView>
                         </ListView.View>
                     </ListView>
+                    <!-- Lớp phủ trên lưới theo TrangThaiTaiSp: đang tải (vòng quay) / lỗi (+ Thử lại) / shop chưa có SP. Che cả lưới rỗng để không nhầm "0 SP" với mất dữ liệu. -->
+                    <Border Grid.Row="2" Background="{StaticResource CardBackgroundBrush}" Opacity="0.97"
+                            Visibility="{Binding SpHienLopPhu, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Trạng thái tải SP">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
+                            <StackPanel Visibility="{Binding SpDangTai, Converter={StaticResource BoolToVis}}">
+                                <Ellipse Style="{StaticResource spinner}" HorizontalAlignment="Center">
+                                    <Ellipse.RenderTransform><RotateTransform /></Ellipse.RenderTransform>
+                                </Ellipse>
+                                <TextBlock Margin="0,12,0,0" HorizontalAlignment="Center" FontWeight="Medium" Text="Đang tải sản phẩm từ Hub…"
+                                           AutomationProperties.Name="Đang tải sản phẩm từ Hub" />
+                            </StackPanel>
+                            <StackPanel Visibility="{Binding SpLoi, Converter={StaticResource BoolToVis}}">
+                                <TextBlock HorizontalAlignment="Center" FontWeight="Medium" Foreground="{StaticResource DangerBrush}" Text="Không đọc được SP từ Hub" />
+                                <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0" TextAlignment="Center" TextWrapping="Wrap" Text="{Binding LoiTaiSp}"
+                                           AutomationProperties.Name="Lỗi tải SP" />
+                                <Button Margin="0,12,0,0" HorizontalAlignment="Center" Padding="16,3" Content="Thử lại" Command="{Binding RefreshShopeeProductsCommand}"
+                                        AutomationProperties.Name="Thử lại tải SP" />
+                            </StackPanel>
+                            <TextBlock Visibility="{Binding SpRong, Converter={StaticResource BoolToVis}}" HorizontalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"
+                                       Text="Shop này chưa có SP nào trên Hub" AutomationProperties.Name="Shop chưa có SP" />
+                        </StackPanel>
+                    </Border>
                     <!-- Phân trang dưới lưới: cỡ trang, Trước / Sau, tổng SP sau lọc, số SP đã chọn (lựa chọn giữ nguyên khi sang trang). -->
                     <WrapPanel Grid.Row="3" Margin="0,8,0,0" AutomationProperties.Name="Phân trang">
                         <TextBlock Text="Mỗi trang" VerticalAlignment="Center" Margin="0,0,6,0" />
