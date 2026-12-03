@@ -46,7 +46,8 @@ public static partial class OrdersModuleHost
     {
         try
         {
-            DungMoShopAsync().GetAwaiter().GetResult();
+            // Task.Run: không chặn UI thread chờ một continuation có thể bị đẩy về dispatcher (xem DonDepKhiThoatAsync).
+            Task.Run(DungMoShopAsync).GetAwaiter().GetResult();
             var ten = tenPipe ?? TenPipeMoShopCuaNguoiDung();
             if (ten is null) { return false; }
             lock (_moShopKhoa)

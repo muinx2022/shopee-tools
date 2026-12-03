@@ -121,6 +121,27 @@ public static partial class OrdersModuleHost
         await DonDepKhiThoatAsync(svc, _mainVm).ConfigureAwait(false);
     }
 
+    /// <summary>Hạn chờ TỐI ĐA khi thoát app cho việc dừng module đơn hàng (chặn UI thread không quá hạn này).
+    /// <c>internal static</c> không <c>readonly</c> để test rút ngắn.</summary>
+    internal static TimeSpan HanDungKhiThoat = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Dừng module đơn hàng một cách ĐỒNG BỘ nhưng CÓ HẠN, dùng cho đường thoát app chạy trên UI thread.
+    /// <see cref="StopAsync"/> chạy trên luồng thread-pool (không dính SynchronizationContext của WPF) nên không thể
+    /// tự kẹt với UI thread đang bị chặn; hết <paramref name="han"/> mà chưa xong → trả <c>false</c> để nơi gọi ghi log
+    /// và vẫn thoát (Brave còn sót sẽ chết theo Job Object khi tiến trình kết thúc, và được StartupSweep dọn lần sau).
+    /// </summary>
+    /// <returns><c>true</c> nếu dừng xong trong hạn.</returns>
+    internal static bool DungDongBoCoHan(TimeSpan han) => DungDongBoCoHan(StopAsync, han);
+
+    /// <summary>Bản nhận việc dừng qua tham số (để test đưa <see cref="DonDepKhiThoatAsync"/> với dịch vụ giả).</summary>
+    internal static bool DungDongBoCoHan(Func<Task> dung, TimeSpan han)
+    {
+        var viec = Task.Run(dung);
+        try { return viec.Wait(han); }
+        catch { return true; /* StopAsync lỗi = đã cố hết sức; không phải treo */ }
+    }
+
     /// <summary>
     /// Thân dọn dẹp của <see cref="StopAsync"/>, tách ra để CÓ LƯỚI: bản trước để trọn danh sách này trong
     /// <c>StopAsync</c> — hàm đọc <see cref="Services"/> static và gọi <c>StopAllAsync</c> nên không test nào
@@ -133,14 +154,16 @@ public static partial class OrdersModuleHost
     /// </summary>
     internal static async Task DonDepKhiThoatAsync(AppServices svc, MainViewModel? vm)
     {
-        try { await DungMoShopAsync(); } catch { /* bỏ qua khi thoát */ }      // thôi nhận yêu cầu "Mở shop" từ Product Man
+        // MỌI await dưới đây PHẢI ConfigureAwait(false): hàm này có thể được vào đồng bộ trên UI thread (UpdateService
+        // / test), và nếu nơi gọi chặn UI thread chờ kết quả thì continuation bị đẩy về dispatcher sẽ kẹt vĩnh viễn.
+        try { await DungMoShopAsync().ConfigureAwait(false); } catch { /* bỏ qua khi thoát */ }      // thôi nhận yêu cầu "Mở shop" từ Product Man
         try { _gsheetTimer?.Dispose(); } catch { /* bỏ qua khi thoát */ }   // dừng nhịp kéo cấu hình GSheet
         try { _mirrorTimer?.Dispose(); } catch { /* bỏ qua khi thoát */ }   // dừng worker đẩy gương danh bạ
         try { DungNhipHoSoKm(); } catch { /* bỏ qua khi thoát */ }          // dừng worker đồng bộ hồ sơ KM
         try { _outboxWorker?.Dispose(); } catch { /* bỏ qua khi thoát */ }  // dừng vòng chờ đẩy
         try { vm?.AccountsVm.Dispose(); } catch { /* bỏ qua khi thoát */ }  // dừng nhịp dò sang ngày mới
         try { vm?.StatisticsVm.Dispose(); } catch { /* bỏ qua khi thoát */ } // nhịp sang ngày của màn Thống kê
-        try { await svc.Sessions.StopAllAsync(); } catch { /* bỏ qua khi thoát */ }
+        try { await svc.Sessions.StopAllAsync().ConfigureAwait(false); } catch { /* bỏ qua khi thoát */ }
         try { svc.Log.Dispose(); } catch { /* bỏ qua khi thoát */ }
     }
 }

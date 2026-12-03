@@ -182,7 +182,15 @@ public partial class App : Application
         // Flush ghi đĩa hoãn (PersistDebounce) để không mất sửa BigSeller cuối nếu đóng nhanh.
         try { Shopee.Core.BigSeller.BigSellerStore.Shared.Save(); } catch { }
         // Module đơn hàng: dừng vòng "Chạy tự động" + kill hết phiên Brave (block như app gốc, tránh Brave mồ côi).
-        try { OrdersModuleHost.StopAsync().GetAwaiter().GetResult(); } catch { }
+        // KHÔNG chặn UI thread vô hạn: chạy trên thread-pool + chờ có hạn (bản cũ GetResult() thẳng trên UI thread
+        // kẹt vĩnh viễn khi continuation của DungMoShopAsync/StopAllAsync bị đẩy về dispatcher đang bị chặn).
+        try
+        {
+            if (!OrdersModuleHost.DungDongBoCoHan(OrdersModuleHost.HanDungKhiThoat))
+                TryLog("RunShutdownHooks", new TimeoutException(
+                    $"Dừng module đơn hàng quá {OrdersModuleHost.HanDungKhiThoat.TotalSeconds:0} giây — bỏ qua và thoát tiếp (Brave sót chết theo Job Object)."));
+        }
+        catch { }
         // Chỉ cleanup MultiBrave khi đã init (chế độ có Workspace) — chế độ Shopee không đụng engine này.
         if (_showWorkspace) { try { MultiBraveRuntime.Cleanup(); } catch { } }
     }
