@@ -255,6 +255,8 @@ public static class HubRoutes
     public const string Orders = "/api/orders";
     public const string OrdersStats = "/api/orders/stats";
     public const string OrdersPush = "/api/orders/push";
+    /// <summary>POST — app check đơn báo số SP đang đăng / hạn mức của MỘT shop (<see cref="OrdersShopProductCountRequest"/>). Cùng khoá shop + cùng quyền "Client" như <see cref="OrdersPush"/>.</summary>
+    public const string OrdersShopProductCount = "/api/orders/shop-product-count";
     /// <summary>Client đẩy file phiếu PDF (base64, lô ≤5) của các đơn ĐÃ lên hub → hub lưu đĩa + đặt slip_at.</summary>
     public const string OrdersSlip = "/api/orders/slip";
     /// <summary>Client báo sự kiện lỗi app (vd. không đặt được địa chỉ) → Hub quyết định gửi webhook lỗi app.</summary>

@@ -369,4 +369,30 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <!-- Vòng quay chờ (mờ nửa vòng, quay liên tục): chỉ chạy khi đang HIỆN (IsVisible) để không tốn CPU lúc ẩn. Mỗi chỗ dùng phải tự đặt <Ellipse.RenderTransform><RotateTransform /></Ellipse.RenderTransform> (transform dùng chung trong Style bị đóng băng, không animate được); đổi cỡ thì chỉnh StrokeDashArray = nửa chu vi / StrokeThickness. -->
+    <Style x:Key="spinner" TargetType="{x:Type Ellipse}">
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Stroke" Value="{StaticResource AccentBrush}" />
+        <Setter Property="StrokeThickness" Value="4" />
+        <Setter Property="StrokeDashArray" Value="11 11" />
+        <Setter Property="StrokeDashCap" Value="Round" />
+        <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+        <Style.Triggers>
+            <Trigger Property="IsVisible" Value="True">
+                <Trigger.EnterActions>
+                    <BeginStoryboard x:Name="quay">
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                             From="0" To="360" Duration="0:0:0.9" RepeatBehavior="Forever" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                    <StopStoryboard BeginStoryboardName="quay" />
+                </Trigger.ExitActions>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
 </ResourceDictionary>

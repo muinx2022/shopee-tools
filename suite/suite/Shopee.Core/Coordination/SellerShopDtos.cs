@@ -184,8 +184,11 @@ public sealed record SellerShopOrdersShopRequest(long? OrdersShopId);
 /// <summary>Kết quả PUT orders-shop: giá trị đã lưu.</summary>
 public sealed record SellerShopOrdersShopResponse(long ShopId, long? OrdersShopId);
 
-/// <summary>Một shop bên app check đơn (bảng <c>shops</c> của Hub) — ứng viên cho ô ghép. Chỉ id / tên / username; không có mật khẩu, cookie, proxy.</summary>
-public sealed record SellerShopOrdersShop(long Id, string Name, string? Username);
+/// <summary>Một shop bên app check đơn (bảng <c>shops</c> của Hub) — ứng viên cho ô ghép. Id / tên / username; không có mật khẩu, cookie, proxy.
+/// <see cref="ProductCount"/> / <see cref="ProductLimit"/> / <see cref="ProductCountAt"/> = số SP đang đăng + hạn mức mà app check đơn đọc từ Shopee (get_product_count_limit)
+/// rồi báo lên Hub, và giờ (UTC) app ĐỌC; null = chưa shop nào báo (Hub cũ / app check đơn cũ). Mặc định null để client cũ + test dựng bản ghi 3 tham số vẫn chạy.</summary>
+public sealed record SellerShopOrdersShop(long Id, string Name, string? Username,
+    int? ProductCount = null, int? ProductLimit = null, DateTimeOffset? ProductCountAt = null);
 
 /// <summary>Kết quả GET <see cref="HubRoutes.SellerShopOrdersShops"/>.</summary>
 public sealed record SellerShopOrdersShopListResponse(List<SellerShopOrdersShop> Shops);

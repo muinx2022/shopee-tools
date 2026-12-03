@@ -64,6 +64,7 @@ public static class SellerFormMapper
             Sheet = src.Sheet ?? "",
             FromRow = Num(src.FromRow),
             ToRow = Num(src.ToRow),
+            ThemTay = a.ThemTay == true,
             ShopeeLogin = a.ShopeeLogin ?? "",
             ShopeePassword = a.ShopeePassword ?? "",
             VerifyEmail = a.VerifyEmail ?? "",
@@ -124,6 +125,7 @@ public static class SellerFormMapper
         a.Enabled = f.Enabled;
         a.ProfileDir = NullIfBlank(f.ProfileDir);
         a.ShopeeShopId = ShopId(f.ShopeeShopId, pre + "shop Shopee (shop_id)", errors);
+        a.ThemTay = f.ThemTay ? true : null;
 
         if (f.Proxy == ProxyChoice.Shared)
         {

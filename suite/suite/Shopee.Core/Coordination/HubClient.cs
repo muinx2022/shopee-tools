@@ -411,6 +411,15 @@ public sealed class HubClient : IDisposable
         catch { return null; }
     }
 
+    /// <summary>App check đơn báo số SP đang đăng / hạn mức của một shop (<c>POST orders/shop-product-count</c>). Lỗi HTTP ném HttpRequestException (404 = Hub cũ chưa có route).
+    /// Body nhỏ nên dùng _http (timeout ngắn).</summary>
+    public async Task<OrdersShopProductCountResult?> PushShopProductCountAsync(OrdersShopProductCountRequest req, CancellationToken ct = default)
+    {
+        var r = await _http.PostAsJsonAsync(HubRoutes.OrdersShopProductCount, req, ct);
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<OrdersShopProductCountResult>(ct);
+    }
+
     // ── Đơn hàng: client đẩy lô đơn đã sync của 1 shop lên hub (hub tự đăng ký shop theo username) ──
     // Dùng _bulkHttp (timeout dài): lô đơn 1 lượt sync có thể lớn (nhiều KB JSON qua tunnel).
     public async Task<OrdersPushResult?> PushOrdersAsync(OrdersPushRequest req, CancellationToken ct = default)

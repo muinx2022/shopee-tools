@@ -4182,10 +4182,8 @@ public partial class AccountsViewModel
             // Cấu hình Hub cấp cho extension Product Man — CHỈ được hỏi khi lát cắt là "Mở list shop" (nạp Product Man); các lát cắt khác không nạp nên không bao giờ gọi hook này.
             layCauHinhHub: () => _services.LayCauHinhHubChoExtension?.Invoke(),
             onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
-            {
-                _services.Results.SaveProductCount(accountId, shopLogin, tongSp, gioiHanSp);
-                _services.RaiseProductCountChanged(accountId, shopLogin, tongSp, gioiHanSp);
-            });
+                _services.GhiSoSpShopDocDuoc(accountId, shopLogin, tongSp, gioiHanSp,
+                    m => _services.Log.Append(email, m)));
     }
 
     /// <summary>

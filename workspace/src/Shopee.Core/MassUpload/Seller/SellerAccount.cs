@@ -65,6 +65,11 @@ public sealed class SellerAccount
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? OrdersShopId { get; set; }
 
+    /// <summary>true = shop do user bấm nút "Thêm" tạo tay (app KHÔNG tự xoá, chỉ gợi ý xoá khi không có bên app check đơn). null = mọi shop khác
+    /// (tự thêm từ check đơn, nhập BigSeller, shop cũ chưa có dấu này).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ThemTay { get; set; }
+
     /// <summary>Khoá ảnh mới (GUID "N", 32 hex).</summary>
     public static string NewImageKey() => Guid.NewGuid().ToString("N");
 

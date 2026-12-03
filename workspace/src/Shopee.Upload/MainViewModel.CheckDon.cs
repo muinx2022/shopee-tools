@@ -1,3 +1,4 @@
+using System.Globalization;
 using Shopee.Core.Coordination;
 using Shopee.Core.MassUpload.Seller;
 using Shopee.Upload.Forms;
@@ -32,6 +33,170 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex) { Log($"Đồng bộ nền với Hub lỗi: {ex.Message}"); }
         finally { _tickBusy = false; }
+    }
+
+    /// <summary>&gt; 0: ô form đang được app tự ghi (đã nằm trong file) → <see cref="OnEdited"/> không đặt <see cref="IsDirty"/>.</summary>
+    private int _silentEdits;
+
+    /// <summary>Tự gắn shop_id Shopee cho shop chưa gắn theo GHÉP SẴN TRÊN HUB (<see cref="GhepShopCheckDon.KeHoachGanShopTheoGhepHub"/>).
+    /// Ghi NGAY hai trường (<c>ShopeeShopId</c>, <c>OrdersShopId</c>) vào file qua <see cref="SellerAccountStore.LinkShopeeShops"/> (đọc lại đĩa, không lưu
+    /// form đang sửa), rồi cập nhật <c>_loaded</c> + ô shop_id của form KHÔNG đánh dấu chưa lưu. Form mà user đã gõ gì vào ô shop_id thì bỏ qua.
+    /// Không ném.</summary>
+    private void GanShopTheoGhepHub(IReadOnlyList<SellerShopInfo> sellerShops)
+    {
+        if (!_autoThemShopCheckDon || LoadFailed || OrdersShops.Count == 0) return;
+        try
+        {
+            var ordersShops = OrdersShops.Select(o => o.Shop).ToList();
+            // Form user đã gõ gì vào ô shop_id (kể cả chuỗi sai) → để yên.
+            var typed = Accounts.Where(f => f.ShopeeShopId.Trim().Length > 0).Select(f => f.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var onForm = Accounts.Select(f => new SellerAccount
+            {
+                Id = f.Id,
+                Label = f.Label,
+                ShopeeLogin = f.ShopeeLogin,
+                ShopeeShopId = LinkedShopId(f),
+                OrdersShopId = _loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, f.Id, StringComparison.OrdinalIgnoreCase))?.OrdersShopId,
+            }).ToList();
+            var formIds = onForm.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (GhepShopCheckDon.KeHoachGanShopTheoGhepHub(onForm, ordersShops, sellerShops).Count == 0) return;
+
+            var applied = _store.LinkShopeeShops(onDisk =>
+            {
+                // Dữ liệu vừa đọc từ đĩa: tài khoản chỉ còn trên đĩa (đã gỡ khỏi form, chưa lưu) giữ shop_id của nó; tài khoản trên form mà đĩa đã có shop_id thì không đụng.
+                var snapshot = new List<SellerAccount>();
+                foreach (var a in onForm)
+                {
+                    var d = onDisk.Accounts.FirstOrDefault(x => string.Equals(x.Id, a.Id, StringComparison.OrdinalIgnoreCase));
+                    snapshot.Add(new SellerAccount { Id = a.Id, Label = a.Label, ShopeeLogin = a.ShopeeLogin,
+                        ShopeeShopId = a.ShopeeShopId ?? d?.ShopeeShopId, OrdersShopId = a.OrdersShopId ?? d?.OrdersShopId });
+                }
+                snapshot.AddRange(onDisk.Accounts.Where(x => !formIds.Contains(x.Id)));
+                return GhepShopCheckDon.KeHoachGanShopTheoGhepHub(snapshot, ordersShops, sellerShops)
+                    .Where(p => !typed.Contains(p.AccountId) && formIds.Contains(p.AccountId)).ToList();
+            });
+            if (applied.Count == 0) return;
+
+            BeginRowsBatch();
+            _silentEdits++;
+            try
+            {
+                foreach (var (id, shopId, ordersId) in applied)
+                {
+                    var f = Accounts.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+                    if (f is null) continue;
+                    if (_loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } orig)
+                    {
+                        orig.ShopeeShopId = shopId;
+                        orig.OrdersShopId ??= ordersId;
+                    }
+                    f.ShopeeShopId = shopId.ToString(CultureInfo.InvariantCulture);
+                    var name = sellerShops.FirstOrDefault(s => s.ShopId == shopId)?.Name?.Trim() ?? "";
+                    Log($"Tự gắn \"{f.DisplayName}\" với shop Shopee \"{name}\" ({shopId}) theo ghép trên Hub.");
+                }
+            }
+            finally
+            {
+                _silentEdits--;
+                EndRowsBatch();                              // dựng lại danh sách gộp: shop Hub vừa gắn rời nhóm "chưa thêm", dòng shop hiện trạng thái đồng bộ
+            }
+            Revalidate();
+        }
+        catch (Exception ex) { Log($"Không tự gắn được shop Shopee theo ghép trên Hub: {ex.Message}"); }
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions SoSanhJson = new() { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } };
+
+    /// <summary>Gợi ý xoá đã log trong phiên này (mỗi shop một dòng log, không lặp mỗi 5 phút).</summary>
+    private readonly HashSet<string> _daGoiYXoa = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Form có sửa chưa lưu so với bản đã nạp / đã lưu (<c>_loaded</c>)? Shop chưa có trong <c>_loaded</c> (mới thêm, chưa lưu) coi là có sửa.</summary>
+    private bool FormCoSuaChuaLuu(AccountForm f)
+    {
+        var orig = _loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, f.Id, StringComparison.OrdinalIgnoreCase));
+        if (orig is null) return true;
+        try
+        {
+            var now = SellerFormMapper.ToAccount(f, [], orig);
+            return System.Text.Json.JsonSerializer.Serialize(now, SoSanhJson) != System.Text.Json.JsonSerializer.Serialize(orig, SoSanhJson);
+        }
+        catch { return true; }                               // không so được → coi là có sửa (không xoá)
+    }
+
+    /// <summary>Shop trong danh sách mà app check đơn không có (xem <see cref="GhepShopCheckDon.KeHoachDonShopKhongCoBenCheckDon"/>): chưa đồng bộ + không thêm tay →
+    /// TỰ XOÁ (như nút Xoá: nhớ mã đã xoá + id shop check đơn; KHÔNG đụng thư mục profile); đã đồng bộ / thêm tay → chỉ hiện ghi chú "nên xoá" + một dòng log.
+    /// Ghi NGAY vào file qua <see cref="SellerAccountStore.RemoveAccounts"/> (đọc lại đĩa, chỉ gỡ đúng các mã đó) rồi cập nhật <c>_loaded</c> + form, KHÔNG đánh dấu
+    /// chưa lưu và không lưu sửa của form khác. Bỏ qua form có sửa chưa lưu (và shop đang chọn khi form đang sửa). Không ném.</summary>
+    private void DonShopKhongCoBenCheckDon(IReadOnlyList<SellerShopInfo> sellerShops)
+    {
+        if (!_autoThemShopCheckDon || LoadFailed || OrdersShops.Count == 0) return;
+        try
+        {
+            var ordersShops = OrdersShops.Select(o => o.Shop).ToList();
+            // Gợi ý: tính trên cái user đang thấy (nhãn / tài khoản đang gõ cũng tính).
+            var onForm = Accounts.Select(f => new SellerAccount
+            {
+                Id = f.Id,
+                Label = f.Label,
+                ShopeeLogin = f.ShopeeLogin,
+                ShopeeShopId = LinkedShopId(f),
+                ThemTay = f.ThemTay ? true : null,
+                OrdersShopId = _loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, f.Id, StringComparison.OrdinalIgnoreCase))?.OrdersShopId,
+            }).ToList();
+            var view = GhepShopCheckDon.KeHoachDonShopKhongCoBenCheckDon(onForm, ordersShops, sellerShops);
+            var suggest = view.GoiY.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Accounts)
+            {
+                var text = suggest.Contains(f.Id) ? "Không có bên check đơn — nên xoá" : "";
+                if (f.GoiYXoa != text) f.GoiYXoa = text;
+                if (text.Length > 0 && _daGoiYXoa.Add(f.Id))
+                    Log($"Gợi ý xoá shop \"{f.DisplayName}\": không có bên app check đơn nhưng đã đồng bộ / thêm tay — bấm Xoá nếu không cần.");
+            }
+            if (view.CanhBao is { } warn0) Log($"Không tự xoá shop nào: {warn0}");
+
+            // Xoá thật: tính trên dữ liệu VỪA ĐỌC từ đĩa; bỏ qua form có sửa chưa lưu và shop đã bị gỡ khỏi form (chưa lưu).
+            var formIds = Accounts.Select(f => f.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var skip = Accounts.Where(f => FormCoSuaChuaLuu(f) || (ReferenceEquals(f, Selected) && IsDirty)).Select(f => f.Id).ToList();
+            var warned = false;
+            var removed = _store.RemoveAccounts(onDisk =>
+            {
+                var plan = GhepShopCheckDon.KeHoachDonShopKhongCoBenCheckDon(onDisk.Accounts, ordersShops, sellerShops, skip);
+                if (plan.CanhBao is { } w && !warned && view.CanhBao is null) { warned = true; Log($"Không tự xoá shop nào: {w}"); }
+                return plan.Xoa.Where(formIds.Contains).ToList();
+            });
+            if (removed.Count == 0) return;
+
+            BeginRowsBatch();
+            _silentEdits++;
+            _removingAccount = true;
+            try
+            {
+                foreach (var gone in removed)
+                {
+                    var f = Accounts.FirstOrDefault(x => string.Equals(x.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
+                    if (gone.OrdersShopId is { } ordersId) _uiState.AddDeletedOrdersShopId(ordersId);
+                    _loaded.Accounts.RemoveAll(a => string.Equals(a.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
+                    if (!_loaded.RetiredIds.Contains(gone.Id, StringComparer.OrdinalIgnoreCase)) _loaded.RetiredIds.Add(gone.Id);
+                    if (f is not null)
+                    {
+                        var i = Accounts.IndexOf(f);
+                        f.Edited -= OnEdited;
+                        f.PropertyChanged -= OnAccountPropertyChanged;
+                        Accounts.Remove(f);
+                        if (ReferenceEquals(Selected, f)) Selected = Accounts.Count == 0 ? null : Accounts[Math.Min(i, Accounts.Count - 1)];
+                    }
+                    Log($"Tự xoá shop \"{(string.IsNullOrWhiteSpace(gone.Label) ? gone.Id : gone.Label)}\": không có bên app check đơn và chưa đồng bộ.");
+                }
+            }
+            finally
+            {
+                _removingAccount = false;
+                _silentEdits--;
+                EndRowsBatch();
+            }
+            Revalidate();
+        }
+        catch (Exception ex) { Log($"Không tự dọn được shop không có bên app check đơn: {ex.Message}"); }
     }
 
     /// <summary>Thêm các shop check đơn chưa có vào danh sách + file. Không ném (lỗi → một dòng log, lần chạy nền sau thử lại).</summary>

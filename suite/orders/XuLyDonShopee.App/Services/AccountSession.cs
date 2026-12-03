@@ -611,10 +611,8 @@ public partial class AccountSession : ObservableObject, IAccountSession
                         layShopDaCheckCuoi: () => _services.Accounts.GetLastCheckedShop(_accountId),
                         luuShopDaCheckCuoi: shopLogin => _services.Accounts.SetLastCheckedShop(_accountId, shopLogin),
                         onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
-                        {
-                            _services.Results.SaveProductCount(_accountId, shopLogin, tongSp, gioiHanSp);
-                            _services.RaiseProductCountChanged(_accountId, shopLogin, tongSp, gioiHanSp);
-                        },
+                            _services.GhiSoSpShopDocDuoc(_accountId, shopLogin, tongSp, gioiHanSp,
+                                m => _services.Log.Append(_logLabel, m)),
                         // Bước PHỤ cuối flow shop: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) → xác minh → đẩy Hub → tự ghép. Chỉ đường check đơn liên tục
                         // rót các callback này (KM/Combo/Flash/"Chạy thử"/"Mở list shop" không) — xem ShopFlowRunner.DongBoSanPhamAsync.
                         duocDongBoSp: dongBoSp.DuocDongBoAsync,

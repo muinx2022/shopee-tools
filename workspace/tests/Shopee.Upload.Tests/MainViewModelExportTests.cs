@@ -1189,6 +1189,9 @@ a_1.xlsx"]) with
         vm.SelectedHubShop = vm.HubShops.Single(h => h.ShopId == 7);
         await vm.RefreshShopeeProductsAsync();
         Assert.Equal(7, shopee.ProductCalls.Last());
+        Assert.True(vm.IsShopeeTabLive);                                                         // mặc định tab "Đang hoạt động"
+        Assert.Equal([101L, 103, 106], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsShopeeTabAll = true;
         Assert.Equal([101L, 102, 103, 104, 106], vm.ShopeeProducts.Select(r => r.ItemId));      // Tất cả = SP còn
         Assert.Equal("Tất cả (5)", vm.ShopeeTabAllText);
         Assert.Equal("Không còn (1)", vm.ShopeeTabGoneText);

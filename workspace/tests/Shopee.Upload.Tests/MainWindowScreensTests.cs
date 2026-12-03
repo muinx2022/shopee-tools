@@ -103,6 +103,7 @@ public sealed class MainWindowScreensTests
                 Assert.True(Visible(w, "SP trên Shopee"));
                 Assert.True(Visible(w, "Trạng thái máy chủ video"));
                 Assert.False(Visible(w, "Xuất xlsx"));
+                vm.IsShopeeTabAll = true;                   // mặc định là tab "Đang hoạt động"
                 Assert.Equal(2, vm.ShopeeProducts.Count);   // tab Tất cả = SP còn (SP thứ 3 đã mất)
 
                 vm.IsShopeeTabGone = true;

@@ -76,8 +76,16 @@ public static class SellerShopEndpoints
         // Danh sách shop bên app check đơn (bảng shops SQLite) để user ghép. Chỉ id / tên / username — KHÔNG mật khẩu / cookie / proxy.
         // Không cần Postgres. Route riêng thay vì /api/shops (legacy, đang soak để gỡ).
         api.MapGet("orders-shops", (HubDatabase db) =>
-            Results.Json(new SellerShopOrdersShopListResponse(
-                db.ListShops().Select(x => new SellerShopOrdersShop(x.Id, x.Name, x.Username)).ToList())));
+        {
+            // Số SP đang đăng / hạn mức do app check đơn báo (bảng shops, 3 cột nullable) — client cũ bỏ qua 3 trường thừa.
+            var soSp = db.ListShopProductCounts();
+            return Results.Json(new SellerShopOrdersShopListResponse(
+                db.ListShops().Select(x =>
+                {
+                    soSp.TryGetValue(x.Id, out var n);
+                    return new SellerShopOrdersShop(x.Id, x.Name, x.Username, n?.ProductCount, n?.ProductLimit, n?.ReadAt);
+                }).ToList()));
+        });
 
         // Ghép / bỏ ghép shop bán ↔ shop check đơn. ordersShopId phải có trong shops (Hub tự kiểm: hai CSDL khác nhau, không có khoá ngoại).
         api.MapPut("{shopId}/orders-shop", (string shopId, SellerShopOrdersShopRequest? r, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>

@@ -116,6 +116,9 @@ public sealed class MainViewModelShopListTests : IDisposable
         Assert.Same(RowOf(vm, "Shop A"), vm.SelectedSyncRow);
         Assert.Equal(7, vm.SelectedHubShop!.ShopId);
         Assert.Equal([7L], hub.ProductCalls);                                            // đúng MỘT lần đọc SP
+        Assert.True(vm.IsShopeeTabLive);                                                 // mặc định tab "Đang hoạt động"
+        Assert.Equal([1L, 2], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsShopeeTabAll = true;
         Assert.Equal([1L, 2, 3], vm.ShopeeProducts.Select(r => r.ItemId));               // tab Tất cả: SP còn (cả bản nháp)
     }
 
@@ -350,7 +353,7 @@ public sealed class MainViewModelShopListTests : IDisposable
         Assert.Same(vm.Accounts[0], vm.Selected);                                         // tab Xuất Excel vẫn chọn shop kế (như cũ)…
         Assert.Same(HubOnlyRow(vm, 7), vm.SelectedSyncRow);                               // …nhưng màn Đồng bộ chọn dòng nhóm 2 vừa rơi, KHÔNG nhảy sang shop B
         Assert.Equal(7, vm.SelectedHubShop!.ShopId);
-        Assert.Equal([1L, 2, 3], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal([1L, 2], vm.ShopeeProducts.Select(r => r.ItemId));                   // tab mặc định "Đang hoạt động" (bản nháp 3 không hiện)
         Assert.Equal(0, vm.SelectedCount);
         Assert.True(vm.IsDirty);
     }
@@ -467,7 +470,7 @@ public sealed class MainViewModelShopListTests : IDisposable
         Assert.Same(hubObj, vm.SelectedHubShop);                                          // cùng shop Hub
         Assert.Equal(reads, hub.ProductCalls.Count);                                      // không đọc lại
         Assert.Equal(0, vm.SelectedCount);                                                // chi tiết đã đổi → bỏ tick cho chắc
-        Assert.Equal([1L, 2, 3], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal([1L, 2], vm.ShopeeProducts.Select(r => r.ItemId));                   // cùng shop Hub: giữ tab mặc định "Đang hoạt động"
     }
 
     // ─────────────── vòng sửa 2 (Z8): thông báo xoá theo ShopId; "Làm mới" giữa lúc xác nhận / gửi / huỷ ───────────────
