@@ -886,12 +886,19 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Tên shop" Binding="{Binding ShopHienThi}" Width="*" MinWidth="260" />
+                                    <DataGridTextColumn Header="Tên shop" Binding="{Binding ShopHienThi}" Width="*" MinWidth="200">
+                                        <DataGridTextColumn.ElementStyle>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                                <Setter Property="ToolTip" Value="{Binding ShopHienThi}" />
+                                            </Style>
+                                        </DataGridTextColumn.ElementStyle>
+                                    </DataGridTextColumn>
                                     <!-- Đang check → chữ "đang kiểm tra…"; xong → tick nhỏ + số. -->
-                                    <DataGridTemplateColumn Header="Chuẩn bị hàng" Width="Auto">
+                                    <DataGridTemplateColumn Header="Chuẩn bị hàng" Width="128" MinWidth="128">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid MinWidth="90" Margin="0,0,14,0">
+                                                <Grid Margin="0,0,14,0">
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                                                 VerticalAlignment="Center"
                                                                 Visibility="{Binding IsChecking, Converter={StaticResource InvBoolToVis}}">
@@ -912,10 +919,10 @@
                                     </DataGridTemplateColumn>
                                     <!-- Ba cột chương trình: tick + số khi ngày lọc đã có dòng DB; "đang chạy…"
                                          khi đúng loại đó đang xử shop này; "—" = chưa chạy loại này. -->
-                                    <DataGridTemplateColumn Header="KM" Width="Auto">
+                                    <DataGridTemplateColumn Header="KM" Width="96" MinWidth="96">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid MinWidth="62" Margin="0,0,14,0">
+                                                <Grid Margin="0,0,14,0">
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                                                 VerticalAlignment="Center"
                                                                 Visibility="{Binding KmDangChay, Converter={StaticResource InvBoolToVis}}">
@@ -934,10 +941,10 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="Combo" Width="Auto">
+                                    <DataGridTemplateColumn Header="Combo" Width="96" MinWidth="96">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid MinWidth="62" Margin="0,0,14,0">
+                                                <Grid Margin="0,0,14,0">
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                                                 VerticalAlignment="Center"
                                                                 Visibility="{Binding ComboDangChay, Converter={StaticResource InvBoolToVis}}">
@@ -957,10 +964,10 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
                                     <!-- Flash Sale: số = tổng sp các khung đêm đó. Tick khi đã có dòng ngày lọc. -->
-                                    <DataGridTemplateColumn Header="Flash Sale" Width="Auto">
+                                    <DataGridTemplateColumn Header="Flash Sale" Width="96" MinWidth="96">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Grid MinWidth="62" Margin="0,0,14,0">
+                                                <Grid Margin="0,0,14,0">
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                                                                 VerticalAlignment="Center"
                                                                 Visibility="{Binding FlashDangChay, Converter={StaticResource InvBoolToVis}}">
@@ -980,7 +987,7 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
                                     <!-- Tick "Đồng bộ SP" từng shop (01/12/2026, mặc định TẮT mọi shop). Ô ở tiêu đề = bật / tắt tất cả. Tick ghi DB ngay (ShopPrepareRow.SpBatDoi). -->
-                                    <DataGridTemplateColumn Width="Auto">
+                                    <DataGridTemplateColumn Width="120" MinWidth="120">
                                         <DataGridTemplateColumn.Header>
                                             <CheckBox x:Name="SpTatCaCheck" IsThreeState="True" Content="Đồng bộ SP" Click="SpTatCaCheck_Click"
                                                       IsChecked="{Binding DataContext.SpTatCaTick, Mode=OneWay, RelativeSource={RelativeSource AncestorType=DataGrid}}"
@@ -994,10 +1001,10 @@
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
                                     <!-- Trạng thái "Đồng bộ SP": đang đồng bộ… / tạm dừng tới … / đang đọc N/T / kiểm lại N SP / chờ chốt / chờ lượt / lỗi / dd/MM HH:mm / —. Tooltip = trang đã đọc, lỗi gần nhất, dự kiến còn bao nhiêu lượt. -->
-                                    <DataGridTemplateColumn Header="Trạng thái SP" Width="Auto">
+                                    <DataGridTemplateColumn Header="Trạng thái SP" Width="200" MinWidth="200">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock MinWidth="96" Margin="0,0,14,0" HorizontalAlignment="Right"
+                                                <TextBlock Margin="0,0,14,0" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"
                                                            VerticalAlignment="Center" TextAlignment="Right"
                                                            Text="{Binding SpHienThi}" ToolTip="{Binding SpToolTip}" />
                                             </DataTemplate>
