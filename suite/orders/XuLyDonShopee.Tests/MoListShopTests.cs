@@ -148,13 +148,16 @@ public class MoListShopTests
     [Fact]
     public void TinhCanStop_MaTran()
     {
-        Assert.False(AccountsViewModel.TinhCanStop(false, false, false));
-        Assert.True(AccountsViewModel.TinhCanStop(true, false, false));
-        Assert.True(AccountsViewModel.TinhCanStop(false, true, false));
+        Assert.False(AccountsViewModel.TinhCanStop(false, false, false, false));
+        Assert.True(AccountsViewModel.TinhCanStop(true, false, false, false));
+        Assert.True(AccountsViewModel.TinhCanStop(false, true, false, false));
 
-        // CA CHÍNH: chỉ còn cửa sổ "Mở list shop" để lại. Bỏ vế này là nút Dừng tắt trong khi cửa sổ vẫn giữ khoá
+        // CA CHÍNH: chỉ còn cửa sổ lát cắt (hồ sơ chính) để lại. Bỏ vế này là nút Dừng tắt trong khi cửa sổ vẫn giữ khoá
         // hồ sơ và extension của nó vẫn tranh cổng cầu nối 47821.
-        Assert.True(AccountsViewModel.TinhCanStop(false, false, true));
+        Assert.True(AccountsViewModel.TinhCanStop(false, false, true, false));
+
+        // Vế thứ tư: cửa sổ xem (hồ sơ riêng) đang mở / mở dở — hai ngăn độc lập.
+        Assert.True(AccountsViewModel.TinhCanStop(false, false, false, true));
     }
 
     /// <summary>
@@ -199,7 +202,9 @@ public class MoListShopTests
         // Factory phải vào từ CTOR: AccountsViewModel đăng ký Sessions.Changed ngay trong ctor của nó, nên gán
         // lại Sessions sau đó là cắt đứt người nghe — test sẽ chạy trong môi trường KHÔNG có sự kiện phiên.
         var services = new AppServices(temp.Path, phienGia);
-        return (temp, services, new AccountsViewModel(services));
+        var vm = new AccountsViewModel(services);
+        vm.DonTamLanXem = _ => { };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
+        return (temp, services, vm);
     }
 
     /// <summary>Chọn tài khoản đầu tiên trong lưới (đổ form + đặt <c>_editingId</c>).</summary>
@@ -212,12 +217,13 @@ public class MoListShopTests
     }
 
     /// <summary>
-    /// KHOÁ CHẠY XUYÊN MÁY: máy khác đang giữ tài khoản ⇒ TỪ CHỐI ngay, nói rõ TÊN MÁY, và KHÔNG mở gì.
-    /// <para>Vì sao bắt buộc: cửa sổ "Mở list shop" đăng nhập chính tài khoản Shopee đó, mở lúc máy kia đang chạy
-    /// vòng của nó là đá phiên/ăn captcha. Nút Dừng phải vẫn TẮT — không có cửa sổ nào để đóng.</para>
+    /// <b>Mở list shop KHÔNG xin khoá xuyên máy</b> (từ 2026-12-09, hồ sơ xem riêng): hook khoá từ chối cũng không cản, hook không bao giờ
+    /// được gọi, và lượt chạy tới thân giả (<see cref="AccountsViewModel.ThanMoListShop"/>) — không phóng Brave.
+    /// <para>Xin khoá là SAI cho cửa sổ xem: phiên check đơn cùng máy đang giữ cùng khoá, hub cấp lại cho cùng <c>machine_id</c> rồi
+    /// lượt nhả của bên đi trước xoá dòng của bên kia.</para>
     /// </summary>
     [StaFact]
-    public async Task MoListShop_MayKhacDangGiuKhoa_TuChoi_KhongMoGi()
+    public async Task MoListShop_KhongXinKhoaXuyenMay_HookTuChoiKhongCan_ThanGiaDuocGoi()
     {
         var (temp, services, vm) = DungVm();
         using var db = temp;
@@ -227,18 +233,25 @@ public class MoListShopTests
         services.AcquireAccountLease = (login, ct) =>
         {
             soLanXin++;
-            Assert.Equal(email, login); // hook nhận login THÔ, module không tự chuẩn hoá
             return Task.FromResult(new OrdersLeaseResult(false, "MAY-KHO-1"));
+        };
+        var soLanThan = 0;
+        vm.ThanMoListShop = (phien, login, ct) =>
+        {
+            soLanThan++;
+            Assert.Equal(email, login.User);
+            return Task.FromResult(new OrdersBridgeSliceResult(
+                [new ShopListItem("1", "Shop Một", "shop.mot")], null, null, false, null));
         };
 
         await vm.MoListShopCommand.ExecuteAsync(null);
 
-        Assert.Equal(1, soLanXin);
-        Assert.Contains("MAY-KHO-1", vm.BusyStatus ?? "");
-        Assert.Contains(services.Log.Snapshot(email), e => e.Message.Contains("MAY-KHO-1"));
-
-        // Không có cửa sổ nào được mở ⇒ nút Dừng vẫn tắt (đây là VM sạch, chưa phiên production nào).
-        Assert.False(vm.CanStop);
+        Assert.Equal(0, soLanXin);
+        Assert.Equal(1, soLanThan);
+        Assert.DoesNotContain("MAY-KHO-1", vm.BusyStatus ?? "");
+        Assert.Contains(services.Log.Snapshot(email), e => e.Message.Contains("Mở list shop OK: 1 shop"));
+        Assert.False(vm.CanStop);   // thân giả không để lại cửa sổ ⇒ không còn gì để đóng
+        Assert.False(vm.DangMoHoSoXem);
     }
 
     /// <summary>
@@ -252,19 +265,19 @@ public class MoListShopTests
         var (temp, services, vm) = DungVm();
         using var db = temp;
 
-        // Hook TỪ CHỐI, cố ý: nếu ai đó gỡ mất chốt "chưa chọn tài khoản" thì lệnh sẽ đi tiếp và rơi vào đây —
-        // cờ daXinKhoa bật, test đỏ, mà KHÔNG có trình duyệt thật nào bị phóng. Hook trả Ok=true thì lượt thử phá
-        // của chính test này sẽ mở Brave thật.
-        var daXinKhoa = false;
-        services.AcquireAccountLease = (login, ct) =>
+        // Bẫy bằng thân giả, cố ý: nếu ai đó gỡ mất chốt "chưa chọn tài khoản" thì lệnh sẽ đi tiếp và rơi vào đây —
+        // cờ daGoiThan bật, test đỏ, mà KHÔNG có trình duyệt thật nào bị phóng (khung xem không còn xin khoá nên
+        // hook khoá không còn là bẫy được nữa).
+        var daGoiThan = false;
+        vm.ThanMoListShop = (phien, login, ct) =>
         {
-            daXinKhoa = true;
-            return Task.FromResult(new OrdersLeaseResult(false, "MAY-KHAC"));
+            daGoiThan = true;
+            return Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, "bẫy"));
         };
 
         await vm.MoListShopCommand.ExecuteAsync(null); // không được ném
 
-        Assert.False(daXinKhoa);
+        Assert.False(daGoiThan);
         Assert.False(vm.CanRun);
         Assert.False(vm.CanStop);
         Assert.Null(vm.BusyStatus);

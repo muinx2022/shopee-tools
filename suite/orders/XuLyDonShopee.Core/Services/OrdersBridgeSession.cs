@@ -510,6 +510,9 @@ public sealed record KetQuaKm(
 public sealed partial class OrdersBridgeSession : IDisposable
 {
     private readonly string _userDataDir;
+
+    /// <summary>Làn cầu nối của phiên: cổng WS, thư mục tạm, dấu giết. Mặc định <see cref="LanCauNoi.Chinh"/> (check đơn) — chỉ cửa sổ xem truyền <see cref="LanCauNoi.Xem"/>.</summary>
+    private readonly LanCauNoi _lan;
     private readonly Action<string>? _log;
     private readonly string _province;
     // Tab "Shops": callback do App rót (Core không ref App/DB) — CHỈ THÊM lời gọi, không đổi luồng. Null-safe.
@@ -525,7 +528,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
     private readonly Action<string?>? _luuShopDaCheckCuoi;
     // Cấu hình Hub app cấp cho extension Product Man (nạp THÊM vào Brave của cầu nối) — Core không biết Hub nên do App rót. Null-safe.
     private readonly Func<HubExtensionConfig?>? _layCauHinhHub;
-    // CÓ nạp extension Product Man ("Đồng bộ SP") vào Brave của phiên này không. MẶC ĐỊNH TẮT; chỉ nút "Mở list shop" bật (tham số của
+    // CÓ nạp extension Product Man ("Đồng bộ SP") vào Brave của phiên này không. MẶC ĐỊNH TẮT; chỉ lối xem "Mở list shop" / "Mở shop" (làn Xem, hồ sơ riêng) bật (tham số của
     // MoDenDanhSachShopAsync) vì chỉ ở đó người dùng tự thao tác trong cửa sổ. Vòng check đơn / mở lại giữa vòng / lát cắt KM-Combo-Flash / "Chạy thử"
     // KHÔNG nạp: cửa sổ do app lái, một extension thứ hai là thêm rủi ro chống bot mà không ai dùng tới.
     private bool _napProductMan;
@@ -660,9 +663,11 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Func<string, bool, Task>? huyDongBoSp = null,
         Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
         Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null,
-        IXoaSpTheoYeuCauHub? xoaSpHub = null)
+        IXoaSpTheoYeuCauHub? xoaSpHub = null,
+        LanCauNoi? lan = null)
     {
         _userDataDir = userDataDir;
+        _lan = lan ?? LanCauNoi.Chinh;
         _log = log;
         _province = string.IsNullOrWhiteSpace(province) ? "Thanh Hóa" : province;
         _onShopListRead = onShopListRead;
@@ -728,18 +733,33 @@ public sealed partial class OrdersBridgeSession : IDisposable
         // là sống"), nên giữ nguyên server là đủ.
         if (!_channel.Started)
         {
-            _channel.Start();
+            _channel.Start(_lan.Cong);
         }
         L($"Cầu nối: WebSocket lắng nghe ws://localhost:{_channel.ActivePort} — mở trình duyệt sạch...");
 
         // Vẫn nhúng hash (extension đọc nếu còn) nhưng KHÔNG phụ thuộc: mất hash → extension dùng cổng đã lưu trong session.
-        var startUrl = $"{baseUrl}#_od_ws={_channel.ActivePort}";
+        var startUrl = DungStartUrl(baseUrl, _channel.ActivePort);
         var nap = _napProductMan;
         LanPhongNapProductMan.Add(nap);
         Process = _launcherChoTest is not null
             ? _launcherChoTest(startUrl)
-            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap);
+            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan);
         TheoDoiTrinhDuyetThoat(Process);
+    }
+
+    /// <summary>PURE — URL khởi đầu của trình duyệt sạch: <paramref name="baseUrl"/> + hash <c>#_od_ws=&lt;cổng&gt;</c> (extension đọc cổng từ đó).
+    /// Hash chỉ là gợi ý — mất hash thì extension dùng DEFAULT_PORT trong bản chép (đã vá theo làn, xem <see cref="OrdersBridgeLauncher.VaCongMacDinh"/>).</summary>
+    internal static string DungStartUrl(string baseUrl, int cong) => $"{baseUrl}#_od_ws={cong}";
+
+    /// <summary>
+    /// Dọn các bản chép extension tạm của một làn (best-effort, nuốt lỗi) — cầu cho tầng App (<see cref="OrdersBridgeLauncher"/> là
+    /// <c>internal</c>). Cửa sổ xem gọi khi đóng để bản chép Product Man (có token Hub) không nằm lại trong <c>%TEMP%</c>.
+    /// </summary>
+    /// <param name="truocLuc">Chỉ xoá bản chép tạo TRƯỚC mốc này (UTC); null = xoá hết. Dọn nền sau khi đóng cửa sổ truyền mốc lúc lên lịch.</param>
+    public static void DonBanChepTamCuaLan(LanCauNoi lan, DateTime? truocLuc = null)
+    {
+        try { OrdersBridgeLauncher.DonBanChepCuaLan(lan, null, truocLuc); }
+        catch { /* best-effort */ }
     }
 
     /// <summary>Hỏi App cấu hình Hub để cấp cho extension Product Man. Hook là mã của shell nên bọc kín: ném thì chỉ ghi
@@ -1846,8 +1866,8 @@ public sealed partial class OrdersBridgeSession : IDisposable
     /// sách shop là hết việc, KHÔNG mở "Chi tiết" shop nào, KHÔNG lặp shop.
     /// <para><b>KHÔNG đóng trình duyệt ở BẤT KỲ lối ra nào — kể cả lối LỖI. ĐỪNG SỬA.</b> Cả mục đích của nút là
     /// giao lại cửa sổ Brave đang đăng nhập cho người dùng thao tác tay; và khi hỏng thì chính cái cửa sổ đang kẹt
-    /// mới là bằng chứng để biết kẹt ở đâu. Tầng App (<c>AccountsViewModel.TryKillPoc</c>) mới là chỗ đóng, theo
-    /// các nút Dừng/Chạy.</para>
+    /// mới là bằng chứng để biết kẹt ở đâu. Tầng App (<c>AccountsViewModel.DongCuaSoHoSoXem</c> cho cửa sổ xem, <c>TryKillPoc</c> cho lát cắt hồ sơ chính) mới là chỗ đóng, theo
+    /// các nút Dừng/Đóng.</para>
     /// <para>Cửa sổ để lại nằm ở <see cref="Process"/> — caller PHẢI giữ lấy nó rồi <see cref="Dispose"/> kênh
     /// (nhả cổng cầu nối 47821), kẻo phiên production sau không mở nổi cổng.</para>
     /// <para><b>Đây là đường DUY NHẤT nạp extension Product Man</b> (<paramref name="napProductMan"/>): MỌI lần phóng Brave trong lối này (thử
@@ -1856,7 +1876,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
     /// ngoại lệ…) — không còn banner "đang gỡ lỗi trình duyệt" trên cửa sổ người dùng sắp thao tác. Riêng HUỶ (người dùng bấm Dừng) thì không:
     /// tầng App đóng cửa sổ theo nút Dừng.</para>
     /// </summary>
-    /// <param name="napProductMan">Nạp extension Product Man ("Đồng bộ SP") vào Brave của lối này không. Chỉ nút "Mở list shop" truyền <c>true</c>.</param>
+    /// <param name="napProductMan">Nạp extension Product Man ("Đồng bộ SP") vào Brave của lối này không. Chỉ lối xem ("Mở list shop" / "Mở shop", làn Xem) truyền <c>true</c>.</param>
     public async Task<OrdersBridgeSliceResult> MoDenDanhSachShopAsync(
         OrdersLoginParams login, bool napProductMan, CancellationToken ct = default)
     {

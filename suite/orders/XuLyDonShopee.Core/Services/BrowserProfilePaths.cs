@@ -19,4 +19,19 @@ public static class BrowserProfilePaths
         return System.IO.Path.Combine(baseDir, "profiles",
             $"{accountId.ToString(System.Globalization.CultureInfo.InvariantCulture)}-{kind}");
     }
+
+    /// <summary>
+    /// Hồ sơ RIÊNG cho cửa sổ xem (làn <see cref="LanCauNoi.Xem"/>): <c>&lt;baseDir&gt;/profiles/xem/&lt;id&gt;-&lt;kind&gt;</c>.
+    /// <b>Vì sao KHÔNG phải <c>profiles/&lt;id&gt;-brave-xem</c>:</b> bộ lọc giết trình duyệt
+    /// (<see cref="BrowserProfileGuard.BuildProcessFilter(string, bool)"/>) so <c>-like '*&lt;hồ sơ&gt;*'</c> — CHỨA CHUỖI — nên
+    /// hồ sơ có hậu tố sẽ bị mẫu của hồ sơ chính khớp trúng và bị giết nhầm. Đặt dưới thư mục <c>xem</c> thì đường chính
+    /// (<c>profiles\12-brave</c>) không là chuỗi con của đường xem và ngược lại. Vẫn nằm dưới <c>profiles</c> vì
+    /// <see cref="ProfileJanitor.XoaModelAiOnDevice"/> cần đoạn đó.
+    /// </summary>
+    public static string ForAccountXem(string baseDir, long accountId, string browserKind)
+    {
+        var kind = (browserKind ?? string.Empty).Trim().ToLowerInvariant();
+        return System.IO.Path.Combine(baseDir, "profiles", "xem",
+            $"{accountId.ToString(System.Globalization.CultureInfo.InvariantCulture)}-{kind}");
+    }
 }

@@ -14,6 +14,7 @@
 // chết — và tab picker /portal/shop vẫn mở suốt kỳ nghỉ nên luôn có người bắn nhịp. 20s < 30s cho dư biên.
 // Tab bị vứt khỏi bộ nhớ thì interval chết theo; đó là lý do vẫn GIỮ chrome.alarms làm lưới thứ hai.
 (function () {
+  // C# vá dòng dưới trong bản chép của cửa sổ xem (OrdersBridgeLauncher.VaCongMacDinh) — giữ NGUYÊN chữ.
   const DEFAULT_PORT = 47821; // PHẢI khớp OrdersBridgeSession.BridgePort phía C#.
   const NHIP_DANH_THUC_MS = 20000;
   let port = DEFAULT_PORT;

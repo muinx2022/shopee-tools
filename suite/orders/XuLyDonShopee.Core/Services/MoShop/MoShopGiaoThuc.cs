@@ -66,6 +66,8 @@ public sealed record MoShopYeuCau(string Op, long SellerShopId, string? OrdersUs
 
 /// <summary>
 /// Dòng <c>result</c>: <c>{"v":1,"type":"result","ok","code","message","entry","account","stopsCheck","closesWindow","windowOpen","pendingRun","running"}</c>.
+/// <para><b>Từ 2026-12 <see cref="StopsCheck"/> LUÔN <c>false</c></b> — cửa sổ xem chạy ở hồ sơ Brave riêng + cổng riêng, không dừng check đơn / KM / Flash; <see cref="ClosesWindow"/> = đang có cửa sổ xem (sẽ bị thay);
+/// mã <c>flash</c> không còn được trả (hằng <c>MoShopMa.Flash</c> giữ để tương thích); <see cref="PendingRun"/>/<see cref="Running"/> luôn <c>null</c>. Các mô tả dưới đây là hợp đồng cũ, giữ cho client cũ.</para>
 /// <para><c>query</c>: <see cref="StopsCheck"/> = đang có phiên check đơn (mở shop sẽ DỪNG nó), <see cref="ClosesWindow"/> = đang có cửa sổ để lại (sẽ bị đóng); <see cref="WindowOpen"/> luôn <c>null</c>.
 /// <c>open</c>: <see cref="ClosesWindow"/> = lượt này đã đóng một cửa sổ cũ (đo ngay trước khi mượn hồ sơ); <b>Z3</b> — <see cref="WindowOpen"/> = SAU lượt này còn một cửa sổ Brave để lại không
 /// (<c>true</c>/<c>false</c>; <c>null</c> = chưa kết luận được, vd không tìm thấy tài khoản / yêu cầu hỏng) và <see cref="StopsCheck"/> = check đơn CÒN đang bị dừng vì cửa sổ đó

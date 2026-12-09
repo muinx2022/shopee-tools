@@ -5,6 +5,7 @@
 // shared/ là BẢN COPY của extensions/shared/ — sửa ở nguồn chuẩn rồi chạy extensions/sync-shared.cmd.
 import { createWsBridge } from "./shared/ws-bridge.js";
 
+// C# vá dòng dưới trong bản chép của cửa sổ xem (OrdersBridgeLauncher.VaCongMacDinh) — giữ NGUYÊN chữ.
 export const DEFAULT_PORT = 47821; // PHẢI khớp OrdersBridgeSession.BridgePort phía C# (khi hash rụng).
 
 // State dùng chung của phiên cầu nối. Gom vào MỘT object vì binding import KHÔNG gán lại được từ module

@@ -690,7 +690,7 @@
                                         Style="{StaticResource secondary}"
                                         Command="{Binding DongCuaSoXemCommand}"
                                         IsEnabled="{Binding CoTheDongCuaSo}"
-                                        ToolTip="Đóng cửa sổ Brave mà 'Mở list shop' đang để lại (đang chạy dở thì bấm = HUỶ), nhả khoá hồ sơ + cổng cầu nối cho phiên chạy kế.">
+                                        ToolTip="Đóng cửa sổ xem (Mở list shop / Mở shop). Không có cửa sổ xem thì huỷ lượt đang chạy trên hồ sơ chính (như cũ).">
                                     <StackPanel Orientation="Horizontal">
                                         <c:PathIcon Data="{DynamicResource IconClose}" />
                                         <TextBlock Text="Đóng cửa sổ" Style="{StaticResource btnLabel}" />
@@ -762,7 +762,7 @@
                                         Style="{StaticResource secondary}"
                                         Command="{Binding MoListShopCommand}"
                                         IsEnabled="{Binding CanRun}"
-                                        ToolTip="Mở Brave bằng hồ sơ của chính tài khoản này, đi đúng luồng chạy (cookie hồ sơ → SSO Kênh Người bán → trang chọn shop) rồi DỪNG ở trang chọn shop. Cửa sổ để nguyên cho bạn thao tác tay; bấm 'Đóng cửa sổ' bên cạnh khi xem xong. Đang check đơn thì app TỰ TẠM DỪNG việc check (vòng đang chạy dở bị cắt) và tự chạy lại sau khi bạn đóng cửa sổ — KHÔNG phải đăng nhập lại. Lưu ý: cửa sổ này cũng tự đóng khi BẤT KỲ tài khoản nào bắt đầu một vòng chạy.">
+                                        ToolTip="Mở Brave bằng hồ sơ RIÊNG cho xem của tài khoản này (khác hồ sơ check đơn) → SSO → trang chọn shop rồi dừng. Check đơn / KM / Flash vẫn chạy song song, KHÔNG bị dừng. Lần đầu phải đăng nhập (có thể chờ bạn nhập mã); lần sau giữ cookie.">
                                     <StackPanel Orientation="Horizontal">
                                         <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
                                         <TextBlock Text="Mở list shop" Style="{StaticResource btnLabel}" />

@@ -31,13 +31,25 @@ internal static class BrowserProfileGuard
     /// rồi xóa session-restore + khóa Singleton. Best-effort — nuốt mọi lỗi, không chặn bước phóng.
     /// </summary>
     /// <param name="alsoMatchBridgeExtension">true → giết THÊM mọi trình duyệt đang nạp extension
-    /// <c>shopee-orders</c> dù khác hồ sơ (đường cầu nối cần: chúng cùng tranh cổng WS cố định 47821 và có thể
+    /// <c>shopee-orders</c> dù khác hồ sơ (đường cầu nối LÀN CHÍNH cần: chúng cùng tranh cổng WS cố định 47821 và có thể
     /// còn <c>--remote-debugging-port</c> → bản sạch bị nhồi vào đó ⇒ Chi tiết dính captcha).
     /// false → CHỈ đụng đúng hồ sơ này (đường đăng nhập Playwright + dọn cuối vòng: không cướp cửa sổ của phiên khác).</param>
     /// <param name="log">Kênh nhật ký của phiên. null → im lặng (chỉ nên dùng ở nơi thật sự không có kênh log).</param>
     internal static void FreeProfile(string userDataDir, bool alsoMatchBridgeExtension, Action<string>? log = null)
     {
-        KillBrowsersOnProfile(userDataDir, alsoMatchBridgeExtension, log);
+        KillBrowsersOnProfile(userDataDir, alsoMatchBridgeExtension ? BridgeExtensionMarker : null, log);
+        ClearProfileSessionAndLocks(userDataDir);
+        XoaModelAiDaTai(userDataDir, log);
+    }
+
+    /// <summary>
+    /// Như <see cref="FreeProfile(string, bool, Action{string}?)"/> nhưng theo LÀN: làn <see cref="LanCauNoi.Chinh"/> y bản cũ
+    /// (<c>alsoMatchBridgeExtension: true</c>); làn <see cref="LanCauNoi.Xem"/> giết theo hồ sơ xem HOẶC dấu
+    /// <see cref="LanCauNoi.DauGiet"/> của làn (cả máy một cửa sổ xem) — KHÔNG bao giờ đụng <c>shopee-orders</c> của check đơn.
+    /// </summary>
+    internal static void FreeProfile(string userDataDir, LanCauNoi lan, Action<string>? log = null)
+    {
+        KillBrowsersOnProfile(userDataDir, (lan ?? LanCauNoi.Chinh).DauGiet, log);
         ClearProfileSessionAndLocks(userDataDir);
         XoaModelAiDaTai(userDataDir, log);
     }
@@ -62,12 +74,19 @@ internal static class BrowserProfileGuard
     /// Đường dẫn được escape qua <see cref="EscapeLikePattern"/> (ký tự đại diện của <c>-like</c> + nháy đơn).
     /// </summary>
     internal static string BuildProcessFilter(string userDataDir, bool alsoMatchBridgeExtension)
+        => BuildProcessFilter(userDataDir, alsoMatchBridgeExtension ? BridgeExtensionMarker : null);
+
+    /// <summary>
+    /// Như bản <c>bool</c> nhưng dấu giết thêm do người gọi chọn (làn Xem truyền <see cref="LanCauNoi.DauGiet"/>);
+    /// null/rỗng = chỉ theo hồ sơ. Dấu cũng được escape như đường dẫn.
+    /// </summary>
+    internal static string BuildProcessFilter(string userDataDir, string? dauGietThem)
     {
         var safe = EscapeLikePattern(userDataDir ?? string.Empty);
         var cmdLine = "$_.CommandLine -like '*" + safe + "*'";
-        if (alsoMatchBridgeExtension)
+        if (!string.IsNullOrEmpty(dauGietThem))
         {
-            cmdLine += " -or $_.CommandLine -like '*" + BridgeExtensionMarker + "*'";
+            cmdLine += " -or $_.CommandLine -like '*" + EscapeLikePattern(dauGietThem) + "*'";
         }
         return "$_.Name -in 'brave.exe','chrome.exe','msedge.exe' -and (" + cmdLine + ")";
     }
@@ -92,7 +111,7 @@ internal static class BrowserProfileGuard
     /// ~3,2s), rồi đếm lại xem còn sót không. Vì sao POLL: kill là bất đồng bộ — phóng cửa sổ mới trong lúc tiến
     /// trình cũ chưa chết hẳn thì vẫn dính handoff (tiến trình mới thoát ngay). Windows-only (CIM), best-effort:
     /// nuốt lỗi nhưng BÁO qua <paramref name="log"/>.</summary>
-    private static void KillBrowsersOnProfile(string userDataDir, bool alsoMatchBridgeExtension, Action<string>? log)
+    private static void KillBrowsersOnProfile(string userDataDir, string? dauGietThem, Action<string>? log)
     {
         if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(userDataDir))
         {
@@ -100,7 +119,7 @@ internal static class BrowserProfileGuard
         }
         try
         {
-            var filter = BuildProcessFilter(userDataDir, alsoMatchBridgeExtension);
+            var filter = BuildProcessFilter(userDataDir, dauGietThem);
             // Vòng: liệt kê → nếu hết thì thoát; còn thì kill + chờ 400ms. Chạy tới 8 lần (~3.2s) để chắc chết hẳn.
             // Đếm PID KHÁC NHAU đã giết (một PID sống dai qua nhiều vòng vẫn chỉ tính 1) rồi đếm lại số còn sót —
             // "conlai>0" chính là tín hiệu bước dọn thất bại, phải hiện ra nhật ký.

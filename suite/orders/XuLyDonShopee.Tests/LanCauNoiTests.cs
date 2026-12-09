@@ -1,0 +1,334 @@
+using System;
+using System.IO;
+using System.Linq;
+using XuLyDonShopee.Core.Services;
+
+namespace XuLyDonShopee.Tests;
+
+/// <summary>
+/// Làn cầu nối thứ hai "Xem" (plan <c>plans/2026-12-09-ho-so-xem-rieng-cho-mo-shop.md</c>, Bước 1): hồ sơ riêng, bộ lọc giết,
+/// thư mục tạm theo làn, vá cổng vào bản chép extension. Mọi test chạm đĩa dùng gốc tạm riêng (<c>gocTam</c>), không đụng <c>%TEMP%</c> thật.
+/// </summary>
+public class LanCauNoiTests : IDisposable
+{
+    private readonly string _goc = Path.Combine(Path.GetTempPath(), "xlds_lan_" + Guid.NewGuid().ToString("N"));
+
+    public LanCauNoiTests() => Directory.CreateDirectory(_goc);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_goc, true); } catch { /* bỏ qua */ }
+    }
+
+    private const string DongCong = "const DEFAULT_PORT = 47821;";
+
+    /// <summary>Extension giả: manifest + content.js + core.js (mỗi file đúng 1 dòng cổng) + shared/.</summary>
+    private string DungNguon(string ten = "src", string? content = null, string? core = null)
+    {
+        var src = Path.Combine(_goc, ten);
+        Directory.CreateDirectory(Path.Combine(src, "shared"));
+        File.WriteAllText(Path.Combine(src, "manifest.json"), "{}");
+        File.WriteAllText(Path.Combine(src, "content.js"), content ?? "(function(){\n  " + DongCong + " // x\n})();\n");
+        File.WriteAllText(Path.Combine(src, "core.js"), core ?? "export " + DongCong + " // y\n");
+        File.WriteAllText(Path.Combine(src, "shared", "u.js"), "export const u = 1;");
+        return src;
+    }
+
+    // ══════════════════════════════════════ LanCauNoi ══════════════════════════════════════
+
+    [Fact]
+    public void Chinh_TrungHangSoCu_VaXemKhongChuaShopeeOrders()
+    {
+        Assert.Equal(OrdersBridgeChannel.BridgePort, LanCauNoi.Chinh.Cong);
+        Assert.Equal(47821, LanCauNoi.Chinh.Cong);
+        Assert.Equal("shopee-orders-bridge", LanCauNoi.Chinh.GocTamExt);
+        Assert.Equal("shopee-orders-", LanCauNoi.Chinh.TienToBanChep);
+        Assert.Equal("shopee-seller-sync-bridge", LanCauNoi.Chinh.GocTamProductMan);
+        Assert.Equal("shopee-orders", LanCauNoi.Chinh.DauGiet);
+
+        Assert.Equal(47822, LanCauNoi.Xem.Cong);
+        Assert.Equal("od-ho-so-xem", LanCauNoi.Xem.DauGiet);
+        foreach (var s in new[] { LanCauNoi.Xem.GocTamExt, LanCauNoi.Xem.TienToBanChep, LanCauNoi.Xem.GocTamProductMan, LanCauNoi.Xem.DauGiet })
+        {
+            Assert.DoesNotContain("shopee-orders", s);
+        }
+    }
+
+    // ══════════════════════════════════════ BrowserProfilePaths ══════════════════════════════════════
+
+    [Fact]
+    public void ForAccountXem_RaProfilesXemIdKind()
+    {
+        var sep = Path.DirectorySeparatorChar;
+        var p = BrowserProfilePaths.ForAccountXem(@"C:\data", 12, " Brave ");
+        Assert.EndsWith($"profiles{sep}xem{sep}12-brave", p);
+        Assert.Contains($"{sep}profiles{sep}", p);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(12)]
+    [InlineData(123)]
+    public void ForAccountXem_KhongLaChuoiConCuaDuongChinhVaNguocLai(long id)
+    {
+        // Bộ lọc giết so CHỨA CHUỖI: hai đường không được lồng nhau, bất kể id (1 vs 12 vs 123).
+        var chinh = BrowserProfilePaths.ForAccount(@"C:\data", id, "brave");
+        foreach (var idKhac in new long[] { 1, 12, 123 })
+        {
+            var xem = BrowserProfilePaths.ForAccountXem(@"C:\data", idKhac, "brave");
+            Assert.DoesNotContain(chinh, xem, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(xem, chinh, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // ══════════════════════════════════════ BrowserProfileGuard ══════════════════════════════════════
+
+    [Fact]
+    public void BuildProcessFilter_DauGietXem_ChuaDauXemKhongChuaShopeeOrders()
+    {
+        var hoSo = BrowserProfilePaths.ForAccountXem(@"C:\data", 12, "brave");
+        var f = BrowserProfileGuard.BuildProcessFilter(hoSo, LanCauNoi.Xem.DauGiet);
+        Assert.Contains("$_.CommandLine -like '*od-ho-so-xem*'", f);
+        Assert.Contains("$_.CommandLine -like '*" + hoSo + "*'", f);
+        Assert.DoesNotContain("shopee-orders", f);
+
+        Assert.Equal(BrowserProfileGuard.BuildProcessFilter(hoSo, (string?)null),
+            BrowserProfileGuard.BuildProcessFilter(hoSo, alsoMatchBridgeExtension: false));
+    }
+
+    [Fact]
+    public void BuildProcessFilter_BanBool_GiongTungByteBanMoiVoiDauCu()
+    {
+        const string hoSo = @"C:\Users\Ng Xuan Mui\AppData\Roaming\XuLyDonShopee\profiles\30-brave";
+        Assert.Equal(BrowserProfileGuard.BuildProcessFilter(hoSo, alsoMatchBridgeExtension: true),
+            BrowserProfileGuard.BuildProcessFilter(hoSo, LanCauNoi.Chinh.DauGiet));
+        // Y nguyên chuỗi cũ viết tay.
+        Assert.Equal("$_.Name -in 'brave.exe','chrome.exe','msedge.exe' -and ($_.CommandLine -like '*" + hoSo
+            + "*' -or $_.CommandLine -like '*shopee-orders*')",
+            BrowserProfileGuard.BuildProcessFilter(hoSo, alsoMatchBridgeExtension: true));
+        Assert.Equal("$_.Name -in 'brave.exe','chrome.exe','msedge.exe' -and ($_.CommandLine -like '*" + hoSo + "*')",
+            BrowserProfileGuard.BuildProcessFilter(hoSo, alsoMatchBridgeExtension: false));
+    }
+
+    [Fact]
+    public void DongLenhCuaSoXem_KhongChuaShopeeOrders_VaKhongChuaDuongHoSoChinh()
+    {
+        var hoSoXem = BrowserProfilePaths.ForAccountXem(@"C:\data", 12, "brave");
+        var hoSoChinh = BrowserProfilePaths.ForAccount(@"C:\data", 12, "brave");
+        var ext = Path.Combine(Path.GetTempPath(), LanCauNoi.Xem.GocTamExt, LanCauNoi.Xem.TienToBanChep + "abc");
+        var sync = Path.Combine(Path.GetTempPath(), LanCauNoi.Xem.GocTamProductMan, "sync-def");
+        var dong = string.Join(" ", BraveLaunchArgs.BuildCleanPocArgs(hoSoXem, new[] { ext, sync }, "https://banhang.shopee.vn/#_od_ws=47822"));
+
+        Assert.DoesNotContain("shopee-orders", dong);
+        Assert.DoesNotContain(hoSoChinh, dong, StringComparison.OrdinalIgnoreCase);
+        // Bộ lọc của làn Chính (hồ sơ chính + shopee-orders) không khớp dòng lệnh này.
+        Assert.DoesNotContain(hoSoChinh, dong);
+        Assert.Contains("od-ho-so-xem", dong);
+    }
+
+    // ══════════════════════════════════════ OrdersBridgeLauncher ══════════════════════════════════════
+
+    [Fact]
+    public void ChuanBiExtension_LanXem_ChepVaoGocXem_VaCongDaVa()
+    {
+        var src = DungNguon();
+        var tam = Path.Combine(_goc, "tam");
+        var ds = OrdersBridgeLauncher.ChuanBiExtension(src, napProductMan: false, null, null, null, tam, LanCauNoi.Xem);
+
+        var dest = Assert.Single(ds);
+        Assert.Equal(Path.Combine(tam, "od-ho-so-xem-ext"), Path.GetDirectoryName(dest));
+        Assert.StartsWith("ext-", Path.GetFileName(dest));
+        Assert.DoesNotContain("shopee-orders", dest);
+        foreach (var f in new[] { "content.js", "core.js" })
+        {
+            var s = File.ReadAllText(Path.Combine(dest, f));
+            Assert.Contains("const DEFAULT_PORT = 47822;", s);
+            Assert.DoesNotContain("47821", s);
+        }
+        Assert.True(File.Exists(Path.Combine(dest, "shared", "u.js")));
+        // Nguồn không bị đụng.
+        Assert.Contains("47821", File.ReadAllText(Path.Combine(src, "content.js")));
+    }
+
+    [Fact]
+    public void ChuanBiExtension_LanChinh_BanChepGiongNguonTungByte_GocCu()
+    {
+        var src = DungNguon();
+        var tam = Path.Combine(_goc, "tam");
+        foreach (var lan in new LanCauNoi?[] { null, LanCauNoi.Chinh })
+        {
+            var dest = Assert.Single(OrdersBridgeLauncher.ChuanBiExtension(src, false, null, null, null, tam, lan));
+            Assert.Equal(Path.Combine(tam, "shopee-orders-bridge"), Path.GetDirectoryName(dest));
+            Assert.StartsWith("shopee-orders-", Path.GetFileName(dest));
+            foreach (var f in new[] { "content.js", "core.js", "manifest.json", Path.Combine("shared", "u.js") })
+            {
+                Assert.Equal(File.ReadAllBytes(Path.Combine(src, f)), File.ReadAllBytes(Path.Combine(dest, f)));
+            }
+        }
+    }
+
+    [Fact]
+    public void ChuanBiExtension_MoiLanChiXoaBanChepCuaLanMinh()
+    {
+        var src = DungNguon();
+        var tam = Path.Combine(_goc, "tam");
+        string[] gia =
+        {
+            Path.Combine(tam, "od-ho-so-xem-ext", "ext-gia"), Path.Combine(tam, "od-ho-so-xem-sync", "sync-gia"),
+            Path.Combine(tam, "shopee-orders-bridge", "shopee-orders-gia"), Path.Combine(tam, "shopee-seller-sync-bridge", "sync-gia"),
+        };
+        foreach (var g in gia) { Directory.CreateDirectory(g); }
+
+        OrdersBridgeLauncher.ChuanBiExtension(src, false, null, null, null, tam, LanCauNoi.Chinh);
+        Assert.False(Directory.Exists(gia[2]));
+        Assert.False(Directory.Exists(gia[3]));
+        Assert.True(Directory.Exists(gia[0]));
+        Assert.True(Directory.Exists(gia[1]));
+
+        OrdersBridgeLauncher.ChuanBiExtension(src, false, null, null, null, tam, LanCauNoi.Xem);
+        Assert.False(Directory.Exists(gia[0]));
+        Assert.False(Directory.Exists(gia[1]));
+        // Làn Chính vừa chép bản mới ở lượt trước — làn Xem không được xoá nó.
+        Assert.Single(Directory.GetDirectories(Path.Combine(tam, "shopee-orders-bridge")));
+    }
+
+    [Fact]
+    public void DonBanChepCuaLan_DonCaHaiGocCuaLan_KhongDungLanKia()
+    {
+        var tam = Path.Combine(_goc, "tam");
+        string[] gia =
+        {
+            Path.Combine(tam, "od-ho-so-xem-ext", "ext-gia"), Path.Combine(tam, "od-ho-so-xem-sync", "sync-gia"),
+            Path.Combine(tam, "shopee-orders-bridge", "shopee-orders-gia"), Path.Combine(tam, "shopee-seller-sync-bridge", "sync-gia"),
+        };
+        foreach (var g in gia) { Directory.CreateDirectory(g); }
+
+        OrdersBridgeLauncher.DonBanChepCuaLan(LanCauNoi.Xem, tam);
+        Assert.False(Directory.Exists(gia[0]));
+        Assert.False(Directory.Exists(gia[1]));
+        Assert.True(Directory.Exists(gia[2]));
+        Assert.True(Directory.Exists(gia[3]));
+    }
+
+    [Fact]
+    public void DonBanChepCuaLan_CoMoc_ThuMucTaoSauMocSongSot()
+    {
+        var tam = Path.Combine(_goc, "tam");
+        var cu = Path.Combine(tam, "od-ho-so-xem-ext", "ext-cu");
+        var cuPm = Path.Combine(tam, "od-ho-so-xem-sync", "sync-cu");
+        Directory.CreateDirectory(cu);
+        Directory.CreateDirectory(cuPm);
+        // Mốc = "bây giờ" + khoảng đệm: hai thư mục trên (vừa tạo) đều TRƯỚC mốc ⇒ bị xoá; hai thư mục tạo sau mốc phải sống sót.
+        var moc = DateTime.UtcNow.AddMinutes(1);
+        var moi = Path.Combine(tam, "od-ho-so-xem-ext", "ext-moi");
+        var moiPm = Path.Combine(tam, "od-ho-so-xem-sync", "sync-moi");
+        Directory.CreateDirectory(moi);
+        Directory.CreateDirectory(moiPm);
+        Directory.SetCreationTimeUtc(moi, moc.AddSeconds(5));
+        Directory.SetCreationTimeUtc(moiPm, moc.AddSeconds(5));
+
+        OrdersBridgeLauncher.DonBanChepCuaLan(LanCauNoi.Xem, tam, moc);
+
+        Assert.False(Directory.Exists(cu));
+        Assert.False(Directory.Exists(cuPm));
+        Assert.True(Directory.Exists(moi));
+        Assert.True(Directory.Exists(moiPm));
+    }
+
+    [Fact]
+    public void ChuanBiExtension_LanXem_NapProductMan_ChepVaoGocSyncXem()
+    {
+        var src = DungNguon();
+        var pm = Path.Combine(_goc, "pm");
+        Directory.CreateDirectory(pm);
+        File.WriteAllText(Path.Combine(pm, "manifest.json"), "{\"host_permissions\":[]}");
+        var tam = Path.Combine(_goc, "tam");
+
+        var ds = OrdersBridgeLauncher.ChuanBiExtension(src, napProductMan: true, null, null, pm, tam, LanCauNoi.Xem);
+
+        Assert.Equal(2, ds.Count);
+        Assert.Equal(Path.Combine(tam, "od-ho-so-xem-sync"), Path.GetDirectoryName(ds[1]));
+        Assert.All(ds, d => Assert.DoesNotContain("shopee-orders", d));
+        var dongLenh = string.Join(" ", BraveLaunchArgs.BuildCleanPocArgs(@"C:\p", ds, "https://x/"));
+        Assert.DoesNotContain("shopee-orders", dongLenh);
+    }
+
+    [Theory]
+    [InlineData("khong-co")]
+    [InlineData("hai-cho")]
+    public void VaCongMacDinh_KhongKhopDung1ChoThiNem(string kieu)
+    {
+        var sai = kieu == "khong-co" ? "const DEFAULT_PORT = 1;" : DongCong + "\n" + DongCong;
+        var src = DungNguon(content: sai);
+        var tam = Path.Combine(_goc, "tam");
+
+        Assert.Throws<InvalidOperationException>(() =>
+            OrdersBridgeLauncher.ChuanBiExtension(src, false, null, null, null, tam, LanCauNoi.Xem));
+        // Ném thì không để lại bản chép cổng sai (không ai nạp được nó).
+        var goc = Path.Combine(tam, "od-ho-so-xem-ext");
+        Assert.True(!Directory.Exists(goc) || Directory.GetDirectories(goc).Length == 0);
+
+        // Sai ở core.js cũng ném.
+        var src2 = DungNguon("src2", core: "export const DEFAULT_PORT = 5;");
+        Assert.Throws<InvalidOperationException>(() => OrdersBridgeLauncher.VaCongMacDinh(src2, 47822));
+    }
+
+    [Fact]
+    public void VaCongMacDinh_ThieuFile_Nem()
+    {
+        var d = Path.Combine(_goc, "trong");
+        Directory.CreateDirectory(d);
+        Assert.Throws<InvalidOperationException>(() => OrdersBridgeLauncher.VaCongMacDinh(d, 47822));
+    }
+
+    [Fact]
+    public void NguonThat_ContentJsVaCoreJs_MoiFileDung1ChuoiVa()
+    {
+        var src = BraveLaunchArgs.ResolveOrdersBridgeExtension();
+        Assert.NotNull(src);
+        foreach (var f in new[] { "content.js", "core.js" })
+        {
+            var s = File.ReadAllText(Path.Combine(src!, f));
+            var dem = s.Split(OrdersBridgeLauncher.DongCongGoc).Length - 1;
+            Assert.Equal(1, dem);
+        }
+    }
+
+    [Fact]
+    public void ChuanBiExtension_LanXem_VoiNguonThat_VaDuoc()
+    {
+        var src = BraveLaunchArgs.ResolveOrdersBridgeExtension();
+        Assert.NotNull(src);
+        var dest = Assert.Single(OrdersBridgeLauncher.ChuanBiExtension(src!, false, null, null, null, Path.Combine(_goc, "tam"), LanCauNoi.Xem));
+        Assert.Contains("const DEFAULT_PORT = 47822;", File.ReadAllText(Path.Combine(dest, "content.js")));
+        Assert.Contains("export const DEFAULT_PORT = 47822;", File.ReadAllText(Path.Combine(dest, "core.js")));
+    }
+
+    // ══════════════════════════════════════ ProductManExtension + Session ══════════════════════════════════════
+
+    [Fact]
+    public void ProductMan_ThuMucGocTuyChon_MacDinhLaGocCu()
+    {
+        var pm = Path.Combine(_goc, "pm");
+        Directory.CreateDirectory(pm);
+        File.WriteAllText(Path.Combine(pm, "manifest.json"), "{}");
+        var tam = Path.Combine(_goc, "tam");
+
+        var macDinh = ProductManExtension.ChepBanMoi(pm, null, null, tam);
+        Assert.Equal(Path.Combine(tam, "shopee-seller-sync-bridge"), Path.GetDirectoryName(macDinh));
+        var rieng = ProductManExtension.ChepBanMoi(pm, null, null, tam, "goc-rieng");
+        Assert.Equal(Path.Combine(tam, "goc-rieng"), Path.GetDirectoryName(rieng));
+        Assert.True(Directory.Exists(macDinh));                                          // gốc riêng không dọn gốc mặc định
+
+        ProductManExtension.DonBanChepCuTrongTam(tam, "goc-rieng");
+        Assert.False(Directory.Exists(rieng));
+        Assert.True(Directory.Exists(macDinh));
+    }
+
+    [Fact]
+    public void DungStartUrl_GhepHashCong()
+    {
+        Assert.Equal("https://banhang.shopee.vn/#_od_ws=47822", OrdersBridgeSession.DungStartUrl("https://banhang.shopee.vn/", 47822));
+        Assert.Equal("https://banhang.shopee.vn/#_od_ws=47821", OrdersBridgeSession.DungStartUrl("https://banhang.shopee.vn/", 47821));
+    }
+}

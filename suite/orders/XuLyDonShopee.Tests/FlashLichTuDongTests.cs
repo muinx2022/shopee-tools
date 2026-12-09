@@ -180,6 +180,8 @@ public class FlashLichTuDongTests
     {
         using var temp = new TempDatabase();
         var services = new AppServices(temp.Path);
+        // Từ chối khoá xuyên máy ⇒ lượt chạy thật dừng ở cửa khoá, KHÔNG phóng Brave (mặc định null = không có cửa ⇒ chạy thân thật).
+        services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
         services.Accounts.Insert(new Account { Email = "flash-nhip@mail.com", Password = "p" });
         var id = services.Accounts.GetAll().First().Id;
         var bayGio = new DateTime(2026, 8, 29, 21, 5, 0);
@@ -216,6 +218,8 @@ public class FlashLichTuDongTests
     {
         using var temp = new TempDatabase();
         var services = new AppServices(temp.Path);
+        // Từ chối khoá xuyên máy ⇒ lượt chạy thật dừng ở cửa khoá, KHÔNG phóng Brave (mặc định null = không có cửa ⇒ chạy thân thật).
+        services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
         services.Accounts.Insert(new Account { Email = "flash-hong@mail.com", Password = "p" });
         var id = services.Accounts.GetAll().First().Id;
 

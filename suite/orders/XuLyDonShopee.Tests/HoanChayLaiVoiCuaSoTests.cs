@@ -110,11 +110,8 @@ public class HoanChayLaiVoiCuaSoTests
     }
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════
-    // 1b. Z1 — câu hẹn giờ KHỚP hành vi thật (đóng sớm / đóng muộn)
+    // 1b. Z1 — hành vi hẹn giờ (đóng sớm / đóng muộn); câu hẹn của query Mở shop đã bỏ từ 2026-12
     // ══════════════════════════════════════════════════════════════════════════════════════════════
-
-    private const string CauHenMoc22 =
-        "Check đơn đang hẹn chạy lại lúc 22:00. Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy lúc 22:00.";
 
     /// <summary>"…đóng sớm hơn thì vẫn chạy lúc HH:mm": đóng cửa sổ TRƯỚC mốc ⇒ KHÔNG chạy ngay (không mở đúp), tới mốc chạy đúng một lần.</summary>
     [StaFact]
@@ -125,7 +122,6 @@ public class HoanChayLaiVoiCuaSoTests
         var c = b.ThemTaiKhoan("c@mail.com");
         await b.MoCuaSoAsync(c);
         var luot = b.HenGio(a);
-        Assert.Contains(CauHenMoc22, b.Vm.CauLuotHenCheckDon());
 
         b.DongCuaSo();                                    // đóng sớm hơn mốc
         Assert.Empty(b.DaChayLai);                        // chưa chạy trước giờ hẹn
@@ -144,7 +140,6 @@ public class HoanChayLaiVoiCuaSoTests
         var c = b.ThemTaiKhoan("c@mail.com");
         await b.MoCuaSoAsync(c);
         var luot = b.HenGio(a);
-        Assert.Contains(CauHenMoc22, b.Vm.CauLuotHenCheckDon());
 
         b.MoCong();                                       // tới mốc, cửa sổ còn mở
         await luot.WaitAsync(Han);
@@ -533,33 +528,6 @@ public class HoanChayLaiVoiCuaSoTests
         Assert.False(b.Vm.CuaSoXemDangMo);
         Assert.Equal(new[] { a }, b.DaChayLai);
         Assert.Empty(b.DsDaDung);
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════════════════════════
-    // 7. stopsCheck (X1) tính cả tập "đã tạm dừng"
-    // ══════════════════════════════════════════════════════════════════════════════════════════════
-
-    [StaFact]
-    public async Task DangCoPhienCheckDon_TinhCaTapDaTamDung_SauChuyenGiao()
-    {
-        using var b = new BanThuCuaSo();
-        var a = b.ThemTaiKhoan("a@mail.com");
-        var c = b.ThemTaiKhoan("c@mail.com");
-        await b.MoCuaSoAsync(c);
-        var dangCo = typeof(AccountsViewModel).GetMethod("DangCoPhienCheckDon", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Assert.False((bool)dangCo.Invoke(b.Vm, null)!, "nền: chưa có gì để dừng");
-
-        var luot = b.HenGio(a);
-        Assert.True((bool)dangCo.Invoke(b.Vm, null)!, "đang hẹn ⇒ stopsCheck (X1)");
-        b.MoCong();
-        await luot.WaitAsync(Han);
-
-        // Sau chuyển giao lượt hẹn đã rút — chỉ còn tập `_dsTkDaDung`: thiếu nó thì stopsCheck nói "không dừng gì" đúng lúc check đơn đang chờ cửa sổ.
-        Assert.False(b.Vm.DangHoanChayLai(a));
-        Assert.True((bool)dangCo.Invoke(b.Vm, null)!);
-
-        b.DongCuaSo();
-        Assert.False((bool)dangCo.Invoke(b.Vm, null)!);
     }
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════

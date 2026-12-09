@@ -115,6 +115,12 @@ public class FlashGoiKheNghiTests
         var phien = ban.ChayPhienGia(ban.Id);
         phien.ThoiDiemVongKe = cuoiKhe;
 
+        // Phải MƯỢN ĐƯỢC hồ sơ thì gói mới giữ mốc hoãn (không mượn được ⇒ khung xoá mốc) ⇒ cấp khoá; nhưng thân flash THẬT phóng Brave +
+        // Playwright, nên chặn ngay sau khi dựng phiên: lượt rơi vào nhánh lỗi nhanh, hồ sơ vẫn đã mượn ⇒ trả lại phần khe thừa.
+        ban.Services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(true, null));
+        ban.Services.ReleaseAccountLease = _ => Task.CompletedTask;
+        ban.Vm.PhienCauNoiDuocDungChoTest = s => { s.Dispose(); throw new InvalidOperationException("test: không phóng trình duyệt thật"); };
+
         // Đông lạnh đồng hồ của nhánh hoãn + chặn lượt chờ thật (production là Task.Delay tới cuối khe).
         var xongGoiLuc = BayGio.AddMinutes(50);
         ban.Vm.DongHoHoanChayLai = () => xongGoiLuc;
@@ -318,6 +324,7 @@ public class FlashGoiKheNghiTests
         ban.Vm.DatSoGoiFlashDaMoChoTest(ban.Id, homQua, KmLichTuDong.TranGoiThuMoiNgayFlash);
 
         // NGÀY HÔM SAU: cùng một VM, cùng một tài khoản ⇒ vẫn phải mở được gói.
+        ban.Services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));   // chặn ở cửa khoá: không phóng Brave thật
         var ngayMai = new DateTime(2026, 9, 2, 6, 0, 0);
         await ban.Vm.NhipLichFlashAsync(ngayMai);
 
@@ -433,6 +440,8 @@ public class FlashGoiKheNghiTests
     {
         using var cuaSo = new CuaSoGia();
         using var ban = Ban.Dung();
+        ban.Services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(true, null));   // thân dưới đây là GIẢ, không phóng gì
+        ban.Services.ReleaseAccountLease = _ => Task.CompletedTask;
 
         // Một lát cắt ĐỂ LẠI cửa sổ — đúng hình dạng của lượt "Mở list shop". `CuaSoXemDangMo` đọc
         // `Process.HasExited` nên không giả bằng gì khác được (khuôn của `MoListShopTests`).
@@ -447,7 +456,37 @@ public class FlashGoiKheNghiTests
 
         Assert.Null(ban.Services.KmConfig.Get(ban.Id).FlashLanThuTuDong);
         Assert.Contains(ban.Services.Log.Snapshot("flash@mail.com"),
-            e => e.Message.Contains("Mở list shop") && e.Message.Contains("CHƯA mở được"));
+            e => e.Message.Contains("lát cắt hồ sơ chính") && e.Message.Contains("CHƯA mở được"));
+    }
+
+    /// <summary>
+    /// Cửa sổ HỒ SƠ XEM (Mở list shop / Mở shop, hồ sơ riêng) đang mở ⇒ gói flash VẪN mở (không chặn, không giết cửa sổ xem).
+    /// </summary>
+    [StaFact]
+    public async Task ConCuaSoHoSoXemDangMo_VanMoGoi()
+    {
+        using var cuaSo = new CuaSoGia();
+        using var ban = Ban.Dung();
+        ban.Vm.DonTamLanXem = _ => { };
+        // Gói flash sẽ MỞ (cửa sổ xem không chặn): chặn nó ở cửa khoá xuyên máy như các bài "gói mở" khác — KHÔNG để thân flash thật phóng Brave.
+        ban.Services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
+        ban.Vm.ThanMoListShop = (phien, _, _) =>
+        {
+            phien.Process = cuaSo.TienTrinh;
+            return Task.FromResult(new XuLyDonShopee.Core.Services.OrdersBridgeSliceResult([], null, null, false, null));
+        };
+        ban.Vm.Reload();
+        ban.Vm.SelectedRow = ban.Vm.Accounts.First(a => a.Id == ban.Id);
+        await ban.Vm.MoListShopCommand.ExecuteAsync(null);
+        Assert.True(ban.Vm.CuaSoHoSoXemDangMo, "Tiền đề của test hỏng: phải còn một cửa sổ xem.");
+        Assert.False(ban.Vm.CuaSoXemDangMo);
+
+        await ban.Vm.NhipLichFlashAsync(BayGio);
+
+        Assert.Equal(BayGio, ban.Services.KmConfig.Get(ban.Id).FlashLanThuTuDong);   // nhịp đã vào tới thân: gói MỞ (bị cửa khoá chặn sau đó)
+        Assert.DoesNotContain(ban.Services.Log.Snapshot("flash@mail.com"), e => e.Message.Contains("CHƯA mở được"));
+        Assert.True(cuaSo.TienTrinh is { HasExited: false }, "gói flash không được giết cửa sổ xem");
+        ban.Vm.DongCuaSoXemCommand.Execute(null);
     }
 
     /// <summary>Một tiến trình rẻ tiền THẬT đóng vai "cửa sổ Brave để lại" — cùng khuôn với
@@ -970,6 +1009,10 @@ public class FlashGoiKheNghiTests
             // ctor của nó (xem MoListShopTests), gán lại Sessions sau đó là cắt đứt người nghe.
             var services = new AppServices(temp.Path, id => ban.LayPhien(id));
             ban.Services = services;
+            // MẶC ĐỊNH TỪ CHỐI khoá xuyên máy: lượt flash/KM/Combo mà được cấp khoá sẽ chạy thân THẬT = phóng Brave + Playwright (đã treo cả
+            // lượt test và để Brave mồ côi dưới testhost). Từ chối thì khung dừng ở cửa khoá, trước mọi trình duyệt. Test nào cần khoá được
+            // cấp thì tự gán lại (và PHẢI kèm thân/launcher giả).
+            services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
             ban.Vm = new AccountsViewModel(services);
             ban.Id = ban.ThemTaiKhoan("flash@mail.com");
             return ban;

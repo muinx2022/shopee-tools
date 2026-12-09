@@ -585,6 +585,8 @@ public class LenhTuHubUuTienFlashTests
             // Factory phải vào từ CTOR (AccountsViewModel đăng ký Sessions.Changed ngay trong ctor của nó).
             var services = new AppServices(temp.Path, id => ban.LayPhien(id));
             ban.Services = services;
+            // Mặc định TỪ CHỐI khoá xuyên máy: không bài nào được để lượt chạy thật phóng Brave (null = không có cửa khoá ⇒ chạy thân thật).
+            services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
             ban.Vm = new AccountsViewModel(services);
 
             services.Accounts.Insert(new Account { Email = Email, Password = "p" });

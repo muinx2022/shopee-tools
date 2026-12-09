@@ -48,8 +48,8 @@ public sealed record HubExtensionConfig(string Url, string Token)
 
 /// <summary>
 /// Chuẩn bị extension <b>Product Man</b> (<c>workspace/extensions/shopee-seller-sync</c>) để nạp THÊM vào Brave do
-/// cầu nối mở: chép ra thư mục MỚI (GUID) mỗi lần + ghi file cấu hình Hub do app cấp. Mục đích: khi người dùng dừng
-/// check đơn rồi bấm "Mở list shop", cửa sổ Brave để nguyên và họ bấm "Đồng bộ SP" của extension ngay trong đó.
+/// cầu nối mở: chép ra thư mục MỚI (GUID) mỗi lần + ghi file cấu hình Hub do app cấp. Mục đích: khi người dùng bấm "Mở list shop"
+/// (hồ sơ xem riêng, check đơn vẫn chạy), cửa sổ Brave để nguyên và họ bấm "Đồng bộ SP" của extension ngay trong đó.
 /// <para><b>Mọi lỗi ở đây chỉ làm mất extension phụ, KHÔNG BAO GIỜ được làm hỏng check đơn</b>: hàm trả <c>null</c>
 /// và cầu nối mở Brave chỉ với <c>shopee-orders</c> như trước.</para>
 /// <para><b>Token</b> chỉ nằm trong file <see cref="TenFileCauHinh"/> của bản chép tạm (như hồ sơ trình duyệt) — tuyệt
@@ -92,7 +92,9 @@ internal static class ProductManExtension
     /// <param name="srcDir">Thư mục nguồn (kết quả <see cref="BraveLaunchArgs.ResolveProductManExtension"/>); null = không thấy.</param>
     /// <param name="hub">Cấu hình Hub đang dùng; null = Hub chưa cấu hình → file cấu hình chỉ có chế độ im lặng (không url/token).</param>
     /// <param name="gocTam">Thư mục tạm gốc (mặc định <c>%TEMP%</c>) — chỉ test truyền.</param>
-    internal static string? ChepBanMoi(string? srcDir, HubExtensionConfig? hub, Action<string>? log, string? gocTam = null)
+    /// <param name="thuMucGoc">Tên thư mục gốc chứa bản chép theo làn (<see cref="LanCauNoi.GocTamProductMan"/>); null = gốc của làn Chính.</param>
+    internal static string? ChepBanMoi(string? srcDir, HubExtensionConfig? hub, Action<string>? log, string? gocTam = null,
+        string? thuMucGoc = null)
     {
         if (string.IsNullOrWhiteSpace(srcDir))
         {
@@ -102,7 +104,7 @@ internal static class ProductManExtension
 
         try
         {
-            var baseDir = Path.Combine(gocTam ?? Path.GetTempPath(), ThuMucGocTam);
+            var baseDir = Path.Combine(gocTam ?? Path.GetTempPath(), thuMucGoc ?? ThuMucGocTam);
             DonBanChepCu(baseDir);
 
             // Thư mục MỚI mỗi lần vì cùng lý do với shopee-orders: Brave cache service worker MV3 theo extension ID (= hash
@@ -128,17 +130,24 @@ internal static class ProductManExtension
 
     /// <summary>Dọn các bản chép Product Man cũ (best-effort, bỏ qua bản đang bị Brave khóa) mà KHÔNG chép bản mới. Mỗi bản chép cũ có thể chứa <c>app-config.json</c>
     /// kèm TOKEN Hub — lối KHÔNG nạp Product Man cũng phải gọi hàm này để token không ở lại <c>%TEMP%</c> mãi.</summary>
-    internal static void DonBanChepCuTrongTam(string? gocTam = null)
-        => DonBanChepCu(Path.Combine(gocTam ?? Path.GetTempPath(), ThuMucGocTam));
+    /// <param name="thuMucGoc">Tên thư mục gốc theo làn (<see cref="LanCauNoi.GocTamProductMan"/>); null = gốc của làn Chính.</param>
+    /// <param name="truocLuc">Chỉ xoá bản chép TẠO TRƯỚC mốc này (UTC); null = xoá hết. Dọn nền của cửa sổ xem dùng mốc lúc lên lịch để không xoá bản chép của lượt mở xen vào giữa.</param>
+    internal static void DonBanChepCuTrongTam(string? gocTam = null, string? thuMucGoc = null, DateTime? truocLuc = null)
+        => DonBanChepCu(Path.Combine(gocTam ?? Path.GetTempPath(), thuMucGoc ?? ThuMucGocTam), truocLuc);
 
-    private static void DonBanChepCu(string baseDir)
+    private static void DonBanChepCu(string baseDir, DateTime? truocLuc = null)
     {
         try
         {
             if (!Directory.Exists(baseDir)) { return; }
             foreach (var d in Directory.GetDirectories(baseDir))
             {
-                try { Directory.Delete(d, true); } catch { /* bản đang bị một Brave khác giữ — bỏ qua */ }
+                try
+                {
+                    if (truocLuc is DateTime moc && Directory.GetCreationTimeUtc(d) >= moc) { continue; }
+                    Directory.Delete(d, true);
+                }
+                catch { /* bản đang bị một Brave khác giữ — bỏ qua */ }
             }
         }
         catch { /* bỏ qua */ }

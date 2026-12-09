@@ -64,3 +64,10 @@ test("nhánh direct chỉ ĐỌC shop_info (không ghi): pageReadShopInfo không
   assert.doesNotMatch(js.slice(a, z), /\b(POST|PUT|DELETE|PATCH)\b/);
   assert.match(js.slice(a, z), /\/api\/selleraccount\/shop_info\//);
 });
+
+test("cổng mặc định: dòng `const DEFAULT_PORT = 47821;` còn NGUYÊN chữ đúng 1 lần trong content.js và core.js (C# vá chuỗi này cho cửa sổ xem — OrdersBridgeLauncher.VaCongMacDinh)", () => {
+  for (const f of ["content.js", "core.js"]) {
+    const n = doc(f).split("const DEFAULT_PORT = 47821;").length - 1;
+    assert.equal(n, 1, `${f} có ${n} chỗ khớp (cần đúng 1)`);
+  }
+});

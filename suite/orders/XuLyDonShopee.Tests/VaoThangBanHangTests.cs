@@ -772,15 +772,19 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
 
         Assert.Null(vm.ErrorMessage);
         Assert.Equal(KieuDangNhap.VaoThang, services.Accounts.GetById(id)!.KieuDangNhap);
-        var dir = Assert.Single(daDon);
+        // Dọn CẢ hồ sơ chính lẫn hồ sơ xem (cửa sổ "Mở list shop"/"Mở shop" chạy trên hồ sơ riêng).
         var baseDir = Path.GetDirectoryName(services.Database.Path) ?? ".";
-        Assert.Equal(BrowserProfilePaths.ForAccount(baseDir, id, BrowserLocator.LoaiHoSo), dir);
+        Assert.Equal(new[]
+        {
+            BrowserProfilePaths.ForAccount(baseDir, id, BrowserLocator.LoaiHoSo),
+            BrowserProfilePaths.ForAccountXem(baseDir, id, BrowserLocator.LoaiHoSo),
+        }, daDon);
         Assert.Contains(services.Log.Snapshot("doi-kieu-ranh@mail.com"), e => e.Message.Contains("đã dọn hồ sơ trình duyệt"));
 
         // Đổi NGƯỢC lại cũng dọn.
         vm.EditKieuDangNhap = KieuDangNhap.Subaccount;
         vm.SaveCommand.Execute(null);
-        Assert.Equal(2, daDon.Count);
+        Assert.Equal(4, daDon.Count);
         Assert.Equal(KieuDangNhap.Subaccount, services.Accounts.GetById(id)!.KieuDangNhap);
     }
 

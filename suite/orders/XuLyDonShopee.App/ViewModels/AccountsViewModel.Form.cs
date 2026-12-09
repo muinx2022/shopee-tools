@@ -357,12 +357,14 @@ public partial class AccountsViewModel
         => CauTuChoiQuenShop(
             _services.Sessions.IsRunning(accountId),
             LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId),
-            CuaSoXemDangMo && _pocAccountId == accountId);
+            (CuaSoXemDangMo && _pocAccountId == accountId) || CuaSoHoSoXemThuocTaiKhoan(accountId));
 
-    /// <summary>Lát cắt cầu nối hoặc cửa sổ "Mở list shop" của <paramref name="accountId"/> đang giữ hồ sơ Brave.</summary>
+    /// <summary>Lát cắt cầu nối, cửa sổ lát cắt để lại (hồ sơ chính) hoặc cửa sổ xem "Mở list shop" / "Mở shop" (hồ sơ xem) của
+    /// <paramref name="accountId"/> đang giữ hồ sơ Brave.</summary>
     private bool TaiKhoanDangGiuHoSo(long accountId)
         => LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
-           || (CuaSoXemDangMo && _pocAccountId == accountId);
+           || (CuaSoXemDangMo && _pocAccountId == accountId)
+           || CuaSoHoSoXemThuocTaiKhoan(accountId);
 
     /// <summary>
     /// Dọn (xoá + tạo lại rỗng) hồ sơ Brave của <paramref name="acc"/> TRƯỚC khi lưu việc đổi kiểu đăng nhập — cookie của
@@ -372,20 +374,27 @@ public partial class AccountsViewModel
     private bool DonHoSoDeDoiKieuDangNhap(Account acc)
     {
         var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
-        var dir = BrowserProfilePaths.ForAccount(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
         var email = acc.Email;
-        bool ok;
-        try { ok = DonHoSoTrinhDuyet(dir, m => _services.Log.Append(email, m)); }
-        catch (Exception ex)
+        // Cookie kiểu cũ nằm ở CẢ HAI hồ sơ (chính + hồ sơ xem của cửa sổ "Mở list shop"/"Mở shop"): dọn cả hai, một bên hỏng ⇒ không lưu.
+        var dirChinh = BrowserProfilePaths.ForAccount(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
+        var dirXem = BrowserProfilePaths.ForAccountXem(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
+        string? dirHong = null;
+        foreach (var d in new[] { dirChinh, dirXem })
         {
-            _services.Log.Append(email, "Dọn hồ sơ Brave khi đổi kiểu đăng nhập lỗi: " + ex.ToString());
-            ok = false;
+            bool dOk;
+            try { dOk = DonHoSoTrinhDuyet(d, m => _services.Log.Append(email, m)); }
+            catch (Exception ex)
+            {
+                _services.Log.Append(email, "Dọn hồ sơ Brave khi đổi kiểu đăng nhập lỗi: " + ex.ToString());
+                dOk = false;
+            }
+            if (!dOk) { dirHong ??= d; }
         }
 
-        if (!ok)
+        if (dirHong is not null)
         {
             ErrorMessage = "KHÔNG dọn được hồ sơ trình duyệt của tài khoản nên CHƯA đổi kiểu đăng nhập (giữ kiểu cũ) — "
-                           + $"đóng mọi cửa sổ Brave của tài khoản này rồi bấm Lưu lại; nếu vẫn lỗi hãy xoá thủ công thư mục: {dir}";
+                           + $"đóng mọi cửa sổ Brave của tài khoản này rồi bấm Lưu lại; nếu vẫn lỗi hãy xoá thủ công thư mục: {dirHong}";
             _services.Log.Append(email, ErrorMessage);
             return false;
         }

@@ -301,6 +301,20 @@ public class NapProductManTests : IDisposable
     }
 
     [Fact]
+    public void ChuanBiExtension_DongLenhBrave_LanXem_KhongChuaShopeeOrders_NenCheckDonKhongGietNham()
+    {
+        var hai = new[] { @"C:\t\od-ho-so-xem-ext\ext-abc", @"C:\t\od-ho-so-xem-sync\sync-def" };
+        var args = BraveLaunchArgs.BuildCleanPocArgs(@"C:\app\profiles\xem\12-brave", hai, "https://banhang.shopee.vn/");
+        var dongLenh = string.Join(" ", args);
+
+        Assert.DoesNotContain("shopee-orders", dongLenh);
+        // Bộ lọc giết của làn Chính (theo chuỗi 'shopee-orders' hoặc theo hồ sơ chính 12-brave) KHÔNG khớp dòng lệnh cửa sổ xem.
+        Assert.DoesNotContain(@"profiles\12-brave", dongLenh);
+        // …còn bộ lọc của chính làn Xem thì khớp (dấu giết od-ho-so-xem).
+        Assert.Contains("od-ho-so-xem", BrowserProfileGuard.BuildProcessFilter(@"C:\app\profiles\xem\12-brave", LanCauNoi.Xem.DauGiet));
+    }
+
+    [Fact]
     public void CopyDirectory_BoQua_LoaiDungThuMucVaFile_KhongTruyenThiChepHet()
     {
         var src = DungNguon();
@@ -472,12 +486,29 @@ public class NapProductManTests : IDisposable
 
         // Phiên truyền cấu hình Hub (hook của App) xuống Launch — thiếu là Brave nạp Product Man nhưng không có cấu hình.
         var phien = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs"));
-        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap)", phien);
+        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan)", phien);
 
         // Và Launch thật sự nạp cả hai: gọi ChuanBiExtension rồi Open với danh sách đó.
         var launcher = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeLauncher.cs"));
-        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null\)", launcher);
+        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null,\s*lan:\s*lan\)", launcher);
         Assert.Contains("PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt)", launcher);
+    }
+
+    /// <summary>
+    /// Khoá nối dây giữ cửa sổ xem TÁCH khỏi hồ sơ/cổng check đơn: <c>Launch</c> giải phóng hồ sơ theo LÀN (không phải overload bool — overload đó khớp
+    /// theo extension làn Chính và sẽ giết nhầm/bỏ sót), và <c>StartBridgeAndLaunch</c> mở cổng của LÀN (không phải cổng 47821 cố định).
+    /// </summary>
+    [Fact]
+    public void NoiDay_LaunchGiaiPhongHoSoTheoLan_VaCauNoiMoCongCuaLan()
+    {
+        var goc = ThuMucOrders();
+        var launcher = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeLauncher.cs"));
+        Assert.Matches(@"BrowserProfileGuard\.FreeProfile\(userDataDir,\s*lan,\s*log\)", launcher);
+        Assert.DoesNotMatch(@"BrowserProfileGuard\.FreeProfile\(userDataDir,\s*(true|false)", launcher);
+
+        var phien = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs"));
+        Assert.Matches(@"_channel\.Start\(_lan\.Cong\)", phien);
+        Assert.DoesNotMatch(@"_channel\.Start\(\s*OrdersBridgeChannel\.BridgePort", phien);
     }
 
     private static bool KhongLaObjBin(string f)

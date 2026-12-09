@@ -13,8 +13,8 @@ namespace XuLyDonShopee.Tests;
 /// <list type="number">
 /// <item><b>Kết cục của khung</b> <c>ChayLatCatAsync(baoKetCuc)</c> — S2: MỌI lối ra (từ chối im lặng vì bận / bị chặn / không mượn được hồ sơ / xong / huỷ / lỗi) báo ĐÚNG MỘT kết cục,
 /// SAU khi dọn dẹp xong; callback ném không phá khung; không truyền callback thì y như cũ.</item>
-/// <item><b><c>query</c> / <c>open</c></b> — S1/S2/S6: tìm tài khoản, bận → <c>busy</c> (tên việc), Flash → <c>flash</c>, query KHÔNG đổi gì trên máy, open đi đúng khung mượn hồ sơ và
-/// KHÔNG đóng cửa sổ khi xong, open thứ hai → busy, mọi lối ra ra ĐÚNG MỘT kết quả.</item>
+/// <item><b><c>query</c> / <c>open</c></b> — S1/S2/S6: tìm tài khoản, CHỈ ngăn xem đang mở dở → <c>busy</c> (tên việc; lát cắt chính / Flash KHÔNG chặn), query KHÔNG đổi gì trên máy, open đi khung XEM
+/// (hồ sơ riêng: không dừng phiên, không xin khoá) và KHÔNG đóng cửa sổ khi xong, open thứ hai → busy, mọi lối ra ra ĐÚNG MỘT kết quả.</item>
 /// </list>
 /// </summary>
 public class MoShopVmTests
@@ -88,6 +88,7 @@ public class MoShopVmTests
                 return p;
             });
             Vm = new AccountsViewModel(Services);
+            Vm.DonTamLanXem = _ => { };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
             Services.AcquireAccountLease = (login, ct) =>
             {
                 SoLanXinKhoa++;
@@ -119,6 +120,8 @@ public class MoShopVmTests
         {
             // Test nào để cửa sổ lại (tiến trình giả còn sống) phải ĐÓNG nó khi DB còn sống: tiến trình chết SAU khi DB đã xoá thì sự kiện Exited
             // chạy TraHoSo trên DB không còn → ném trên thread pool → sập cả testhost (đã gặp).
+            // Hai ngăn: lần một đóng cửa sổ XEM (nếu có), lần hai (ngăn xem trống) đóng cửa sổ lát cắt hồ sơ chính.
+            try { Vm.DongCuaSoXemCommand.Execute(null); } catch { /* dọn dẹp best-effort */ }
             try { Vm.DongCuaSoXemCommand.Execute(null); } catch { /* dọn dẹp best-effort */ }
             Temp.Dispose();
         }
@@ -326,7 +329,7 @@ public class MoShopVmTests
     }
 
     [StaFact]
-    public void Query_StopsCheck_KhiCoPhienCheckDonDangChay()
+    public void Query_StopsCheck_LuonFalse_DuCoPhienCheckDonDangChay()
     {
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("sub.a@mail.com");
@@ -336,19 +339,28 @@ public class MoShopVmTests
         var kq = rig.Vm.HoiMoShop(Hoi());
         Assert.Equal("ok", kq.Code);
         Assert.Equal("subacc", kq.Entry);
-        Assert.True(kq.StopsCheck);
+        Assert.False(kq.StopsCheck, "cửa sổ xem chạy ở hồ sơ riêng — không dừng check đơn");
+        Assert.Null(kq.PendingRun);
+        Assert.Null(kq.Running);
+        Assert.Equal(0, rig.Kho[id].StopCalls);
     }
 
     [StaFact]
-    public async Task Query_ClosesWindow_KhiConCuaSoDeLai()
+    public async Task Query_ClosesWindow_ChiTinhCuaSoXem_CuaSoLatCatChinhKhongTinh()
     {
-        using var cuaSo = new CuaSoGia();
+        using var cuaSoChinh = new CuaSoGia();
+        using var cuaSoXem = new CuaSoGia();
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("sub.a@mail.com");
         rig.GanSpShopId(id, "shop1", "123");
         rig.Chon(id);
-        await rig.Vm.ChayLatCatAsync("Việc thử", "bd", "đang", (phien, _, _) => { phien.Process = cuaSo.TienTrinh; return ThanXong(null!, null!, default); });
+        await rig.Vm.ChayLatCatAsync("Việc thử", "bd", "đang", (phien, _, _) => { phien.Process = cuaSoChinh.TienTrinh; return ThanXong(null!, null!, default); });
         Assert.True(rig.Vm.CuaSoXemDangMo);
+        Assert.False(rig.Vm.HoiMoShop(Hoi()).ClosesWindow);   // cửa sổ hồ sơ chính KHÔNG bị mở shop đóng
+
+        new ThanGia { Chay = (phien, _) => { phien.Process = cuaSoXem.TienTrinh; return Task.FromResult(new KetQuaMoShop("ok", "ok")); } }.Gan(rig.Vm);
+        await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        TatSuKienThoat(rig.Vm);
 
         var kq = rig.Vm.HoiMoShop(Hoi());
         Assert.Equal("ok", kq.Code);
@@ -356,27 +368,35 @@ public class MoShopVmTests
     }
 
     [StaFact]
-    public void Query_LatCatKhacDangChay_Busy_KemTenViec_VaFlash_ThiFlash()
+    public async Task Query_LatCatChinhVaFlash_VanOk_ChiBusyKhiCuaSoXemDangMoDo()
     {
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("sub.a@mail.com");
         rig.GanSpShopId(id, "shop1", "123");
 
         GiaVoDangChay(rig.Vm, "KM của Shop", id);
-        var busy = rig.Vm.HoiMoShop(Hoi());
-        Assert.Equal("busy", busy.Code); Assert.False(busy.Ok);
-        Assert.Contains("KM của Shop", busy.Message);
-        Assert.Equal("subacc", busy.Entry);       // vẫn nói được lối vào / tài khoản
-        Assert.Equal("sub.a@mail.com", busy.Account);
-
+        Assert.Equal("ok", rig.Vm.HoiMoShop(Hoi()).Code);
         GiaVoDangChay(rig.Vm, AccountsViewModel.TenViecFlash, id);
-        Assert.Equal("flash", rig.Vm.HoiMoShop(Hoi()).Code);
-
-        // gói flash tự động (không qua lát cắt): TenLatCat null ⇒ vẫn là flash
+        Assert.Equal("ok", rig.Vm.HoiMoShop(Hoi()).Code);
         GiaVoDangChay(rig.Vm, null, null);
         rig.Vm.DatTenLatCatChoTest(null, null, giuCauNoi: false);
         DatCo(rig.Vm, "_dangChayFlashTuDong", true);
-        Assert.Equal("flash", rig.Vm.HoiMoShop(Hoi()).Code);
+        Assert.Equal("ok", rig.Vm.HoiMoShop(Hoi()).Code);
+        DatCo(rig.Vm, "_dangChayFlashTuDong", false);
+
+        // CHỈ lượt xem đang mở dở mới chặn — kèm TÊN việc, vẫn nói được lối vào / tài khoản
+        var cho = new TaskCompletionSource<KetQuaMoShop>(TaskCreationOptions.RunContinuationsAsynchronously);
+        new ThanGia { Chay = (_, _) => cho.Task }.Gan(rig.Vm);
+        var luot = rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        var busy = rig.Vm.HoiMoShop(Hoi());
+        Assert.Equal("busy", busy.Code); Assert.False(busy.Ok);
+        Assert.Contains("Mở shop", busy.Message);
+        Assert.Equal("subacc", busy.Entry);
+        Assert.Equal("sub.a@mail.com", busy.Account);
+        Assert.True(busy.ClosesWindow);
+
+        cho.SetResult(new KetQuaMoShop("ok", "xong"));
+        await luot;
     }
 
     [StaFact]
@@ -429,28 +449,30 @@ public class MoShopVmTests
     }
 
     [StaFact]
-    public async Task Open_KhongThayTaiKhoan_VaBanFlash_TraNgay_KhongXinKhoa_KhongGoiThan()
+    public async Task Open_KhongThayTaiKhoan_TraNgay_VaFlashHoacLatCatChinh_KhongChan()
     {
         using var rig = new Rig();
         var than = new ThanGia(); than.Gan(rig.Vm);
 
         var nf = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
         Assert.Equal("not-found", nf.Code);
+        Assert.Equal(0, than.SoLan);
 
         var id = TaiKhoanSubacc(rig);
         GiaVoDangChay(rig.Vm, "KM của Shop", id);
-        var busy = await rig.Vm.MoMoShopAsync(Yc with { OrdersUsername = null }, _ => { }, default);
-        Assert.Equal("busy", busy.Code); Assert.Contains("KM của Shop", busy.Message);
+        var khiKm = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        Assert.Equal("ok", khiKm.Code);
 
         GiaVoDangChay(rig.Vm, AccountsViewModel.TenViecFlash, id);
-        Assert.Equal("flash", (await rig.Vm.MoMoShopAsync(Yc, _ => { }, default)).Code);
+        var khiFlash = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        Assert.Equal("ok", khiFlash.Code);
 
-        Assert.Equal(0, rig.SoLanXinKhoa);
-        Assert.Equal(0, than.SoLan);
+        Assert.Equal(2, than.SoLan);            // flash / lát cắt chính không chặn
+        Assert.Equal(0, rig.SoLanXinKhoa);      // và không bao giờ xin khoá xuyên máy
     }
 
     [StaFact]
-    public async Task Open_KhongMuonDuocHoSo_Busy_ChuaMoGi_PhienCheckDonDuocChayLai()
+    public async Task Open_KhoaXuyenMayTuChoi_KhongCan_KhongXinKhoa()
     {
         using var rig = new Rig { KhoaDuoc = false, MayGiu = "MAY-X" };
         var id = TaiKhoanSubacc(rig);
@@ -459,16 +481,14 @@ public class MoShopVmTests
 
         var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
 
-        Assert.Equal("busy", kq.Code);
-        Assert.False(kq.Ok);
-        Assert.Contains("MAY-X", kq.Message);
-        Assert.Equal("subacc", kq.Entry);
-        Assert.Equal(0, than.SoLan);
-        Assert.Equal(2, rig.Kho[id].StartCalls);    // phiên bị tạm dừng rồi ĐƯỢC TRẢ LẠI (khung trả hồ sơ trên lối ra này)
+        Assert.Equal("ok", kq.Code);
+        Assert.Equal(1, than.SoLan);
+        Assert.Equal(0, rig.SoLanXinKhoa);
+        Assert.Equal(0, rig.Kho[id].StopCalls);
     }
 
     [StaFact]
-    public async Task Open_ThanhCong_DungKhungMuonHoSo_KhongDongCuaSo_KhoaGiuToiKhiDongCuaSo()
+    public async Task Open_ThanhCong_KhongDungPhien_KhongXinKhoa_CuaSoOLai_WindowOpenTrue()
     {
         using var cuaSoMoi = new CuaSoGia();
         using var rig = new Rig();
@@ -482,35 +502,42 @@ public class MoShopVmTests
         var tienDo = new List<string>();
 
         var kq = await rig.Vm.MoMoShopAsync(Yc, tienDo.Add, default);
+        TatSuKienThoat(rig.Vm);
 
-        Assert.Equal(new MoShopTraLoi(true, "ok", "Đã mở đúng shop", "subacc", "sub.a@mail.com", true, false, WindowOpen: true), kq);   // Z3: lượt để lại cửa sổ ⇒ windowOpen=true
+        Assert.Equal(new MoShopTraLoi(true, "ok", "Đã mở đúng shop", "subacc", "sub.a@mail.com", false, false, WindowOpen: true), kq);
         Assert.Equal(1, than.SoLan);
         Assert.Equal(123, than.IdShop);
         Assert.Equal("shop1", than.Nhan);                                   // nhãn khớp ở S1 cho đường lui theo login
-        Assert.Equal(1, rig.Kho[id].StopCalls);                             // đã dừng check đơn để mượn hồ sơ
-        Assert.Equal(1, rig.SoLanXinKhoa);
-        Assert.True(rig.Vm.CuaSoXemDangMo, "mở shop xong phải ĐỂ cửa sổ lại cho người dùng");
-        Assert.Equal(0, rig.SoLanNhaKhoa);                                  // còn cửa sổ ⇒ giữ khoá tới lúc trả hồ sơ
-        Assert.Equal(1, rig.Kho[id].StartCalls);                            // check đơn CHƯA chạy lại (đóng cửa sổ xong mới chạy)
+        Assert.Equal(0, rig.Kho[id].StopCalls);                             // KHÔNG dừng check đơn
+        Assert.Equal(1, rig.Kho[id].StartCalls);
+        Assert.Equal(0, rig.SoLanXinKhoa);                                  // KHÔNG xin khoá xuyên máy
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo, "mở shop xong phải ĐỂ cửa sổ xem lại cho người dùng");
+        Assert.False(rig.Vm.CuaSoXemDangMo);                                // ngăn chính không dính
+        Assert.Null(rig.Vm.TenLatCatDangChay);
+        Assert.False(rig.Vm.DangMoHoSoXem);
         than.TienDo!("tiến độ thử");                                        // đúng callback client truyền vào
         Assert.Equal(new[] { "tiến độ thử" }, tienDo);
 
         rig.Vm.DongCuaSoXemCommand.Execute(null);
-        Assert.False(rig.Vm.CuaSoXemDangMo);
-        Assert.Equal(1, rig.SoLanNhaKhoa);
-        Assert.Equal(2, rig.Kho[id].StartCalls);                            // đóng cửa sổ ⇒ check đơn chạy lại
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.True(cuaSoMoi.TienTrinh.WaitForExit(3000));
+        Assert.Equal(0, rig.Kho[id].StopCalls);                             // đóng cửa sổ xem KHÔNG trả hồ sơ / không chạy lại check đơn
+        Assert.Equal(1, rig.Kho[id].StartCalls);
+        Assert.Equal(0, rig.SoLanNhaKhoa);
     }
 
     [StaFact]
-    public async Task Open_DongCuaSoCuTruoc_CuaSoCuBiDong_Khi_ClosesWindowLaTrue()
+    public async Task Open_DongCuaSoXemCuTruoc_CuaSoCuBiThay_Khi_ClosesWindowLaTrue()
     {
         using var cuaSoCu = new CuaSoGia();
         using var cuaSoMoi = new CuaSoGia();
         using var rig = new Rig();
         var id = TaiKhoanSubacc(rig);
-        rig.Chon(id);
-        await rig.Vm.ChayLatCatAsync("Mở list shop thử", "bd", "đang", (phien, _, _) => { phien.Process = cuaSoCu.TienTrinh; return ThanXong(null!, null!, default); });
-        Assert.True(rig.Vm.CuaSoXemDangMo);
+        var than1 = new ThanGia { Chay = (phien, _) => { phien.Process = cuaSoCu.TienTrinh; return Task.FromResult(new KetQuaMoShop("ok", "ok")); } };
+        than1.Gan(rig.Vm);
+        await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        TatSuKienThoat(rig.Vm);
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
 
         bool? cuHetSongTrongThan = null;
         var than = new ThanGia
@@ -525,10 +552,50 @@ public class MoShopVmTests
         than.Gan(rig.Vm);
 
         var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        TatSuKienThoat(rig.Vm);
 
         Assert.True(kq.ClosesWindow);
-        Assert.True(cuHetSongTrongThan, "cửa sổ cũ phải bị đóng TRƯỚC khi thân lệnh chạy (không hai Chromium một hồ sơ)");
-        Assert.True(rig.Vm.CuaSoXemDangMo);     // và cửa sổ MỚI ở lại
+        Assert.True(cuHetSongTrongThan, "cửa sổ xem cũ phải bị đóng TRƯỚC khi thân lệnh chạy (không hai Chromium một hồ sơ)");
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);     // và cửa sổ MỚI ở lại
+    }
+
+    [StaFact]
+    public async Task Open_YDinhXoaSp_KhiCheckDonDangChay_MoTrangXoaSpTrue_PhienKhongBiDung()
+    {
+        using var rig = new Rig();
+        var id = TaiKhoanSubacc(rig);
+        rig.Services.Sessions.Start(id);
+        bool? moTrangXoa = null;
+        new ThanGia { Chay = (phien, _) => { moTrangXoa = phien.MoTrangXoaSp; return Task.FromResult(new KetQuaMoShop("ok", "ok")); } }.Gan(rig.Vm);
+
+        var kq = await rig.Vm.MoMoShopAsync(Yc with { YDinh = MoShopYeuCau.YDinhXoaSp }, _ => { }, default);
+
+        Assert.Equal("ok", kq.Code);
+        Assert.True(moTrangXoa);
+        Assert.Equal(0, rig.Kho[id].StopCalls);
+    }
+
+    [StaFact]
+    public async Task Open_PendingRunVaRunning_Null_KhongNoiCauHenGio_DuCoLuotHoanVaPhienChay()
+    {
+        using var rig = new Rig();
+        var id = TaiKhoanSubacc(rig);
+        rig.Services.Sessions.Start(id);
+        GiaVoDangHoan(rig.Vm, id, new DateTime(2026, 12, 1, 21, 30, 0));
+        new ThanGia().Gan(rig.Vm);
+
+        var hoi = rig.Vm.HoiMoShop(Hoi());
+        Assert.Null(hoi.PendingRun);
+        Assert.Null(hoi.Running);
+        Assert.False(hoi.StopsCheck);
+        Assert.DoesNotContain("hẹn", hoi.Message);
+
+        var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        Assert.Null(kq.PendingRun);
+        Assert.Null(kq.Running);
+        Assert.False(kq.StopsCheck);
+        Assert.DoesNotContain("hẹn", kq.Message);
+        Assert.DoesNotContain("tạm dừng", kq.Message);
     }
 
     [StaFact]
@@ -607,7 +674,7 @@ public class MoShopVmTests
         // sau cả hai lối ra khung đã sạch: lượt sau chạy được
         than.Chay = (_, _) => Task.FromResult(new KetQuaMoShop("ok", "ổn"));
         Assert.Equal("ok", (await rig.Vm.MoMoShopAsync(Yc, _ => { }, default)).Code);
-        Assert.Equal(3, rig.SoLanNhaKhoa);   // ba lượt, ba lần nhả khoá (không cửa sổ nào ở lại)
+        Assert.Equal(0, rig.SoLanNhaKhoa);   // ba lượt, không lượt nào xin / nhả khoá xuyên máy
     }
 
     [StaFact]
@@ -621,13 +688,14 @@ public class MoShopVmTests
 
         var luotMot = rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
         Assert.False(luotMot.IsCompleted);
-        Assert.Equal("Mở shop", rig.Vm.TenLatCatDangChay);
+        Assert.True(rig.Vm.DangMoHoSoXem);
+        Assert.Null(rig.Vm.TenLatCatDangChay);            // KHÔNG chiếm ngăn chính
 
         var luotHai = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);   // KHÔNG chờ lượt một
         Assert.Equal("busy", luotHai.Code);
-        Assert.Contains("Mở shop", luotHai.Message);     // nói ĐÚNG việc đang giữ cầu nối (chính lượt mở shop)
+        Assert.Contains("Mở shop", luotHai.Message);     // nói ĐÚNG việc đang mở dở (chính lượt mở shop)
         Assert.Equal(1, than.SoLan);                      // thân lệnh KHÔNG chạy lần hai
-        Assert.Equal(1, rig.SoLanXinKhoa);
+        Assert.Equal(0, rig.SoLanXinKhoa);
 
         cho.SetResult(new KetQuaMoShop("ok", "xong lượt một"));
         var kq1 = await luotMot;
@@ -697,7 +765,7 @@ public class MoShopVmTests
         Assert.Equal("456", db.SpShopId);
     }
 
-    // ═════════════ X1 — stopsCheck gồm cả lượt HOÃN chạy lại check đơn ═════════════
+    // ═════════════ Trợ giúp: lượt HOÃN chạy lại check đơn (từ 2026-12 không còn ảnh hưởng query/open Mở shop) ═════════════
 
     /// <summary>Dựng "lượt hoãn chạy lại check đơn đang sống" mà không phải chạy một gói Flash thật: ghi thẳng hai tập mà <c>TraHoSo</c> / lệnh hub ghi (danh tính lượt + mốc đang chờ).</summary>
     private static void GiaVoDangHoan(AccountsViewModel vm, long accountId, DateTime? moc)
@@ -707,202 +775,6 @@ public class MoShopVmTests
         var dict = (Dictionary<long, Guid>)f!.GetValue(vm)!;
         dict[accountId] = Guid.NewGuid();
         vm.DatMocHoanDangChoChoTest(accountId, moc);
-    }
-
-    [StaFact]
-    public void X1_Query_StopsCheck_KhiCoLuotHoanDangSong_CuaTaiKhoanBatKy_KemGioHen()
-    {
-        using var rig = new Rig();
-        TaiKhoanSubacc(rig);                                    // KHÔNG có phiên nào chạy
-        var khac = rig.ThemTaiKhoan("khac@mail.com");
-
-        var khong = rig.Vm.HoiMoShop(Hoi());
-        Assert.False(khong.StopsCheck);
-        Assert.DoesNotContain("hẹn", khong.Message);
-
-        GiaVoDangHoan(rig.Vm, khac, new DateTime(2026, 12, 1, 21, 30, 0));   // lượt hoãn của tài khoản KHÁC tài khoản định mở
-        var co = rig.Vm.HoiMoShop(Hoi());
-        Assert.Equal("ok", co.Code);
-        Assert.True(co.StopsCheck, "lượt hoãn đang sống = check đơn sắp mở lại; mở shop sẽ giữ cầu nối — phải khai stopsCheck");
-        Assert.Contains("21:30", co.Message);
-        Assert.Contains("hẹn chạy lại", co.Message);
-    }
-
-    [StaFact]
-    public void X1_Query_LuotHoanChuaBietMoc_VanStopsCheck_NoiCoLuotHen()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, null);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-        Assert.True(kq.StopsCheck);
-        Assert.Contains("lượt hẹn chạy lại", kq.Message);
-    }
-
-    [StaFact]
-    public async Task X1_Open_ChiCoLuotHen_StopsCheckFalse_N5_NhungVanDuocNhacGioHen()
-    {
-        // N5 (vòng sửa 3): stopsCheck của `open` CHỈ tính phiên THẬT SỰ bị dừng. Chỉ có lượt HẸN (chưa dừng gì) thì stopsCheck=false dù còn cửa sổ; vẫn nhắc giờ hẹn trong message. (Z3 từng đòi true ở đây.)
-        using var cuaSo = new CuaSoGia();
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, DateTime.Now.AddMinutes(20));
-        new ThanGia { Chay = (phien, _) => { phien.Process = cuaSo.TienTrinh; return Task.FromResult(new KetQuaMoShop("ok", "đã mở", CuaSoConMo: true)); } }.Gan(rig.Vm);
-
-        var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
-        TatSuKienThoat(rig.Vm);
-
-        Assert.False(kq.StopsCheck, "lượt hẹn chưa dừng phiên nào — stopsCheck của open không được khai true (N5)");
-        Assert.True(kq.WindowOpen);
-    }
-
-    // ═════════════ Z1 — câu hẹn giờ khớp hành vi Y1 ═════════════
-
-    [StaFact]
-    public void Z1_Query_CauHen_NoiDungKhopY1_KhongNoiDungTamDung_KhiLuotHenChuaDungPhienNao()
-    {
-        using var rig = new Rig();
-        TaiKhoanSubacc(rig);
-        var khac = rig.ThemTaiKhoan("khac@mail.com");
-        GiaVoDangHoan(rig.Vm, khac, new DateTime(2026, 12, 1, 21, 30, 0));
-
-        var co = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Contains("Check đơn đang hẹn chạy lại lúc 21:30. Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy lúc 21:30.", co.Message);
-        Assert.DoesNotContain("dừng tới khi bạn đóng", co.Message);   // câu cũ: lượt hẹn CHƯA dừng phiên nào
-        Assert.DoesNotContain("tạm dừng", co.Message);
-    }
-
-    [StaFact]
-    public void Z1_Query_CauHen_ChuaBietMoc()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, null);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Contains("Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy đúng giờ hẹn.", kq.Message);
-        Assert.DoesNotContain("dừng tới khi bạn đóng", kq.Message);
-    }
-
-    /// <summary>Lượt này CHƯA dừng phiên nào (chỉ có lượt hẹn) ⇒ câu nhắc sau open là câu hẹn, KHÔNG phải "đang tạm dừng"; có phiên bị dừng thật ⇒ giữ câu "đang tạm dừng".</summary>
-    [StaFact]
-    public async Task Z1_Open_ChiCoLuotHen_ConCuaSo_NoiCauHen_KhongNoiDangTamDung()
-    {
-        using var cuaSo = new CuaSoGia();
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, new DateTime(2026, 12, 1, 21, 30, 0));      // KHÔNG có phiên nào đang chạy
-        new ThanGia { Chay = (phien, _) => { phien.Process = cuaSo.TienTrinh; return Task.FromResult(new KetQuaMoShop("captcha", "Shopee hiện captcha", CuaSoConMo: true)); } }.Gan(rig.Vm);
-
-        var co = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
-        TatSuKienThoat(rig.Vm);
-
-        Assert.Equal("captcha", co.Code);
-        Assert.Contains("Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy lúc 21:30.", co.Message);
-        Assert.DoesNotContain("Check đơn đang tạm dừng", co.Message);
-    }
-
-    // ═════════════ N5 / N11 — query: pendingRun + running ═════════════
-
-    [StaFact]
-    public void N5_Query_KhongCoGi_PendingRunNull_RunningFalse_StopsCheckFalse()
-    {
-        using var rig = new Rig();
-        TaiKhoanSubacc(rig);
-        var kq = rig.Vm.HoiMoShop(Hoi());
-        Assert.Equal("ok", kq.Code);
-        Assert.Null(kq.PendingRun);
-        Assert.False(kq.Running);
-        Assert.False(kq.StopsCheck);
-    }
-
-    [StaFact]
-    public void N5_Query_ChiCoLuotHen_PendingRunGio_RunningFalse_StopsCheckVanTrue()
-    {
-        using var rig = new Rig();
-        TaiKhoanSubacc(rig);
-        var khac = rig.ThemTaiKhoan("khac@mail.com");
-        GiaVoDangHoan(rig.Vm, khac, new DateTime(2026, 12, 1, 21, 30, 0));
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Equal("21:30", kq.PendingRun);
-        Assert.False(kq.Running);                                // chỉ có lượt hẹn: chưa có phiên nào chạy thật
-        Assert.True(kq.StopsCheck);                              // query GIỮ như cũ (X1): mở shop sẽ giữ cầu nối
-    }
-
-    [StaFact]
-    public void N5_Query_LuotHenChuaBietMoc_PendingRunNull()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, null);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Null(kq.PendingRun);                              // người nhận không đoán giờ
-        Assert.False(kq.Running);
-        Assert.True(kq.StopsCheck);
-    }
-
-    [StaFact]
-    public void N5_Query_CoPhienThatDangChay_RunningTrue()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        rig.Services.Sessions.Start(id);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.True(kq.Running);
-        Assert.Null(kq.PendingRun);
-        Assert.True(kq.StopsCheck);
-    }
-
-    [StaFact]
-    public void N5_Query_PhienDaBiLuotMuonTamDung_VanLaRunningTrue()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        var f = typeof(AccountsViewModel).GetField("_dsTkDaDung", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        ((HashSet<long>)f.GetValue(rig.Vm)!).Add(id);            // phiên đã bị tạm dừng chờ cửa sổ đóng (không còn trong Sessions.Active)
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.True(kq.Running);
-    }
-
-    [StaFact]
-    public void N5_Query_KhiBusy_VanCoPendingRunVaRunning()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        GiaVoDangHoan(rig.Vm, id, new DateTime(2026, 12, 1, 6, 0, 0));
-        GiaVoDangChay(rig.Vm, "KM của Shop", id);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Equal("busy", kq.Code);
-        Assert.Equal("06:00", kq.PendingRun);
-        Assert.False(kq.Running);
-    }
-
-    [StaFact]
-    public void N5_Query_Busy_ConPhienThatChay_RunningTrue()
-    {
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        rig.Services.Sessions.Start(id);
-        GiaVoDangChay(rig.Vm, "KM của Shop", id);
-
-        var kq = rig.Vm.HoiMoShop(Hoi());
-
-        Assert.Equal("busy", kq.Code);
-        Assert.True(kq.Running);                                 // lỗi sớm vẫn khai running thật, không mặc định false
-        Assert.Null(kq.PendingRun);
     }
 
     [StaFact]
@@ -918,33 +790,23 @@ public class MoShopVmTests
         Assert.Null(kq.Running);
     }
 
-    [Fact]
-    public void Z1_NhacCheckDonConDung_CoCauHen_ThayCauTamDung()
-    {
-        var kq = new KetQuaMoShop("captcha", "msg", true);
-        Assert.Contains("Check đơn đang tạm dừng", AccountsViewModel.NhacCheckDonConDung(kq, true, "subacc"));
-        Assert.Equal(" CÂU HẸN", AccountsViewModel.NhacCheckDonConDung(kq, true, "subacc", " CÂU HẸN"));
-        Assert.Equal(string.Empty, AccountsViewModel.NhacCheckDonConDung(kq, false, "subacc", " CÂU HẸN"));   // lượt không dừng gì ⇒ không nhắc gì
-        Assert.Equal(string.Empty, AccountsViewModel.NhacCheckDonConDung(new KetQuaMoShop("ok", "m", true), true, "subacc", " CÂU HẸN"));
-    }
-
     [StaFact]
-    public async Task Z3_Open_KhongConCuaSoSauLuot_WindowOpenFalse_StopsCheckFalse_DuCoPhienBiDung()
+    public async Task Z3_Open_KhongConCuaSoSauLuot_WindowOpenFalse_StopsCheckFalse()
     {
         using var rig = new Rig();
         var id = TaiKhoanSubacc(rig);
-        rig.Services.Sessions.Start(id);                       // lượt này DỪNG phiên check đơn…
-        new ThanGia().Gan(rig.Vm);                              // …nhưng thân không để lại cửa sổ ⇒ khung trả hồ sơ, check đơn chạy lại
+        rig.Services.Sessions.Start(id);
+        new ThanGia().Gan(rig.Vm);                              // thân không để lại cửa sổ nào
 
         var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
 
-        Assert.False(rig.Vm.CuaSoXemDangMo);
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
         Assert.False(kq.WindowOpen);
-        Assert.False(kq.StopsCheck, "không còn cửa sổ ⇒ check đơn đã chạy lại, nói 'còn dừng' là nói sai");
+        Assert.False(kq.StopsCheck);
     }
 
     [StaFact]
-    public async Task Z3_Open_ConCuaSoSauLuot_WindowOpenTrue_StopsCheckGiuTheoLuotDaDungPhien()
+    public async Task Z3_Open_ConCuaSoSauLuot_WindowOpenTrue_StopsCheckVanFalse()
     {
         using var cuaSo = new CuaSoGia();
         using var rig = new Rig();
@@ -955,9 +817,9 @@ public class MoShopVmTests
         var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
         TatSuKienThoat(rig.Vm);
 
-        Assert.True(rig.Vm.CuaSoXemDangMo);
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
         Assert.True(kq.WindowOpen);
-        Assert.True(kq.StopsCheck);
+        Assert.False(kq.StopsCheck, "stopsCheck luôn false từ 2026-12");
         Assert.False(kq.ClosesWindow, "closesWindow vẫn nghĩa cũ: lượt này có đóng một cửa sổ CŨ không");
     }
 
@@ -976,93 +838,27 @@ public class MoShopVmTests
     /// <summary>Tắt sự kiện thoát của tiến trình cửa sổ giả (chạy thẳng trên thread-pool trong test, đua với <c>Rig.Dispose</c>) — xem <c>BanThuCuaSo.MoCuaSoAsync</c>.</summary>
     private static void TatSuKienThoat(AccountsViewModel vm)
     {
-        var f = typeof(AccountsViewModel).GetField("_pocProcess", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var f = typeof(AccountsViewModel).GetField("_xemCuaSo", BindingFlags.Instance | BindingFlags.NonPublic)!;
         if (f.GetValue(vm) is System.Diagnostics.Process p) { try { p.EnableRaisingEvents = false; } catch { } }
     }
 
-    // ═════════════ X2 — busy khi không mượn được hồ sơ mà còn cửa sổ để lại ═════════════
+    // ═════════════ Mở shop không còn đụng check đơn: không có câu hẹn / nhắc dừng ═════════════
 
     [StaFact]
-    public async Task X2_KhongMuonDuocHoSo_ConCuaSoCu_NoiRoCuaSoTaiKhoanTruocVanMo_KhongNoiChuaMoGiTron()
-    {
-        using var cuaSoCu = new CuaSoGia();
-        using var rig = new Rig();
-        var id = TaiKhoanSubacc(rig);
-        rig.Chon(id);
-        await rig.Vm.ChayLatCatAsync("Mở list shop thử", "bd", "đang", (phien, _, _) => { phien.Process = cuaSoCu.TienTrinh; return ThanXong(null!, null!, default); });
-        Assert.True(rig.Vm.CuaSoXemDangMo);
-        rig.KhoaDuoc = false; rig.MayGiu = "MAY-KIA";
-        var than = new ThanGia(); than.Gan(rig.Vm);
-
-        var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
-
-        Assert.Equal("busy", kq.Code);
-        Assert.True(kq.ClosesWindow);
-        Assert.Contains("MAY-KIA", kq.Message);
-        Assert.Contains("Cửa sổ Brave của tài khoản trước vẫn còn mở", kq.Message);
-        Assert.Contains("vẫn giữ khoá chạy của nó", kq.Message);   // Y2: cửa sổ cũ vẫn còn khoá — không còn câu "có thể máy khác đang chạy tài khoản đó"
-        Assert.DoesNotContain("chưa mở gì", kq.Message);
-        Assert.Equal(0, than.SoLan);
-        Assert.True(rig.Vm.CuaSoXemDangMo, "khung từ chối TRƯỚC khi đóng cửa sổ cũ — nó phải còn nguyên");
-    }
-
-    [StaFact]
-    public async Task X2_KhongMuonDuocHoSo_KhongCoCuaSo_VanNoiChuaMoGi()
-    {
-        using var rig = new Rig { KhoaDuoc = false, MayGiu = "MAY-X" };
-        TaiKhoanSubacc(rig);
-        new ThanGia().Gan(rig.Vm);
-
-        var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
-
-        Assert.Equal("busy", kq.Code);
-        Assert.Contains("chưa mở gì", kq.Message);
-        Assert.DoesNotContain("Cửa sổ Brave của tài khoản trước", kq.Message);
-    }
-
-    // ═════════════ X7 — nhắc check đơn còn dừng ═════════════
-
-    [Theory]
-    [InlineData("at-picker", "subacc", "", true, true, true)]
-    [InlineData("captcha", "subacc", "", true, true, true)]
-    [InlineData("need-login", "truc-tiep", "", true, true, true)]
-    [InlineData("wrong-shop", "truc-tiep", "", true, true, true)]                                  // vào thẳng: cửa sổ đứng trong shop sai
-    [InlineData("wrong-shop", "subacc", "KHÔNG đóng được tab shop — đừng", true, true, true)]      // phụ nhưng KHÔNG đóng được tab sai
-    [InlineData("wrong-shop", "subacc", "Đã đóng tab shop, cửa sổ ở lại", true, true, false)]      // phụ đã đóng tab sai: cửa sổ ở picker, không phải ca nguy hiểm
-    [InlineData("captcha", "subacc", "", false, true, false)]                                      // lượt này KHÔNG dừng check đơn ⇒ không có gì để nhắc
-    [InlineData("captcha", "subacc", "", true, false, false)]                                      // không còn cửa sổ ⇒ check đơn đã chạy lại, nói "còn dừng" là nói sai
-    [InlineData("ok", "subacc", "", true, true, false)]
-    [InlineData("opened-unverified", "subacc", "", true, true, false)]
-    [InlineData("highlighted", "subacc", "", true, true, false)]
-    public void X7_NhacCheckDonConDung_MaTran(string code, string entry, string thongDiep, bool stops, bool conCuaSo, bool kyVong)
-    {
-        var kq = new KetQuaMoShop(code, "msg " + thongDiep, conCuaSo);
-        var nhac = AccountsViewModel.NhacCheckDonConDung(kq, stops, entry);
-        Assert.Equal(kyVong, nhac.Length > 0);
-        if (kyVong) { Assert.Contains("Check đơn đang tạm dừng", nhac); Assert.Contains("đóng cửa sổ", nhac); }
-    }
-
-    [StaFact]
-    public async Task X7_Open_KetQuaCoCauNhacCheckDon_KhiStopsVaConCuaSo_KhongKhiMatCuaSo()
+    public async Task Open_KetQua_KhongCoCauNhacCheckDonTamDung_KhiCaptchaCuaSoOLai()
     {
         using var rig = new Rig();
         var id = TaiKhoanSubacc(rig);
         rig.Services.Sessions.Start(id);
-        using var cuaSoThat = new CuaSoGia();                  // Z3: stopsCheck chốt theo cửa sổ THẬT còn lại sau lượt ⇒ thân phải để lại một cửa sổ sống
-        var than = new ThanGia { Chay = (phien, _) => { phien.Process = cuaSoThat.TienTrinh; return Task.FromResult(new KetQuaMoShop("captcha", "Shopee hiện captcha", CuaSoConMo: true)); } };
-        than.Gan(rig.Vm);
-        var co = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
-        TatSuKienThoat(rig.Vm);
-        Assert.Equal("captcha", co.Code);
-        Assert.True(co.StopsCheck);
-        Assert.Contains("Check đơn đang tạm dừng", co.Message);
+        using var cuaSoThat = new CuaSoGia();
+        new ThanGia { Chay = (phien, _) => { phien.Process = cuaSoThat.TienTrinh; return Task.FromResult(new KetQuaMoShop("captcha", "Shopee hiện captcha", CuaSoConMo: true)); } }.Gan(rig.Vm);
 
-        using var rig2 = new Rig();
-        var id2 = TaiKhoanSubacc(rig2);
-        rig2.Services.Sessions.Start(id2);
-        var than2 = new ThanGia { Chay = (_, _) => Task.FromResult(new KetQuaMoShop("captcha", "Shopee hiện captcha", CuaSoConMo: false)) };
-        than2.Gan(rig2.Vm);
-        var khong = await rig2.Vm.MoMoShopAsync(Yc, _ => { }, default);
-        Assert.DoesNotContain("Check đơn đang tạm dừng", khong.Message);
+        var kq = await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);
+        TatSuKienThoat(rig.Vm);
+
+        Assert.Equal("captcha", kq.Code);
+        Assert.Equal("Shopee hiện captcha", kq.Message);      // nguyên văn của thân — không nối câu nhắc nào
+        Assert.False(kq.StopsCheck);
+        Assert.True(kq.WindowOpen);
     }
 }

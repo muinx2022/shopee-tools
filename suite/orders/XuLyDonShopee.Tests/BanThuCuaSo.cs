@@ -158,6 +158,7 @@ internal sealed class BanThuCuaSo : IDisposable
             return p;
         });
         Vm = new AccountsViewModel(Services);
+        Vm.DonTamLanXem = _ => { };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
         Vm.UiCoQuyen = Ui.CoQuyen;
         Vm.UiXepHang = Ui.Dang;
 
@@ -317,6 +318,7 @@ internal sealed class BanThuCuaSo : IDisposable
         // Đóng cửa sổ khi DB còn sống: tiến trình chết SAU khi DB đã xoá thì Exited chạy TraHoSo trên DB không còn ⇒ ném trên thread pool ⇒ sập testhost.
         try { Vm.HuyLuotHoanChayLaiCheckDon("dọn test"); } catch { }
         try { DongCuaSo(); } catch { }
+        try { Vm.DongCuaSoXemCommand.Execute(null); } catch { }   // cửa sổ XEM (hồ sơ riêng) nếu test để lại
         lock (_khoa) { foreach (var c in _cuaSo) { c.Dispose(); } }
         Ui.Dispose();
         Temp.Dispose();

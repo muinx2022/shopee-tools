@@ -45,6 +45,14 @@ mốc nghiệm thu, không phải mong muốn.
 ## Cầu nối extension
 
 App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nói chuyện với extension
-`extensions/shopee-orders` qua WebSocket loopback cổng cố định `OrdersBridgeChannel.BridgePort` = **47821**
-(khớp `DEFAULT_PORT` trong `background.js` — đổi một bên là gãy). Mỗi bước là một "chặng": `Arm…()` tạo TCS mới
-NGAY TRƯỚC `SendAsync`, rồi `AwaitAsync` chính TCS đó. Một phiên/lần chạy (chưa đa-lane).
+`extensions/shopee-orders` qua WebSocket loopback. Có **HAI làn** (`LanCauNoi`), mỗi làn một bộ cổng + thư mục tạm + dấu giết:
+
+- **Chính** — cổng cố định `OrdersBridgeChannel.BridgePort` = **47821** (khớp `DEFAULT_PORT` trong `content.js`/`core.js` — đổi một bên là
+  gãy), hồ sơ `profiles/<id>-<kind>`: check đơn + mọi lát cắt (KM/Combo/Flash/Chạy thử/Dò DOM), mượn hồ sơ + khoá xuyên máy như cũ.
+- **Xem** — cổng **47822**, hồ sơ `profiles/xem/<id>-<kind>` (KHÔNG hậu tố `-xem`: bộ lọc giết so CHỨA CHUỖI): "Mở list shop" và
+  Product Man "Mở shop" (`AccountsViewModel.MoTrenHoSoXemAsync`), chạy SONG SONG với check đơn, không mượn hồ sơ chính, không xin khoá.
+  Cổng 47822 được **vá vào bản chép extension** (`OrdersBridgeLauncher.VaCongMacDinh` thay đúng 1 chỗ `const DEFAULT_PORT = 47821;` trong
+  `content.js` + `core.js` — GIỮ NGUYÊN chữ dòng đó ở extension; không khớp đúng 1 chỗ thì ném và không mở, kẻo cướp cầu nối check đơn).
+  Tên thư mục tạm + dấu giết của làn Xem (`od-ho-so-xem…`) TUYỆT ĐỐI không chứa `shopee-orders`. Một cửa sổ xem cho cả máy.
+
+Mỗi bước là một "chặng": `Arm…()` tạo TCS mới NGAY TRƯỚC `SendAsync`, rồi `AwaitAsync` chính TCS đó. Mỗi làn một phiên/lần chạy.
