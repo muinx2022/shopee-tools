@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using XuLyDonShopee.App.Services;
 using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
 
@@ -70,6 +71,12 @@ public partial class AccountsViewModel
         = (phien, login, ct) => phien.MoDenDanhSachShopAsync(login, napProductMan: true, ct);
 
     /// <summary>
+    /// CHỖ NỐI TEST: đưa cửa sổ Brave của hồ sơ xem ra trước (khôi phục nếu đang thu nhỏ). Mặc định = <see cref="WindowFocus.BringToFront"/>
+    /// — cùng helper mà ngăn chính dùng khi nhảy tới cửa sổ shop. Test thay bằng bản đếm để khỏi đụng API cửa sổ thật.
+    /// </summary>
+    internal Action<System.Diagnostics.Process?> DuaCuaSoXemLenTruoc { get; set; } = WindowFocus.BringToFront;
+
+    /// <summary>
     /// Đã TỪNG có lượt xem chạy trong VM này (đặt khi vào khung). Dọn bản chép tạm làn Xem chỉ khi cờ này bật: gốc tạm
     /// <c>od-ho-so-xem-*</c> là của CẢ MÁY — một VM chưa từng mở cửa sổ xem (VM test, Dispose lúc thoát khi chưa mở gì) mà xoá
     /// nó thì có thể xoá bản chép của một cửa sổ xem đang chạy ở tiến trình khác.
@@ -91,6 +98,8 @@ public partial class AccountsViewModel
     /// nhả của bên đi trước xoá dòng của bên kia (lỗi đã cắn ba lần, xem <c>finally</c> của <see cref="ChayLatCatAsync"/>).</para>
     /// <para>Chỉ chốt trong chính ngăn xem: đang có lượt xem khác ⇒ <see cref="KieuKetCucLatCat.DangBan"/>. Mở cho tài khoản
     /// khác khi cửa sổ cũ còn ⇒ cửa sổ cũ bị đóng (cả máy một cửa sổ xem, cổng cố định).</para>
+    /// <para><paramref name="dungLaiCuaSoCungTaiKhoan"/> (chỉ "Mở list shop"): cửa sổ xem còn sống và đúng của tài khoản này ⇒ chỉ đưa nó lên trước,
+    /// không phóng lại, không giết. Tài khoản khác / cửa sổ đã thoát ⇒ mở như thường.</para>
     /// <para>Chỗ móc cho việc gắn video sau này: <see cref="LanCauNoi.Xem"/>, tham số <paramref name="than"/>, <see cref="DangMoHoSoXem"/>.</para>
     /// </summary>
     internal async Task MoTrenHoSoXemAsync(
@@ -100,7 +109,8 @@ public partial class AccountsViewModel
         Func<OrdersBridgeSession, OrdersLoginParams, CancellationToken, Task<KetLuanLatCat>> than,
         bool doVaoLuoiShops = false,
         long? accountIdChiDinh = null,
-        Action<KetCucLatCat>? baoKetCuc = null)
+        Action<KetCucLatCat>? baoKetCuc = null,
+        bool dungLaiCuaSoCungTaiKhoan = false)
     {
         if ((accountIdChiDinh ?? _editingId) is not long accountId)
         {
@@ -115,6 +125,19 @@ public partial class AccountsViewModel
         {
             _services.Log.Append(email, $"Đang {ThuongHoaChuDau(_xemTenViec ?? tenViec)} rồi — đợi xong hoặc bấm 'Đóng cửa sổ'.");
             BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.DangBan, _xemTenViec));
+            return;
+        }
+
+        // Chỉ "Mở list shop" bật cờ này. Cửa sổ xem của CHÍNH tài khoản này còn sống ⇒ KHÔNG phóng lại (phóng lại = giết nó): người dùng hay
+        // dùng cửa sổ xem cho việc thủ công dài (gắn video bằng extension), bấm nhầm lần nữa mà mất cửa sổ là mất việc đang làm dở.
+        // "Mở shop" (Product Man) KHÔNG bật cờ: nó phải điều hướng tới đúng shop nên cần phiên cầu nối mới.
+        if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId)
+        {
+            DuaCuaSoXemLenTruoc(_xemCuaSo);
+            const string nhat = "Cửa sổ xem của tài khoản này đang mở — đưa lên trước, KHÔNG mở lại (muốn mở mới thì bấm 'Đóng cửa sổ' trước).";
+            _services.Log.Append(email, nhat);
+            BusyStatus = nhat;
+            BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.HoanTat, nhat));
             return;
         }
 

@@ -762,7 +762,7 @@
                                         Style="{StaticResource secondary}"
                                         Command="{Binding MoListShopCommand}"
                                         IsEnabled="{Binding CanRun}"
-                                        ToolTip="Mở Brave bằng hồ sơ RIÊNG cho xem của tài khoản này (khác hồ sơ check đơn) → SSO → trang chọn shop rồi dừng. Check đơn / KM / Flash vẫn chạy song song, KHÔNG bị dừng. Lần đầu phải đăng nhập (có thể chờ bạn nhập mã); lần sau giữ cookie.">
+                                        ToolTip="Mở Brave bằng hồ sơ RIÊNG cho xem của tài khoản này (khác hồ sơ check đơn) → SSO → trang chọn shop rồi dừng. Check đơn / KM / Flash vẫn chạy song song, KHÔNG bị dừng. Lần đầu phải đăng nhập (có thể chờ bạn nhập mã); lần sau giữ cookie. Nếu cửa sổ xem của tài khoản này ĐANG MỞ thì bấm nút chỉ đưa cửa sổ đó lên trước, KHÔNG mở lại (muốn mở mới thì bấm Đóng cửa sổ trước).">
                                     <StackPanel Orientation="Horizontal">
                                         <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
                                         <TextBlock Text="Mở list shop" Style="{StaticResource btnLabel}" />

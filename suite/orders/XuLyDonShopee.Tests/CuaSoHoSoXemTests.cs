@@ -502,6 +502,93 @@ public class CuaSoHoSoXemTests
         Assert.Equal(b, rig.Vm.TaiKhoanCuaSoHoSoXem);
     }
 
+    // ═════════════ (j2) bấm lại "Mở list shop" khi cửa sổ xem của chính tài khoản còn sống ═════════════
+
+    private const string DongDuaLenTruoc = "đưa lên trước, KHÔNG mở lại";
+
+    [StaFact]
+    public async Task J_MoListShopLai_CuaSoCuaChinhTaiKhoanCon_KhongPhongLai_DuaLenTruoc()
+    {
+        using var rig = new Rig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var cs = await rig.MoXemAsync(a);
+        var daFocus = new List<System.Diagnostics.Process?>();
+        rig.Vm.DuaCuaSoXemLenTruoc = daFocus.Add;
+
+        await rig.Vm.MoListShopCommand.ExecuteAsync(null);
+
+        Assert.Single(rig.TaiKhoanDuocThan);                 // thân KHÔNG chạy lần hai
+        Assert.True(cs.Song, "cửa sổ đang dùng không được bị giết");
+        Assert.Same(cs.TienTrinh, Assert.Single(daFocus));
+        Assert.Contains(rig.Services.Log.Snapshot("a@mail.com"), e => e.Message.Contains(DongDuaLenTruoc));
+        Assert.Contains(DongDuaLenTruoc, rig.Vm.BusyStatus);
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.Equal(a, rig.Vm.TaiKhoanCuaSoHoSoXem);
+        Assert.False(rig.Vm.DangMoHoSoXem);
+    }
+
+    [StaFact]
+    public async Task J_MoListShopChoB_KhiCuaSoACon_ThayCuaSo_KhongDuaLenTruoc()
+    {
+        using var rig = new Rig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var b = rig.ThemTaiKhoan("b@mail.com");
+        var csA = await rig.MoXemAsync(a);
+        var soFocus = 0;
+        rig.Vm.DuaCuaSoXemLenTruoc = _ => soFocus++;
+
+        var csB = await rig.MoXemAsync(b);
+
+        await ChoAsync(() => !csA.Song);
+        Assert.True(csB.Song);
+        Assert.Equal(new[] { "a@mail.com", "b@mail.com" }, rig.TaiKhoanDuocThan);
+        Assert.Equal(0, soFocus);
+    }
+
+    [StaFact]
+    public async Task J_MoListShopLai_CuaSoCuaDaThoat_PhongBinhThuong()
+    {
+        using var rig = new Rig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var csCu = await rig.MoXemAsync(a);
+        var soFocus = 0;
+        rig.Vm.DuaCuaSoXemLenTruoc = _ => soFocus++;
+        csCu.TienTrinh.Kill(entireProcessTree: true);
+        await ChoAsync(() => !csCu.Song);
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+
+        var csMoi = await rig.MoXemAsync(a);
+
+        Assert.Equal(2, rig.TaiKhoanDuocThan.Count);
+        Assert.True(csMoi.Song);
+        Assert.Equal(0, soFocus);
+    }
+
+    [StaFact]
+    public async Task J_MoShop_KhiCuaSoCuaChinhTaiKhoanCon_VanThayCuaSo_KhongDuaLenTruoc()
+    {
+        using var rig = new Rig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var csCu = await rig.MoXemAsync(a);
+        var soFocus = 0;
+        rig.Vm.DuaCuaSoXemLenTruoc = _ => soFocus++;
+        var csMoi = rig.TaoCuaSo();
+        var soLanThan = 0;
+
+        // Đúng đường của "Mở shop" (Product Man): khung KHÔNG bật dungLaiCuaSoCungTaiKhoan ⇒ phải phóng mới để điều hướng tới đúng shop.
+        await rig.Vm.MoTrenHoSoXemAsync("Mở shop", "bd", "đang", (phien, _, _) =>
+        {
+            soLanThan++;
+            phien.Process = csMoi.TienTrinh;
+            return Task.FromResult(AccountsViewModel.KetLuanLatCat.Chung("xong"));
+        }, accountIdChiDinh: a);
+
+        Assert.Equal(1, soLanThan);
+        await ChoAsync(() => !csCu.Song);
+        Assert.True(csMoi.Song);
+        Assert.Equal(0, soFocus);
+    }
+
     // ═════════════ (k) đổi kiểu đăng nhập ═════════════
 
     [StaFact]

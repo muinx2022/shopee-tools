@@ -3310,13 +3310,17 @@ public partial class AccountsViewModel
     /// không xin khoá xuyên máy. Lần đầu trên hồ sơ mới phải đăng nhập (có thể chờ nhập mã); lần sau giữ cookie.</para>
     /// <para>Vì sao không mở thẳng <c>/portal/shop</c> hộ người dùng: Shopee sticky-redirect vào shop mở lần trước
     /// (server-side) — phải đi qua SSO như vòng chạy thật mới chắc về được trang chọn shop.</para>
+    /// <para><b>Bấm lại khi cửa sổ xem của CHÍNH tài khoản này còn sống</b> ⇒ chỉ đưa cửa sổ đó lên trước (khôi phục nếu thu nhỏ), KHÔNG mở lại
+    /// và KHÔNG giết: người dùng dùng cửa sổ này cho việc thủ công dài (gắn video bằng extension). Muốn mở mới thì bấm "Đóng cửa sổ" trước.
+    /// Product Man "Mở shop" thì vẫn thay cửa sổ (phải điều hướng tới đúng shop).</para>
     /// <para>Cửa sổ để lại đóng khi: "Dừng tất cả" · "Dừng đã chọn" (nếu tài khoản đó đang tick) · "Đóng cửa sổ" · hub
-    /// <c>stop-all</c> của tài khoản đó · bấm lại nút này · mở một lượt xem cho tài khoản khác · tắt app (trình duyệt nằm trong
+    /// <c>stop-all</c> của tài khoản đó · mở một lượt xem cho tài khoản khác · tắt app (trình duyệt nằm trong
     /// Job Object KILL_ON_JOB_CLOSE). Bắt đầu vòng check đơn / KM không đóng nó (dấu giết làn Xem khác làn Chính).</para>
     /// </summary>
     [RelayCommand]
     private Task MoListShopAsync() => MoTrenHoSoXemAsync(
         tenViec: "Mở list shop",
+        dungLaiCuaSoCungTaiKhoan: true,
         cauBatDau: "Mở list shop: mở Brave sạch + extension bằng hồ sơ RIÊNG cho xem của tài khoản này (song song với check đơn, không dừng gì) → SSO 'Kênh Người bán' → trang chọn shop, rồi DỪNG (cửa sổ để nguyên cho bạn xem).",
         trangThaiBatDau: "Đang mở list shop trên hồ sơ riêng — lần đầu phải đăng nhập + có thể chờ bạn nhập mã, vài phút...",
         than: async (phien, login, ct) =>
