@@ -209,13 +209,14 @@ public sealed class MainViewModelXoaNhieuTests : IDisposable
     }
 
     [Fact]
-    public void ChuTienDo_CheckDonDangXoaDan()
+    public void ChuTienDo_DangXoaDan_HuongToiCuaSoXem()
     {
-        var text = MainViewModel.FormatDeleteStatus(Cho(150, 100, 50), trongVongCheckDon: true);
-        Assert.StartsWith("Check đơn đang xoá dần (thủ công): đã xoá 100/150, còn 50", text);
-        Assert.Contains("lượt ghé shop kế tiếp", text);
+        var text = MainViewModel.FormatDeleteStatus(Cho(150, 100, 50));
+        Assert.StartsWith("Đang xoá dần (thủ công): đã xoá 100/150, còn 50", text);
+        Assert.Contains("bấm \"Xoá các SP đã chọn\" để xoá tiếp", text);
+        Assert.DoesNotContain("lượt ghé shop", text);
 
-        var chuaTienDo = MainViewModel.FormatDeleteStatus(Cho(150, 0, 150) with { DoneCount = null, ProgressAt = null }, true);
+        var chuaTienDo = MainViewModel.FormatDeleteStatus(Cho(150, 0, 150) with { DoneCount = null, ProgressAt = null });
         Assert.StartsWith("Đang chờ xoá 150 SP", chuaTienDo);                               // chưa có tiến độ ⇒ chữ cũ
     }
 

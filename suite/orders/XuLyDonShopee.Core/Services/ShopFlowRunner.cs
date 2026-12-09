@@ -263,8 +263,7 @@ internal sealed partial class ShopFlowRunner
         Func<string, long, string?, CancellationToken, Task<bool>>? xacMinhShopSp = null,
         Func<string, bool, Task>? huyDongBoSp = null,
         Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
-        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null,
-        IXoaSpTheoYeuCauHub? xoaSpHub = null)
+        Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null)
     {
         _ch = channel;
         _log = log;
@@ -288,7 +287,6 @@ internal sealed partial class ShopFlowRunner
         _huyDongBoSp = huyDongBoSp;
         _viecKeTiepSp = viecKeTiepSp;
         _nhanKetQuaViecSp = nhanKetQuaViecSp;
-        _xoaSpHub = xoaSpHub;
     }
 
     /// <summary>Nhãn shop KHÔNG đặt được địa chỉ lấy hàng (null = chưa dính). Cùng khuôn cờ với
@@ -492,17 +490,10 @@ internal sealed partial class ShopFlowRunner
             }
         }
 
-        // Bước phụ: QUYẾT ĐỊNH lượt ghé này có việc xoá SP không (yêu cầu đã gõ xác nhận số lượng ở Product Man còn phần chưa xoá, hoặc cần xác nhận lại) — CHƯA đụng Shopee. Có việc xoá ⇒ đồng bộ SP NHƯỜNG lượt:
-        // mỗi lượt ghé chỉ một loại tải nặng lên Shopee (đọc dần giữ nguyên con trỏ, lượt sau đọc tiếp). Không bao giờ ném (trừ huỷ của người dùng).
-        var viecXoa = await TimViecXoaSpAsync(shopLogin, ct).ConfigureAwait(false);
-
         // Bước PHỤ: một LƯỢT GHÉ đọc dần danh sách SP của shop đang mở (vài trang) rồi đẩy Hub. Đứng SAU trả hàng và TRƯỚC khi phiên gọi DongTabShopAsync.
         // Không bao giờ ném (trừ huỷ của người dùng) và không bao giờ đổi `kq` / tín hiệu captcha / địa chỉ — xem DongBoSanPhamAsync.
-        if (viecXoa is null) { await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false); }
-        else if (_duocDongBoSp is not null && _ketThucGheSp is not null) { L("Đồng bộ SP: nhường lượt cho xoá SP."); }
-
-        // Bước phụ SAU CÙNG: xoá SP đang bán theo yêu cầu (mỗi lượt ghé một phần, quota) / xác nhận lại yêu cầu chưa kết luận. Cùng luật an toàn: không ném (trừ huỷ), không đổi `kq` / cờ captcha.
-        if (viecXoa is not null) { await XoaSpTheoYeuCauAsync(shopLogin, viecXoa, ct).ConfigureAwait(false); }
+        // (Xoá SP đang bán KHÔNG còn ở đây từ 09/12/2026: việc xoá chỉ làm ở cửa sổ xem riêng, qua nút "Xoá các SP đã chọn" của extension Product Man — plans/2026-12-09-xoa-sp-chuyen-sang-cua-so-xem.md.)
+        await DongBoSanPhamAsync(shopLogin, ct).ConfigureAwait(false);
 
         return kq;
     }

@@ -1258,7 +1258,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Contains("2 SP", hoi);
         Assert.Contains("B1, B3", hoi);
         Assert.Contains("không hoàn tác được", hoi);
-        Assert.Contains("Xoá SP theo yêu cầu app", hoi);
+        Assert.Contains("Xoá các SP đã chọn", hoi);
         var tao = Assert.Single(f.CreateCalls);
         Assert.Equal((7L, 30), (tao.Shop, tao.Days));
         Assert.Equal([1L, 3], tao.Ids);
@@ -1643,7 +1643,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         f.Current = YC("unconfirmed", req: 5) with { AttemptedCount = 3, Stopped = true };
         var vm = await MoShop(NewVm(f), 7);
 
-        Assert.Equal("Đã gửi xoá 3 SP nhưng chưa xác nhận được — check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension để xác nhận lại", vm.DeleteStatusText);
+        Assert.Equal("Đã gửi xoá 3 SP nhưng chưa xác nhận được — mở shop ở cửa sổ xem và dùng extension để xác nhận lại", vm.DeleteStatusText);
         Assert.True(vm.HasDeleteStatus);
         Assert.False(vm.CancelDeleteRequestCommand.CanExecute(null));     // chỉ pending mới huỷ được
 
@@ -1935,7 +1935,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Contains("Xoá thủ công — KHÔNG kiểm số liệu bán, SP đang bán chạy cũng bị xoá", hoi);
         Assert.Contains("không hoàn tác được", hoi);
         Assert.Contains("hết hạn sau 24 giờ", hoi);
-        Assert.Contains("Xoá SP theo yêu cầu app", hoi);
+        Assert.Contains("Xoá các SP đã chọn", hoi);
         var tao = Assert.Single(f.CreateCalls);
         Assert.Equal((7L, 0, "manual"), (tao.Shop, tao.Days, tao.Mode));
         Assert.Equal([2L, 4], tao.Ids);
@@ -2070,7 +2070,7 @@ public sealed class MainViewModelProductManTests : IDisposable
 
         f.Current = YC("unconfirmed", req: 5, mode: "manual") with { AttemptedCount = 3 };
         await vm.RefreshShopeeProductsAsync();
-        Assert.Equal("Đã gửi xoá 3 SP (thủ công) nhưng chưa xác nhận được — check đơn sẽ kiểm lại khi ghé shop, hoặc mở extension để xác nhận lại", vm.DeleteStatusText);
+        Assert.Equal("Đã gửi xoá 3 SP (thủ công) nhưng chưa xác nhận được — mở shop ở cửa sổ xem và dùng extension để xác nhận lại", vm.DeleteStatusText);
 
         f.Current = YC("pending");                                                   // unsold: không ghi "(thủ công)"
         await vm.RefreshShopeeProductsAsync();

@@ -54,5 +54,9 @@ App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nó
   Cổng 47822 được **vá vào bản chép extension** (`OrdersBridgeLauncher.VaCongMacDinh` thay đúng 1 chỗ `const DEFAULT_PORT = 47821;` trong
   `content.js` + `core.js` — GIỮ NGUYÊN chữ dòng đó ở extension; không khớp đúng 1 chỗ thì ném và không mở, kẻo cướp cầu nối check đơn).
   Tên thư mục tạm + dấu giết của làn Xem (`od-ho-so-xem…`) TUYỆT ĐỐI không chứa `shopee-orders`. Một cửa sổ xem cho cả máy.
+  **Xoá SP đang bán** (từ 09/12/2026): check đơn KHÔNG còn tự xoá khi ghé shop (đã bỏ `XoaSpTheoYeuCau*`, lệnh extension `deleteLiveItems`, kênh `productDelete`, bước báo ghé shop). Việc xoá chỉ
+  làm ở cửa sổ xem: extension Product Man hiện nút "Xoá các SP đã chọn" khi shop đang mở có yêu cầu xoá `pending` trên Hub, rồi "Xác nhận". Làn Xem ghi thêm `deleteCheck: true` vào `app-config.json`
+  của bản chép Product Man (`ProductManExtension.DungNoiDungCauHinh`) để extension được TỰ hỏi Hub khi vào shop dù đang im lặng; làn Chính không bao giờ có cờ đó. "Mở shop để xoá" vẫn dùng intent `xoa-sp`
+  + lệnh `openProductList` (`flow-product-list.js`) chỉ để điều hướng.
 
 Mỗi bước là một "chặng": `Arm…()` tạo TCS mới NGAY TRƯỚC `SendAsync`, rồi `AwaitAsync` chính TCS đó. Mỗi làn một phiên/lần chạy.

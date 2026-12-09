@@ -108,7 +108,7 @@ public sealed partial class OrdersBridgeSession
             TienDoMoShop("Đang chuyển cửa sổ sang danh sách SP đang bán để xoá...");
             await _channel.SendAsync(new { action = "openProductList" }).ConfigureAwait(false);
             await Task.Delay(ChoSauMoTrangXoa, ct).ConfigureAwait(false);
-            return kq with { Message = kq.Message + " Đã chuyển cửa sổ sang danh sách SP đang bán — bảng xoá SP của extension sẽ hiện sẵn (gõ số lượng để xoá)." };
+            return kq with { Message = kq.Message + " Đã chuyển cửa sổ sang danh sách SP đang bán — bảng xoá SP của extension sẽ hiện sẵn (kiểm tra tóm tắt rồi bấm \"Xác nhận\" để xoá các SP đã chọn)." };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

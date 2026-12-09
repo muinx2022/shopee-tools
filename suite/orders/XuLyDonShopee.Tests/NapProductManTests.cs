@@ -381,6 +381,31 @@ public class NapProductManTests : IDisposable
     }
 
     [Fact]
+    public void DungNoiDungCauHinh_DeleteCheck_ChiGhiKhiDuocBat_VaKhopTestNodeCuaExtension()
+    {
+        // Chép NGUYÊN VĂN sang tests/quiet.test.mjs (FILE_VIEW) — cờ cửa sổ xem: tự hỏi Hub yêu cầu xoá SP khi vào shop. Mặc định (false) KHÔNG ghi khoá ⇒ byte y hệt bản cũ.
+        Assert.Equal("{\"source\":\"orders-app\",\"quietAuto\":true,\"deleteCheck\":true}", ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: true));
+        Assert.Equal("{\"source\":\"orders-app\",\"quietAuto\":true,\"deleteCheck\":true,\"url\":\"https://api.example.com\",\"token\":\"tok-app\"}",
+            ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "tok-app", deleteCheck: true));
+        Assert.Equal("{\"source\":\"orders-app\",\"quietAuto\":true}", ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: false));
+        Assert.DoesNotContain("deleteCheck", ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "tok-app", deleteCheck: false));
+    }
+
+    [Fact]
+    public void ChepBanMoi_DeleteCheck_GhiVaoFileCauHinhChiKhiDuocBat()
+    {
+        var src = DungNguon();
+        var co = ProductManExtension.ChepBanMoi(src, null, Log, Tam, deleteCheck: true)!;
+        var cfgCo = JsonDocument.Parse(File.ReadAllText(Path.Combine(co, ProductManExtension.TenFileCauHinh))).RootElement;
+        Assert.True(cfgCo.GetProperty("quietAuto").GetBoolean());                        // vẫn im lặng — cờ chỉ thêm quyền tự hỏi yêu cầu xoá
+        Assert.True(cfgCo.GetProperty("deleteCheck").GetBoolean());
+
+        var khong = ProductManExtension.ChepBanMoi(src, null, Log, Tam)!;                // mặc định: không cờ
+        var cfgKhong = JsonDocument.Parse(File.ReadAllText(Path.Combine(khong, ProductManExtension.TenFileCauHinh))).RootElement;
+        Assert.False(cfgKhong.TryGetProperty("deleteCheck", out _));
+    }
+
+    [Fact]
     public void ChepBanMoi_KhongGhiDuocFileCauHinh_KhongNapProductMan_ThaChoThieuHonLaTuGoi()
     {
         // Nguồn có sẵn MỘT THƯ MỤC tên app-config.json ⇒ ghi file cùng tên thất bại. Thiếu công tắc im lặng thì extension tự gọi Shopee/Hub mỗi lần

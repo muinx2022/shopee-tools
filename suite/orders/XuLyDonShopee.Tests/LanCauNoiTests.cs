@@ -253,6 +253,29 @@ public class LanCauNoiTests : IDisposable
         Assert.DoesNotContain("shopee-orders", dongLenh);
     }
 
+    [Fact]
+    public void ChuanBiExtension_NapProductMan_CoDeleteCheckChiOLanXem_LanChinhVanImLangHoanToan()
+    {
+        var src = DungNguon();
+        var pm = Path.Combine(_goc, "pm");
+        Directory.CreateDirectory(pm);
+        File.WriteAllText(Path.Combine(pm, "manifest.json"), "{\"host_permissions\":[]}");
+        var tam = Path.Combine(_goc, "tam");
+
+        string DocCauHinh(LanCauNoi lan)
+        {
+            var ds = OrdersBridgeLauncher.ChuanBiExtension(src, napProductMan: true, null, null, pm, tam, lan);
+            return File.ReadAllText(Path.Combine(ds[1], ProductManExtension.TenFileCauHinh));
+        }
+
+        var xem = DocCauHinh(LanCauNoi.Xem);
+        Assert.Contains("\"quietAuto\":true", xem);
+        Assert.Contains("\"deleteCheck\":true", xem);                                   // cửa sổ xem: được tự hỏi Hub yêu cầu xoá khi vào shop
+        var chinh = DocCauHinh(LanCauNoi.Chinh);
+        Assert.Contains("\"quietAuto\":true", chinh);
+        Assert.DoesNotContain("deleteCheck", chinh);                                      // làn check đơn: im lặng hoàn toàn
+    }
+
     [Theory]
     [InlineData("khong-co")]
     [InlineData("hai-cho")]

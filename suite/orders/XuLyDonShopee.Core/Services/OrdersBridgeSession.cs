@@ -635,7 +635,6 @@ public sealed partial class OrdersBridgeSession : IDisposable
     /// <c>false</c> khi runner tự bỏ callback vì quá hạn / lỗi lạ ⇒ App đóng bằng lỗi shop (tính lần thử — vòng sửa 2, T3). Cả hai đều hạ cờ "đang đồng bộ…". Không nhận <c>ct</c>.</param>
     /// <param name="viecKeTiepSp">Việc kế tiếp của lượt ghé (một trang / một lần kiểm) hoặc null = hết việc / đủ K — chỉ NHÌN, không tính gì.</param>
     /// <param name="nhanKetQuaViecSp">App nhận kết cục của MỘT việc và nói tiếp / dừng-và-chốt / dừng-hẳn.</param>
-    /// <param name="xoaSpHub">Đường tới Hub cho bước tự xoá SP theo yêu cầu đã gõ xác nhận (null = không có bước này).</param>
     public OrdersBridgeSession(string userDataDir, Action<string>? log = null,
         string? invoiceDir = null, string? province = null,
         Func<string, string, IReadOnlyList<SyncedOrder>, CancellationToken, Task>? syncCallback = null,
@@ -663,7 +662,6 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Func<string, bool, Task>? huyDongBoSp = null,
         Func<string, CancellationToken, Task<ViecGheSp?>>? viecKeTiepSp = null,
         Func<string, KetQuaViecSp, CancellationToken, Task<HuongSauViec>>? nhanKetQuaViecSp = null,
-        IXoaSpTheoYeuCauHub? xoaSpHub = null,
         LanCauNoi? lan = null)
     {
         _userDataDir = userDataDir;
@@ -680,7 +678,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
 
         _taoFlow = kenh => new ShopFlowRunner(kenh, log, invoiceDir, _province, syncCallback, finalDoneSns,
             onOrderPrepared, returnCountLast, saveReturnCount, saveReturnCodes, layDonThieuPhieu,
-            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang, onProductCountRead, duocDongBoSp, ketThucGheSp, xacMinhShopSp, huyDongBoSp, viecKeTiepSp, nhanKetQuaViecSp, xoaSpHub);
+            demMaTraChuaBiet, dangCoCanhBaoDiaChi, conSotTraHang, luuConSotTraHang, onProductCountRead, duocDongBoSp, ketThucGheSp, xacMinhShopSp, huyDongBoSp, viecKeTiepSp, nhanKetQuaViecSp);
         _channel = new OrdersBridgeChannel(log);
         _flow = _taoFlow(_channel);
     }

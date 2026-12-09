@@ -63,7 +63,8 @@ internal static class OrdersBridgeLauncher
             return ds;
         }
 
-        var productMan = ProductManExtension.ChepBanMoi(srcProductMan, hub, log, gocTam, lan.GocTamProductMan);
+        var productMan = ProductManExtension.ChepBanMoi(srcProductMan, hub, log, gocTam, lan.GocTamProductMan,
+            deleteCheck: lan == LanCauNoi.Xem);   // cờ tự hỏi yêu cầu xoá CHỈ cho cửa sổ xem; làn Chính (nếu có nạp Product Man) vẫn im lặng hoàn toàn
         if (productMan is not null)
         {
             ds.Add(productMan);
