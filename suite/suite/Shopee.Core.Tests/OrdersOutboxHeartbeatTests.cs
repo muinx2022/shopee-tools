@@ -13,7 +13,7 @@ public sealed class OrdersOutboxHeartbeatTests : IDisposable
 
     public void Dispose() => OrdersSlotHeartbeat.OutboxPendingProvider = null;
 
-    /// <summary>Chế độ KHÔNG có module Đơn hàng (Workspace) / module init hỏng → không ai rót hook → không báo.</summary>
+    /// <summary>Module Đơn hàng init hỏng → không ai rót hook → không báo.</summary>
     [Fact]
     public void KhongCoModuleDonHang_KhongBaoSoTon()
     {

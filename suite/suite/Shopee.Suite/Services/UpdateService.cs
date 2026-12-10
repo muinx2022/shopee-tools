@@ -9,7 +9,7 @@ namespace Shopee.Suite.Services;
 /// Tự cập nhật app qua Velopack + GitHub Releases (repo PUBLIC → không cần token).
 ///
 /// Triết lý cho máy worker: kiểm tra + TẢI SẴN bản mới ở nền lúc khởi động, nhưng KHÔNG tự khởi động lại
-/// (để không cắt ngang job scrape/update đang chạy). Người dùng bấm "Cập nhật &amp; khởi động lại" khi rảnh.
+/// (để không cắt ngang việc đang chạy). Người dùng bấm "Cập nhật &amp; khởi động lại" khi rảnh.
 ///
 /// Chạy từ dev/bin (chưa cài qua Velopack) → <see cref="IsSupported"/> = false, mọi thứ no-op êm.
 /// </summary>

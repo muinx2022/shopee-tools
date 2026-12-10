@@ -16,19 +16,7 @@ public static class BraveJobObject
         PlatformServices.ProcessLifetime.ConfigureLimits(activeProcessLimit, jobMemoryLimitBytes);
 
     /// <summary>Phóng Brave trong scope "chết theo app". Không bao giờ ném — lỗi thì fallback phóng thường.
-    /// <paramref name="startMinimized"/>=true → cửa sổ mở THU NHỎ + watchdog đè cửa sổ fork/mở-lại (Windows).
-    /// LƯU Ý 2026-07-11: user yêu cầu BỎ minimize cho MỌI luồng automation (scrape/update/search đều truyền
-    /// false) — watchdog đè-thu-nhỏ gây "nhấp nháy" cửa sổ. ĐỪNG bật lại true ở call site nếu user không đổi ý.
-    /// Nếu bật: nhớ BỎ cờ '--start-maximized' ở args, kẻo cờ dòng lệnh đè lại thành maximize.</summary>
-    public static Process Start(string fileName, string arguments, bool startMinimized = false)
-    {
-        var proc = PlatformServices.ProcessLifetime.Start(fileName, arguments, startMinimized);
-        // STARTUPINFO chỉ ép được cửa sổ ĐẦU của tiến trình stub; Brave fork browser THẬT (PID khác, không
-        // thừa hưởng show-state) + cửa sổ mở LẠI khi relaunch/hồi phục không qua STARTUPINFO → bung ra cướp
-        // focus. Watchdog quét thêm ~10s hạ MỌI cửa sổ của đúng profile xuống taskbar + trả focus về app đang
-        // dùng. Chỉ khi startMinimized (luồng automation); luồng tương tác (BrowserLauncher) phải hiện + focus.
-        if (startMinimized)
-            BraveWindowMinimizer.Register(arguments);
-        return proc;
-    }
+    /// <paramref name="startMinimized"/>=true → cửa sổ mở THU NHỎ (STARTUPINFO). Module Đơn hàng truyền false.</summary>
+    public static Process Start(string fileName, string arguments, bool startMinimized = false) =>
+        PlatformServices.ProcessLifetime.Start(fileName, arguments, startMinimized);
 }

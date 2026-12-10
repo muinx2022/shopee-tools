@@ -11,13 +11,11 @@
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType">
 
-    <!-- Phím tắt chuyển tab — KHỚP chữ gợi ý "Ctrl + 1…4 để chuyển tab" ở cuối dải tab. "D1".."D4" là phím số
-         hàng trên (tên trong enum Key). Tham số là chỉ số tab; tab không tồn tại ở chế độ hiện tại → bỏ qua. -->
+    <!-- Phím tắt chuyển tab — KHỚP chữ gợi ý ở cuối dải tab (ShellViewModel.TabShortcutHint). "D1".."D2" là phím số
+         hàng trên (tên trong enum Key). Tham số là chỉ số tab; tab không tồn tại → bỏ qua. -->
     <Window.InputBindings>
         <KeyBinding Modifiers="Control" Key="D1" Command="{Binding SelectTabAtCommand}" CommandParameter="0" />
         <KeyBinding Modifiers="Control" Key="D2" Command="{Binding SelectTabAtCommand}" CommandParameter="1" />
-        <KeyBinding Modifiers="Control" Key="D3" Command="{Binding SelectTabAtCommand}" CommandParameter="2" />
-        <KeyBinding Modifiers="Control" Key="D4" Command="{Binding SelectTabAtCommand}" CommandParameter="3" />
     </Window.InputBindings>
 
     <Grid>
@@ -40,16 +38,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- App mark (ô vuông cam bo 4) + tên app — bấm để về màn hình chính (Workspace) -->
-                <Button Grid.Column="0" Style="{StaticResource brand}" VerticalAlignment="Center"
-                        Command="{Binding GoHomeCommand}" ToolTip="Về màn hình chính">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="20" Height="20" CornerRadius="4" Margin="0,0,9,0"
-                                Background="{StaticResource AccentBrush}" />
-                        <TextBlock Text="Shopee Suite" FontSize="12.5"
-                                   Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+                <!-- App mark (ô vuông cam bo 4) + tên app -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+                    <Border Width="20" Height="20" CornerRadius="4" Margin="0,0,9,0"
+                            Background="{StaticResource AccentBrush}" />
+                    <TextBlock Text="Shopee Suite" FontSize="12.5"
+                               Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                </StackPanel>
 
                 <!-- Tab (canh ĐÁY dải; chỉ báo active = gạch cam 3px dựng trong ItemTemplate) -->
                 <ListBox Grid.Column="1" Style="{StaticResource topnav}" VerticalAlignment="Bottom"
@@ -79,9 +74,8 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
-                <!-- Gợi ý phím tắt (khớp Window.InputBindings ở trên). Chữ dựng THEO SỐ TAB THẬT của chế độ
-                     đang chạy (ShellViewModel.TabShortcutHint) — ghi cứng "1…4" là sai ở chế độ Shopee (2 tab)
-                     và Workspace (3 tab). -->
+                <!-- Gợi ý phím tắt (khớp Window.InputBindings ở trên). Chữ dựng THEO SỐ TAB THẬT
+                     (ShellViewModel.TabShortcutHint) — không ghi cứng số tab. -->
                 <TextBlock Grid.Column="2" Text="{Binding TabShortcutHint}" FontSize="11.5"
                            Foreground="{StaticResource TextMutedBrush}"
                            VerticalAlignment="Bottom" Margin="12,0,6,13" />
@@ -176,7 +170,7 @@
              (statusSeg / statusSep / statusDot) — KHÔNG dùng style của module Đơn hàng.
              QUY TẮC CO (thay ContainerQuery của Avalonia — WPF không có): thanh hẹp (< 1240px) → ẩn các đoạn
              ưu tiên THẤP, bằng cách bind Visibility vào ActualWidth của chính thanh qua converter WiderThan.
-             Đoạn trạng thái job, cụm đếm chính và PHIÊN BẢN luôn hiện; thanh không bao giờ xuống dòng. -->
+             PHIÊN BẢN luôn hiện; thanh không bao giờ xuống dòng. -->
         <Border x:Name="StatusBarRoot" Grid.Row="3" Height="32" ClipToBounds="True"
                 Background="{StaticResource StatusBarBrush}"
                 BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="0,1,0,0">
@@ -199,36 +193,12 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Máy online (ưu tiên thấp) -->
+                <!-- Trình duyệt của module đơn hàng (ưu tiên thấp) -->
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                             Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
                                          Converter={StaticResource WiderThan}, ConverterParameter=1240}">
                     <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowWorkspaceStatus, Converter={StaticResource BoolToVis}}">
-                        <Rectangle Style="{StaticResource statusSep}" />
-                        <Border Style="{StaticResource statusSeg}">
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.MachineText}" />
-                        </Border>
-                    </StackPanel>
-                </StackPanel>
-
-                <!-- Trình duyệt (ưu tiên thấp) — nguồn Workspace nếu có, không thì đoạn Shopee -->
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
-                            Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
-                                         Converter={StaticResource WiderThan}, ConverterParameter=1240}">
-                    <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowWorkspaceStatus, Converter={StaticResource BoolToVis}}">
-                        <Rectangle Style="{StaticResource statusSep}" />
-                        <Border Style="{StaticResource statusSeg}">
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.BrowserText}" />
-                        </Border>
-                    </StackPanel>
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
-                            Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
-                                         Converter={StaticResource WiderThan}, ConverterParameter=1240}">
-                    <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowOrdersBrowserStatus, Converter={StaticResource BoolToVis}}">
+                                Visibility="{Binding ShowShopeeStatus, Converter={StaticResource BoolToVis}}">
                         <Rectangle Style="{StaticResource statusSep}" />
                         <Border Style="{StaticResource statusSeg}">
                             <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.StatusBrowserText}" />
@@ -238,14 +208,21 @@
 
                 <!-- ── NHÓM TRÁI ── -->
 
-                <!-- Trạng thái job: chấm xanh NHẤP NHÁY (2.4s) + số việc đang chạy — LUÔN hiện -->
-                <Border DockPanel.Dock="Left" Style="{StaticResource statusSeg}">
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse Style="{StaticResource statusDot}" Margin="0,0,7,0"
-                                 Fill="{StaticResource SuccessDotBrush}" />
-                        <TextBlock Style="{StaticResource statusText}" Text="{Binding JobStatusText}" />
+                <!-- Cụm đếm đoạn Shopee (đơn hàng): tài khoản · đơn hàng — ẩn khi hẹp. -->
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                            Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
+                                         Converter={StaticResource WiderThan}, ConverterParameter=1240}">
+                    <StackPanel Orientation="Horizontal"
+                                Visibility="{Binding ShowShopeeStatus, Converter={StaticResource BoolToVis}}">
+                        <Border Style="{StaticResource statusSeg}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.StatusAccountsText}" />
+                                <TextBlock Style="{StaticResource statusDotSep}" Text="·" Margin="7,0" />
+                                <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.StatusOrdersText}" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </Border>
+                </StackPanel>
 
                 <!-- Vòng chờ đẩy (đơn/phiếu/dòng sheet/đếm Đã bán còn tồn) — CHỈ hiện khi còn tồn > 0 -->
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
@@ -260,53 +237,6 @@
                                 Command="{Binding ShopeeStatusVm.MoChanDoanDonCommand}">
                             <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.OutboxPendingText}" />
                         </Button>
-                    </StackPanel>
-                </StackPanel>
-
-                <!-- Cụm đếm chính (Workspace): tk BigSeller · shop -->
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
-                            Visibility="{Binding ShowWorkspaceStatus, Converter={StaticResource BoolToVis}}">
-                    <Rectangle Style="{StaticResource statusSep}" />
-                    <Border Style="{StaticResource statusSeg}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.BigSellerText}" />
-                            <TextBlock Style="{StaticResource statusDotSep}" Text="·" Margin="7,0" />
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.ShopText}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-
-                <!-- Cụm đếm phụ (Workspace): acc Shopee · proxy — ẩn khi hẹp -->
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
-                            Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
-                                         Converter={StaticResource WiderThan}, ConverterParameter=1240}">
-                    <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowWorkspaceStatus, Converter={StaticResource BoolToVis}}">
-                        <Rectangle Style="{StaticResource statusSep}" />
-                        <Border Style="{StaticResource statusSeg}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.ShopeeAccountText}" />
-                                <TextBlock Style="{StaticResource statusDotSep}" Text="·" Margin="7,0" />
-                                <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.ProxyText}" />
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </StackPanel>
-
-                <!-- Cụm đếm đoạn Shopee (đơn hàng): tài khoản · đơn hàng — ẩn khi hẹp. -->
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
-                            Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
-                                         Converter={StaticResource WiderThan}, ConverterParameter=1240}">
-                    <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowShopeeStatus, Converter={StaticResource BoolToVis}}">
-                        <Rectangle Style="{StaticResource statusSep}" />
-                        <Border Style="{StaticResource statusSeg}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.StatusAccountsText}" />
-                                <TextBlock Style="{StaticResource statusDotSep}" Text="·" Margin="7,0" />
-                                <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.StatusOrdersText}" />
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
                 </StackPanel>
             </DockPanel>

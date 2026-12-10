@@ -5,14 +5,13 @@
              xmlns:b="clr-namespace:Shopee.Suite.Behaviors">
 
     <!-- Màn "Cài đặt" DUY NHẤT của app: MỘT tiêu đề, MỘT hệ style (Theme của suite), MỖI PHẦN MỘT TAB.
-         4 tab THEO THỨ TỰ: Chế độ ứng dụng · Đơn hàng · Hiệu năng & Đồng bộ (GỘP 2 phần cũ) · Phiên bản & cập nhật.
-         Dải tab dùng bộ tab con DÙNG CHUNG của theme (`subtabs` — segmented control y hệt dải tab con màn
-         Workspace: viên trắng nổi trong khay xám), KHÔNG phải TabItem gạch-chân mặc định.
+         4 tab THEO THỨ TỰ: Giao diện · Đơn hàng · Đồng bộ Hub · Phiên bản & cập nhật.
+         Dải tab dùng bộ tab con DÙNG CHUNG của theme (`subtabs` — segmented control: viên trắng nổi trong khay xám),
+         KHÔNG phải TabItem gạch-chân mặc định.
          DataContext = UnifiedSettingsViewModel ⇒ MỌI binding phải prefix `Suite.` (VM cài đặt suite) hoặc
-         `Orders.` (VM cài đặt module Đơn hàng). `Orders` CÓ THỂ NULL (chế độ không có module đơn hàng) nên
-         cả tab "Đơn hàng" nằm trong Visibility gate `HasOrders`; tab "Hiệu năng & Đồng bộ" gate theo
-         `ShowsWorkspaceSettings`. Tab đầu (Chế độ ứng dụng) LUÔN hiện ⇒ tab mặc định (SelectedIndex=0) không
-         bao giờ rơi vào tab Collapsed.
+         `Orders.` (VM cài đặt module Đơn hàng). `Orders` CÓ THỂ NULL (module đơn hàng không khởi tạo được) nên
+         cả tab "Đơn hàng" nằm trong Visibility gate `HasOrders`. Tab đầu (Giao diện) LUÔN hiện ⇒ tab mặc định
+         không bao giờ rơi vào tab Collapsed.
          Cấu hình AI + prompt KHÔNG còn ở client: đó là cấu hình HUB-OWNED, đặt trên trang Cài đặt của Hub
          web. Backend (SettingsRepository/OrderNotifyService) giữ nguyên. -->
 
@@ -35,75 +34,29 @@
             <StackPanel Grid.Column="0" Margin="0,0,16,0">
                 <TextBlock Text="Cài đặt" Style="{StaticResource h1}" />
                 <TextBlock Style="{StaticResource caption}" Margin="0,3,0,0"
-                           Text="Chế độ ứng dụng · cập nhật · hiệu năng · đồng bộ nhiều máy · Đơn hàng. Cấu hình AI và prompt đặt trên Hub." />
+                           Text="Giao diện · Đơn hàng · đồng bộ Hub · cập nhật. Cấu hình AI và prompt đặt trên Hub." />
             </StackPanel>
-            <!-- Chip trạng thái của các thao tác cài đặt suite (lưu hiệu năng / tên máy / đẩy cấu hình).
+            <!-- Chip trạng thái của các thao tác cài đặt suite (tên máy / kết nối Hub).
                  Mẫu này là NGUỒN của style dùng chung `headerStatusChip` (Themes/Theme.xaml) — 4 màn kia đã
                  theo, màn này dùng luôn style đó để chỉ còn MỘT bản. -->
             <ContentControl Grid.Column="1" Style="{StaticResource headerStatusChip}"
                             Content="{Binding Suite.Status}" />
         </Grid>
 
-        <!-- Dải tab = segmented control DÙNG CHUNG với màn Workspace (style `subtabs` trong Themes/Theme.xaml:
+        <!-- Dải tab = segmented control DÙNG CHUNG của theme (style `subtabs` trong Themes/Theme.xaml:
              khay xám bo tròn ở trên, ô đang chọn là "viên" trắng nổi + viền mảnh). Nội dung mỗi tab tự chừa
              khoảng cách với dải tab bằng Margin="0,12,0,0" như trước. -->
         <TabControl Grid.Row="1" Style="{StaticResource subtabs}">
 
-            <!-- ══════════ TAB 1: CHẾ ĐỘ ỨNG DỤNG (LUÔN hiện ở mọi chế độ) ══════════ -->
-            <TabItem Header="Chế độ ứng dụng">
+            <!-- ══════════ TAB 1: GIAO DIỆN (LUÔN hiện) ══════════ -->
+            <TabItem Header="Giao diện">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
                         <Border Style="{StaticResource card}" Padding="18">
                             <StackPanel>
-                                <!-- MaxWidth + HorizontalAlignment mặc định (Stretch) sẽ CANH GIỮA khối chữ trong thẻ
-                                     rộng → luôn kèm HorizontalAlignment="Left" cho các dòng chú thích có MaxWidth. -->
-                                <TextBlock Style="{StaticResource caption}" MaxWidth="720" HorizontalAlignment="Left"
-                                           Text="Chọn nhóm chức năng hiển thị cho gọn. Đổi chế độ sẽ khởi động lại app; cập nhật vẫn tải bản đầy đủ." />
-
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,10,0,0">
-                                    <TextBlock Text="Chế độ:" VerticalAlignment="Center" Style="{StaticResource caption}" />
-                                    <ComboBox MinWidth="380" VerticalAlignment="Center" Margin="10,0,0,0"
-                                              ItemsSource="{Binding Modes}"
-                                              SelectedItem="{Binding SelectedMode, Mode=TwoWay}" />
-                                    <!-- Ẩn khi chế độ bị khoá bởi shortcut (mode truyền qua dòng lệnh): restart giữ
-                                         nguyên tham số nên đổi mode ở đây vô nghĩa. -->
-                                    <Button Style="{StaticResource primary}" Margin="10,0,0,0"
-                                            Visibility="{Binding ModeLockedByArg, Converter={StaticResource InvBoolToVis}}"
-                                            Command="{Binding SaveModeAndRestartCommand}"
-                                            ToolTip="Lưu chế độ đã chọn rồi mở lại app để áp dụng">
-                                        <StackPanel Orientation="Horizontal">
-                                            <c:PathIcon Data="{StaticResource IconSave}" />
-                                            <TextBlock Text="Lưu &amp; khởi động lại" Style="{StaticResource btnLabel}" />
-                                        </StackPanel>
-                                    </Button>
-                                </StackPanel>
-
-                                <!-- Chế độ đang khoá bởi shortcut: báo đổi ở đây không có tác dụng. -->
-                                <TextBlock Text="Chế độ đang khoá bởi shortcut (--mode). Chọn chế độ khác ở đây chỉ để tạo shortcut cho nó."
-                                           Style="{StaticResource caption}" MaxWidth="560" HorizontalAlignment="Left"
-                                           Margin="0,10,0,0"
-                                           Visibility="{Binding ModeLockedByArg, Converter={StaticResource BoolToVis}}" />
-
-                                <!-- Nút tạo shortcut desktop khoá một chế độ qua dòng lệnh: chạy song song với chế độ
-                                     khác, dùng chung tài khoản/dữ liệu. -->
-                                <StackPanel Margin="0,10,0,0">
-                                    <Button HorizontalAlignment="Left"
-                                            Command="{Binding CreateShortcutForModeCommand}"
-                                            ToolTip="Tạo file .lnk ngoài desktop mở thẳng chế độ đang chọn (--mode)">
-                                        <StackPanel Orientation="Horizontal">
-                                            <c:PathIcon Data="{StaticResource IconAdd}" />
-                                            <TextBlock Text="Tạo shortcut cho chế độ này" Style="{StaticResource btnLabel}" />
-                                        </StackPanel>
-                                    </Button>
-                                    <TextBlock Text="Tạo shortcut ngoài desktop mở thẳng chế độ đang chọn (chạy song song với chế độ khác, dùng chung dữ liệu)."
-                                               Style="{StaticResource caption}" MaxWidth="560" HorizontalAlignment="Left"
-                                               Margin="0,4,0,0" />
-                                </StackPanel>
-
                                 <!-- Cỡ giao diện (thu phóng): áp NGAY, không cần khởi động lại. Cùng dải nấc với
                                      phím tắt Ctrl + / Ctrl − / Ctrl 0 nên hai đường đổi không lệch nhau. -->
-                                <Rectangle Height="1" Margin="0,16,0,0" Fill="{StaticResource BorderBrush}" />
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,14,0,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="Cỡ giao diện:" VerticalAlignment="Center" Style="{StaticResource caption}" />
                                     <ComboBox MinWidth="180" VerticalAlignment="Center" Margin="10,0,0,0"
                                               ItemsSource="{Binding Zooms}"
@@ -120,11 +73,11 @@
             </TabItem>
 
             <!-- ══════════ TAB 2: ĐƠN HÀNG (ẩn khi module không chạy — Orders có thể NULL) ══════════ -->
-            <!-- Binding CLASSIC + gate Visibility theo HasOrders (Orders có thể null ở chế độ Workspace).
+            <!-- Binding CLASSIC + gate Visibility theo HasOrders (Orders có thể null khi module không chạy).
                  Đường bind giữ nguyên prefix `Orders.` như bản Avalonia; đã ĐO thực tế: Orders=null KHÔNG
                  đổ dòng "System.Windows.Data Error" nào (WPF coi mắt xích null trong PropertyPath là giá
                  trị chưa có, không phải lỗi thiếu property) — xem báo cáo đợt 5. Thêm nữa: TabControl chỉ
-                 dựng nội dung của tab ĐANG CHỌN, mà tab này Collapsed ở chế độ Workspace nên cây bind
+                 dựng nội dung của tab ĐANG CHỌN, mà tab này Collapsed khi không có module đơn hàng nên cây bind
                  `Orders.*` thậm chí không được tạo. -->
             <TabItem Header="Đơn hàng"
                      Visibility="{Binding HasOrders, Converter={StaticResource BoolToVis}}">
@@ -274,91 +227,15 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- ══════════ TAB 3: HIỆU NĂNG & ĐỒNG BỘ (ẩn ở chế độ Shopee) ══════════ -->
-            <!-- GỘP 2 phần cũ "Hiệu năng" + "Đồng bộ nhiều máy" thành MỘT tab, xếp 2 cột: trái = hiệu năng,
-                 phải = đồng bộ nhiều máy. Nhãn cột giữ lại để phân biệt 2 nhóm trong cùng tab. -->
-            <TabItem Header="Hiệu năng &amp; Đồng bộ"
-                     Visibility="{Binding ShowsWorkspaceSettings, Converter={StaticResource BoolToVis}}">
+            <!-- ══════════ TAB 3: ĐỒNG BỘ HUB (tên máy + kết nối Hub) ══════════ -->
+            <TabItem Header="Đồng bộ Hub">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <Grid MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.15*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
 
-                        <!-- Nhãn 2 phần cũ trong tab gộp: style `section` dùng chung của theme, chỉ override
-                             khoảng cách xuống nội dung. -->
-                        <TextBlock Grid.Row="0" Grid.Column="0" Style="{StaticResource section}" Margin="0,0,0,10"
-                                   Text="HIỆU NĂNG" />
-                        <TextBlock Grid.Row="0" Grid.Column="2" Style="{StaticResource section}" Margin="0,0,0,10"
-                                   Text="ĐỒNG BỘ NHIỀU MÁY" />
-
-                        <!-- ── Cột trái: ngân sách tài nguyên → trần cửa sổ Brave + thông tin máy ── -->
-                        <StackPanel Grid.Row="1" Grid.Column="0">
-                            <Border Style="{StaticResource card}" Padding="18" VerticalAlignment="Top">
-                                <StackPanel>
-                                    <TextBlock Text="Tài nguyên cho phép app dùng → tính số cửa sổ Brave tối đa"
-                                               Style="{StaticResource h2}" Margin="0,0,0,12" TextWrapping="Wrap" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Số nhân CPU dùng"
-                                                   Style="{StaticResource caption}" VerticalAlignment="Center" Margin="0,0,12,8" />
-                                        <TextBox Grid.Row="0" Grid.Column="1" Width="80" Margin="0,0,8,8"
-                                                 Text="{Binding Suite.UsableCpu}" />
-                                        <!-- BẪY WPF (đợt 3): Run.Text bind mặc định HAI CHIỀU → bind vào property
-                                             chỉ-đọc là NÉM lúc dựng cây. Luôn ghi rõ Mode=OneWay. -->
-                                        <TextBlock Grid.Row="0" Grid.Column="2" VerticalAlignment="Center" Margin="0,0,0,8"
-                                                   Style="{StaticResource caption}"><Run Text="/ máy có " /><Run Text="{Binding Suite.CpuCoresMax, Mode=OneWay}" /><Run Text=" nhân   (mỗi cửa sổ ~1 nhân)" /></TextBlock>
-                                        <TextBlock Grid.Row="1" Grid.Column="0" Text="RAM dùng (GB)"
-                                                   Style="{StaticResource caption}" VerticalAlignment="Center" Margin="0,0,12,0" />
-                                        <TextBox Grid.Row="1" Grid.Column="1" Width="80" Margin="0,0,8,0"
-                                                 Text="{Binding Suite.UsableRamGb}" />
-                                        <TextBlock Grid.Row="1" Grid.Column="2" VerticalAlignment="Center"
-                                                   Style="{StaticResource caption}"><Run Text="/ máy có " /><Run Text="{Binding Suite.RamGbMax, Mode=OneWay}" /><Run Text=" GB   (mỗi cửa sổ ~2GB)" /></TextBlock>
-                                    </Grid>
-
-                                    <Border Background="{StaticResource SubtleBrush}" CornerRadius="6" Padding="12,8" Margin="0,14,0,0">
-                                        <TextBlock Text="{Binding Suite.ComputedMaxInfo}" FontSize="14"
-                                                   TextWrapping="Wrap" />
-                                    </Border>
-
-                                    <TextBlock Style="{StaticResource caption}" Margin="0,12,0,0"
-                                               Text="Đặt THẤP hơn để chừa CPU/RAM cho việc khác (máy mượt); CAO hơn = cào nhanh hơn nhưng máy dễ ì. Mặc định = nửa số nhân + toàn bộ RAM. Có hiệu lực đầy đủ từ lượt chạy kế tiếp." />
-                                    <Button Style="{StaticResource primary}" MinWidth="110"
-                                            HorizontalAlignment="Left" Margin="0,14,0,0"
-                                            Command="{Binding Suite.SavePerformanceCommand}">
-                                        <StackPanel Orientation="Horizontal">
-                                            <c:PathIcon Data="{StaticResource IconSave}" />
-                                            <TextBlock Text="Lưu" Style="{StaticResource btnLabel}" />
-                                        </StackPanel>
-                                    </Button>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource card}" Padding="18" Margin="0,14,0,0" VerticalAlignment="Top">
-                                <StackPanel>
-                                    <TextBlock Text="Máy của bạn" Style="{StaticResource h2}" Margin="0,0,0,8" />
-                                    <TextBlock Text="{Binding Suite.MachineInfo}" FontSize="14.5"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-
-                        <!-- ── Cột phải: tên máy trên mạng nội bộ + kết nối Hub ── -->
-                        <StackPanel Grid.Row="1" Grid.Column="2">
+                        <StackPanel Grid.Column="0" MinWidth="520" MaxWidth="640">
                             <Border Style="{StaticResource card}" Padding="18" VerticalAlignment="Top">
                                 <StackPanel>
                                     <TextBlock Text="Máy này" Style="{StaticResource h2}" Margin="0,0,0,8" />
@@ -431,15 +308,6 @@
                                     <TextBlock Text="{Binding Suite.HubClientStatus}" Margin="0,10,0,0"
                                                TextWrapping="Wrap"
                                                Visibility="{Binding Suite.HubClientStatus, Converter={StaticResource StringToVis}}" />
-
-                                    <Button HorizontalAlignment="Left" Margin="0,12,0,0"
-                                            Command="{Binding Suite.PushConfigToHubCommand}"
-                                            ToolTip="Đẩy accounts/bigseller/cookie hiện tại lên Hub làm nguồn cho các máy khác kéo về.">
-                                        <StackPanel Orientation="Horizontal">
-                                            <c:PathIcon Data="{StaticResource IconExport}" />
-                                            <TextBlock Text="Đẩy cấu hình lên Hub" Style="{StaticResource btnLabel}" />
-                                        </StackPanel>
-                                    </Button>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -447,11 +315,10 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- ══════════ TAB 4: PHIÊN BẢN & CẬP NHẬT (LUÔN hiện — dùng chung mọi chế độ) ══════════ -->
-            <!-- KHÔNG gate theo chế độ: chế độ Shopee ẩn nhóm Workspace nhưng vẫn phải cập nhật được. -->
+            <!-- ══════════ TAB 4: PHIÊN BẢN & CẬP NHẬT (LUÔN hiện) ══════════ -->
             <!-- IsSelected bind HAI CHIỀU: nút "Kiểm tra cập nhật" trên ribbon bật cờ này để nhảy sang đây.
-                 KHÔNG dùng SelectedIndex trên TabControl — tab "Đơn hàng" và "Hiệu năng & Đồng bộ" bị ẩn theo
-                 chế độ ứng dụng nên chỉ số của tab này KHÔNG cố định. -->
+                 KHÔNG dùng SelectedIndex trên TabControl — tab "Đơn hàng" bị ẩn khi module không chạy
+                 nên chỉ số của tab này KHÔNG cố định. -->
             <TabItem Header="Phiên bản &amp; cập nhật"
                      IsSelected="{Binding Suite.ChonTabPhienBan, Mode=TwoWay}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
