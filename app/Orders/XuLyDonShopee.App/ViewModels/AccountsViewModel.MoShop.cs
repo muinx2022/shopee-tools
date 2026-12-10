@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Linq;
 using System.Threading;
@@ -74,6 +75,58 @@ public partial class AccountsViewModel
         if (UiCoQuyen()) { Chay(); }
         else { UiXepHang(Chay); }
         return tcs.Task;
+    }
+
+    // ══════════ Product Man: mở một TRANG (link SP) trong cửa sổ Xem đang mở (GĐ3 gộp Product Man vào Suite) ══════════
+
+    /// <summary>CHỖ NỐI TEST: phóng <c>brave.exe --user-data-dir=&lt;hồ sơ xem&gt; &lt;url&gt;</c>. Chromium thấy hồ sơ đang bị tiến trình khác giữ → chuyển URL cho tiến trình đó
+    /// (mở thành TAB MỚI trong cửa sổ Xem) rồi tự thoát. Mặc định = phóng thật; trả true = đã phóng được.</summary>
+    internal Func<IReadOnlyList<string>, string, bool> PhongLenhMoTrang { get; set; } = (args, exe) =>
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var a in args) { psi.ArgumentList.Add(a); }
+        using var p = System.Diagnostics.Process.Start(psi);
+        return p is not null;
+    };
+
+    /// <summary>PURE — chỉ nhận http/https tuyệt đối (link SP của Shopee); mọi thứ khác (file:, javascript:, chuỗi rỗng…) từ chối.</summary>
+    internal static bool LaUrlMoDuoc(string? url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
+
+    /// <summary>PURE — đối số phóng để chuyển <paramref name="url"/> cho Brave đang giữ hồ sơ <paramref name="userDataDir"/>.</summary>
+    internal static IReadOnlyList<string> DoiSoMoTrang(string userDataDir, string url) => new[] { "--user-data-dir=" + userDataDir, url };
+
+    /// <summary>
+    /// Mở <paramref name="url"/> thành tab mới trong cửa sổ XEM đang mở (Product Man "mở link SP"). <c>true</c> = đã chuyển URL cho cửa sổ (và đưa nó lên trước);
+    /// <c>false</c> = không có cửa sổ xem còn sống / URL không hợp lệ / không phóng được (người gọi dự phòng bằng trình duyệt mặc định). Không ném, KHÔNG mở cửa sổ mới
+    /// (không tự khởi động hồ sơ xem — việc đó của "Mở shop" / "Mở list shop"). Marshal về UI thread.
+    /// </summary>
+    public Task<bool> MoTrangTrenCuaSoXemAsync(string url)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Chay()
+        {
+            try { tcs.TrySetResult(MoTrangTrenCuaSoXem(url)); }
+            catch { tcs.TrySetResult(false); }
+        }
+
+        if (UiCoQuyen()) { Chay(); }
+        else { UiXepHang(Chay); }
+        return tcs.Task;
+    }
+
+    internal bool MoTrangTrenCuaSoXem(string url)
+    {
+        if (!LaUrlMoDuoc(url) || !CuaSoHoSoXemDangMo || _xemTaiKhoan is not long accountId) { return false; }
+        var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
+        var dir = BrowserProfilePaths.ForAccountXem(baseDir, accountId, BrowserLocator.LoaiHoSo);
+        string? exe = null;
+        try { exe = _xemCuaSo?.MainModule?.FileName; } catch { /* không đọc được module → tìm Brave */ }
+        exe ??= BrowserLocator.FindBraveExecutable();
+        if (string.IsNullOrWhiteSpace(exe)) { return false; }
+        if (!PhongLenhMoTrang(DoiSoMoTrang(dir, url), exe)) { return false; }
+        try { DuaCuaSoXemLenTruoc(_xemCuaSo); } catch { /* phụ */ }
+        return true;
     }
 
     private static MoShopTraLoi LoiNoiBo(Exception? ex)

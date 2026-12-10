@@ -31,6 +31,22 @@ public static class SuitePaths
         : Path.Combine(ResolveAppDataBase(), "ShopeeSuite");
 
     /// <summary>
+    /// <c>%AppData%\ShopeeBackend\Workspace</c> — kho dữ liệu CŨ của Product Man (<c>upload\</c>, <c>shared\local-media.json</c>…) và Harvest, LUÔN trỏ đúng đó
+    /// bất kể knob <see cref="DataRootKnob"/> (trong ShopeeSuite <see cref="Root"/> là <c>%AppData%\ShopeeSuite</c> nhưng Product Man chạy như tab trong app
+    /// đó vẫn đọc/ghi kho cũ — KHÔNG chuyển dữ liệu ở GĐ3, xem plans/2026-12-10-gop-harvest-product-man-vao-suite.md). Cùng cơ chế <c>data-dir.txt</c>
+    /// như <see cref="Root"/> (test cách ly). Khi <see cref="IsWorkspaceRoot"/> thì bằng <see cref="Root"/>.
+    /// </summary>
+    public static string WorkspaceRoot { get; } = Path.Combine(ResolveAppDataBase(), "ShopeeBackend", "Workspace");
+
+    /// <summary>Thư mục con của <see cref="WorkspaceRoot"/> (tự tạo). Product Man dùng cho <c>upload</c>.</summary>
+    public static string WorkspaceModuleDir(string module)
+    {
+        var dir = Path.Combine(WorkspaceRoot, module);
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    /// <summary>
     /// %AppData%\ShopeeBackend\Data\shopee_data.db — DB chung với ShopeeBackend.
     /// KHÔNG theo data-dir.txt vì đây là DB của app khác; đường dẫn này luôn cố định.
     /// </summary>

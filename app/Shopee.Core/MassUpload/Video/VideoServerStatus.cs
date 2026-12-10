@@ -29,7 +29,7 @@ public static class VideoServerSettings
 {
     public const string FileName = "video-server.json";
 
-    public static string DefaultPath() => Path.Combine(SuitePaths.ModuleDir("upload"), FileName);
+    public static string DefaultPath() => Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), FileName);
 
     /// <summary>Không ném. <c>Warning</c> khác null = file có mà không dùng được (đã dùng cổng mặc định).</summary>
     public static (int Port, string? Warning) Load(string path)

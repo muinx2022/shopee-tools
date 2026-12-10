@@ -211,7 +211,7 @@ public sealed class SellerBrowserLauncher : ISellerBrowserLauncher
 
     public SellerBrowserLauncher(string? proxyAuthRoot = null, Action<string>? log = null, ISellerBrowserHost? host = null)
     {
-        _proxyAuthRoot = proxyAuthRoot ?? Path.Combine(SuitePaths.ModuleDir("upload"), "proxy-auth");
+        _proxyAuthRoot = proxyAuthRoot ?? Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), "proxy-auth");
         _log = log;
         _host = host ?? new BraveSellerHost(log);
     }

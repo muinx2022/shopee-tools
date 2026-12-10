@@ -169,7 +169,7 @@ public sealed class VideoService
     public TimeSpan FileBudget => _hubVideos is null ? Timeout.InfiniteTimeSpan : _fileBudget;
 
     /// <summary>Kho đệm mp4 của Product Man: <c>%APPDATA%\ShopeeBackend\Workspace\upload\video-cache</c>.</summary>
-    public static string DefaultCacheDir() => Path.Combine(SuitePaths.ModuleDir("upload"), "video-cache");
+    public static string DefaultCacheDir() => Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), "video-cache");
 
     private static string SkuKey(string sku) => sku.Trim().ToUpperInvariant();
 

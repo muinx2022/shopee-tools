@@ -33,11 +33,11 @@ public sealed class SellerAccountStore
     public SellerAccountStore(string? path = null, string? profilesRoot = null, Action<string>? log = null)
     {
         _path = path ?? DefaultPath();
-        _profilesRoot = profilesRoot ?? Path.Combine(SuitePaths.ModuleDir("upload"), "profiles");
+        _profilesRoot = profilesRoot ?? Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), "profiles");
         _log = log;
     }
 
-    public static string DefaultPath() => Path.Combine(SuitePaths.ModuleDir("upload"), "seller-accounts.json");
+    public static string DefaultPath() => Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), "seller-accounts.json");
 
     public string FilePath => _path;
 

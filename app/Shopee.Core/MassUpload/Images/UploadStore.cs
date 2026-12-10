@@ -129,7 +129,7 @@ public sealed class UploadStore
     public string DbPath => _dbPath;
 
     /// <summary>Đường dẫn mặc định: <c>&lt;SuitePaths.Root&gt;\upload\upload.db</c> (tạo thư mục nếu chưa có).</summary>
-    public static string DefaultDbPath() => Path.Combine(SuitePaths.ModuleDir("upload"), "upload.db");
+    public static string DefaultDbPath() => Path.Combine(SuitePaths.WorkspaceModuleDir("upload"), "upload.db");
 
     /// <param name="clock">Đồng hồ (test tiêm giờ giả); null = giờ hệ thống.</param>
     /// <param name="log">Log một dòng cho tình huống đáng biết (vd xoá ảnh Hub hụt).</param>
