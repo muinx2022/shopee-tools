@@ -1,7 +1,11 @@
 # Plan: Form "Quản lý SP" — app tự chạy Đồng bộ SP / Sync video lần lượt mọi shop qua cửa sổ xem
 
 - **Ngày:** 2026-12-09
-- **Trạng thái:** đang làm
+- **Trạng thái:** ĐÃ GỠ khỏi Suite (2026-12-10). User chốt: Shopee Suite chỉ giữ check đơn, quản lý SP làm bên
+  Product Man. Bản đầy đủ cất ở nhánh `archive/quan-ly-sp-suite` (= commit `f11fda2`). Phần Suite (form, ribbon
+  "Sản phẩm", `OrdersBridgeSession.QuanLySp`, `flow-seller-app.js`, khoá `appDriveKey` ở `ProductManExtension`) trả về
+  bản `a5d44eb`. GIỮ phía extension Product Man: `app-drive.js` + đọc `appDriveKey` (không có khoá thì bridge im lặng)
+  — để Product Man dùng lại khi làm quản lý SP bên đó.
 - **Người lập:** Opus (phiên chính) · **Người thực thi:** dev subagent (Sonnet) · **Kiểm:** phiên chính + phản biện
 - **User đã chốt (2026-12-09):** chạy cho TÀI KHOẢN ĐANG CHỌN ở màn Tài khoản (như "Mở list shop" / "KM của Shop");
   Sync video gắn cả bản nháp như extension đang làm (bản nháp gắn xong = được ĐĂNG); mỗi shop chạy video HẾT (chuỗi

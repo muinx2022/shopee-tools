@@ -28,9 +28,6 @@ public partial class AccountsViewModel
     /// <summary>Đang chạy khung xem (từ lúc nhận lệnh tới khi thân lệnh xong) → chặn mở đúp. Chỉ ngăn xem này đọc nó.</summary>
     private bool _xemDangMo;
 
-    /// <summary>Hoàn tất khi lượt xem đang chạy THOÁT HẲN (cuối <c>finally</c> của <see cref="MoTrenHoSoXemAsync"/>) — "Quản lý SP" huỷ lượt cũ rồi chờ nó thoát trước khi mở lượt mới (kẻo bị trả <c>DangBan</c>). null = chưa có lượt nào.</summary>
-    private TaskCompletionSource? _xemThoatTcs;
-
     /// <summary>Tên việc của lượt xem đang chạy — câu "đang bận" của lượt bấm đúp / Mở shop dùng.</summary>
     private string? _xemTenViec;
 
@@ -145,8 +142,6 @@ public partial class AccountsViewModel
         }
 
         _xemDangMo = true;
-        _xemThoatTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thoatTcs = _xemThoatTcs;
         _xemTungChay = true;
         _xemTenViec = tenViec;
         var cts = new CancellationTokenSource();
@@ -241,23 +236,7 @@ public partial class AccountsViewModel
 
             // CUỐI CÙNG, sau mọi dọn dẹp.
             BaoKetCucLatCat(baoKetCuc, ketCuc);
-            thoatTcs.TrySetResult();
         }
-    }
-
-    /// <summary>Hạn chờ lượt xem cũ thoát hẳn sau khi huỷ — <see cref="ChoLuotXemThoatAsync"/>. Lượt bị huỷ thoát trong vài giây (thân lệnh tôn trọng token); quá hạn là có gì đó kẹt.</summary>
-    internal static TimeSpan HanChoLuotXemThoat { get; set; } = TimeSpan.FromSeconds(60);
-
-    /// <summary>
-    /// Chờ lượt xem đang chạy (nếu có) THOÁT HẲN. Trả <c>true</c> = không còn lượt nào (hoặc vừa thoát); <c>false</c> = quá <see cref="HanChoLuotXemThoat"/> mà vẫn chưa thoát.
-    /// Gọi sau <see cref="DongCuaSoHoSoXem"/> (huỷ token) — chờ mà không huỷ thì chờ cả lượt.
-    /// </summary>
-    internal async Task<bool> ChoLuotXemThoatAsync(CancellationToken ct = default)
-    {
-        if (!_xemDangMo || _xemThoatTcs is not { } tcs) { return true; }
-        // ct huỷ (người dùng bấm Dừng Quản lý SP lúc đang chờ): thôi chờ ngay, trả false — caller đọc token để biết là bị huỷ.
-        var xong = await Task.WhenAny(tcs.Task, Task.Delay(HanChoLuotXemThoat, ct)).ConfigureAwait(true);
-        return ReferenceEquals(xong, tcs.Task) || !_xemDangMo;
     }
 
     /// <summary>

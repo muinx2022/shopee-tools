@@ -511,12 +511,11 @@ public class NapProductManTests : IDisposable
 
         // Phiên truyền cấu hình Hub (hook của App) xuống Launch — thiếu là Brave nạp Product Man nhưng không có cấu hình.
         var phien = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs"));
-        // (+ khoá điều khiển "Quản lý SP": chỉ truyền khi nạp Product Man; launcher chỉ ghi nó ở làn Xem — xem QuanLySpRigTests.)
-        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien)", phien);
+        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan)", phien);
 
         // Và Launch thật sự nạp cả hai: gọi ChuanBiExtension rồi Open với danh sách đó.
         var launcher = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeLauncher.cs"));
-        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null,\s*lan:\s*lan,\s*appDriveKey:\s*appDriveKey\)", launcher);
+        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null,\s*lan:\s*lan\)", launcher);
         Assert.Contains("PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt)", launcher);
     }
 

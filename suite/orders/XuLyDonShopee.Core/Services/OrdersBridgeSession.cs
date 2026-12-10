@@ -532,10 +532,6 @@ public sealed partial class OrdersBridgeSession : IDisposable
     // MoDenDanhSachShopAsync) vì chỉ ở đó người dùng tự thao tác trong cửa sổ. Vòng check đơn / mở lại giữa vòng / lát cắt KM-Combo-Flash / "Chạy thử"
     // KHÔNG nạp: cửa sổ do app lái, một extension thứ hai là thêm rủi ro chống bot mà không ai dùng tới.
     private bool _napProductMan;
-    // Khoá điều khiển "Quản lý SP" ghi vào app-config.json của bản chép Product Man (CHỈ làn Xem — xem OrdersBridgeLauncher.ChuanBiExtension). Đặt bởi ChayQuanLySpMoiShopAsync; null = không cấp.
-    private string? _appDriveKey;
-    /// <summary>Mỗi lần phóng trình duyệt của phiên ghi lại khoá điều khiển đã truyền xuống (production + test) — để test khoá được "chỉ có khi Quản lý SP".</summary>
-    internal readonly List<string?> LanPhongAppDriveKey = new();
     /// <summary>Mỗi lần phóng trình duyệt của phiên ghi lại cờ "có nạp Product Man" (production + test) — để test khoá được CẢ HAI chiều.</summary>
     internal readonly List<bool> LanPhongNapProductMan = new();
     // GĐ4: khoảng nghỉ ngẫu nhiên giữa các shop (ms) — kiểu người, tránh dồn dập.
@@ -743,11 +739,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
         var startUrl = DungStartUrl(baseUrl, _channel.ActivePort);
         var nap = _napProductMan;
         LanPhongNapProductMan.Add(nap);
-        var khoaDieuKhien = nap ? _appDriveKey : null;
-        LanPhongAppDriveKey.Add(khoaDieuKhien);
         Process = _launcherChoTest is not null
             ? _launcherChoTest(startUrl)
-            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien);
+            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan);
         TheoDoiTrinhDuyetThoat(Process);
     }
 

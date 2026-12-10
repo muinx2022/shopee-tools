@@ -28,8 +28,6 @@
 //                {action:"checkProduct", token, itemId, isDraft}                    (MỘT GET get_product_info: SP còn tồn tại không; trả `pageData` kind=productCheck)
 //                {action:"cancelSyncProducts", token}                               (huỷ lệnh đúng token — KHÔNG trả lời)
 //                {action:"openProductList"}                                          ("Mở shop để xoá": chuyển tab shop sang danh sách SP đang bán + cờ #shopee-tools=xoa-sp cho extension Product Man — KHÔNG trả lời; việc xoá do extension đó làm ở cửa sổ xem)
-//                {action:"sellerApp", token, viec:"sync"|"video", khoa, shopId?}      ("Quản lý SP": nhờ extension Product Man trong CỬA SỔ XEM chạy Đồng bộ SP / gắn video cho shop đang mở qua window.postMessage có khoá — xem flow-seller-app.js)
-//                {action:"sellerAppStop", token, viec?, khoa?}                       (huỷ lượt sellerApp: dừng hỏi + videoStop — KHÔNG trả lời)
 //                {action:"dumpFlashSale", shop:{viTri,shopId,ten}}                   ("Flash Sale Của Shop": DÒ DOM, CHỈ ĐỌC — không tạo gì)
 //                {action:"chayFlashSale", thamSo:{ngay,thang,nam,soKhungToiDa}, token}  ("Flash Sale Của Shop": TẠO THẬT mọi khung của NGÀY ĐÍCH)
 //   ext -> C#:   {action:"ready"}
@@ -43,8 +41,6 @@
 //                {action:"pageData", kind:"productShop", token, data:{ok, shopId?, shopName?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"productPage", token, data:{ok, items?, next?, total?, size?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-product-sync.js)
 //                {action:"pageData", kind:"productCheck", token, data:{ok, ton?, code?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
-//                {action:"pageData", kind:"sellerAppTienDo", token, data:{text}}      ("Quản lý SP": tiến độ, chỉ khi chữ đổi / mỗi 60s)
-//                {action:"pageData", kind:"sellerAppKetQua", token, data:{ok, viec, tomTat, loai?}}   (ĐÚNG MỘT gói; ⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-seller-app.js)
 //                {action:"pageData", kind:"flashKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,ngayMaiKhongDo,buocHong,buoc}>}
 //                {action:"slipRedownloaded", orderSn, slipBase64}                 (base64 "" = không lấy được)
 //                {action:"progress", message}                                     (chỉ để log)
@@ -61,7 +57,6 @@
 //   flow-km.js            "KM của Shop": chayKm (luồng thật, pha 3) + dumpKm (nút dò của pha 1, cùng chuỗi bước)
 //   flow-flashsale.js     "Flash Sale Của Shop": chayFlashSale (luồng THẬT) + dumpFlashSale (lượt DÒ, CHỈ ĐỌC)
 //   flow-product-sync.js  "Đồng bộ SP" sau check đơn: readSyncShop / readProductPage / checkProduct / cancelSyncProducts (CHỈ ĐỌC, lõi = shared/seller-sync-core.js)
-//   flow-seller-app.js    "Quản lý SP": sellerApp / sellerAppStop (ống nối app ↔ Product Man qua window.postMessage có khoá, chỉ cửa sổ xem)
 //   flow-product-list.js  "Mở shop để xoá": openProductList (chỉ điều hướng tab shop sang danh sách SP đang bán; check đơn KHÔNG còn tự xoá SP)
 //   flow-orders.js        syncOrders / syncOrderFinals / prepareNextOrder / redownloadSlip
 //   flow-address.js       setPickupAddress / setPickupAddressToOther
@@ -78,7 +73,6 @@ import { doDumpCombo, doChayCombo } from "./flow-combo.js";
 import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
 import { doReadSyncShop, doReadProductPage, doCheckProduct, doCancelSyncProducts } from "./flow-product-sync.js";
 import { doOpenProductList } from "./flow-product-list.js";
-import { doSellerApp, doSellerAppStop } from "./flow-seller-app.js";
 
 // ---- Xử lý lệnh từ C# -----------------------------------------------------
 
@@ -131,10 +125,6 @@ async function handleCommand(cmd) {
     case "checkProduct":       await doCheckProduct(cmd); return;
     case "cancelSyncProducts": await doCancelSyncProducts(cmd); return;
     case "openProductList":    await doOpenProductList(); return;
-    // "Quản lý SP" (app nhờ extension Product Man trong cửa sổ xem chạy Đồng bộ SP / gắn video cho shop đang mở). Hai hàm KHÔNG BAO GIỜ ném và KHÔNG gửi `error` (kết cục là MỘT gói pageData sellerAppKetQua);
-    // lệnh chạy rất lâu (gắn video nhiều giờ) nên handler KHÔNG được chặn `sellerAppStop` — nhiều lệnh chạy chen nhau (như cancelSyncProducts).
-    case "sellerApp":          await doSellerApp(cmd); return;
-    case "sellerAppStop":      await doSellerAppStop(cmd); return;
 
     // ⚠ LƯỚI CHO MỌI LỆNH TƯƠNG LAI — ĐỪNG XOÁ, kể cả khi mọi lệnh hiện có đều đã đăng ký.
     //

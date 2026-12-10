@@ -254,16 +254,12 @@ public sealed partial class ShellViewModel : ObservableObject
             // trên: chỉ có nghĩa ở màn "Tài khoản".
             var oKmGroup = TaoNhomKhuyenMai(acc.MoFormKmCommand);
 
-            // Nhóm "Sản phẩm" — mở form "Quản lý SP" (Đồng bộ SP / Sync video lần lượt từng shop qua cửa sổ xem). Cùng luật bật/tắt: chỉ có nghĩa ở màn "Tài khoản".
-            var oSpGroup = TaoNhomSanPham(acc.MoFormQuanLySpCommand);
-
             ordersTab = new RibbonTab("Shopee", new List<RibbonGroup>
             {
                 new RibbonGroup("Màn hình", new object[] { oAccounts, oOrders, oStatistics }),
                 oActionGroup,
                 oOptionGroup,
                 oKmGroup,
-                oSpGroup,
             });
 
             // Nối bật/tắt 2 nhóm với màn đang chọn: CHỈ màn "Tài khoản" (SelectedNavIndex==0) → bật; các màn
@@ -276,7 +272,6 @@ public sealed partial class ShellViewModel : ObservableObject
                 oActionGroup.IsEnabled = onAccounts;
                 oOptionGroup.IsEnabled = onAccounts;
                 oKmGroup.IsEnabled = onAccounts;
-                oSpGroup.IsEnabled = onAccounts;
             }
             SyncOrdersActionGroups();
             ordersMain.PropertyChanged += (_, e) =>
@@ -433,16 +428,5 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             new RibbonActionItem("KM của Shop", "IconAdd", moFormKm,
                 "Tạo chương trình khuyến mãi hàng loạt cho mọi shop của tài khoản đang chọn"),
-        });
-
-    /// <summary>
-    /// Dựng nhóm ribbon "Sản phẩm" của tab Shopee (một nút "Quản lý SP" → form Đồng bộ SP / Sync video chạy lần lượt từng shop qua cửa sổ xem).
-    /// <para>Tách thành factory <c>internal static</c> để test được không cần dựng cả <see cref="ShellViewModel"/> (cùng lý do với <see cref="TaoNhomKhuyenMai"/>). Icon <c>IconSync</c> ("Đồng bộ") theo bảng ánh xạ ở <c>Themes/Icons.xaml</c>.</para>
-    /// </summary>
-    internal static RibbonGroup TaoNhomSanPham(ICommand moFormQuanLySp)
-        => new("Sản phẩm", new object[]
-        {
-            new RibbonActionItem("Quản lý SP", "IconSync", moFormQuanLySp,
-                "Đồng bộ SP / Sync video lần lượt từng shop của tài khoản đang chọn (chạy trong cửa sổ xem, check đơn vẫn chạy)"),
         });
 }

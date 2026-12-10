@@ -93,10 +93,9 @@ internal static class ProductManExtension
     /// <param name="hub">Cấu hình Hub đang dùng; null = Hub chưa cấu hình → file cấu hình chỉ có chế độ im lặng (không url/token).</param>
     /// <param name="gocTam">Thư mục tạm gốc (mặc định <c>%TEMP%</c>) — chỉ test truyền.</param>
     /// <param name="thuMucGoc">Tên thư mục gốc chứa bản chép theo làn (<see cref="LanCauNoi.GocTamProductMan"/>); null = gốc của làn Chính.</param>
-    /// <param name="appDriveKey">Khoá "Quản lý SP" (16–128 ký tự [0-9a-f]) cho phép app điều khiển extension qua <c>window.postMessage</c> — CHỈ cửa sổ xem (cùng <paramref name="deleteCheck"/>); null / sai dạng ⇒ không ghi (làn Chính KHÔNG BAO GIỜ có khoá).</param>
     /// <param name="deleteCheck">Ghi thêm <c>deleteCheck: true</c> — CHỈ cho cửa sổ xem (làn <see cref="LanCauNoi.Xem"/>): extension được tự hỏi Hub "shop này có yêu cầu xoá SP đang chờ không" khi vào shop dù đang im lặng.</param>
     internal static string? ChepBanMoi(string? srcDir, HubExtensionConfig? hub, Action<string>? log, string? gocTam = null,
-        string? thuMucGoc = null, bool deleteCheck = false, string? appDriveKey = null)
+        string? thuMucGoc = null, bool deleteCheck = false)
     {
         if (string.IsNullOrWhiteSpace(srcDir))
         {
@@ -113,7 +112,7 @@ internal static class ProductManExtension
             // đường dẫn) trong hồ sơ bền — đường dẫn mới ⇒ ID mới ⇒ SW mới tinh + chrome.storage.local rỗng.
             var dest = Path.Combine(baseDir, "sync-" + Guid.NewGuid().ToString("N"));
             OrdersBridgeLauncher.CopyDirectory(srcDir, dest, LaThuMucKhongCanChay);
-            if (!GhiCauHinh(dest, hub, log, deleteCheck, appDriveKey))
+            if (!GhiCauHinh(dest, hub, log, deleteCheck))
             {
                 return null;
             }
@@ -160,7 +159,7 @@ internal static class ProductManExtension
     /// có cấu hình Hub hợp lệ VÀ URL nằm trong host_permissions của manifest bản chép. Trả <c>false</c> nếu không ghi nổi file: lúc đó phía gọi KHÔNG
     /// nạp Product Man (thiếu công tắc thì nó tự gọi Shopee + Hub ở mỗi lần nạp trang — rủi ro captcha cho luồng check đơn đang chạy thật). Không ném; nhật ký chỉ có URL.
     /// </summary>
-    private static bool GhiCauHinh(string dest, HubExtensionConfig? hub, Action<string>? log, bool deleteCheck = false, string? appDriveKey = null)
+    private static bool GhiCauHinh(string dest, HubExtensionConfig? hub, Action<string>? log, bool deleteCheck = false)
     {
         string? url = null;
         string? token = null;
@@ -187,7 +186,7 @@ internal static class ProductManExtension
 
         try
         {
-            File.WriteAllText(Path.Combine(dest, TenFileCauHinh), DungNoiDungCauHinh(url, token, deleteCheck, appDriveKey), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dest, TenFileCauHinh), DungNoiDungCauHinh(url, token, deleteCheck), new UTF8Encoding(false));
         }
         catch (Exception ex)
         {
@@ -208,31 +207,14 @@ internal static class ProductManExtension
     /// <para><paramref name="deleteCheck"/> = true (CHỈ cửa sổ xem): thêm <c>deleteCheck: true</c> ngay sau <c>quietAuto</c> — cho phép extension tự hỏi Hub yêu cầu xoá SP của shop khi vào shop (check đơn không còn tự xoá;
     /// việc xoá chỉ làm ở cửa sổ xem). false ⇒ KHÔNG ghi khoá này (bản byte-y-hệt cũ — extension coi vắng = im lặng hoàn toàn).</para>
     /// </summary>
-    internal static string DungNoiDungCauHinh(string? url, string? token, bool deleteCheck = false, string? appDriveKey = null)
-    {
-        // Khoá chỉ đi cùng deleteCheck (cửa sổ xem) và phải đúng dạng extension chấp nhận (khớp APP_DRIVE_KEY_RE) — khác ⇒ bản byte-y-hệt cũ.
-        if (deleteCheck && KhoaDieuKhienHopLe(appDriveKey))
-        {
-            return url is null || token is null
-                ? JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true, appDriveKey })
-                : JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true, appDriveKey, url, token });
-        }
-
-        return (url is null || token is null, deleteCheck) switch
+    internal static string DungNoiDungCauHinh(string? url, string? token, bool deleteCheck = false)
+        => (url is null || token is null, deleteCheck) switch
         {
             (true, false) => JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true }),
             (true, true) => JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true }),
             (false, false) => JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, url, token }),
             (false, true) => JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true, url, token }),
         };
-    }
-
-    /// <summary>PURE — khoá điều khiển đúng dạng 16–128 ký tự [0-9a-f] (chữ thường) như <c>APP_DRIVE_KEY_RE</c> của extension.</summary>
-    internal static bool KhoaDieuKhienHopLe(string? khoa)
-        => khoa is { Length: >= 16 and <= 128 } && khoa.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
-
-    /// <summary>Sinh khoá điều khiển mới (32 hex ngẫu nhiên an toàn mật mã).</summary>
-    internal static string SinhKhoaDieuKhien() => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
     /// <summary>
     /// PURE — URL Hub về dạng gốc <c>scheme://host[:port]</c> mà extension chấp nhận (khớp <c>normalizeHubUrl</c> trong
