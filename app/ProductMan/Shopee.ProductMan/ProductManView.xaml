@@ -667,6 +667,10 @@
                                          Visibility="{Binding IsUnsoldCustom, Converter={StaticResource BoolToVis}}"
                                          AutomationProperties.Name="Số ngày không bán được" ToolTip="{Binding UnsoldCustomDaysHint, Mode=OneWay}" />
                             </WrapPanel>
+                            <!-- Lọc SP trùng SKU (2026-12-10: chuyển từ thanh lọc trên lưới xuống đây cho dễ thấy). Không phụ thuộc ghép shop check đơn nên nằm NGOÀI WrapPanel mờ ở trên. -->
+                            <CheckBox Margin="0,6,0,0" Content="Lọc SP trùng SKU" IsChecked="{Binding ShopeeDuplicatesOnly}"
+                                      AutomationProperties.Name="Lọc SP trùng SKU"
+                                      ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước), trong tab trạng thái đang chọn" />
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldDisabledHint}"
                                        Visibility="{Binding UnsoldDisabledHint, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
                             <TextBlock FontWeight="Medium" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding UnsoldSummary}"
@@ -745,7 +749,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,0,0,8" Text="{Binding ShopeeProductsStatus}" />
-                    <!-- Thanh lọc phía trên lưới: Tên / SKU (gõ tới đâu lọc tới đó) + SKU trùng + Làm mới. -->
+                    <!-- Thanh lọc phía trên lưới: Tên / SKU (gõ tới đâu lọc tới đó) + Làm mới. Ô "Lọc SP trùng SKU" nằm ở cột giữa, dưới ô lọc "không bán được". -->
                     <Grid Grid.Row="1" Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -761,9 +765,7 @@
                         <TextBlock Grid.Column="2" Text="SKU" VerticalAlignment="Center" Margin="12,0,6,0" />
                         <TextBox Grid.Column="3" Text="{Binding ShopeeSkuFilter, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Lọc theo SKU hoặc itemId"
                                  ToolTip="SKU / itemId (mới hoặc gốc) chứa chuỗi này" />
-                        <CheckBox Grid.Column="4" Content="Chỉ SKU trùng" IsChecked="{Binding ShopeeDuplicatesOnly}" Margin="12,0,12,0"
-                                  VerticalAlignment="Center" ToolTip="Chỉ hiện SP có SKU trùng với SP khác còn trên shop (đẩy trùng từ trước)" />
-                        <Button Grid.Column="5" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
+                        <Button Grid.Column="5" Margin="12,0,0,0" Command="{Binding RefreshSyncScreenCommand}" Content="Làm mới"
                                 AutomationProperties.Name="Làm mới shop và SP trên Shopee" />
                     </Grid>
                     <ListView Grid.Row="2" ItemsSource="{Binding ShopeeProducts}" AutomationProperties.Name="SP trên Shopee">
