@@ -85,6 +85,12 @@ const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(),
     cancelVideo: () => { calls.push("cancel"); return { ok: true }; },
     stopVideo: async () => { calls.push("stop"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
     videoGet: async () => ({ active: false, report: null }),
+    prepareDelete: async () => { calls.push("prepareDelete"); return { ok: true, empty: false, summary: { planId: "dp-1", count: 42, shopName: "Shop A", shopId: "777" } }; },
+    liveDeletePlan: () => ({ planId: "dp-1", count: 42 }),
+    confirmDelete: async (typed, planId) => { calls.push(["confirmDelete", typed, planId]); return { ok: true, stopped: false, text: "✓ Đã xoá 42/42 bản nháp của Shop A (shop_id 777); còn 0 bản nháp." }; },
+    cancelDelete: () => { calls.push("cancelDelete"); return { ok: true }; },
+    stopDelete: () => { calls.push("stopDelete"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
+    deleteGet: () => ({ running: true, progress: "Đang xoá lô 2/5" }),
     ...ops,
   };
   const drive = Drive.create({ win, getKey: async () => key, ops: o, storage, ...(now ? { now } : {}) });
@@ -437,4 +443,102 @@ test("L2: cờ dừng-trước hết hạn sau 30 giây (videoStart muộn khôn
   dong.ms += 31_000;
   const a = lenh("videoStart"); await t.win.ban(a);
   assert.deepEqual([traLoi(t.win, a.id).ok, traLoi(t.win, a.id).started], [true, true]);
+});
+
+// ───────────────────────────── Xoá bản nháp tự động (plan 2026-12-10) ─────────────────────────────
+
+const hoi = async (t, cmd) => { const m = lenh(cmd); await t.win.ban(m); return traLoi(t.win, m.id); };
+
+test("deleteDraftsStart: tái dùng prepareDelete + confirmDelete, tự xác nhận bằng CHÍNH số đếm + planId của kế hoạch (không ai gõ số); trả ngay started; status xong ⇒ success + số đếm", async () => {
+  const t = dungDrive();
+  const s = await hoi(t, "deleteDraftsStart");
+  assert.deepEqual([s.ok, s.started], [true, true]);
+  await settle();
+  assert.deepEqual(t.calls, ["prepareDelete", ["confirmDelete", "42", "dp-1"]]);       // typed = String(count), planId = planId của kế hoạch vừa lập
+  const r = await hoi(t, "deleteDraftsStatus");
+  assert.deepEqual([r.done, r.running, r.success, r.nothing, r.count], [true, false, true, false, 42]);
+  assert.match(r.text, /Đã xoá 42\/42/);
+});
+
+test("deleteDraftsStart: shop KHÔNG có bản nháp ⇒ nothing (không gọi confirmDelete) với chữ 'không có bản nháp'", async () => {
+  const t = dungDrive({ ops: { prepareDelete: async () => ({ ok: true, empty: true, text: "Shop A (shop_id 777) không có bản nháp nào để xoá." }) } });
+  await hoi(t, "deleteDraftsStart"); await settle();
+  assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"));
+  const r = await hoi(t, "deleteDraftsStatus");
+  assert.deepEqual([r.done, r.success, r.nothing, r.count], [true, true, true, 0]);
+  assert.match(r.text, /không có bản nháp/);
+});
+
+test("deleteDraftsStart: kế hoạch bị thay / hết hạn giữa prepare và confirm (planId lệch hoặc không còn) ⇒ KHÔNG xoá, failed", async () => {
+  for (const live of [() => null, () => ({ planId: "dp-KHAC", count: 42 }), () => ({ planId: "dp-1", count: 0 })]) {
+    const t = dungDrive({ ops: { liveDeletePlan: live } });
+    await hoi(t, "deleteDraftsStart"); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"));
+    const r = await hoi(t, "deleteDraftsStatus");
+    assert.deepEqual([r.done, r.success], [true, false]);
+    assert.match(r.reason, /không còn hiệu lực/);
+  }
+});
+
+test("deleteDraftsStart: lỗi lập kế hoạch ⇒ failed + loai; confirmDelete từ chối / đã dừng ⇒ failed, KHÔNG thành công giả", async () => {
+  for (const [error, loai] of [["Shopee trả HTTP 429 quá nhiều yêu cầu", "rate-limit"], ["rơi trang /verify/traffic", "captcha"], ["phiên Shopee chưa đăng nhập", "login"], ["lỗi lạ", "other"]]) {
+    const t = dungDrive({ ops: { prepareDelete: async () => ({ ok: false, error }) } });
+    await hoi(t, "deleteDraftsStart"); await settle();
+    const r = await hoi(t, "deleteDraftsStatus");
+    assert.deepEqual([r.done, r.success, r.reason, r.loai], [true, false, error, loai], error);
+  }
+  const tc = dungDrive({ ops: { confirmDelete: async () => ({ ok: false, error: "kế hoạch xoá đã quá hạn (3 phút)", text: "✗ kế hoạch xoá đã quá hạn (3 phút)" }) } });
+  await hoi(tc, "deleteDraftsStart"); await settle();
+  const rc = await hoi(tc, "deleteDraftsStatus");
+  assert.deepEqual([rc.success, rc.loai], [false, "other"]);
+  const td = dungDrive({ ops: { confirmDelete: async () => ({ ok: true, stopped: true, text: "Đã dừng: đã xoá 10, còn 32 bản nháp" }) } });
+  await hoi(td, "deleteDraftsStart"); await settle();
+  assert.equal((await hoi(td, "deleteDraftsStatus")).success, false);
+});
+
+test("deleteDraftsStatus: đang xoá ⇒ running + chữ tiến độ của content; sau khi trang tải lại giữa chừng (instance khác) ⇒ bị ngắt, không thành công giả", async () => {
+  let tha; const cho = new Promise((r) => { tha = r; });
+  const t = dungDrive({ ops: { confirmDelete: async () => { await cho; return { ok: true, text: "xong" }; } } });
+  await hoi(t, "deleteDraftsStart"); await settle();
+  const r = await hoi(t, "deleteDraftsStatus");
+  assert.deepEqual([r.running, r.done, r.phase, r.text, r.count], [true, false, "deleting", "Đang xoá lô 2/5", 42]);
+  // lệnh start gửi lại khi lượt của CHÍNH instance đang chạy ⇒ đã nhận, không chạy thêm đường ống
+  const lai = await hoi(t, "deleteDraftsStart");
+  assert.deepEqual([lai.ok, lai.started, lai.already], [true, true, true]);
+  assert.equal(t.calls.filter((c) => c === "prepareDelete").length, 1);
+  // trang tải lại: instance mới đọc cùng storage
+  const sau = dungDrive({ storage: t.storage });
+  const q = await hoi(sau, "deleteDraftsStatus");
+  assert.deepEqual([q.done, q.success], [true, false]);
+  assert.match(q.reason, /tải lại giữa lúc xoá/);
+  tha(); await settle();
+});
+
+test("deleteDraftsStop: lúc lập kế hoạch ⇒ cancelDelete + failed; lúc đang xoá ⇒ stopDelete; sai khoá ⇒ im lặng", async () => {
+  let tha; const cho = new Promise((r) => { tha = r; });
+  const t = dungDrive({ ops: { prepareDelete: async () => { await cho; return { ok: false, error: "đã huỷ trong lúc đọc" }; } } });
+  await hoi(t, "deleteDraftsStart");
+  const s1 = await hoi(t, "deleteDraftsStop");
+  assert.ok(t.calls.includes("cancelDelete"));
+  assert.equal(s1.ok, true);
+  tha(); await settle();
+  const t2 = dungDrive({ ops: { confirmDelete: () => new Promise(() => {}) } });
+  await hoi(t2, "deleteDraftsStart"); await settle();
+  const s2 = await hoi(t2, "deleteDraftsStop");
+  assert.ok(t2.calls.includes("stopDelete"));
+  assert.equal(s2.ok, true);
+  const t3 = dungDrive();
+  await t3.win.ban(lenh("deleteDraftsStart", { khoa: "f".repeat(32) }));
+  await t3.win.ban(lenh("deleteDraftsStatus", { khoa: "f".repeat(32) }));
+  assert.deepEqual(t3.win.posted, []);
+  assert.deepEqual(t3.calls, []);
+});
+
+test("content.js nối ops xoá bản nháp vào ĐÚNG hàm của nút bấm tay (prepareDelete / confirmDelete / cancelDelete / stopDelete), không lõi xoá mới", () => {
+  const nho = CONTENT.slice(CONTENT.indexOf("__shopeeSellerAppDrive?.create"));
+  assert.ok(nho.includes("prepareDelete: () => prepareDelete()"));
+  assert.ok(nho.includes("confirmDelete: (typed, planId) => confirmDelete(typed, planId)"));
+  assert.ok(nho.includes("cancelDelete: () => cancelDelete()"));
+  assert.ok(nho.includes("stopDelete: () => stopDelete()"));
+  assert.ok(!/postJson|deleteDrafts\(/.test(DRIVE), "app-drive.js không được tự gọi lõi xoá / POST");
 });

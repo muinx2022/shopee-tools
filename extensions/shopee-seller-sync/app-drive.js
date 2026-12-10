@@ -7,7 +7,7 @@
 // với mọi tin. Tin lạ / sai khoá / sai nguồn ⇒ BỎ QUA im lặng (không trả lời gì: không cho trang dò khoá). Trang Shopee có thể thấy tin postMessage kể cả khoá — chấp nhận: lệnh chỉ làm những việc người dùng
 // tự bấm được, và khoá đổi mỗi lần mở cửa sổ xem.
 //
-// Lệnh (cmd): ping · syncStart · syncStatus · videoStart · videoStatus · videoStop. Việc dài (đồng bộ, lập kế hoạch video) chạy NỀN trong trang; `…Start` trả NGAY `{ok:true, started:true}`,
+// Lệnh (cmd): ping · syncStart · syncStatus · videoStart · videoStatus · videoStop · deleteDraftsStart · deleteDraftsStatus · deleteDraftsStop. Việc dài (đồng bộ, lập kế hoạch video) chạy NỀN trong trang; `…Start` trả NGAY `{ok:true, started:true}`,
 // kết cục đọc bằng `…Status` (trang đổi URL liên tục khi gắn video nên không giữ được một lời hứa dài qua các lần chuyển trang). Trạng thái lượt gần nhất nằm trong sessionStorage của tab:
 // sống qua tải lại trang; một lượt "đang chạy" mà trang đã được nạp lại (instance khác) coi là bị ngắt.
 //
@@ -17,6 +17,7 @@
 
   const SYNC_KEY = "seller-sync-appdrive-sync";
   const VIDEO_KEY = "seller-sync-appdrive-video";
+  const DELETE_KEY = "seller-sync-appdrive-delete";
 
   const STOP_TRUOC_MS = 30_000;
 
@@ -45,7 +46,8 @@
    * @param {object} o
    * @param {object} o.win        cửa sổ trang: addEventListener / postMessage (+ location.origin).
    * @param {() => Promise<string|null>} o.getKey   khoá hợp lệ của cửa sổ này, hoặc null (không được điều khiển).
-   * @param {object} o.ops        việc thật của content.js: url(), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet().
+   * @param {object} o.ops        việc thật của content.js: url(), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
+   *                              prepareDelete(), liveDeletePlan() → {planId, count}|null, confirmDelete(typed, planId), cancelDelete(), stopDelete(), deleteGet() → {running, progress}.
    * @param {{get:(k:string)=>string|null,set:(k:string,v:string)=>void}} o.storage  sessionStorage (đã bọc try).
    * @param {() => number} [o.now]
    */
@@ -148,6 +150,58 @@
       return { ok: r?.ok === true, text: r?.text ?? null };
     };
 
+    // ── xoá TOÀN BỘ bản nháp của shop (Xoá bản nháp tự động) ──
+    // Tái dùng ĐÚNG lõi của nút bấm tay: prepareDelete() (đọc hết nháp + live, lập kế hoạch có planId) rồi confirmDelete(typed, planId). Người gõ số được thay bằng CHÍNH số đếm + planId của kế hoạch vừa lập
+    // (app đã hỏi xác nhận MỘT lần ở phía C# trước khi chạy). Không có lõi xoá mới: mọi kiểm tra (kế hoạch quá hạn, shop đổi, id trùng SP đang hoạt động bị loại) vẫn do content.js / sync-core.js làm.
+    const failDelete = (reason) => write(DELETE_KEY, { state: "failed", inst, reason: String(reason ?? "không rõ lý do"), loai: classifyError(reason), at: now() });
+    const deletePipeline = async () => {
+      const p = await ops.prepareDelete();
+      if (!p?.ok) { failDelete(p?.error); return; }
+      if (p.empty === true || !(p.summary?.count > 0)) { write(DELETE_KEY, { state: "nothing", inst, text: typeof p.text === "string" ? p.text : "Shop không có bản nháp nào để xoá", at: now() }); return; }
+      // planId + số đếm của CHÍNH kế hoạch đang giữ trong trang (không tin số nào khác): kế hoạch đã bị thay / quá hạn ⇒ không xoá.
+      const live = ops.liveDeletePlan();
+      if (!live || typeof live.planId !== "string" || live.planId !== p.summary.planId || !(live.count > 0)) { failDelete("kế hoạch xoá bản nháp không còn hiệu lực (đã quá hạn hoặc bị thay) — không xoá gì"); return; }
+      write(DELETE_KEY, { state: "deleting", inst, count: live.count, at: now() });   // ghi TRƯỚC khi xác nhận: xong lệnh ghi sau còn kịp, nhưng nếu trang tải lại giữa chừng thì lượt bị coi là ngắt
+      const c = await ops.confirmDelete(String(live.count), live.planId);
+      const text = typeof c?.text === "string" ? c.text : null;
+      if (c?.ok === true && c.stopped !== true) { write(DELETE_KEY, { state: "done", inst, count: live.count, text, at: now() }); return; }
+      failDelete(c?.stopped === true ? (text ?? "đã dừng theo yêu cầu") : (c?.error ?? text ?? "xoá bản nháp không thành công"));
+    };
+    const deleteStart = async () => {
+      const st = read(DELETE_KEY);
+      if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };   // lệnh trước bị mất câu trả lời rồi app gửi lại
+      write(DELETE_KEY, { state: "preparing", inst, at: now() });
+      deletePipeline().catch((e) => failDelete(msgOf(e)));
+      return { ok: true, started: true };
+    };
+    const deleteStatus = async () => {
+      const st = read(DELETE_KEY);
+      if (!st) return { ok: true, running: false, done: false };
+      switch (st.state) {
+        case "preparing":
+          if (st.inst === inst) return { ok: true, running: true, done: false, phase: "preparing", text: ops.text() };
+          return { ok: true, running: false, done: true, success: false, reason: "trang tải lại giữa lúc lập kế hoạch xoá — lượt bị ngắt (chưa xoá gì)", loai: "other" };
+        case "deleting": {
+          if (st.inst === inst) { const g = ops.deleteGet?.() ?? {}; return { ok: true, running: true, done: false, phase: "deleting", text: g.progress ?? ops.text(), count: st.count ?? null }; }
+          return { ok: true, running: false, done: true, success: false, reason: "trang tải lại giữa lúc xoá bản nháp — lượt bị ngắt (có thể đã xoá một phần)", loai: "other" };
+        }
+        case "nothing":
+          return { ok: true, running: false, done: true, success: true, nothing: true, count: 0, text: st.text ?? null };
+        case "done":
+          return { ok: true, running: false, done: true, success: true, nothing: false, count: st.count ?? null, text: st.text ?? null };
+        case "failed":
+          return { ok: true, running: false, done: true, success: false, reason: st.reason ?? "không rõ lý do", loai: st.loai ?? "other" };
+        default:
+          return { ok: true, running: false, done: false };
+      }
+    };
+    const deleteStop = async () => {
+      const st = read(DELETE_KEY);
+      if (st?.state === "preparing" && st.inst === inst) { ops.cancelDelete(); failDelete("đã dừng theo yêu cầu của app"); return { ok: true, text: "Đã huỷ lúc lập kế hoạch xoá." }; }
+      const r = ops.stopDelete();   // đang xoá: lô đang gửi dở chạy xong, từ lô sau không gửi gì
+      return { ok: r?.ok === true, text: r?.text ?? null };
+    };
+
     const dispatch = async (cmd) => {
       switch (cmd) {
         case "ping": return { ok: true, shopId: shopIdOfUrl(ops.url()) };
@@ -156,6 +210,9 @@
         case "videoStart": return videoStart();
         case "videoStatus": return videoStatus();
         case "videoStop": return videoStop();
+        case "deleteDraftsStart": return deleteStart();
+        case "deleteDraftsStatus": return deleteStatus();
+        case "deleteDraftsStop": return deleteStop();
         default: return null;      // lệnh lạ: im lặng
       }
     };
@@ -185,5 +242,5 @@
     return { instanceId: inst, onMessage, dispatch };
   };
 
-  globalThis.__shopeeSellerAppDrive = { create, classifyError, shopIdOfUrl, SYNC_KEY, VIDEO_KEY };
+  globalThis.__shopeeSellerAppDrive = { create, classifyError, shopIdOfUrl, SYNC_KEY, VIDEO_KEY, DELETE_KEY };
 })();

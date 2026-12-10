@@ -182,3 +182,54 @@ public sealed partial class RibbonToggleItem : ObservableObject
         }
     }
 }
+
+/// <summary>Một lựa chọn trong <see cref="RibbonComboItem"/>: nhãn hiện + giá trị gắn kèm (vd id tài khoản).</summary>
+public sealed record RibbonChoice(object? Value, string Label);
+
+/// <summary>
+/// Ô CHỌN (combo) trên ribbon: nhãn nhỏ phía trên + ô thả xuống. Chỉ là lớp trình bày — danh sách lựa chọn và lựa chọn hiện tại do ViewModel nguồn nạp (<see cref="SetOptions"/>) / đọc (<see cref="Selected"/>).
+/// Dùng cho ô "Tài khoản" của nhóm "Tự động" ở tab Product Man.
+/// </summary>
+public sealed partial class RibbonComboItem : ObservableObject
+{
+    public RibbonComboItem(string title, string? toolTip = null)
+    {
+        Title = title;
+        ToolTip = toolTip;
+    }
+
+    public string Title { get; }
+
+    public string? ToolTip { get; }
+
+    /// <summary>Các lựa chọn hiện có (nạp lại bằng <see cref="SetOptions"/>).</summary>
+    public System.Collections.ObjectModel.ObservableCollection<RibbonChoice> Options { get; } = new();
+
+    /// <summary>Lựa chọn đang chọn; null = chưa chọn.</summary>
+    [ObservableProperty] private RibbonChoice? _selected;
+
+    /// <summary>Giá trị gắn với lựa chọn đang chọn; null = chưa chọn.</summary>
+    public object? SelectedValue => Selected?.Value;
+
+    partial void OnSelectedChanged(RibbonChoice? value) => OnPropertyChanged(nameof(SelectedValue));
+
+    /// <summary>
+    /// Nạp lại danh sách. Giữ lựa chọn cũ nếu giá trị của nó còn trong danh sách mới; không thì chọn phần tử có giá trị <paramref name="uuTien"/> (nếu có), không nữa thì để trống.
+    /// </summary>
+    public void SetOptions(IEnumerable<RibbonChoice> options, object? uuTien = null)
+    {
+        var giu = SelectedValue;
+        Options.Clear();
+        foreach (var o in options) Options.Add(o);
+        Selected = Find(giu) ?? Find(uuTien);
+    }
+
+    private RibbonChoice? Find(object? value)
+    {
+        if (value is null) return null;
+        foreach (var o in Options)
+            if (Equals(o.Value, value)) return o;
+        return null;
+    }
+}
+

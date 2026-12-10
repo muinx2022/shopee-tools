@@ -84,6 +84,9 @@ public sealed class ProductManModule
     /// <summary>Máy chủ video đang nghe? (test)</summary>
     internal bool VideoServerRunning => _videoServer is not null;
 
+    /// <summary>Product Man đã khởi động xong và máy chủ video 127.0.0.1:17890 đang chạy — điều kiện để "Gắn video" tự động (extension gọi máy chủ này). Ribbon "Tự động" kiểm trước khi chạy.</summary>
+    public bool VideoReady => IsRunning && VideoServerRunning;
+
     /// <summary>Khởi động (gọi trên luồng UI, idempotent). Không ném.</summary>
     public void Init()
     {

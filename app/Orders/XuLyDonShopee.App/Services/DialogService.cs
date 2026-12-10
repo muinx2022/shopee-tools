@@ -151,4 +151,35 @@ public static class DialogService
         dlg.ShowDialog();
         return dlg.DaBamChay;
     }
+
+    private static QuanLySpWindow? _quanLySpWin;
+
+    /// <summary>
+    /// Hiện form "Quản lý SP" — cửa sổ KHÔNG modal (<c>Show</c>, không <c>ShowDialog</c>): lượt chạy kéo dài hàng giờ, người dùng vẫn làm việc khác trên app. Đã có cửa sổ của CHÍNH VM này ⇒ chỉ khôi phục + đưa lên trước.
+    /// Chưa gán cửa sổ chính ⇒ không làm gì.
+    /// </summary>
+    public static void ShowQuanLySp(QuanLySpViewModel vm)
+    {
+        if (MainWindow is null)
+        {
+            return;
+        }
+
+        if (_quanLySpWin is { IsLoaded: true } cu)
+        {
+            // Cửa sổ cũ của một VM KHÁC (mở form cho tài khoản khác khi form cũ đang rảnh): gắn VM mới vào CHÍNH cửa sổ đó — nếu để nguyên, nút của nó gọi VM cũ và không làm gì.
+            if (!ReferenceEquals(cu.DataContext, vm)) { cu.DataContext = vm; }
+            if (cu.WindowState == WindowState.Minimized) { cu.WindowState = WindowState.Normal; }
+            cu.Activate();
+            return;
+        }
+
+        var win = new QuanLySpWindow(vm) { Owner = MainWindow };
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_quanLySpWin, win)) { _quanLySpWin = null; }
+        };
+        _quanLySpWin = win;
+        win.Show();
+    }
 }

@@ -1768,7 +1768,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     return r;
   };
 
-  // "Quản lý SP": app Suite điều khiển Đồng bộ SP / gắn video qua window.postMessage (cổng + sổ trạng thái ở app-drive.js). Việc thật đi ĐÚNG hàm của nút bấm tay (run / prepareVideo / confirmVideo…).
+  // "Tự động Product Man": app Suite điều khiển Đồng bộ SP / gắn video / xoá bản nháp qua window.postMessage (cổng + sổ trạng thái ở app-drive.js). Việc thật đi ĐÚNG hàm của nút bấm tay (run / prepareVideo / confirmVideo…).
   // Không có khoá (mọi Brave ngoài cửa sổ xem của app) ⇒ getKey trả null ⇒ mọi tin bị bỏ im lặng.
   globalThis.__shopeeSellerAppDrive?.create({
     win: globalThis,
@@ -1786,6 +1786,12 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       confirmVideo: (planId, o) => confirmVideo(planId, o),
       cancelVideo: () => cancelVideo(),
       stopVideo: () => stopVideo(),
+      prepareDelete: () => prepareDelete(),
+      liveDeletePlan: () => { const p = livePending(); return p?.kind === "delete" ? { planId: p.plan.planId, count: p.plan.items.length } : null; },
+      confirmDelete: (typed, planId) => confirmDelete(typed, planId),
+      cancelDelete: () => cancelDelete(),
+      stopDelete: () => stopDelete(),
+      deleteGet: () => ({ running: deleteSession.running, progress: deleteSession.progress ? progressText(deleteSession.progress) : null }),
       videoGet: async () => { try { const r = await send({ type: "SELLER_VIDEO_GET" }); return r && typeof r === "object" ? r : null; } catch (_) { return null; } },
     },
   });

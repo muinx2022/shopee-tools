@@ -751,25 +751,8 @@
                                         <TextBlock Text="Chạy Flash Sale (THẬT)" Style="{StaticResource btnLabel}" />
                                     </StackPanel>
                                 </Button>
-                                <!-- "Mở list shop": đi ĐÚNG luồng chạy tài khoản nhưng dừng ở trang chọn shop rồi
-                                     ĐỂ NGUYÊN cửa sổ Brave cho người dùng thao tác tay.
-                                     Khai SAU "Đóng cửa sổ" nên nằm BÊN TRÁI nó (DockPanel: khai trước = ra mép
-                                     ngoài cùng) — thứ tự đọc trái→phải là [Mở list shop] [Đóng cửa sổ].
-                                     IsEnabled theo CanRun (đang xem 1 tài khoản ĐÃ LƯU) chứ KHÔNG theo "có phiên
-                                     đang chạy hay không": lý do từ chối nói bằng nhật ký + dòng trạng thái, nút mờ
-                                     câm thì người dùng không biết vì sao. -->
-                                <Button x:Name="MoListShopButton" DockPanel.Dock="Right"
-                                        Style="{StaticResource secondary}"
-                                        Command="{Binding MoListShopCommand}"
-                                        IsEnabled="{Binding CanRun}"
-                                        ToolTip="Mở Brave bằng hồ sơ RIÊNG cho xem của tài khoản này (khác hồ sơ check đơn) → SSO → trang chọn shop rồi dừng. Check đơn / KM / Flash vẫn chạy song song, KHÔNG bị dừng. Lần đầu phải đăng nhập (có thể chờ bạn nhập mã); lần sau giữ cookie. Nếu cửa sổ xem của tài khoản này ĐANG MỞ thì bấm nút chỉ đưa cửa sổ đó lên trước, KHÔNG mở lại (muốn mở mới thì bấm Đóng cửa sổ trước).">
-                                    <StackPanel Orientation="Horizontal">
-                                        <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
-                                        <TextBlock Text="Mở list shop" Style="{StaticResource btnLabel}" />
-                                    </StackPanel>
-                                </Button>
                                 <!-- "Đồng bộ SP ngay" (30/11/2026): CHỈ ĐẶT YÊU CẦU vào DB cho mọi shop của tài khoản; vòng check đơn đọc SP của từng
-                                     shop khi tới lượt (không mở trình duyệt riêng, không ngắt/đánh thức vòng). Khai SAU "Mở list shop" nên nằm BÊN TRÁI nó.
+                                     shop khi tới lượt (không mở trình duyệt riêng, không ngắt/đánh thức vòng). Khai SAU "Đóng cửa sổ" nên nằm BÊN TRÁI nó. ("Mở list shop" đã chuyển sang ribbon tab Product Man, nhóm "Tự động" — plan 2026-12-10.)
                                      Cùng điều kiện CanRun (đang xem 1 tài khoản đã lưu); lý do từ chối nói ở dòng thông báo ngay dưới. -->
                                 <Button x:Name="DongBoSpNgayButton" DockPanel.Dock="Right" Margin="0,0,8,0"
                                         Style="{StaticResource secondary}"

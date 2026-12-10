@@ -92,7 +92,7 @@
             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <ItemsControl ItemsSource="{Binding SelectedTab.Groups}" Margin="6,8,6,6">
                     <ItemsControl.Resources>
-                        <!-- 3 loại item của ribbon: chọn theo KIỂU dữ liệu (DataTemplate ngầm định) -->
+                        <!-- 4 loại item của ribbon (nút điều hướng, nút hành động, toggle, ô chọn): chọn theo KIỂU dữ liệu (DataTemplate ngầm định) -->
 
                         <!-- Nút ĐIỀU HƯỚNG MÀN (icon trên, nhãn dưới; active giữ tint cam — DataTrigger IsActive
                              trong style `ribbonNav`) -->
@@ -127,6 +127,15 @@
                                           Content="{Binding Title}" ToolTip="{Binding ToolTip}"
                                           VerticalAlignment="Center" />
                             </Border>
+                        </DataTemplate>
+
+                        <!-- Ô CHỌN (combo): nhãn nhỏ trên + ô thả xuống, căn GIỮA chiều cao hàng nút (vd ô "Tài khoản" của nhóm "Tự động"). -->
+                        <DataTemplate DataType="{x:Type vm:RibbonComboItem}">
+                            <StackPanel Margin="6,0" VerticalAlignment="Center" ToolTip="{Binding ToolTip}">
+                                <TextBlock Style="{StaticResource ribbonLabel}" Text="{Binding Title}" Margin="0,0,0,4" />
+                                <ComboBox MinWidth="180" MaxWidth="260" ItemsSource="{Binding Options}"
+                                          SelectedItem="{Binding Selected, Mode=TwoWay}" DisplayMemberPath="Label" />
+                            </StackPanel>
                         </DataTemplate>
                     </ItemsControl.Resources>
 

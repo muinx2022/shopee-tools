@@ -85,13 +85,71 @@ public sealed class DisabledMoShopClient : IMoCuaSoXem
         Task.FromResult(MoShopResult.Local(MoShopCodes.NotRunning, ""));
 
     public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default) => Task.FromResult(false);
+
+    public IReadOnlyList<AutoAccount> ListAccounts() => Array.Empty<AutoAccount>();
+
+    public long? DefaultAccountId => null;
+
+    public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) =>
+        Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders));
+
+    public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default) =>
+        Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders));
+
+    public void CloseListShop() { }
+}
+
+/// <summary>Việc tự động Product Man chạy lần lượt từng shop của một tài khoản check đơn (ribbon Product Man → nhóm "Tự động").</summary>
+public enum AutoJob
+{
+    /// <summary>Đồng bộ SP (đọc SP đang bán của shop rồi đẩy lên Hub).</summary>
+    Sync,
+
+    /// <summary>Gắn video vào SP (bản nháp gắn xong được ĐĂNG). Cần máy chủ video của Product Man đang chạy.</summary>
+    Video,
+
+    /// <summary>Xoá TOÀN BỘ bản nháp của shop — KHÔNG hoàn tác. Người gọi phải hỏi xác nhận trước.</summary>
+    DeleteDrafts,
+}
+
+/// <summary>Tài khoản check đơn đã lưu (ô chọn ở ribbon). <paramref name="Name"/> = tên đăng nhập.</summary>
+public sealed record AutoAccount(long Id, string Name);
+
+/// <summary>Kết quả một lần bấm việc tự động: <paramref name="Started"/> = lượt đã thật sự chạy (false = bị từ chối: đang bận, tài khoản không hỗ trợ, check đơn chưa chạy…); <paramref name="Message"/> = câu tổng kết / lý do.</summary>
+public sealed record AutoRunResult(bool Started, string Message)
+{
+    /// <summary>Câu khi module check đơn không dựng được (bản <see cref="DisabledMoShopClient"/>).</summary>
+    public const string NoCheckOrders = "Module check đơn chưa chạy — không mở được list shop.";
+}
+
+/// <summary>
+/// Phần "Tự động" của Product Man nhìn từ module check đơn: danh sách tài khoản, mở / đóng list shop trên cửa sổ XEM, chạy một việc lần lượt từng shop.
+/// Shopee.ProductMan KHÔNG tham chiếu module check đơn — module đó cài qua adapter trong Shopee.App (<c>InProcessMoCuaSoXem</c>).
+/// Luật: một lượt tự động một lúc; chạy việc = đóng cửa sổ xem cũ → ĐỢI nó thoát hẳn → mở list shop → vòng từng shop → để list shop mở; KHÔNG dừng check đơn.
+/// </summary>
+public interface IAutoProductMan
+{
+    /// <summary>Các tài khoản check đơn đã lưu (theo thứ tự lưu).</summary>
+    IReadOnlyList<AutoAccount> ListAccounts();
+
+    /// <summary>Tài khoản đang chọn bên check đơn (mặc định của ô chọn); null = chưa chọn.</summary>
+    long? DefaultAccountId { get; }
+
+    /// <summary>"Mở list shop" cho tài khoản chỉ định (cửa sổ xem, dừng ở trang chọn shop). Không ném (trừ huỷ).</summary>
+    Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default);
+
+    /// <summary>Chạy một việc tự động cho tài khoản; xong khi hết shop / bị dừng / lỗi. <paramref name="onProgress"/> nhận câu tiến độ (luồng bất kỳ). <paramref name="ct"/> huỷ ⇒ dừng lượt (đóng cửa sổ xem). Không ném (trừ huỷ).</summary>
+    Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default);
+
+    /// <summary>"Đóng list shop": đóng cửa sổ xem (đang chạy việc tự động thì dừng luôn lượt đó). Không ném.</summary>
+    void CloseListShop();
 }
 
 /// <summary>
 /// Cửa sổ XEM của check đơn (làn Xem, cổng 47822) nhìn từ Product Man: "Mở shop" (<see cref="IMoShopClient"/>) + mở một trang SP trong chính cửa sổ đó.
 /// Module check đơn cài (qua adapter trong Shopee.App); không cài (module không dựng được) thì dùng <see cref="DisabledMoShopClient"/>.
 /// </summary>
-public interface IMoCuaSoXem : IMoShopClient
+public interface IMoCuaSoXem : IMoShopClient, IAutoProductMan
 {
     /// <summary>Mở <paramref name="url"/> thành tab mới trong cửa sổ Xem ĐANG MỞ. true = đã mở; false = không có cửa sổ Xem / không mở được
     /// (người gọi dự phòng bằng trình duyệt mặc định). Không ném (trừ huỷ).</summary>

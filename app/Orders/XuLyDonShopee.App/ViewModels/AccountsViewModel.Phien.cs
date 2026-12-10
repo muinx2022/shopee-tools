@@ -2636,6 +2636,7 @@ public partial class AccountsViewModel
     /// </summary>
     private Task DungMotTaiKhoanAsync(long accountId)
     {
+        HuyQuanLySp(accountId);   // Quản lý SP của tài khoản này (kể cả lúc còn chờ lượt xem cũ thoát — chưa có cửa sổ nào để đóng)
         // (0) Ghi tài khoản này vào tập "người dùng đã bảo dừng" — LUÔN LUÔN, bất kể lát cắt đang chạy thuộc ai
         //     (NẶNG-A, 04/09/2026). `TraHoSo` của lượt mượn đang bay (của chính nó hay của tài khoản khác) sẽ
         //     nhờ tập này mà KHÔNG mở lại đúng tài khoản này, nhưng VẪN mở lại các tài khoản khác cùng bị tạm dừng.
@@ -2897,6 +2898,7 @@ public partial class AccountsViewModel
     private void StopSelected()
     {
         var ids = Accounts.Where(r => r.IsSelected).Select(r => r.Id).ToList();
+        foreach (var idQl in ids) { HuyQuanLySp(idQl); }
         // Ghi ĐÚNG các tài khoản được tick vào tập "người dùng đã bảo dừng"; `TraHoSo` tự lọc theo từng tài
         // khoản (NẶNG-A, 04/09/2026). Tick một tài khoản chẳng liên quan tới lượt mượn thì vô hại: nó không nằm
         // trong `_dsTkDaDung` nên không ai đọc tới. Bản cờ-đơn trước đây: tick B (đang mượn) chặn luôn lượt chạy
@@ -2934,6 +2936,7 @@ public partial class AccountsViewModel
     [RelayCommand]
     private async Task StopAllAsync()
     {
+        HuyQuanLySp();
         // Chủ động dừng HẲN ⇒ không chạy lại check đơn (người dùng chốt 18/08/2026). Đặt TRƯỚC lượt đóng cửa sổ
         // vì chính lượt đó là chỗ TraHoSo chạy. "Tất cả" = mọi tài khoản đang bị tạm dừng bởi lượt mượn.
         _dsTkNguoiDungDungTay.UnionWith(_dsTkDaDung);
@@ -3034,6 +3037,7 @@ public partial class AccountsViewModel
     [RelayCommand]
     private void Stop()
     {
+        if (_editingId is long idQl) { HuyQuanLySp(idQl); }
         var wasBridge = _bridgeRunning;
 
         // Y1: "Dừng" là người dùng bảo dừng tài khoản đang xem ⇒ ghi vào tập "đã bảo dừng" TRƯỚC `TraHoSo` (nó là tài khoản mà một lượt chuyển giao / lượt mượn có thể đang chờ chạy lại)
@@ -3301,7 +3305,7 @@ public partial class AccountsViewModel
         choPhepVaoThang: true);
 
     /// <summary>
-    /// <b>"Mở list shop"</b> (nút ở hàng đầu tab "Shops") — mở Brave SẠCH + extension bằng hồ sơ RIÊNG cho xem của tài khoản
+    /// <b>"Mở list shop"</b> (nút ở ribbon tab Product Man, nhóm "Tự động"; trước đây ở hàng đầu tab "Shops" của màn Tài khoản) — mở Brave SẠCH + extension bằng hồ sơ RIÊNG cho xem của tài khoản
     /// (<c>profiles/xem/&lt;id&gt;-&lt;kind&gt;</c>, khác hồ sơ check đơn) → SSO "Kênh Người bán" → trang chọn shop
     /// (<c>/portal/shop</c>) → đọc danh sách shop (đổ luôn vào lưới tab "Shops") → <b>DỪNG</b>. Không mở "Chi tiết"
     /// shop nào, không lặp shop, và <b>không đóng cửa sổ</b>: cả mục đích là giao cửa sổ đang đăng nhập lại cho
@@ -3318,8 +3322,15 @@ public partial class AccountsViewModel
     /// Job Object KILL_ON_JOB_CLOSE). Bắt đầu vòng check đơn / KM không đóng nó (dấu giết làn Xem khác làn Chính).</para>
     /// </summary>
     [RelayCommand]
-    private Task MoListShopAsync() => MoTrenHoSoXemAsync(
+    private Task MoListShopAsync() => MoListShopChoTaiKhoanAsync(null);
+
+    /// <summary>
+    /// "Mở list shop" cho tài khoản CHỈ ĐỊNH (null = tài khoản đang chọn <c>_editingId</c>). Nút "Mở list shop" đã chuyển sang ribbon tab Product Man
+    /// (plan 2026-12-10), nơi người dùng chọn tài khoản trong ô chọn — nên không thể chỉ dựa vào <c>_editingId</c>.
+    /// </summary>
+    public Task MoListShopChoTaiKhoanAsync(long? accountId) => MoTrenHoSoXemAsync(
         tenViec: "Mở list shop",
+        accountIdChiDinh: accountId,
         dungLaiCuaSoCungTaiKhoan: true,
         cauBatDau: "Mở list shop: mở Brave sạch + extension bằng hồ sơ RIÊNG cho xem của tài khoản này (song song với check đơn, không dừng gì) → SSO 'Kênh Người bán' → trang chọn shop, rồi DỪNG (cửa sổ để nguyên cho bạn xem).",
         trangThaiBatDau: "Đang mở list shop trên hồ sơ riêng — lần đầu phải đăng nhập + có thể chờ bạn nhập mã, vài phút...",
@@ -3340,7 +3351,7 @@ public partial class AccountsViewModel
             }
             return KetLuanLatCat.Chung(
                 $"Mở list shop OK: {result.Shops.Count} shop — cửa sổ Brave đang ở trang chọn shop, để nguyên cho bạn thao tác. "
-                + "Bấm 'Đóng cửa sổ' (cạnh nút này) khi xem xong.");
+                + "Bấm 'Đóng list shop' (ribbon Product Man) hoặc 'Đóng cửa sổ' (màn Tài khoản) khi xem xong.");
         },
         // Khác "Chạy thử (bridge)": danh sách đọc được ĐỔ THẲNG vào lưới tab "Shops", y như vòng chạy thật.
         doVaoLuoiShops: true);

@@ -520,6 +520,13 @@ public sealed class ProductManModuleTests
         public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default) => throw new NotSupportedException();
         public List<long> Shops { get; } = [];
 
+        // Phần "Tự động" (IAutoProductMan) — test này không dùng.
+        public IReadOnlyList<AutoAccount> ListAccounts() => [];
+        public long? DefaultAccountId => null;
+        public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) => throw new NotSupportedException();
+        public void CloseListShop() { }
+
         public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
         {
             Urls.Add(url);
@@ -575,5 +582,30 @@ public sealed class ProductManModuleTests
         Assert.Equal(MoShopCodes.NotRunning, (await c.QueryAsync(MoShopRequest.Query(1, null, null))).Code);
         Assert.Equal(MoShopCodes.NotRunning, (await c.OpenAsync(MoShopRequest.Open(1, null, null), null)).Code);
         Assert.False(await c.MoTrangAsync("https://shopee.vn/x", 7));
+    }
+
+    [Fact]
+    public async Task DisabledMoShopClient_PhanTuDong_DanhSachRong_ViecBiTuChoi_DongListShopKhongNem()
+    {
+        IAutoProductMan c = DisabledMoShopClient.Instance;
+        Assert.Empty(c.ListAccounts());
+        Assert.Null(c.DefaultAccountId);
+        foreach (var job in Enum.GetValues<AutoJob>())
+        {
+            var r = await c.RunAutoAsync(1, job, null);
+            Assert.False(r.Started);
+            Assert.Equal(AutoRunResult.NoCheckOrders, r.Message);
+        }
+        Assert.False((await c.OpenListShopAsync(1)).Started);
+        c.CloseListShop();   // không ném
+    }
+
+    [Fact]
+    public void HopDongTuDong_DoiTuongProductManKhongThamChieuOrders()
+    {
+        // Shopee.ProductMan KHÔNG được tham chiếu module check đơn (cầu nối chỉ qua IAutoProductMan / IMoCuaSoXem).
+        var refs = typeof(IAutoProductMan).Assembly.GetReferencedAssemblies().Select(a => a.Name ?? "");
+        Assert.DoesNotContain(refs, n => n.StartsWith("XuLyDonShopee", StringComparison.OrdinalIgnoreCase));
+        Assert.True(typeof(IAutoProductMan).IsAssignableFrom(typeof(IMoCuaSoXem)));
     }
 }

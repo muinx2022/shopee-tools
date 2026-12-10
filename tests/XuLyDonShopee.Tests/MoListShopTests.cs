@@ -1169,37 +1169,31 @@ public class MoListShopTests
     // ══════════ 4. Nút còn trên XAML, bind đúng, nằm đúng tab ══════════
 
     /// <summary>
-    /// Nút phải TỒN TẠI trong <c>AccountsView</c>, bind <c>MoListShopCommand</c> + <c>CanRun</c>, và nằm trong
-    /// tab "Shops" (không phải tab "Chi tiết"). Không có test này thì một lượt dọn XAML gỡ mất nút mà cả bộ test
-    /// vẫn xanh — lệnh VM đâu có biết nó còn lối vào hay không.
+    /// "Mở list shop" đã CHUYỂN sang ribbon tab Product Man (plan 2026-12-10): màn Tài khoản KHÔNG còn nút đó (field <c>MoListShopButton</c> do XAML sinh phải biến mất),
+    /// nhưng nút "Đóng cửa sổ" (<c>DongCuaSoXemButton</c>, đóng cả làn Chính) phải còn. Lệnh <c>MoListShopCommand</c> của VM vẫn giữ (ribbon dùng đường <c>MoListShopChoTaiKhoanAsync</c>).
     /// </summary>
     [StaFact]
-    public void NutMoListShop_ConTrenXaml_BindDung_NamTrongTabShops()
+    public void NutMoListShop_DaChuyenSangRibbon_ManTaiKhoanKhongConNut_NutDongCuaSoConDo()
     {
         var (temp, _, vm) = DungVm();
         using var db = temp;
 
         var view = new AccountsView { DataContext = vm };
-        var nut = view.MoListShopButton;
-        Assert.NotNull(nut);
-
-        Assert.Equal(nameof(AccountsViewModel.MoListShopCommand),
-            LayDuongBind(nut, System.Windows.Controls.Primitives.ButtonBase.CommandProperty));
-        Assert.Equal(nameof(AccountsViewModel.CanRun),
-            LayDuongBind(nut, UIElement.IsEnabledProperty));
-
-        Assert.Equal("Shops", NhanTabChua(nut));
+        Assert.Null(typeof(AccountsView).GetField("MoListShopButton",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public));
+        Assert.NotNull(view.DongCuaSoXemButton);
+        Assert.NotNull(vm.MoListShopCommand);
     }
 
     /// <summary>
-    /// Nút <b>"Đóng cửa sổ"</b> phải tồn tại cạnh "Mở list shop", bind <c>DongCuaSoXemCommand</c>, và hiện/ẩn
+    /// Nút <b>"Đóng cửa sổ"</b> phải tồn tại cạnh "Đồng bộ SP ngay", bind <c>DongCuaSoXemCommand</c>, và hiện/ẩn
     /// theo <c>CuaSoXemDangMo</c>.
     /// <para>Nút này là lối đóng DUY NHẤT của cửa sổ để lại: <c>grep CanStop</c> trên toàn bộ <c>.xaml</c> ra 0
     /// chỗ bind, tức nút "■ Dừng" mà mọi câu chữ trước đây nhắc tới KHÔNG hề tồn tại (phản biện 18/08/2026).
     /// Gỡ nút này đi là người dùng chỉ còn "Dừng tất cả" (giết luôn mọi phiên khác) hoặc tắt app.</para>
     /// </summary>
     [StaFact]
-    public void NutDongCuaSo_ConTrenXaml_BindDung_NamCanhNutMoListShop()
+    public void NutDongCuaSo_ConTrenXaml_BindDung_NamCanhNutDongBoSp()
     {
         var (temp, _, vm) = DungVm();
         using var db = temp;
@@ -1218,8 +1212,8 @@ public class MoListShopTests
         Assert.Null(LayDuongBind(nut, UIElement.VisibilityProperty));
         Assert.Equal(Visibility.Visible, nut.Visibility);
 
-        // Cùng cha với "Mở list shop" ⇒ thật sự nằm cạnh nhau, không lạc sang khối khác của màn hình.
-        Assert.Same(LogicalTreeHelper.GetParent(view.MoListShopButton), LogicalTreeHelper.GetParent(nut));
+        // Cùng cha với "Đồng bộ SP ngay" ⇒ vẫn nằm cạnh nhau ở hàng đầu tab Shops, không lạc sang khối khác của màn hình.
+        Assert.Same(LogicalTreeHelper.GetParent(view.DongBoSpNgayButton), LogicalTreeHelper.GetParent(nut));
         Assert.Equal("Shops", NhanTabChua(nut));
     }
 

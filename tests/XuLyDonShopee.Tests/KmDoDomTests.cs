@@ -224,9 +224,9 @@ public class KmDoDomTests
             System.Windows.Data.BindingOperations
                 .GetBinding(nut, System.Windows.UIElement.IsEnabledProperty)?.Path?.Path);
 
-        // Cùng cha với "Mở list shop" ⇒ đúng hàng đầu tab Shops.
+        // Cùng cha với "Đóng cửa sổ" ⇒ đúng hàng đầu tab Shops ("Mở list shop" đã chuyển sang ribbon Product Man).
         Assert.Same(
-            System.Windows.LogicalTreeHelper.GetParent(view.MoListShopButton),
+            System.Windows.LogicalTreeHelper.GetParent(view.DongCuaSoXemButton),
             System.Windows.LogicalTreeHelper.GetParent(nut));
     }
 }

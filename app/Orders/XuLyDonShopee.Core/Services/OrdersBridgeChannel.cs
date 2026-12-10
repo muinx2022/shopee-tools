@@ -17,6 +17,12 @@ internal sealed class CauNoiRotGiuaChangException : TimeoutException
     public CauNoiRotGiuaChangException(string message) : base(message) { }
 }
 
+/// <summary>Extension không báo NHẬN lệnh <c>sellerApp</c> trong hạn (bản extension cũ không biết lệnh, hoặc chưa nạp lại): ném từ <see cref="OrdersBridgeChannel.AwaitSellerAppAsync"/> khi có <c>hanNhan</c>.</summary>
+internal sealed class ExtensionKhongNhanLenhException : TimeoutException
+{
+    public ExtensionKhongNhanLenhException(TimeSpan han) : base($"Quản lý SP: extension Đơn hàng không nhận lệnh sellerApp sau {han.TotalSeconds:0} giây (bản extension cũ?).") { }
+}
+
 /// <summary>
 /// Nhớ chặng TCS ĐANG được await để khi extension báo <c>error</c> ta CHỈ fault đúng chặng đó — không fault
 /// hàng loạt TCS không ai await (11 chặng → 10 exception mồ côi → <c>UnobservedTaskException</c>). Các chặng
@@ -379,6 +385,30 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// </summary>
         internal static readonly TimeSpan ProductPage = TimeSpan.FromSeconds(100);
 
+        /// <summary>
+        /// "Quản lý SP" — hạn IM LẶNG của MỘT shop khi đồng bộ SP: extension báo tiến độ (<c>sellerAppTienDo</c>) làm mới hạn; im quá chừng này ⇒ shop hỏng, sang shop kế.
+        /// Không phải hạn tổng (xem <see cref="SellerAppTranDongBo"/>): đồng bộ một shop lớn đọc hàng trăm trang, mỗi trang đều có chữ tiến độ.
+        /// </summary>
+        internal static readonly TimeSpan SellerAppImDongBo = TimeSpan.FromMinutes(10);
+
+        /// <summary>"Quản lý SP" — hạn im lặng khi gắn video (chuyển trang liên tục, nghỉ 60–120 giây giữa đợt; extension vẫn báo tiến độ mỗi vài chục giây).</summary>
+        internal static readonly TimeSpan SellerAppImVideo = TimeSpan.FromMinutes(15);
+
+        /// <summary>"Quản lý SP" — TRẦN tổng một shop khi đồng bộ SP (dù tiến độ vẫn nhảy).</summary>
+        internal static readonly TimeSpan SellerAppTranDongBo = TimeSpan.FromMinutes(45);
+
+        /// <summary>"Quản lý SP" — TRẦN tổng một shop khi gắn video (chuỗi tối đa 30 đợt × 100 SP, vài giờ là thường).</summary>
+        internal static readonly TimeSpan SellerAppTranVideo = TimeSpan.FromHours(24);
+
+        /// <summary>"Tự động Product Man" — hạn im lặng khi xoá bản nháp (xoá theo lô 20 có nghỉ 1–2 giây; extension báo tiến độ theo lô).</summary>
+        internal static readonly TimeSpan SellerAppImXoaNhap = TimeSpan.FromMinutes(10);
+
+        /// <summary>"Tự động Product Man" — TRẦN tổng một shop khi xoá bản nháp (vài nghìn bản nháp cũng chỉ vài chục phút).</summary>
+        internal static readonly TimeSpan SellerAppTranXoaNhap = TimeSpan.FromHours(2);
+
+        /// <summary>"Quản lý SP" — mỗi vòng chờ không dài hơn chừng này (rồi đối chiếu lại hạn im lặng / trần). Cũng là độ trễ tối đa để thấy cờ huỷ.</summary>
+        internal static readonly TimeSpan SellerAppNhipCho = TimeSpan.FromSeconds(30);
+
         /// <summary>Hạn tổng extension tự áp cho <c>readProductPage</c> (<c>HAN_DONG_BO.docTrangMs</c> trong <c>flow-product-sync.js</c>). Nhỏ hơn <see cref="ProductPage"/>.</summary>
         internal static readonly TimeSpan ProductPageExtensionMax = TimeSpan.FromSeconds(70);
 
@@ -453,6 +483,22 @@ internal sealed class OrdersBridgeChannel : IDisposable
 
     /// <summary>Nhãn lượt FLASH đang chờ — xem <see cref="ArmFlashChay"/>. null = không lọc.</summary>
     private string? _flashChayToken;
+
+    // "Quản lý SP": chặng RIÊNG (hạn im lặng + trần, không phải một hạn cố định) + nhãn lượt + mốc hoạt động cuối (gói tiến độ / kết quả). Gói tới từ thread nhận WebSocket, vòng đọc ở thread khác.
+    private TaskCompletionSource<string?> _sellerAppTcs = NewTcs<string?>();
+    private string? _sellerAppToken;
+    private long _sellerAppHoatDongTicks = DateTime.UtcNow.Ticks;
+    private volatile Action<string>? _sellerAppTienDo;
+    private volatile bool _sellerAppDaNhan;
+
+    /// <summary>Extension đã báo NHẬN lệnh của lượt đang chờ (gói tiến độ có <c>nhan</c> hoặc đã có kết quả). Bản extension cũ không biết lệnh <c>sellerApp</c> thì không bao giờ báo.</summary>
+    public bool SellerAppDaNhanLenh => _sellerAppDaNhan;
+
+    /// <summary>Nhãn của lượt Quản lý SP đang chờ (token đã <see cref="ArmSellerApp"/>); null = chưa có lượt.</summary>
+    public string? TokenSellerAppDangCho => _sellerAppToken;
+
+    /// <summary>Nhận chữ tiến độ do extension báo (<c>sellerAppTienDo</c>) cho lượt đang chờ. Gọi từ thread nhận WebSocket — chỗ nhận phải nhanh và không ném (lỗi bị nuốt).</summary>
+    public Action<string>? SellerAppTienDo { get => _sellerAppTienDo; set => _sellerAppTienDo = value; }
     private TaskCompletionSource<bool> _pickupTcs = NewTcs<bool>();            // GĐ3: đặt địa chỉ lấy hàng xong
     private TaskCompletionSource<bool> _pickupOtherTcs = NewTcs<bool>();       // GĐ3: set địa chỉ VỀ địa chỉ khác xong
     private TaskCompletionSource<PrepareResult?> _prepareTcs = NewTcs<PrepareResult?>(); // GĐ3: 1 đơn (null=hết)
@@ -546,6 +592,60 @@ internal sealed class OrdersBridgeChannel : IDisposable
     {
         _flashChayToken = token;
         return _flashChayTcs = NewTcs<string?>();
+    }
+
+    /// <summary>
+    /// Chặng <b>"Quản lý SP chạy MỘT shop"</b> (<c>sellerApp</c> → gói <c>sellerAppKetQua</c>) — <c>Arm</c> NGAY TRƯỚC <c>SendAsync</c>, đúng khuôn <see cref="ArmKmChay"/>. <paramref name="token"/> là nhãn lượt (dùng
+    /// <c>shopId</c>): gói kết quả / tiến độ mang token khác (của shop trước tới muộn) bị bỏ. Đặt lại mốc hoạt động để hạn im lặng tính từ BÂY GIỜ.
+    /// <para>Chờ bằng <see cref="AwaitSellerAppAsync"/> (hạn im lặng + trần), KHÔNG dùng <see cref="AwaitAsync"/> với hạn cố định.</para>
+    /// </summary>
+    public TaskCompletionSource<string?> ArmSellerApp(string token)
+    {
+        _sellerAppToken = token;
+        _sellerAppDaNhan = false;
+        Interlocked.Exchange(ref _sellerAppHoatDongTicks, DateTime.UtcNow.Ticks);
+        return _sellerAppTcs = NewTcs<string?>();
+    }
+
+    /// <summary>
+    /// Chờ gói kết quả của <see cref="ArmSellerApp"/> với HAI hạn: <paramref name="hanIm"/> (không có gói tiến độ / kết quả nào liền chừng đó ⇒ <see cref="TimeoutException"/> "im lặng") và <paramref name="hanTran"/> (tổng, tính từ lúc gọi).
+    /// Chạy từng vòng ≤ <see cref="ChoChang.SellerAppNhipCho"/> qua <see cref="AwaitAsync"/> để vẫn thấy huỷ + đối chiếu lại mốc hoạt động. Socket đứt giữa vòng (<see cref="CauNoiRotGiuaChangException"/>) KHÔNG ném:
+    /// extension xếp hàng gói khi mất cầu nối rồi gửi bù khi nối lại, nên chỉ hạn im lặng mới quyết định bỏ cuộc. Kết quả <c>null</c> = captcha (đã bắn).
+    /// </summary>
+    public async Task<string?> AwaitSellerAppAsync(
+        TaskCompletionSource<string?> tcs, TimeSpan hanIm, TimeSpan hanTran, CancellationToken ct, Func<DateTime>? dongHo = null, TimeSpan? hanNhan = null)
+    {
+        var nay = dongHo ?? (() => DateTime.UtcNow);
+        var batDau = nay();
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var t = nay();
+            var conTran = hanTran - (t - batDau);
+            if (conTran <= TimeSpan.Zero)
+            {
+                throw new TimeoutException($"Quản lý SP: quá trần {hanTran.TotalMinutes:0} phút cho một shop.");
+            }
+            if (hanNhan is { } hn && !_sellerAppDaNhan && !tcs.Task.IsCompleted && t - batDau >= hn)
+            {
+                throw new ExtensionKhongNhanLenhException(hn);
+            }
+            var conIm = hanIm - (t - new DateTime(Interlocked.Read(ref _sellerAppHoatDongTicks), DateTimeKind.Utc));
+            if (conIm <= TimeSpan.Zero)
+            {
+                throw new TimeoutException($"Quản lý SP: extension im lặng quá {hanIm.TotalMinutes:0} phút (không có tiến độ nào).");
+            }
+            var lat = new[] { conTran, conIm, ChoChang.SellerAppNhipCho }.Min();
+            if (hanNhan is { } hn2 && !_sellerAppDaNhan) { lat = new[] { lat, hn2 - (t - batDau) }.Min(); if (lat < TimeSpan.FromMilliseconds(1)) { lat = TimeSpan.FromMilliseconds(1); } }
+            try
+            {
+                return await AwaitAsync(tcs, lat, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // hết một vòng — đối chiếu lại hạn ở đầu vòng sau
+            }
+        }
     }
 
     /// <summary>
@@ -815,6 +915,8 @@ internal sealed class OrdersBridgeChannel : IDisposable
         _kmChayToken = null;
         _flashChayTcs = NewTcs<string?>();
         _flashChayToken = null;
+        _sellerAppTcs = NewTcs<string?>();
+        _sellerAppToken = null;
         DongProductSync();
         lock (_productSyncKhoa) { _productPageTcs = NewTcs<string?>(); _productCheckTcs = NewTcs<string?>(); _productShopTcs = NewTcs<string?>(); }
         CaptchaSeen = false;
@@ -894,6 +996,21 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     else if (kind == "flashKetQua")
                     {
                         NhanGoiTheoToken(root, data, "flashKetQua", _flashChayToken, _flashChayTcs);
+                    }
+                    else if (kind == "sellerAppKetQua")
+                    {
+                        // Mốc hoạt động CHỈ làm mới khi gói đúng token của lượt đang chờ: gói lạc lượt không được kéo dài hạn im lặng của shop hiện tại.
+                        var tokenKq = root.TryGetProperty("token", out var tkKq) && tkKq.ValueKind == JsonValueKind.String ? tkKq.GetString() : null;
+                        if (tokenKq is not null && string.Equals(tokenKq, _sellerAppToken, StringComparison.Ordinal))
+                        {
+                            Interlocked.Exchange(ref _sellerAppHoatDongTicks, DateTime.UtcNow.Ticks);
+                            _sellerAppDaNhan = true;
+                        }
+                        NhanGoiTheoToken(root, data, "sellerAppKetQua", _sellerAppToken, _sellerAppTcs);
+                    }
+                    else if (kind == "sellerAppTienDo")
+                    {
+                        NhanTienDoSellerApp(root, data);
                     }
                     else if (kind == "productPage" || kind == "productCheck" || kind == "productShop")
                     {
@@ -996,6 +1113,8 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     // Và LUỒNG THẬT của Flash Sale — hạn 2700s. Quên chặng này là mỗi shop đứng chờ 45 phút cho
                     // một trang verify đã hiện từ giây đầu — nuốt trọn cả khe nghỉ dành cho gói đó.
                     _flashChayTcs.TrySetResult(null);
+                    // "Quản lý SP": hạn im lặng tới 15 phút — captcha hiện ra thì thoát ngay.
+                    _sellerAppTcs.TrySetResult(null);
                     // Và các chặng đọc SP: hạn tới 100 giây, không đánh thức thì ngồi chờ cho một trang verify đã hiện từ giây đầu.
                     // (Runner thấy kết quả null + CaptchaSeen ⇒ lỗi "captcha" cho App, rồi TRẢ cờ về như trước bước.)
                     lock (_productSyncKhoa) { _productPageTcs.TrySetResult(null); _productCheckTcs.TrySetResult(null); _productShopTcs.TrySetResult(null); }
@@ -1052,6 +1171,37 @@ internal sealed class OrdersBridgeChannel : IDisposable
             return;
         }
         tcs.TrySetResult(data);
+    }
+
+    /// <summary>
+    /// Nhận gói tiến độ <c>sellerAppTienDo</c> (<c>data = {text}</c>): CHỈ khi token khớp lượt đang chờ thì làm mới mốc hoạt động (hạn im lặng) và chuyển chữ cho <see cref="SellerAppTienDo"/>.
+    /// Gói lạc lượt / không token bị bỏ — nó không được kéo dài hạn của một shop khác. Không bao giờ ném.
+    /// </summary>
+    private void NhanTienDoSellerApp(JsonElement root, string? data)
+    {
+        var token = root.TryGetProperty("token", out var tk) && tk.ValueKind == JsonValueKind.String ? tk.GetString() : null;
+        var cho = _sellerAppToken;
+        if (token is null || cho is null || !string.Equals(token, cho, StringComparison.Ordinal))
+        {
+            L($"Cầu nối: BỎ gói sellerAppTienDo lạc lượt (token '{token}', đang chờ '{cho ?? "(không có lượt)"}').");
+            return;
+        }
+        Interlocked.Exchange(ref _sellerAppHoatDongTicks, DateTime.UtcNow.Ticks);
+        try
+        {
+            string? text = null;
+            _sellerAppDaNhan = true;
+            if (!string.IsNullOrEmpty(data))
+            {
+                using var d = JsonDocument.Parse(data);
+                if (d.RootElement.ValueKind == JsonValueKind.Object && d.RootElement.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                {
+                    text = t.GetString();
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(text)) { _sellerAppTienDo?.Invoke(text!); }
+        }
+        catch { /* tiến độ là phụ — gói lạ hay người nhận lỗi không được làm hỏng luồng nhận */ }
     }
 
     /// <summary>

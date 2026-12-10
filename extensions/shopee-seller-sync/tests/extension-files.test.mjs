@@ -198,7 +198,9 @@ test("đợt 2c — MỌI nút nổi chạy thao tác đều đi qua floatAction
   }
   for (const btn of ["button", "pubConfirm", "delConfirm", "lConfirm", "lReconf"]) assert.equal(viaFloat.has(btn), true, `${btn} phải qua floatAction`);
   // ngoài mount, floatAction / afterAction chỉ có ở các chỗ dự kiến; thao tác confirm* không được gọi thẳng ở đâu khác ngoài listener (respond) và floatAction
-  const stray = content.split("\n").filter((l) => /(?<!core\.)\b(confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive)\(/.test(l) && !/const (confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive) =/.test(l) && !/floatAction\(|respond\(/.test(l) && !/^\s*(\/\/|\*|\/\*\*)/.test(l));
+  const stray = content.split("\n").filter((l) => /(?<!core\.)\b(confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive)\(/.test(l) && !/const (confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive) =/.test(l) && !/floatAction\(|respond\(/.test(l) && !/^\s*(\/\/|\*|\/\*\*)/.test(l)
+    // NGOẠI LỆ DUY NHẤT (plan 2026-12-10): ống nối "Xoá bản nháp tự động" của app (app-drive.js) — người dùng đã đồng ý MỘT lần ở hộp xác nhận phía app; ops.confirmDelete là dây nối, có test riêng ở app-drive.test.mjs
+    && !/^\s*confirmDelete: \(typed, planId\) => confirmDelete\(typed, planId\),\s*$/.test(l));
   assert.deepEqual(stray, []);
 });
 

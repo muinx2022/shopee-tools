@@ -505,8 +505,11 @@ public class DongBoSpGiaoDienTests
         Assert.Contains("Click=\"SpTatCaCheck_Click\"", shops);
         Assert.Contains("Header=\"Trạng thái SP\"", shops);
         Assert.Contains("SpHienThi", shops);
-        // Nút nằm CẠNH "Mở list shop" (cùng DockPanel hàng đầu), sau nó trong thứ tự khai báo.
-        Assert.True(shops.IndexOf("MoListShopButton", StringComparison.Ordinal) < shops.IndexOf("DongBoSpNgayButton", StringComparison.Ordinal));
+        // "Mở list shop" đã chuyển sang ribbon tab Product Man (plan 2026-12-10): nút KHÔNG còn ở màn Tài khoản, nút "Đóng cửa sổ" thì còn.
+        Assert.DoesNotContain("MoListShopButton", shops);
+        Assert.DoesNotContain("MoListShopCommand", shops);
+        Assert.Contains("Đóng cửa sổ", shops);
+        Assert.Contains("DongBoSpNgayButton", shops);
     }
 
     // ═════════════════════════ 4. Lưới tĩnh phía extension ═════════════════════════

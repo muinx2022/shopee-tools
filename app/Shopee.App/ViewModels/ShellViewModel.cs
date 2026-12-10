@@ -11,6 +11,7 @@ using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
 using Shopee.Suite.Services;
 using Shopee.Upload;
+using Shopee.Upload.Services;
 using HarvestModule = Shopee.Workspace.HarvestModule;
 using HarvestModuleOptions = Shopee.Workspace.HarvestModuleOptions;
 using HarvestTabViewModel = Shopee.Workspace.ViewModels.HarvestTabViewModel;
@@ -75,8 +76,17 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public ProductManModule ProductMan { get; }
 
+    /// <summary>Nhóm ribbon "Tự động" của tab Product Man (null chỉ trong lúc constructor đang dựng).</summary>
+    private AutoProductManRibbon? _autoRibbon;
+    private RibbonTab? _productManTab;
+
+    /// <summary>Nhóm "Tự động" của tab Product Man (cho test / soi).</summary>
+    internal AutoProductManRibbon? AutoRibbon => _autoRibbon;
+
     partial void OnSelectedTabChanged(RibbonTab? value)
     {
+        // Mở tab Product Man ⇒ nạp lại danh sách tài khoản check đơn (có thể vừa thêm / đổi tài khoản đang chọn bên check đơn).
+        if (value is not null && ReferenceEquals(value, _productManTab)) _autoRibbon?.LamMoiTaiKhoan();
         OnPropertyChanged(nameof(CurrentScreen));
         OnPropertyChanged(nameof(IsProductManActive));
         OnPropertyChanged(nameof(IsHarvestActive));
@@ -186,11 +196,9 @@ public sealed partial class ShellViewModel : ObservableObject
 
         // ── Tab: Product Man (GĐ3) — LUÔN có. "Mở shop" / mở link SP đi THẲNG sang module check đơn (cửa sổ Xem) trong cùng tiến trình;
         // không có module check đơn thì Product Man vẫn chạy, nút Mở shop báo "check đơn chưa chạy". Init chạy sau khi cửa sổ hiện. ──
-        ProductMan = new ProductManModule(new ProductManModuleOptions
-        {
-            MoCuaSoXem = ordersVm is null ? null
-                : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync),
-        });
+        IMoCuaSoXem? moCuaSoXem = ordersVm is null ? null
+            : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync, AutoHooks.TuAccounts(ordersVm.AccountsVm));
+        ProductMan = new ProductManModule(new ProductManModuleOptions { MoCuaSoXem = moCuaSoXem });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
         // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
         UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason ?? Harvest!.UpdateBlockReason;
@@ -220,10 +228,18 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Màn hình", new object[] { hvScreen }),
         });
         var pmScreen = new RibbonScreenItem("Product Man", AppIcons.Inventory, ProductMan.Tab, toolTip: "Xuất Excel đăng hàng loạt · đồng bộ SP với Shopee · danh sách shop");
+        // Nhóm "Tự động" (plans/2026-12-10): ô chọn tài khoản check đơn + Mở list shop / Đồng bộ / Gắn video / Xoá bản nháp / Dừng / Đóng list shop. Không có module check đơn ⇒ danh sách rỗng, nút tắt.
+        _autoRibbon = new AutoProductManRibbon(
+            (IAutoProductMan?)moCuaSoXem ?? DisabledMoShopClient.Instance,
+            xacNhan: (cau, tieuDe) => Dialogs.ConfirmAsync(cau, tieuDe, DialogIcon.Warning),
+            kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
+            thongBao: cau => Dialogs.Notify(cau, "Tự động Product Man", DialogIcon.Warning));
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
             new RibbonGroup("Màn hình", new object[] { pmScreen }),
+            _autoRibbon.Group,
         });
+        _productManTab = productManTab;
 
         // ── Tab 2: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ──
         var setScreen = new RibbonScreenItem("Cài đặt", AppIcons.Settings, unifiedSettings,
@@ -314,6 +330,11 @@ public sealed partial class ShellViewModel : ObservableObject
         if (!int.TryParse(index, out var i) || i < 0 || i >= Tabs.Count) return;
         SelectedTab = Tabs[i];
     }
+
+    /// <summary>PURE — điều kiện của "Gắn video" tự động: Product Man phải đã khởi động xong và máy chủ video 127.0.0.1:17890 đang chạy (extension gọi máy chủ này). Trả câu lý do hoặc null (sẵn sàng).</summary>
+    internal static string? KiemSanSangGanVideo(bool productManVideoSanSang)
+        => productManVideoSanSang ? null
+            : "Product Man chưa sẵn sàng: máy chủ video (127.0.0.1:17890) chưa chạy. Mở tab Product Man, đợi nó khởi động xong (hoặc kiểm tra cổng bị chiếm ở thanh trạng thái Product Man) rồi bấm lại \"Gắn video\".";
 
     /// <summary>
     /// Dựng nhóm ribbon "Khuyến mãi" của tab Shopee (một nút "KM của Shop").
