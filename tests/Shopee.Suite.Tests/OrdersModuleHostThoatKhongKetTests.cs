@@ -28,7 +28,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
 
     public void Dispose()
     {
-        OrdersModuleHost.DungMoShopAsync().GetAwaiter().GetResult();
         foreach (var s in _services) { try { s.Log.Dispose(); } catch { } }
         foreach (var p in _dbPaths)
         {
@@ -71,12 +70,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
         return ok;
     }
 
-    private sealed class XuLyGia : IMoShopXuLy
-    {
-        public Task<MoShopTraLoi> HoiAsync(MoShopYeuCau yeuCau, CancellationToken ct) => Task.FromResult(MoShopTraLoi.Tao(MoShopMa.Ok, "hỏi"));
-        public Task<MoShopTraLoi> MoAsync(MoShopYeuCau yeuCau, Action<string> tienDo, CancellationToken ct) => Task.FromResult(MoShopTraLoi.Tao(MoShopMa.Ok, "mở"));
-    }
-
     private static readonly TimeSpan HanTest = TimeSpan.FromSeconds(15);
 
     /// <summary>Đúng khuôn <c>RunShutdownHooks</c>: chặn UI thread chờ dọn dẹp thoát. Bản cũ (không ConfigureAwait(false)) kẹt vĩnh viễn ở <c>await DungMoShopAsync()</c>.</summary>
@@ -84,7 +77,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
     public void DonDepKhiThoat_ChanTrenUiThread_KhongKet()
     {
         var svc = DungMay();
-        Assert.True(OrdersModuleHost.KhoiDongMoShop(new XuLyGia(), "ShopeeCheckDon.MoShop.TEST." + Guid.NewGuid().ToString("N")));
 
 #pragma warning disable xUnit1031 // cố ý chặn đồng bộ: tái hiện đúng RunShutdownHooks
         var xong = ChayTrenUiGia(() => OrdersModuleHost.DonDepKhiThoatAsync(svc, null).GetAwaiter().GetResult(), HanTest, out var loi);
@@ -92,7 +84,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
 
         Assert.True(xong, "DonDepKhiThoatAsync chặn trên UI thread bị kẹt (continuation bị đẩy về dispatcher đang bị chặn).");
         Assert.Null(loi);
-        Assert.False(OrdersModuleHost.MoShopDangNghe);
     }
 
     /// <summary>Đường thật của app: <c>DungDongBoCoHan</c> chạy việc dừng trên thread-pool, UI thread chỉ chờ có hạn — dù việc dừng có dính context hay không.</summary>
@@ -100,7 +91,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
     public void DungDongBoCoHan_TrenUiThread_XongTrongHan()
     {
         var svc = DungMay();
-        Assert.True(OrdersModuleHost.KhoiDongMoShop(new XuLyGia(), "ShopeeCheckDon.MoShop.TEST." + Guid.NewGuid().ToString("N")));
 
         bool? ketQua = null;
         var xong = ChayTrenUiGia(() => ketQua = OrdersModuleHost.DungDongBoCoHan(() => OrdersModuleHost.DonDepKhiThoatAsync(svc, null), TimeSpan.FromSeconds(10)), HanTest, out var loi);
@@ -108,7 +98,6 @@ public class OrdersModuleHostThoatKhongKetTests : IDisposable
         Assert.True(xong);
         Assert.Null(loi);
         Assert.True(ketQua);
-        Assert.False(OrdersModuleHost.MoShopDangNghe);
     }
 
     /// <summary>Việc dừng treo thật (không bao giờ xong) thì <c>DungDongBoCoHan</c> trả false đúng hạn, KHÔNG chặn UI thread vô hạn.</summary>

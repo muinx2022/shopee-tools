@@ -20,6 +20,8 @@
   <ItemGroup>
     <!-- Cho phép project test truy cập thành viên internal (vd BrowserLocator.ResolveExecutableCore). -->
     <InternalsVisibleTo Include="XuLyDonShopee.Tests" />
+    <!-- Test của cửa sổ list shop (làn Xem, Product Man) dựng phiên cầu nối giả (OrdersBridgeSession.Process / ThanQuanLySp...). -->
+    <InternalsVisibleTo Include="Shopee.ProductMan.XemLane.Tests" />
   </ItemGroup>
 
 </Project>

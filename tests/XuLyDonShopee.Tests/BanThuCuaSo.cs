@@ -158,7 +158,6 @@ internal sealed class BanThuCuaSo : IDisposable
             return p;
         });
         Vm = new AccountsViewModel(Services);
-        Vm.DonTamLanXem = _ => { };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
         Vm.UiCoQuyen = Ui.CoQuyen;
         Vm.UiXepHang = Ui.Dang;
 

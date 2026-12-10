@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Cửa sổ list shop (làn Xem, cổng 47822) của Product Man — chuyển từ check đơn (plans/2026-12-10-cua-so-list-shop-ve-product-man.md).
+         Ref XuLyDonShopee.Core (cầu nối + hồ sơ Brave) và Shopee.ProductMan (hợp đồng IMoCuaSoXem / IAutoProductMan). KHÔNG ref XuLyDonShopee.App. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Orders\XuLyDonShopee.Core\XuLyDonShopee.Core.csproj" />
+    <ProjectReference Include="..\Shopee.ProductMan\Shopee.ProductMan.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Shopee.ProductMan.XemLane.Tests" />
+    <InternalsVisibleTo Include="Shopee.Suite.Tests" />
+  </ItemGroup>
+</Project>

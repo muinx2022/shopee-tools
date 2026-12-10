@@ -4,11 +4,10 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Shopee.Upload.Services;
-using XuLyDonShopee.App.ViewModels;
 using XuLyDonShopee.Core.Services;
 using XuLyDonShopee.Core.Services.MoShop;
 
-namespace Shopee.Suite.Infrastructure;
+namespace Shopee.ProductMan.XemLane;
 
 /// <summary>
 /// Cầu nối TRONG TIẾN TRÌNH giữa tab Product Man (<see cref="IMoCuaSoXem"/>) và module check đơn (<see cref="IMoShopXuLy"/> + mở trang trên cửa sổ Xem) — thay named pipe
@@ -20,11 +19,11 @@ namespace Shopee.Suite.Infrastructure;
 /// <item>Hạn: <c>query</c> 10 giây, <c>open</c> 20 phút → mã <c>timeout</c>. Lỗi bất ngờ → mã <c>error</c>, không ném; chỉ ném <see cref="OperationCanceledException"/> khi người gọi huỷ.</item>
 /// </list>
 /// </summary>
-public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
+internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 {
     private readonly IMoShopXuLy _xuLy;
     private readonly Func<string, long, Task<bool>> _moTrang;
-    private readonly AutoHooks? _auto;
+    private readonly IAutoProductMan? _auto;
     /// <summary>Mã lượt Mở shop đang giữ cờ (0 = rảnh). Mỗi lượt nhả cờ CHỈ khi cờ còn là của mình — continuation muộn của lượt cũ không xoá cờ của lượt mới.</summary>
     private long _dangMo;
     private long _lanChay;
@@ -35,10 +34,10 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     /// <summary>Hạn chờ <c>open</c>.</summary>
     internal TimeSpan OpenTimeout { get; set; } = MoShopGiaoThuc.HanOpen;
 
-    /// <param name="xuLy">Thường <c>AccountsViewModel.BoXuLyMoShop</c> (tự marshal về UI thread).</param>
-    /// <param name="moTrang">Thường <c>AccountsViewModel.MoTrangTrenCuaSoXemAsync</c>.</param>
-    /// <param name="auto">Móc cho phần "Tự động" (<see cref="IAutoProductMan"/>) — thường <see cref="AutoHooks.TuAccounts"/>; null ⇒ như <see cref="DisabledMoShopClient"/> (danh sách rỗng, việc bị từ chối).</param>
-    public InProcessMoCuaSoXem(IMoShopXuLy xuLy, Func<string, long, Task<bool>> moTrang, AutoHooks? auto = null)
+    /// <param name="xuLy">Thường chính <see cref="XemLaneHost"/> (tự marshal về UI thread).</param>
+    /// <param name="moTrang">Thường <c>XemLaneHost.MoTrangTrenCuaSoXemAsync</c>.</param>
+    /// <param name="auto">Phần "Tự động" (<see cref="IAutoProductMan"/>) — thường chính host; null ⇒ như <see cref="DisabledMoShopClient"/> (danh sách rỗng, việc bị từ chối).</param>
+    public InProcessMoCuaSoXem(IMoShopXuLy xuLy, Func<string, long, Task<bool>> moTrang, IAutoProductMan? auto = null)
     {
         _xuLy = xuLy;
         _moTrang = moTrang;
@@ -49,13 +48,13 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 
     public IReadOnlyList<AutoAccount> ListAccounts() => _auto?.ListAccounts() ?? Array.Empty<AutoAccount>();
 
-    public long? DefaultAccountId => _auto?.DefaultAccountId();
+    public long? DefaultAccountId => _auto?.DefaultAccountId;
 
     public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default)
-        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.OpenListShop(accountId, ct);
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.OpenListShopAsync(accountId, ct);
 
     public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default)
-        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.Run(accountId, job, onProgress, ct);
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoAsync(accountId, job, onProgress, ct);
 
     public void CloseListShop() => _auto?.CloseListShop();
 
@@ -141,44 +140,3 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         catch (Exception) { return false; }
     }
 }
-
-/// <summary>
-/// Móc của phần "Tự động Product Man" sang module check đơn (<see cref="AccountsViewModel"/>). Gom thành record để test rót bản giả mà không dựng VM thật (xem <see cref="TuAccounts"/> cho bản thật).
-/// </summary>
-public sealed record AutoHooks(
-    Func<IReadOnlyList<AutoAccount>> ListAccounts,
-    Func<long?> DefaultAccountId,
-    Func<long, CancellationToken, Task<AutoRunResult>> OpenListShop,
-    Func<long, AutoJob, Action<string>?, CancellationToken, Task<AutoRunResult>> Run,
-    Action CloseListShop)
-{
-    /// <summary>PURE — việc của hợp đồng (Product Man) → việc của module check đơn.</summary>
-    internal static ViecQuanLySp ViecCuaModule(AutoJob job) => job switch
-    {
-        AutoJob.Sync => ViecQuanLySp.DongBo,
-        AutoJob.Video => ViecQuanLySp.Video,
-        AutoJob.DeleteDrafts => ViecQuanLySp.XoaNhap,
-        _ => throw new ArgumentOutOfRangeException(nameof(job), job, null),
-    };
-
-    /// <summary>Bản thật: nối vào <see cref="AccountsViewModel"/>. Mọi lệnh gọi từ ribbon chạy trên UI thread nên gọi thẳng VM (nó tự marshal phần cần marshal).</summary>
-    public static AutoHooks TuAccounts(AccountsViewModel vm) => new(
-        ListAccounts: () => vm.TaiKhoanChoTuDong().Select(a => new AutoAccount(a.Id, a.Name)).ToList(),
-        DefaultAccountId: () => vm.TaiKhoanDangChonChoTuDong,
-        OpenListShop: async (id, ct) =>
-        {
-            ct.ThrowIfCancellationRequested();
-            if (vm.DangChayTuDong) return new AutoRunResult(false, "Đang chạy một việc tự động — đợi xong hoặc bấm Dừng.");
-            var (daMo, cau) = await vm.MoListShopChoTuDongAsync(id);   // kết cục THẬT của khung xem (DangBan / huỷ / lỗi ⇒ chưa mở), không đọc BusyStatus của lượt khác
-            return new AutoRunResult(daMo, cau);
-        },
-        Run: async (id, job, tienDo, ct) =>
-        {
-            ct.ThrowIfCancellationRequested();
-            var (daChay, cau) = await vm.ChayTuDongAsync(id, ViecCuaModule(job), ct, tienDo);   // tiến độ THẬT từng shop (ChuTienDoTuDong); câu tổng kết trả qua AutoRunResult
-            if (!daChay) { try { tienDo?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
-            return new AutoRunResult(daChay, cau);
-        },
-        CloseListShop: vm.DongListShop);
-}
-

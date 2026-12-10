@@ -2,20 +2,19 @@ using System;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using XuLyDonShopee.App.Services;
 using XuLyDonShopee.Core.Services;
 
-namespace XuLyDonShopee.App.ViewModels;
+namespace Shopee.ProductMan.XemLane;
 
 /// <summary>Một dòng của bảng kết quả Quản lý SP: shop · việc · kết quả.</summary>
 public sealed record DongKetQuaQuanLySp(string Shop, string Viec, string KetQua, bool Ok);
 
 /// <summary>
 /// Cửa sổ <b>"Tự động Product Man"</b> (mở khi bấm một việc auto ở ribbon Product Man → nhóm "Tự động"): nút <b>Dừng</b>, dòng trạng thái và bảng kết quả theo shop. Các nút việc (Đồng bộ / Gắn video / Xoá bản nháp) nằm ở RIBBON.
-/// <para><b>Không có logic nghiệp vụ ở đây</b>: VM chỉ giữ trạng thái hiển thị; việc thật do <see cref="AccountsViewModel"/> làm (đóng cửa sổ xem cũ → đợi nó thoát → mở lại list shop → vòng shop trên extension). Delegate Dừng rót từ ngoài.
-/// Cửa sổ KHÔNG modal, đóng cửa sổ KHÔNG dừng lượt (có nút Dừng); VM sống suốt app (do <c>AccountsViewModel</c> giữ) nên đóng / mở lại vẫn thấy tiến độ lượt đang chạy.</para>
+/// <para><b>Không có logic nghiệp vụ ở đây</b>: VM chỉ giữ trạng thái hiển thị; việc thật do <see cref="XemLaneHost"/> làm (đóng cửa sổ xem cũ → đợi nó thoát → mở lại list shop → vòng shop trên extension). Delegate Dừng rót từ ngoài.
+/// Cửa sổ KHÔNG modal, đóng cửa sổ KHÔNG dừng lượt (có nút Dừng); VM sống suốt app (do <c>XemLaneHost</c> giữ) nên đóng / mở lại vẫn thấy tiến độ lượt đang chạy.</para>
 /// </summary>
-public partial class QuanLySpViewModel : ViewModelBase
+public partial class QuanLySpViewModel : ObservableObject
 {
     /// <summary>Tiêu đề hiển thị của cửa sổ.</summary>
     public const string TenHienThi = "Tự động Product Man";
@@ -50,6 +49,22 @@ public partial class QuanLySpViewModel : ViewModelBase
     /// <summary>Ghi chú dưới bảng kết quả (cho binding).</summary>
     public string GhiChuText => GhiChu;
 
+    /// <summary>Nhật ký làn Xem (phía Product Man — KHÔNG vào ActivityLog check đơn): dòng mới nhất ở cuối, giữ tối đa <see cref="TranNhatKy"/> dòng.</summary>
+    public ObservableCollection<string> NhatKy { get; } = new();
+
+    /// <summary>Số dòng nhật ký tối đa giữ trong cửa sổ.</summary>
+    public const int TranNhatKy = 300;
+
+    /// <summary>Thêm một dòng nhật ký (gọi từ luồng bất kỳ).</summary>
+    internal void GhiNhatKy(string dong)
+    {
+        XemLaneUi.Chay(() =>
+        {
+            NhatKy.Add($"{DateTime.Now:HH:mm:ss}  {dong}");
+            while (NhatKy.Count > TranNhatKy) { NhatKy.RemoveAt(0); }
+        });
+    }
+
     /// <summary>Bảng kết quả theo shop của lượt gần nhất.</summary>
     public ObservableCollection<DongKetQuaQuanLySp> KetQua { get; } = new();
 
@@ -67,12 +82,12 @@ public partial class QuanLySpViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(DangChay))]
     private void Dung() => _dung();
 
-    // ── Phần AccountsViewModel gọi (có thể từ luồng nền → về UI thread) ─────────────────────────
+    // ── Phần XemLaneHost gọi (có thể từ luồng nền → về UI thread) ─────────────────────────
 
     /// <summary>Bắt đầu lượt: xoá bảng kết quả, nút mờ, dòng trạng thái ban đầu.</summary>
     internal void BatDau(ViecQuanLySp viec, int soShop)
     {
-        UiDispatch.Run(() =>
+        XemLaneUi.Chay(() =>
         {
             ViecHienTai = viec;
             if (soShop > 0) { SoShop = soShop; OnPropertyChanged(nameof(MoTa)); }
@@ -85,7 +100,7 @@ public partial class QuanLySpViewModel : ViewModelBase
     /// <summary>Tiến độ của shop đang chạy.</summary>
     internal void CapNhatTienDo(TienDoQuanLySp t)
     {
-        UiDispatch.Run(() =>
+        XemLaneUi.Chay(() =>
         {
             if (!DangChay) { return; }
             if (t.TongShop > 0 && t.TongShop != SoShop) { SoShop = t.TongShop; OnPropertyChanged(nameof(MoTa)); }
@@ -96,13 +111,13 @@ public partial class QuanLySpViewModel : ViewModelBase
     /// <summary>Thêm một dòng kết quả của một shop.</summary>
     internal void GhiKetQuaShop(ViecQuanLySp viec, KetQuaQuanLySpMotShop mot)
     {
-        UiDispatch.Run(() => KetQua.Add(new DongKetQuaQuanLySp(mot.ShopName, viec.TenViec(), mot.TomTat, mot.Ok)));
+        XemLaneUi.Chay(() => KetQua.Add(new DongKetQuaQuanLySp(mot.ShopName, viec.TenViec(), mot.TomTat, mot.Ok)));
     }
 
     /// <summary>Kết thúc lượt (xong / dừng / lỗi): nút sáng lại, dòng trạng thái = <paramref name="cau"/> nếu có.</summary>
     internal void KetThuc(string? cau)
     {
-        UiDispatch.Run(() =>
+        XemLaneUi.Chay(() =>
         {
             DangChay = false;
             if (!string.IsNullOrWhiteSpace(cau)) { TrangThai = cau!; }

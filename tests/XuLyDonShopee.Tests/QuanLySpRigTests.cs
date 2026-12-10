@@ -709,4 +709,58 @@ public class QuanLySpRigTests
         }
         finally { try { Directory.Delete(goc, true); } catch { } }
     }
+
+    // ═════════════ sp_shop_id: chỉ ghi khi shop_info đọc CHẮC (callback khiXacMinhShop) ═════════════
+
+    [Theory]
+    [InlineData(ViecQuanLySp.DongBo)]
+    [InlineData(ViecQuanLySp.Video)]
+    [InlineData(ViecQuanLySp.XoaNhap)]
+    public async Task SpShopId_MoiViec_CallbackNhanShopIdDocTuShopInfo_ChiKhiXacMinhChac(ViecQuanLySp viec)
+    {
+        await using var b = await Ban.DungAsync();
+        // rowKey picker KHÔNG phải shop_id; "222" mở ra shop có TÊN LỆCH ⇒ không chắc ⇒ không được ghi.
+        b.DocShop = rk => rk switch { "111" => (5551L, "Shop Một"), "222" => (5552L, "Shop Khác Hẳn"), _ => (5553L, "Shop Ba") };
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = viec.TenLenh(), tomTat = "ok" } });
+        var ghi = new List<(string Login, string Id, string? Ten)>();
+
+        await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), viec, Khoa, null, default, null, (dong, id, ten) => ghi.Add((dong.LoginName, id, ten))));
+
+        Assert.Equal(new[] { ("shop.mot", "5551", (string?)"Shop Một"), ("shop.ba", "5553", "Shop Ba") }, ghi.ToArray());
+    }
+
+    [Fact]
+    public async Task SpShopId_KhongDocDuocShopInfo_KhongGhi_NhungDongBoVanChayMoiShop()
+    {
+        await using var b = await Ban.DungAsync();
+        b.DocShop = rk => null;
+        var ghi = 0;
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, default, null, (_, _, _) => ghi++));
+
+        Assert.Equal(0, ghi);
+        Assert.Equal(3, b.GoiSellerApp.Count);       // việc vẫn chạy đủ 3 shop
+        Assert.Equal(3, kq.Shops.Count);
+    }
+
+    [Fact]
+    public async Task SpShopId_KhongTruyenCallback_KhongDocShopInfoThem_HanhViCu()
+    {
+        await using var b = await Ban.DungAsync();
+
+        await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null));
+
+        Assert.Equal(0, b.SoLanDocShop);
+    }
+
+    [Fact]
+    public async Task SpShopId_CallbackNem_KhongPhaVong()
+    {
+        await using var b = await Ban.DungAsync();
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, default, null, (_, _, _) => throw new InvalidOperationException("hỏng")));
+
+        Assert.Equal(3, kq.Shops.Count);
+        Assert.All(kq.Shops, x => Assert.True(x.Ok));
+    }
 }

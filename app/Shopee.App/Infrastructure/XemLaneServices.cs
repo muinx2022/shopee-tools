@@ -1,0 +1,58 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Shopee.ProductMan.XemLane;
+using XuLyDonShopee.App.Services;
+using XuLyDonShopee.Core.Data;
+using XuLyDonShopee.Core.Models;
+using XuLyDonShopee.Core.Services;
+
+namespace Shopee.Suite.Infrastructure;
+
+/// <summary>
+/// Cài <see cref="IXemLaneServices"/> (cổng phụ thuộc của cửa sổ list shop của Product Man) trên <see cref="AppServices"/> của check đơn. Mỗi callback là ĐÚNG đường cũ của
+/// <c>AccountsViewModel</c> trước khi chuyển (lưới Shops · báo danh Hub · số SP · cấu hình Hub cho extension) — mất một cái là lưới / Hub lệch âm thầm.
+/// </summary>
+public sealed class XemLaneServices : IXemLaneServices
+{
+    private readonly AppServices _services;
+    private readonly Func<long?> _taiKhoanDangChon;
+
+    /// <param name="taiKhoanDangChon">Tài khoản đang chọn ở màn Tài khoản của check đơn (<c>AccountsViewModel.TaiKhoanDangChon</c>) — chỉ làm gợi ý mặc định.</param>
+    public XemLaneServices(AppServices services, Func<long?> taiKhoanDangChon)
+    {
+        _services = services;
+        _taiKhoanDangChon = taiKhoanDangChon;
+    }
+
+    public string BaseDir => Path.GetDirectoryName(_services.Database.Path) ?? ".";
+
+    public string InvoiceDir => _services.Settings.GetInvoiceFolder();
+
+    public Account? GetAccount(long id) => _services.Accounts.GetById(id);
+
+    public IReadOnlyList<Account> GetAccounts() => _services.Accounts.GetAll();
+
+    public long? DefaultAccountId => _taiKhoanDangChon();
+
+    public ResultsRepository Results => _services.Results;
+
+    public void OnShopListRead(long accountId, IReadOnlyList<ShopListItem> shops)
+    {
+        // luotChayMoi=false: "chỉ xem" — không được xoá tick tiến độ của check đơn.
+        var email = _services.Accounts.GetById(accountId)?.Email;
+        _services.GhiDanhSachShopDocDuoc(accountId, shops, luotChayMoi: false,
+            string.IsNullOrWhiteSpace(email) ? null : m => _services.Log.Append(email, m));
+    }
+
+    public void OnProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log)
+        => _services.GhiSoSpShopDocDuoc(accountId, shopLogin, tongSp, gioiHanSp, log);
+
+    public void OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop)
+    {
+        if (string.IsNullOrWhiteSpace(spShopId)) { return; }   // không bao giờ ghi đè bằng rỗng
+        _services.Results.GhiSpShopId(accountId, shopLogin, spShopId, tenShop);
+    }
+
+    public HubExtensionConfig? LayCauHinhHub() => _services.LayCauHinhHubChoExtension?.Invoke();
+}

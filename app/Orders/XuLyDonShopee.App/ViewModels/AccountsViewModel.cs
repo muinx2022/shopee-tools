@@ -125,9 +125,7 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         // Lượt HOÃN chạy lại check đơn có thể đang ngủ tới 55 phút — thoát app mà không huỷ thì nó tỉnh dậy
         // trong một VM đã chết và gọi `Sessions.Start` (phản biện 29/08/2026, NẶNG).
         try { HuyLuotHoanChayLaiCheckDon("thoát app"); } catch { /* bỏ qua khi thoát */ }
-        // Cửa sổ xem (hồ sơ riêng): đóng best-effort. Job Object KILL_ON_JOB_CLOSE vẫn là lưới cuối nếu app chết cứng.
-        // Chỉ khi ngăn xem THẬT SỰ đang dùng: VM chưa mở gì (VM test, thoát app khi chưa mở cửa sổ xem) mà gọi vào là kéo theo dọn gốc tạm dùng chung của cả máy.
-        try { if (NganXemDangDung) { DongCuaSoHoSoXem(); } } catch { /* bỏ qua khi thoát */ }
+        // Cửa sổ list shop (làn Xem) thuộc Product Man: host của nó tự đóng khi app thoát (Shopee.App) — VM này không đụng.
         // Hook lệnh Hub trỏ vào VM này — không gỡ thì luồng poll còn gọi vào một VM đã chết (và giữ nó lại).
         // Chỉ gỡ khi đúng là hook CỦA MÌNH: hai VM chồng nhau (test dựng nhiều bàn) thì bản mới đang giữ chỗ.
         try { if (ReferenceEquals(_services.LenhTuHub, _hookLenhHub)) { _services.LenhTuHub = null; } }

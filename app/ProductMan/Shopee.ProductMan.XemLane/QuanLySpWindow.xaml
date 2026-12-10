@@ -1,0 +1,44 @@
+<Window x:Class="Shopee.ProductMan.XemLane.QuanLySpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="820" Height="600" MinWidth="620" MinHeight="420"
+        ShowInTaskbar="True" WindowStyle="SingleBorderWindow"
+        WindowStartupLocation="CenterOwner"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        Title="{Binding TieuDe}">
+    <!-- Tự chứa (không merge tài nguyên của check đơn): màu/ font mặc định của WPF, nền + font lấy từ shell nếu có (DynamicResource không vỡ khi thiếu). -->
+    <Window.Background>
+        <DynamicResource ResourceKey="WindowBackgroundBrush" />
+    </Window.Background>
+    <DockPanel Margin="20">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <TextBlock Text="Tự động Product Man" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock x:Name="MoTaText" Text="{Binding MoTa}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="Gray" />
+            <TextBlock Text="Việc được bấm ở ribbon Product Man (nhóm Tự động): app đóng cửa sổ xem cũ, mở lại list shop rồi chạy lần lượt từng shop (vào shop → chạy → về list shop → shop kế). Check đơn vẫn chạy bình thường; đóng cửa sổ này KHÔNG dừng lượt."
+                       FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" Foreground="Gray" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+            <Button x:Name="DungButton" Command="{Binding DungCommand}" Padding="16,6" Content="Dừng"
+                    ToolTip="Dừng lượt đang chạy và đóng cửa sổ xem" />
+        </StackPanel>
+        <TextBlock x:Name="GhiChuText" DockPanel.Dock="Top" Text="{Binding GhiChuText}" FontSize="12" Margin="0,0,0,10"
+                   TextWrapping="Wrap" Foreground="Gray" />
+
+        <TextBlock x:Name="TrangThaiText" DockPanel.Dock="Top" Text="{Binding TrangThai}" TextWrapping="Wrap" Margin="0,0,0,10" FontSize="13" />
+
+        <ListBox x:Name="NhatKyList" DockPanel.Dock="Bottom" Height="140" Margin="0,10,0,0" ItemsSource="{Binding NhatKy}"
+                 FontFamily="Consolas" FontSize="11" ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+
+        <DataGrid x:Name="KetQuaGrid" ItemsSource="{Binding KetQua}"
+                  IsReadOnly="True" AutoGenerateColumns="False" CanUserResizeColumns="True" CanUserSortColumns="False">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Shop" Binding="{Binding Shop}" Width="1.2*" MinWidth="120" />
+                <DataGridTextColumn Header="Việc" Binding="{Binding Viec}" Width="110" />
+                <DataGridTextColumn Header="Kết quả" Binding="{Binding KetQua}" Width="2.6*" MinWidth="220" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

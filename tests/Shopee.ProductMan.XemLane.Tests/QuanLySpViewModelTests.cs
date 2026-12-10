@@ -1,12 +1,11 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
-using XuLyDonShopee.App.Services;
-using XuLyDonShopee.App.ViewModels;
+using Shopee.ProductMan.XemLane;
+using Shopee.Upload.Services;
 using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
-using static XuLyDonShopee.App.ViewModels.AccountsViewModel;
 
-namespace XuLyDonShopee.Tests;
+namespace Shopee.ProductMan.XemLane.Tests;
 
 /// <summary>
 /// <b>"Quản lý SP" ở tầng VM</b> (plan 2026-12-09-quan-ly-sp-qua-cua-so-xem): bấm việc ⇒ đóng cửa sổ xem cũ → chờ lượt xem cũ thoát → mở lại list shop trên khung xem → vòng shop. VM thật trên SQLite tạm,
@@ -14,91 +13,25 @@ namespace XuLyDonShopee.Tests;
 /// </summary>
 public class QuanLySpViewModelTests
 {
-    private sealed class PhienGia(long id) : IAccountSession
-    {
-        private SessionState _state = SessionState.Stopped;
-        public long AccountId { get; } = id;
-        public SessionState State => _state;
-        public string? StatusText => null;
-        public int? ToShipCount => null;
-        public bool ReadyForActions => false;
-        public bool IsShopLoopRunning => false;
-        public DateTime? ThoiDiemVongKe { get; set; }
-        public string? LastError => null;
-        public System.Diagnostics.Process? BraveProcess => null;
-        public int StopCalls { get; private set; }
-        public event Action? Changed;
-        public Task StartAsync() { _state = SessionState.Running; Changed?.Invoke(); return Task.CompletedTask; }
-        public Task StopAsync() { StopCalls++; _state = SessionState.Stopped; Changed?.Invoke(); return Task.CompletedTask; }
-        public void MarkQueued() { }
-        public Task<bool> ProcessOrdersAsync() => Task.FromResult(false);
-        public Task<bool> CheckOrdersAsync() => Task.FromResult(false);
-        public Task<bool> SyncOrdersAsync() => Task.FromResult(false);
-        public Task<bool> RedownloadSlipAsync(string orderSn) => Task.FromResult(false);
-    }
-
-    private sealed class CuaSoGia : IDisposable
-    {
-        public System.Diagnostics.Process TienTrinh { get; }
-        public CuaSoGia()
-        {
-            TienTrinh = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "cmd.exe", Arguments = "/c ping -n 60 127.0.0.1", CreateNoWindow = true, UseShellExecute = false,
-            })!;
-        }
-        public bool Song { get { try { return !TienTrinh.HasExited; } catch { return false; } } }
-        public void Dispose()
-        {
-            try { if (!TienTrinh.HasExited) { TienTrinh.Kill(entireProcessTree: true); } } catch { }
-            try { TienTrinh.Dispose(); } catch { }
-        }
-    }
-
+    /// <summary>Mỏng trên <see cref="XemRig"/>: giữ tên thành viên của rig cũ (Vm = host) để thân test giữ nguyên.</summary>
     private sealed class Rig : IDisposable
     {
-        public TempDatabase Temp { get; } = new();
-        public AppServices Services { get; }
-        public AccountsViewModel Vm { get; }
-        public Dictionary<long, PhienGia> Kho { get; } = new();
-        public List<CuaSoGia> CuaSo { get; } = new();
-        public int SoLanXinKhoa;
-        public List<QuanLySpViewModel> DaHien { get; } = new();
+        public XemRig R { get; } = new();
+        public XemLaneHost Vm => R.Host;
+        public DichVuGia Services => R.Svc;
+        public List<QuanLySpViewModel> DaHien => R.DaHien;
         public List<string> Khoa { get; } = new();
         public List<ViecQuanLySp> Viec { get; } = new();
         public List<LanCauNoi> Lan { get; } = new();
+        public List<CuaSoGia> CuaSo => R.CuaSo;
 
-        public Rig()
-        {
-            Services = new AppServices(Temp.Path, id =>
-            {
-                if (!Kho.TryGetValue(id, out var p)) { Kho[id] = p = new PhienGia(id); }
-                return p;
-            });
-            Vm = new AccountsViewModel(Services);
-            Vm.DonTamLanXem = _ => { };
-            Vm.HienFormQuanLySp = f => DaHien.Add(f);
-            Services.AcquireAccountLease = (login, ct) => { SoLanXinKhoa++; return Task.FromResult(new OrdersLeaseResult(true, null)); };
-            Services.ReleaseAccountLease = login => Task.CompletedTask;
-        }
+        public long ThemTaiKhoan(string email, KieuDangNhap kieu = KieuDangNhap.Subaccount) => R.ThemTaiKhoan(email, kieu);
 
-        public long ThemTaiKhoan(string email, KieuDangNhap kieu = KieuDangNhap.Subaccount)
-        {
-            var id = Services.Accounts.Insert(new Account { Email = email, Password = "p", KieuDangNhap = kieu });
-            Vm.Reload();
-            return id;
-        }
+        public void Chon(long id) => R.Chon(id);
 
-        public void Chon(long id) => Vm.SelectedRow = Vm.Accounts.First(a => a.Id == id);
+        public CuaSoGia TaoCuaSo() => R.TaoCuaSo();
 
-        public CuaSoGia TaoCuaSo() { var c = new CuaSoGia(); CuaSo.Add(c); return c; }
-
-        /// <summary>Hủy sự kiện Exited của cửa sổ xem giả (production chạy qua RunOnUi; trong test nó nổ trên thread-pool).</summary>
-        public void TatSuKienThoatXem()
-        {
-            var f = typeof(AccountsViewModel).GetField("_xemCuaSo", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            if (f.GetValue(Vm) is System.Diagnostics.Process p) { try { p.EnableRaisingEvents = false; } catch { } }
-        }
+        public void TatSuKienThoatXem() => R.TatSuKienThoatXem();
 
         /// <summary>Thân "Mở list shop" giả để lại <paramref name="cs"/> làm cửa sổ xem.</summary>
         public void RotMoListShop(CuaSoGia cs)
@@ -110,7 +43,7 @@ public class QuanLySpViewModelTests
 
         /// <summary>Thân Quản lý SP giả: <paramref name="chay"/> nhận (việc, khoá, tiến độ, kết quả, ct); mặc định ghi lại việc/khoá/làn rồi xong ngay.</summary>
         public void RotQuanLySp(Func<OrdersBridgeSession, ViecQuanLySp, string, Action<TienDoQuanLySp>, Action<KetQuaQuanLySpMotShop>, CancellationToken, Task<KetQuaQuanLySp>>? chay = null)
-            => Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+            => Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
             {
                 Viec.Add(viec);
                 Khoa.Add(khoa);
@@ -121,8 +54,8 @@ public class QuanLySpViewModelTests
                 return Task.FromResult(new KetQuaQuanLySp(shops, 1, false, null, null));
             };
 
-        /// <summary>Mở cửa sổ tiến độ cho tài khoản đang chọn (như trước khi nút chuyển sang ribbon); trả lý do không mở (null = đã hiện).</summary>
-        public string? MoFormDangChon() => Vm.TaiKhoanDangChonChoTuDong is long id ? Vm.MoFormTuDong(id) : null;
+        /// <summary>Mở cửa sổ tiến độ cho tài khoản mặc định (ô chọn); trả lý do không mở (null = đã hiện).</summary>
+        public string? MoFormDangChon() => Vm.DefaultAccountId is long id ? Vm.MoFormTuDong(id) : null;
 
         public async Task<QuanLySpViewModel> MoFormAsync(long id)
         {
@@ -132,15 +65,10 @@ public class QuanLySpViewModelTests
             return Assert.Single(DaHien.Distinct());
         }
 
-        public void Dispose()
-        {
-            try { Vm.DongCuaSoXemCommand.Execute(null); } catch { }
-            foreach (var c in CuaSo) { c.Dispose(); }
-            Temp.Dispose();
-        }
+        public void Dispose() => R.Dispose();
     }
 
-    private static string Nhat(Rig rig, string email) => string.Join("\n", rig.Services.Log.Snapshot(email).Select(e => e.Message));
+    private static string Nhat(Rig rig, string email) => rig.R.NhatCua(email);
 
     // ═════════════ mở form ═════════════
 
@@ -197,13 +125,13 @@ public class QuanLySpViewModelTests
         rig.Chon(id);
         var cuaSoCu = rig.TaoCuaSo();
         rig.RotMoListShop(cuaSoCu);
-        await rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        await rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
         Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
         rig.TatSuKienThoatXem();
 
         var cuaSoMoi = rig.TaoCuaSo();
         var cuaSoCuConSongLucThan = true;
-        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             cuaSoCuConSongLucThan = cuaSoCu.Song;                    // thân mới chạy ⇒ cửa sổ cũ PHẢI đã chết
             rig.Viec.Add(viec);
@@ -221,8 +149,6 @@ public class QuanLySpViewModelTests
         Assert.False(cuaSoCuConSongLucThan);
         Assert.Equal(new[] { ViecQuanLySp.DongBo }, rig.Viec);
         Assert.Equal(new[] { LanCauNoi.Xem }, rig.Lan);
-        Assert.Equal(0, rig.SoLanXinKhoa);
-        Assert.All(rig.Kho.Values, p => Assert.Equal(0, p.StopCalls));
         Assert.False(form.DangChay);
         Assert.StartsWith("Đồng bộ SP xong 1/1 shop", form.TrangThai);
         Assert.Single(form.KetQua);
@@ -240,11 +166,11 @@ public class QuanLySpViewModelTests
         using var rig = new Rig();
         var a = rig.ThemTaiKhoan("a@mail.com");
         var b = rig.ThemTaiKhoan("b@mail.com");
-        Assert.Null(rig.Vm.TaiKhoanDangChonChoTuDong);
+        Assert.Null(rig.Vm.DefaultAccountId);
         rig.Chon(b);
 
-        Assert.Equal(new[] { (a, "a@mail.com"), (b, "b@mail.com") }, rig.Vm.TaiKhoanChoTuDong().OrderBy(x => x.Id).ToArray());
-        Assert.Equal(b, rig.Vm.TaiKhoanDangChonChoTuDong);
+        Assert.Equal(new[] { new AutoAccount(a, "a@mail.com"), new AutoAccount(b, "b@mail.com") }, rig.Vm.ListAccounts().OrderBy(x => x.Id).ToArray());
+        Assert.Equal(b, rig.Vm.DefaultAccountId);
     }
 
     [Fact]
@@ -260,8 +186,6 @@ public class QuanLySpViewModelTests
 
         Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
         Assert.Equal(b, rig.Vm.TaiKhoanCuaSoHoSoXem);
-        Assert.Equal(0, rig.SoLanXinKhoa);
-        Assert.All(rig.Kho.Values, p => Assert.Equal(0, p.StopCalls));
     }
 
     [Fact]
@@ -277,7 +201,7 @@ public class QuanLySpViewModelTests
         rig.TatSuKienThoatXem();
         var cuaSoMoi = rig.TaoCuaSo();
         var cuSongLucThan = true;
-        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             cuSongLucThan = cuaSoCu.Song;
             phien.Process = cuaSoMoi.TienTrinh;
@@ -293,8 +217,6 @@ public class QuanLySpViewModelTests
         Assert.False(cuSongLucThan);                                  // cửa sổ cũ ĐÃ bị đóng trước khi thân chạy
         Assert.Equal(new[] { ViecQuanLySp.XoaNhap }, rig.Viec);
         Assert.StartsWith("Xoá bản nháp xong 1/1 shop", cau);
-        Assert.Equal(0, rig.SoLanXinKhoa);                            // không xin khoá xuyên máy, không dừng check đơn
-        Assert.All(rig.Kho.Values, p => Assert.Equal(0, p.StopCalls));
         // M-a: XOÁ BẢN NHÁP xong ⇒ cửa sổ xem (mang cờ xoá) bị ĐÓNG, không nằm lại (khác Đồng bộ / Gắn video — cửa sổ ở lại).
         Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
         Assert.False(rig.Vm.CuaSoXemChoXoaNhap);
@@ -382,7 +304,7 @@ public class QuanLySpViewModelTests
             await Task.Delay(Timeout.Infinite, ct);
             return null!;
         };
-        var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        var luotCu = rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
         await bat.Task;
         Assert.True(rig.Vm.DangMoHoSoXem);
         rig.RotQuanLySp();
@@ -533,15 +455,15 @@ public class QuanLySpViewModelTests
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("a@mail.com");
         rig.Chon(id);
-        var truoc = AccountsViewModel.HanChoLuotXemThoat;
+        var truoc = XemLaneHost.HanChoLuotXemThoat;
         try
         {
-            AccountsViewModel.HanChoLuotXemThoat = TimeSpan.FromMilliseconds(150);
+            XemLaneHost.HanChoLuotXemThoat = TimeSpan.FromMilliseconds(150);
             var bat = new TaskCompletionSource();
             var thaCu = new TaskCompletionSource();
             // Thân cũ phớt lờ huỷ (kẹt) — mô phỏng lượt xem không thoát.
             rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thaCu.Task; return new OrdersBridgeSliceResult([], null, null, false, null); };
-            var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+            var luotCu = rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
             await bat.Task;
             rig.RotQuanLySp();
             var form = await rig.MoFormAsync(id);
@@ -554,30 +476,29 @@ public class QuanLySpViewModelTests
             thaCu.SetResult();
             await luotCu;
         }
-        finally { AccountsViewModel.HanChoLuotXemThoat = truoc; }
+        finally { XemLaneHost.HanChoLuotXemThoat = truoc; }
     }
 
     // ═════════════ vòng sửa sau phản biện: H1 (Dừng lúc CHỜ lượt xem cũ) + L3 (form cũ của tài khoản khác) ═════════════
 
     [Theory]
     [InlineData("form")]
-    [InlineData("dung")]
-    [InlineData("dungDaChon")]
-    [InlineData("dungTatCa")]
-    [InlineData("hub")]
+    [InlineData("dongListShop")]
+    [InlineData("guard")]
+    [InlineData("thoatApp")]
     public async Task H1_DungLucDangChoLuotXemCuThoat_ThanKhongBaoGioDuocGoi_VaThoatNgay(string cach)
     {
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("a@mail.com");
         rig.Chon(id);
-        var truoc = AccountsViewModel.HanChoLuotXemThoat;
+        var truoc = XemLaneHost.HanChoLuotXemThoat;
         try
         {
-            AccountsViewModel.HanChoLuotXemThoat = TimeSpan.FromSeconds(30);   // dài: nếu Dừng không cắt được lúc chờ thì test treo tới hạn này
+            XemLaneHost.HanChoLuotXemThoat = TimeSpan.FromSeconds(30);   // dài: nếu Dừng không cắt được lúc chờ thì test treo tới hạn này
             var bat = new TaskCompletionSource();
             var thaCu = new TaskCompletionSource();
             rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thaCu.Task; return new OrdersBridgeSliceResult([], null, null, false, null); };   // lượt cũ phớt lờ huỷ
-            var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+            var luotCu = rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
             await bat.Task;
             rig.RotQuanLySp();
             var form = await rig.MoFormAsync(id);
@@ -592,10 +513,9 @@ public class QuanLySpViewModelTests
             switch (cach)
             {
                 case "form": form.DungCommand.Execute(null); break;
-                case "dung": rig.Vm.StopCommand.Execute(null); break;
-                case "dungDaChon": rig.Vm.Accounts.First(a => a.Id == id).IsSelected = true; rig.Vm.StopSelectedCommand.Execute(null); break;
-                case "dungTatCa": await rig.Vm.StopAllCommand.ExecuteAsync(null); break;
-                case "hub": rig.Vm.XuLyLenhTuHub(HanhDongLenhTuHub.DungTatCa, id, "a@mail.com"); break;
+                case "dongListShop": rig.Vm.DongListShop(); break;
+                case "guard": ((ICuaSoXemGuard)rig.Vm).DongCuaTaiKhoan(id); break;
+                case "thoatApp": rig.Vm.Dispose(); break;
             }
 
             var xong = await Task.WhenAny(chay, Task.Delay(TimeSpan.FromSeconds(10)));
@@ -608,7 +528,7 @@ public class QuanLySpViewModelTests
             await luotCu;
             Assert.False(rig.Vm.DangMoHoSoXem);                                 // không có cửa sổ / khung nào được mở sau đó
         }
-        finally { AccountsViewModel.HanChoLuotXemThoat = truoc; }
+        finally { XemLaneHost.HanChoLuotXemThoat = truoc; }
     }
 
     [Fact]
@@ -629,7 +549,7 @@ public class QuanLySpViewModelTests
         var form = await rig.MoFormAsync(a);
         var chay = rig.Vm.ChayQuanLySpAsync(a, ViecQuanLySp.DongBo);
         await ct.Task;
-        rig.Vm.XuLyLenhTuHub(HanhDongLenhTuHub.DungTatCa, khac, "b@mail.com");   // dừng tài khoản KHÁC
+        ((ICuaSoXemGuard)rig.Vm).DongCuaTaiKhoan(khac);   // guard của tài khoản KHÁC
         await chay;
         Assert.DoesNotContain("Đã dừng", form.TrangThai);
     }
@@ -652,35 +572,35 @@ public class QuanLySpViewModelTests
         await Task.Delay(100);
 
         Assert.Empty(rig.Viec);                                                  // không chạy gì
-        Assert.Contains("thuộc tài khoản khác", rig.Vm.BusyStatus);
+        Assert.Contains("thuộc tài khoản khác", rig.Vm.TrangThai);
         Assert.Contains("thuộc tài khoản khác", Nhat(rig, "a@mail.com"));
     }
 
     [StaFact]
-    public void L3_DialogService_FormMoiChoTaiKhoanKhac_GanVmMoiVaoCuaSoCu_KhongDeCuaSoGiuVmCu()
+    public void L3_Dialog_FormMoiChoTaiKhoanKhac_GanVmMoiVaoCuaSoCu_KhongDeCuaSoGiuVmCu()
     {
         var chu = new System.Windows.Window { Width = 10, Height = 10, Left = -5000, Top = -5000, ShowInTaskbar = false, WindowStyle = System.Windows.WindowStyle.None };
         chu.Show();
-        var truocMain = DialogService.MainWindow;
-        DialogService.MainWindow = chu;
+        var truocMain = QuanLySpDialog.ChuCuaSoChoTest;
+        QuanLySpDialog.ChuCuaSoChoTest = chu;
         try
         {
             var vmA = new QuanLySpViewModel(1, "a@mail.com", 1, () => { });
             var vmB = new QuanLySpViewModel(2, "b@mail.com", 1, () => { });
-            DialogService.ShowQuanLySp(vmA);
-            var f = typeof(DialogService).GetField("_quanLySpWin", BindingFlags.Static | BindingFlags.NonPublic)!;
+            QuanLySpDialog.Hien(vmA);
+            var f = typeof(QuanLySpDialog).GetField("_win", BindingFlags.Static | BindingFlags.NonPublic)!;
             var win = (System.Windows.Window)f.GetValue(null)!;
             win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             Assert.True(win.IsLoaded);
             Assert.Same(vmA, win.DataContext);
 
-            DialogService.ShowQuanLySp(vmB);
+            QuanLySpDialog.Hien(vmB);
 
             Assert.Same(win, f.GetValue(null));                                  // vẫn MỘT cửa sổ
             Assert.Same(vmB, win.DataContext);                                   // nhưng đã gắn VM mới
             win.Close();
         }
-        finally { DialogService.MainWindow = truocMain; chu.Close(); }
+        finally { QuanLySpDialog.ChuCuaSoChoTest = truocMain; chu.Close(); }
     }
 
     // ═════════════ cửa sổ (WPF thật, không Show) ═════════════
@@ -689,19 +609,20 @@ public class QuanLySpViewModelTests
     public void Cua_So_NutDungVaBang_BindDung_KhongConNutViec_DongBoKhiDangChay()
     {
         var vm = new QuanLySpViewModel(7, "a@mail.com", 12, () => { });
-        var w = new XuLyDonShopee.App.Views.QuanLySpWindow(vm);
+        var w = new QuanLySpWindow(vm);
 
         Assert.Same(vm, w.DataContext);
         string Duong(System.Windows.DependencyObject o, System.Windows.DependencyProperty p)
             => System.Windows.Data.BindingOperations.GetBinding(o, p)!.Path.Path;
         // Các nút việc nằm ở RIBBON Product Man: cửa sổ chỉ còn nút Dừng.
-        Assert.Null(typeof(XuLyDonShopee.App.Views.QuanLySpWindow).GetField("DongBoButton", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
-        Assert.Null(typeof(XuLyDonShopee.App.Views.QuanLySpWindow).GetField("SyncVideoButton", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+        Assert.Null(typeof(QuanLySpWindow).GetField("DongBoButton", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
+        Assert.Null(typeof(QuanLySpWindow).GetField("SyncVideoButton", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public));
         Assert.Equal(nameof(QuanLySpViewModel.DungCommand), Duong(w.DungButton, System.Windows.Controls.Primitives.ButtonBase.CommandProperty));
         Assert.Equal(nameof(QuanLySpViewModel.KetQua), Duong(w.KetQuaGrid, System.Windows.Controls.ItemsControl.ItemsSourceProperty));
         Assert.Equal(nameof(QuanLySpViewModel.TrangThai), Duong(w.TrangThaiText, System.Windows.Controls.TextBlock.TextProperty));
         Assert.Equal(nameof(QuanLySpViewModel.MoTa), Duong(w.MoTaText, System.Windows.Controls.TextBlock.TextProperty));
         Assert.Equal(3, w.KetQuaGrid.Columns.Count);
+        Assert.Equal(nameof(QuanLySpViewModel.NhatKy), Duong(w.NhatKyList, System.Windows.Controls.ItemsControl.ItemsSourceProperty));
         Assert.Contains("ĐĂNG", vm.GhiChuText);
         // Nút Dừng mờ theo lượt (CanExecute của lệnh mà nút bind): đang chạy ⇒ Dừng bật.
         Assert.False(vm.DungCommand.CanExecute(null));
@@ -722,8 +643,8 @@ public class QuanLySpViewModelTests
         return dieuKien();
     }
 
-    private static void DatCoXoaNhap(AccountsViewModel vm, bool v)
-        => typeof(AccountsViewModel).GetField("_xemChoXoaNhap", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, v);
+    private static void DatCoXoaNhap(XemLaneHost vm, bool v)
+        => typeof(XemLaneHost).GetField("_xemChoXoaNhap", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, v);
 
     [Fact]
     public async Task XoaNhap_CoCuaSoXoaChiTrongLuotXoa_DongBoVaMoListShopKhongCo()
@@ -732,7 +653,7 @@ public class QuanLySpViewModelTests
         var id = rig.ThemTaiKhoan("a@mail.com");
         rig.Chon(id);
         var coLucThan = new List<(ViecQuanLySp, bool)>();
-        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             coLucThan.Add((viec, rig.Vm.CuaSoXemChoXoaNhap));
             phien.Process = rig.TaoCuaSo().TienTrinh;
@@ -758,7 +679,7 @@ public class QuanLySpViewModelTests
         var id = rig.ThemTaiKhoan("a@mail.com");
         rig.Chon(id);
         var cs = rig.TaoCuaSo();
-        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             phien.Process = cs.TienTrinh;
             return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, "Không đọc được shop nào."));   // lỗi trước khi chạy shop nào
@@ -769,7 +690,7 @@ public class QuanLySpViewModelTests
 
         var cs2 = rig.TaoCuaSo();
         var batDau = new TaskCompletionSource();
-        rig.Vm.ThanQuanLySp = async (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = async (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             phien.Process = cs2.TienTrinh;
             batDau.TrySetResult();
@@ -796,10 +717,10 @@ public class QuanLySpViewModelTests
         var bat = new TaskCompletionSource();
         var thoat = new TaskCompletionSource();
         rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thoat.Task; return null!; };
-        var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        var luotCu = rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
         await bat.Task;
-        var cu = AccountsViewModel.HanChoLuotXemThoat;
-        AccountsViewModel.HanChoLuotXemThoat = TimeSpan.FromMilliseconds(150);
+        var cu = XemLaneHost.HanChoLuotXemThoat;
+        XemLaneHost.HanChoLuotXemThoat = TimeSpan.FromMilliseconds(150);
         try
         {
             rig.RotQuanLySp();
@@ -808,7 +729,7 @@ public class QuanLySpViewModelTests
             Assert.Empty(rig.Viec);
             Assert.True(rig.Vm.DangMoHoSoXem);                        // lượt cũ vẫn sống, không bị lượt xoá "đóng nhầm"
         }
-        finally { AccountsViewModel.HanChoLuotXemThoat = cu; thoat.TrySetResult(); await luotCu; }
+        finally { XemLaneHost.HanChoLuotXemThoat = cu; thoat.TrySetResult(); await luotCu; }
     }
 
     [Fact]
@@ -852,12 +773,12 @@ public class QuanLySpViewModelTests
         var mo = new List<long?>();
         rig.Vm.ThanMoListShop = (phien, login, ct) => { mo.Add(1); return Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, null)); };
 
-        Assert.Equal(AccountsViewModel.KhongConTaiKhoan, rig.Vm.MoFormTuDong(b));
+        Assert.Equal(XemLaneHost.KhongConTaiKhoan, rig.Vm.MoFormTuDong(b));
         var (daChay, cau) = await rig.Vm.ChayTuDongAsync(b, ViecQuanLySp.DongBo);
         var (daMo, cauMo) = await rig.Vm.MoListShopChoTuDongAsync(b);
 
         Assert.False(daChay);
-        Assert.Equal(AccountsViewModel.KhongConTaiKhoan, cau);
+        Assert.Equal(XemLaneHost.KhongConTaiKhoan, cau);
         Assert.False(daMo);
         Assert.Contains("không còn trong danh sách", cauMo);
         Assert.Empty(rig.Viec);
@@ -869,21 +790,20 @@ public class QuanLySpViewModelTests
     [Fact]
     public void L_c_AnhXaKetCucMoListShop_DangBanKhongPhaiDaMo_ConLaiDungNghia()
     {
-        var map = (KieuKetCucLatCat k, string? t) => AccountsViewModel.AnhXaKetCucMoListShop(new AccountsViewModel.KetCucLatCat(k, t), "BUSY");
-        var dangBan = map(KieuKetCucLatCat.DangBan, "Tự động Product Man — Đồng bộ SP");
+        var map = (KieuKetCuc k, string? t) => XemLaneHost.AnhXaKetCucMoListShop(new KetCuc(k, t), "BUSY");
+        var dangBan = map(KieuKetCuc.DangBan, "Tự động Product Man — Đồng bộ SP");
         Assert.False(dangBan.DaMo);
         Assert.Contains("Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)", dangBan.Cau);
         Assert.DoesNotContain("BUSY", dangBan.Cau);
-        Assert.False(map(KieuKetCucLatCat.KhongCoTaiKhoan, "chưa chọn tài khoản").DaMo);
-        Assert.False(map(KieuKetCucLatCat.BiHuy, null).DaMo);
-        Assert.False(map(KieuKetCucLatCat.KhongMuonDuocHoSo, "máy khác giữ").DaMo);
-        var loi = map(KieuKetCucLatCat.Loi, "hỏng");
+        Assert.False(map(KieuKetCuc.KhongCoTaiKhoan, "chưa chọn tài khoản").DaMo);
+        Assert.False(map(KieuKetCuc.BiHuy, null).DaMo);
+        var loi = map(KieuKetCuc.Loi, "hỏng");
         Assert.False(loi.DaMo);
         Assert.Contains("hỏng", loi.Cau);
-        var xong = map(KieuKetCucLatCat.HoanTat, "ok");
+        var xong = map(KieuKetCuc.HoanTat, "ok");
         Assert.True(xong.DaMo);
         Assert.Equal("BUSY", xong.Cau);
-        Assert.True(AccountsViewModel.AnhXaKetCucMoListShop(null, null).DaMo);
+        Assert.True(XemLaneHost.AnhXaKetCucMoListShop(null, null).DaMo);
     }
 
     [Fact]
@@ -895,7 +815,7 @@ public class QuanLySpViewModelTests
         var bat = new TaskCompletionSource();
         var thoat = new TaskCompletionSource();
         rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thoat.Task; return null!; };
-        var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        var luotCu = rig.Vm.MoListShopChoTaiKhoanAsync(null, null);
         await bat.Task;
         try
         {
@@ -912,7 +832,7 @@ public class QuanLySpViewModelTests
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("a@mail.com");
         rig.Chon(id);
-        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
         {
             phien.Process = rig.TaoCuaSo().TienTrinh;
             tienDo(new TienDoQuanLySp(2, 5, "Shop Hai", "Đang đọc SP"));
@@ -923,16 +843,5 @@ public class QuanLySpViewModelTests
         await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.DongBo, CancellationToken.None, nhan.Add);
 
         Assert.Equal(new[] { "[2/5] Shop Hai: Đang đọc SP" }, nhan.ToArray());
-    }
-
-    [Fact]
-    public void DanhSachTaiKhoanDoi_BanKhiTaiKhoanThemHoacXoa()
-    {
-        using var rig = new Rig();
-        var dem = 0;
-        rig.Vm.DanhSachTaiKhoanDoi += () => dem++;
-        rig.ThemTaiKhoan("a@mail.com");
-        rig.Services.RaiseAccountsChanged();
-        Assert.True(dem >= 1);
     }
 }

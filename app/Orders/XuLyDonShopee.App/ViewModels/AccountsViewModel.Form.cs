@@ -352,19 +352,29 @@ public partial class AccountsViewModel
             : latCatDangChay ? "Lát cắt (Chạy thử / Mở list shop) của tài khoản này đang chạy — đợi xong hoặc bấm 'Đóng cửa sổ' rồi quên shop đã lưu."
             : null;
 
+    /// <summary>Tài khoản đang chọn ở màn Tài khoản (shell đưa cho Product Man làm mặc định của ô chọn tài khoản ở nhóm "Tự động"); null = chưa chọn / đang thêm mới.</summary>
+    public long? TaiKhoanDangChon => _editingId;
+
+    /// <summary>Cửa sổ list shop (làn Xem, Product Man) của <paramref name="accountId"/> đang giữ hồ sơ Brave? Hỏi qua <see cref="ICuaSoXemGuard"/> (chưa gắn ⇒ không).</summary>
+    private bool CuaSoListShopDangGiu(long accountId)
+    {
+        try { return _services.CuaSoXemGuard?.ThuocTaiKhoan(accountId) == true; }
+        catch { return false; }
+    }
+
     /// <summary>Lý do từ chối "Quên shop đã lưu" ngay lúc này (đọc trạng thái THẬT mỗi lần gọi) — <c>null</c> = được.</summary>
     private string? TuChoiQuenShopLucNay(long accountId)
         => CauTuChoiQuenShop(
             _services.Sessions.IsRunning(accountId),
             LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId),
-            (CuaSoXemDangMo && _pocAccountId == accountId) || CuaSoHoSoXemThuocTaiKhoan(accountId));
+            (CuaSoXemDangMo && _pocAccountId == accountId) || CuaSoListShopDangGiu(accountId));
 
     /// <summary>Lát cắt cầu nối, cửa sổ lát cắt để lại (hồ sơ chính) hoặc cửa sổ xem "Mở list shop" / "Mở shop" (hồ sơ xem) của
     /// <paramref name="accountId"/> đang giữ hồ sơ Brave.</summary>
     private bool TaiKhoanDangGiuHoSo(long accountId)
         => LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
            || (CuaSoXemDangMo && _pocAccountId == accountId)
-           || CuaSoHoSoXemThuocTaiKhoan(accountId);
+           || CuaSoListShopDangGiu(accountId);
 
     /// <summary>
     /// Dọn (xoá + tạo lại rỗng) hồ sơ Brave của <paramref name="acc"/> TRƯỚC khi lưu việc đổi kiểu đăng nhập — cookie của

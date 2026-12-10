@@ -1,3 +1,4 @@
+using Shopee.ProductMan.XemLane;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -244,28 +245,33 @@ public class RibbonTuDongTests
     [Fact]
     public void ViecCuaModule_AnhXaDuBaViec()
     {
-        Assert.Equal(ViecQuanLySp.DongBo, AutoHooks.ViecCuaModule(AutoJob.Sync));
-        Assert.Equal(ViecQuanLySp.Video, AutoHooks.ViecCuaModule(AutoJob.Video));
-        Assert.Equal(ViecQuanLySp.XoaNhap, AutoHooks.ViecCuaModule(AutoJob.DeleteDrafts));
+        Assert.Equal(ViecQuanLySp.DongBo, XemLaneHost.ViecCuaModule(AutoJob.Sync));
+        Assert.Equal(ViecQuanLySp.Video, XemLaneHost.ViecCuaModule(AutoJob.Video));
+        Assert.Equal(ViecQuanLySp.XoaNhap, XemLaneHost.ViecCuaModule(AutoJob.DeleteDrafts));
+    }
+
+    private sealed class AutoNoiGia : IAutoProductMan
+    {
+        public List<string> Goi { get; } = new();
+        public IReadOnlyList<AutoAccount> ListAccounts() => [new AutoAccount(5, "x")];
+        public long? DefaultAccountId => 5;
+        public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct) { Goi.Add("open" + accountId); return Task.FromResult(new AutoRunResult(true, "m")); }
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) { Goi.Add($"run{accountId}:{job}"); return Task.FromResult(new AutoRunResult(true, "r")); }
+        public void CloseListShop() => Goi.Add("close");
     }
 
     [Fact]
     public async Task InProcessMoCuaSoXem_PhanTuDong_ChuyenThangSangMoc_KhongCoMocThiBiTuChoi()
     {
-        var goi = new List<string>();
-        var hooks = new AutoHooks(
-            () => [new AutoAccount(5, "x")], () => 5,
-            (id, ct) => { goi.Add("open" + id); return Task.FromResult(new AutoRunResult(true, "m")); },
-            (id, job, p, ct) => { goi.Add($"run{id}:{job}"); return Task.FromResult(new AutoRunResult(true, "r")); },
-            () => goi.Add("close"));
-        var xem = new InProcessMoCuaSoXem(null!, (_, _) => Task.FromResult(false), hooks);
+        var auto = new AutoNoiGia();
+        var xem = new InProcessMoCuaSoXem(null!, (_, _) => Task.FromResult(false), auto);
 
         Assert.Equal(5, xem.ListAccounts().Single().Id);
         Assert.Equal(5L, xem.DefaultAccountId);
         await xem.OpenListShopAsync(5);
         await xem.RunAutoAsync(5, AutoJob.DeleteDrafts, null);
         xem.CloseListShop();
-        Assert.Equal(new[] { "open5", "run5:DeleteDrafts", "close" }, goi);
+        Assert.Equal(new[] { "open5", "run5:DeleteDrafts", "close" }, auto.Goi);
 
         var trong = new InProcessMoCuaSoXem(null!, (_, _) => Task.FromResult(false));
         Assert.Empty(trong.ListAccounts());

@@ -207,6 +207,27 @@ public class AppServices
         DaySoSpShop.DayNen(shopLogin, tongSp, gioiHanSp, log);
     }
 
+    /// <summary>
+    /// Lưu danh sách shop mà một lượt đọc picker vừa lấy được rồi báo tab "Shops" dựng lưới + báo danh shop lên Hub — thân chung của callback <c>onShopListRead</c> (vòng KM/Combo/Flash của check đơn VÀ
+    /// cửa sổ list shop của Product Man, <c>Shopee.ProductMan.XemLane</c>, qua <c>IXemLaneServices.OnShopListRead</c>). <paramref name="luotChayMoi"/> xem <see cref="RaiseShopListChanged"/>:
+    /// "chỉ xem" (Mở list shop) truyền <c>false</c> kẻo xoá tick tiến độ.
+    /// </summary>
+    public void GhiDanhSachShopDocDuoc(long accountId, IReadOnlyList<ShopListItem> shops, bool luotChayMoi, Action<string>? log = null)
+    {
+        // Tài khoản "vào thẳng banhang": shop đọc từ shop_info nên ShopId là shop_id THẬT → lưu luôn (xem UpsertShops).
+        var kieu = Accounts.GetById(accountId)?.KieuDangNhap ?? KieuDangNhap.Subaccount;
+        Results.UpsertShopsTheoKieu(accountId, shops, kieu);
+        RaiseShopListChanged(accountId, luotChayMoi);
+        // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được; chạy nền, mỗi nhãn một lần mỗi phiên app (BaoDanhShopHub).
+        BaoDanhShop.BaoNen(accountId, shops, log);
+    }
+
+    /// <summary>
+    /// Chốt hồ sơ với cửa sổ list shop (làn Xem) của Product Man — host (<c>XemLaneHost</c>) cài, shell gắn. null = không có cửa sổ xem (app chạy độc lập / test) ⇒ mọi chỗ hỏi coi như "không giữ hồ sơ".
+    /// Check đơn chỉ HỎI để từ chối đổi kiểu đăng nhập / quên shop / đổi tên đăng nhập; KHÔNG dừng hay đóng cửa sổ đó khi bấm Dừng.
+    /// </summary>
+    public ICuaSoXemGuard? CuaSoXemGuard { get; set; }
+
     /// <summary>Bộ báo danh shop lên Hub (nhớ "mỗi nhãn một lần mỗi phiên app") — xem <see cref="BaoDanhShopHub"/>.</summary>
     public BaoDanhShopHub BaoDanhShop { get; }
 

@@ -42,24 +42,23 @@ public partial class AccountsViewModel
     /// <para><b>KHÔNG XAML nào bind cờ này</b> — đã grep cả <c>orders/</c> lẫn <c>suite/</c>: ribbon chỉ bind
     /// <c>StopSelected</c>/<c>StopAll</c>, còn nút "Đóng cửa sổ" bind <see cref="CoTheDongCuaSo"/>. Nó chỉ còn là
     /// cờ nội bộ/test; đừng tưởng sửa nó là đổi được nút nào trên màn hình.</para></summary>
-    public bool CanStop => TinhCanStop(CanStopSeller, _bridgeRunning, CuaSoXemDangMo, CuaSoHoSoXemDangMo || DangMoHoSoXem);
+    public bool CanStop => TinhCanStop(CanStopSeller, _bridgeRunning, CuaSoXemDangMo);
 
     /// <summary>
-    /// PURE — có thứ gì đang mở cần đóng không. Bốn nguồn ĐỘC LẬP, thiếu vế nào là có thứ đang mở mà không ai đóng
+    /// PURE — có thứ gì đang mở cần đóng không. Ba nguồn ĐỘC LẬP, thiếu vế nào là có thứ đang mở mà không ai đóng
     /// được bằng UI.
     /// <para><b>Vế thứ ba là vế hay bị quên nhất (18/08/2026):</b> lát cắt trên hồ sơ chính (Chạy thử / Dò DOM) cố ý ĐỂ
     /// NGUYÊN cửa sổ Brave sau khi chạy xong, nên đúng lúc người dùng cần nút Dừng nhất thì hai vế đầu đều false
     /// (<c>_bridgeRunning</c> đã hạ ở <c>finally</c>, phiên production thì chưa từng mở). Nút tắt = cửa sổ giữ khoá
     /// hồ sơ và extension của nó vẫn thử nối lại cổng 47821 mỗi 1200ms, cướp lệnh của phiên chạy kế.</para>
-    /// <para><b>Vế thứ tư (12/2026):</b> cửa sổ xem ("Mở list shop" / "Mở shop") chạy trên hồ sơ RIÊNG, ngăn trạng thái riêng
-    /// (<see cref="CuaSoHoSoXemDangMo"/> / <see cref="DangMoHoSoXem"/>) — không nằm trong ba vế kia.</para>
+    /// <para>Cửa sổ list shop (làn Xem) KHÔNG nằm ở đây từ 10/12/2026: nó thuộc Product Man (<c>Shopee.ProductMan.XemLane</c>), có nút "Đóng list shop" / "Dừng" riêng.</para>
     /// </summary>
-    internal static bool TinhCanStop(bool phienProductionDangChay, bool latCatDangChay, bool cuaSoXemDangMo, bool cuaSoHoSoXem)
-        => phienProductionDangChay || latCatDangChay || cuaSoXemDangMo || cuaSoHoSoXem;
+    internal static bool TinhCanStop(bool phienProductionDangChay, bool latCatDangChay, bool cuaSoXemDangMo)
+        => phienProductionDangChay || latCatDangChay || cuaSoXemDangMo;
 
     /// <summary>
-    /// Nút "Đóng cửa sổ" có bấm được không: còn cửa sổ để lại (hồ sơ chính hoặc hồ sơ xem), HOẶC lát cắt đang chạy (lúc đó
-    /// bấm = HUỶ lát cắt, vì <see cref="TryKillPoc"/> cancel <c>_bridgeCts</c>), HOẶC lượt xem đang mở dở (bấm = huỷ lượt xem).
+    /// Nút "Đóng cửa sổ" có bấm được không: còn cửa sổ lát cắt để lại (hồ sơ chính), HOẶC lát cắt đang chạy (lúc đó
+    /// bấm = HUỶ lát cắt, vì <see cref="TryKillPoc"/> cancel <c>_bridgeCts</c>). KHÔNG còn nhánh cửa sổ list shop (đã sang Product Man).
     /// <para><b>Vế <c>_bridgeRunning</c> là vế bắt buộc, đừng bỏ</b> (phản biện 18/08/2026). Chỉ dựa vào
     /// <see cref="CuaSoXemDangMo"/> thì nút TẮT suốt lúc lát cắt chạy — vì <c>_pocProcess</c> mãi tới
     /// <c>finally</c> trong mới được gán. Mà HAI câu duy nhất nhắc tên nút ("đợi xong hoặc bấm 'Đóng cửa sổ'" và
@@ -67,12 +66,11 @@ public partial class AccountsViewModel
     /// 100% với khoảng nút bị tắt, tức lại đúng cái lỗi "chỉ người dùng bấm nút không tồn tại". Nặng nhất ở nhánh
     /// cookie hết hạn: lát cắt đứng chờ nhập mã vài phút, người dùng muốn huỷ mà không có nút nào.</para>
     /// </summary>
-    public bool CoTheDongCuaSo => CuaSoHoSoXemDangMo || DangMoHoSoXem || CuaSoXemDangMo || _bridgeRunning;
+    public bool CoTheDongCuaSo => CuaSoXemDangMo || _bridgeRunning;
 
     /// <summary>
     /// PURE — có phải đóng cửa sổ lát cắt (hồ sơ chính) đang để lại không, khi một thao tác vừa tác động lên tập tài
-    /// khoản <paramref name="idsTacDong"/> ("Dừng đã chọn" / "Chạy đã chọn"). Cửa sổ xem (hồ sơ riêng) KHÔNG đi qua hàm này:
-    /// "Chạy" không đụng nó, "Dừng" đóng nó bằng <see cref="TaiKhoanCuaSoHoSoXem"/>.
+    /// khoản <paramref name="idsTacDong"/> ("Dừng đã chọn" / "Chạy đã chọn"). Cửa sổ list shop (làn Xem, Product Man) KHÔNG đi qua hàm này.
     /// <para>Chỉ đóng khi cửa sổ thuộc ĐÚNG một trong những tài khoản bị tác động: "Dừng đã chọn" của tài khoản B
     /// không có lý gì cướp cửa sổ người dùng đang xem của tài khoản A. Chưa có cửa sổ nào (<c>null</c>) ⇒ false.</para>
     /// </summary>
@@ -1069,7 +1067,7 @@ public partial class AccountsViewModel
             // `CuaSoXemDangMo` = một lát cắt trên hồ sơ CHÍNH (Chạy thử / Dò DOM) còn để cửa sổ cho người dùng thao tác
             // tay, và hồ sơ Brave vẫn đang được MƯỢN (chưa `TraHoSo`). Mở gói lúc này là `DongCuaSoCuLai` giết mất cửa sổ
             // ấy ngay dưới tay người đang dùng. `_bridgeRunning` ở đầu hàm KHÔNG bắt được ca này: lượt đó đã kết thúc từ
-            // lâu, chỉ có cửa sổ là còn sống. Cửa sổ xem (hồ sơ riêng, `CuaSoHoSoXemDangMo`) CỐ Ý không nằm ở đây.
+            // lâu, chỉ có cửa sổ là còn sống. Cửa sổ list shop (làn Xem, thuộc Product Man) CỐ Ý không nằm ở đây.
             if (CuaSoXemDangMo)
             {
                 BaoTuChoiGoiFlash(acc.Email, bayGio,
@@ -1557,7 +1555,7 @@ public partial class AccountsViewModel
     // MƯỢN HỒ SƠ — một cụm, ĐÚNG một chỗ mượn, ĐÚNG một chỗ trả.
     //
     // Mọi lát cắt trên hồ sơ CHÍNH (KM/Combo/Flash/Chạy thử/Dò DOM) cần độc quyền ba thứ TOÀN MÁY: hồ sơ Brave, cổng cầu nối 47821,
-    // và khoá chạy xuyên máy. ("Mở list shop" / "Mở shop" KHÔNG còn mượn: chúng chạy trên hồ sơ xem riêng — `MoTrenHoSoXemAsync`.)
+    // và khoá chạy xuyên máy. ("Mở list shop" / "Mở shop" KHÔNG còn mượn: chúng chạy ở làn Xem của Product Man, hồ sơ riêng.)
     // Trước 18/08/2026 khái niệm này bị rải ra 5 chỗ với một biến `long?` và đẻ ra một chuỗi lỗi cùng gốc
     // (ghi đè chủ nợ, đóng cửa sổ mà không trả, cờ "người dùng dừng tay" bật oan). Nay:
     //     MuonHoSoAsync : dừng MỌI phiên đang hoạt động → chờ Active RỖNG → xin khoá xuyên máy
@@ -2630,13 +2628,12 @@ public partial class AccountsViewModel
     /// nhưng phạm vi một id). Lý do per-tài-khoản: <see cref="LenhHubDungTaiKhoan"/>.
     /// <para>Bốn bước: (1) lát cắt cầu nối đang chạy THUỘC tài khoản này ⇒ cắt (<see cref="TryKillPoc"/>) + bật
     /// cờ "người dùng dừng tay" để <see cref="TraHoSo"/> KHÔNG chạy lại check đơn của nó; (2) huỷ lượt hoãn chạy
-    /// lại của RIÊNG nó; (3) dừng phiên check đơn của nó; (4) đóng cửa sổ lát cắt để lại nếu là của nó; (5) đóng cửa sổ xem (hồ sơ riêng) nếu là của nó.</para>
+    /// lại của RIÊNG nó; (3) dừng phiên check đơn của nó; (4) đóng cửa sổ lát cắt để lại nếu là của nó. Không đụng cửa sổ list shop của Product Man.</para>
     /// <para>Không <c>await</c> gì thật (mọi bước là fire-and-forget như <see cref="StopSelected"/>) nhưng trả
     /// <c>Task</c> để đi chung khuôn <see cref="ChayNenChoLenhHub"/>.</para>
     /// </summary>
     private Task DungMotTaiKhoanAsync(long accountId)
     {
-        HuyQuanLySp(accountId);   // Quản lý SP của tài khoản này (kể cả lúc còn chờ lượt xem cũ thoát — chưa có cửa sổ nào để đóng)
         // (0) Ghi tài khoản này vào tập "người dùng đã bảo dừng" — LUÔN LUÔN, bất kể lát cắt đang chạy thuộc ai
         //     (NẶNG-A, 04/09/2026). `TraHoSo` của lượt mượn đang bay (của chính nó hay của tài khoản khác) sẽ
         //     nhờ tập này mà KHÔNG mở lại đúng tài khoản này, nhưng VẪN mở lại các tài khoản khác cùng bị tạm dừng.
@@ -2678,12 +2675,7 @@ public partial class AccountsViewModel
             }
         }
 
-        // (5) Cửa sổ xem (hồ sơ riêng, ngăn riêng) của đúng tài khoản này — đóng kể cả khi máy đang chạy lát cắt của tài khoản
-        //     khác: hai ngăn không dùng chung token nên không cắt ngang ai.
-        if (CuaSoHoSoXemThuocTaiKhoan(accountId))
-        {
-            DongCuaSoHoSoXem();
-        }
+        // Cửa sổ list shop (Product Man) KHÔNG nằm ở đây nữa: hub stop-all không đụng làn Xem (10/12/2026).
 
         UpdateSelectedSessionStatus();
         return Task.CompletedTask;
@@ -2892,13 +2884,12 @@ public partial class AccountsViewModel
     }
 
     /// <summary>"Dừng đã chọn" — dừng phiên của mọi tài khoản đang tick (Stop tự no-op nếu không có phiên), và
-    /// đóng luôn cửa sổ lát cắt để lại / cửa sổ xem nếu nó thuộc một trong những tài khoản đó (xem
+    /// đóng luôn cửa sổ lát cắt để lại nếu nó thuộc một trong những tài khoản đó (xem
     /// <see cref="NenDongCuaSoXem"/>): bấm Dừng mà cửa sổ vẫn còn thì người dùng chỉ còn đường tắt app.</summary>
     [RelayCommand]
     private void StopSelected()
     {
         var ids = Accounts.Where(r => r.IsSelected).Select(r => r.Id).ToList();
-        foreach (var idQl in ids) { HuyQuanLySp(idQl); }
         // Ghi ĐÚNG các tài khoản được tick vào tập "người dùng đã bảo dừng"; `TraHoSo` tự lọc theo từng tài
         // khoản (NẶNG-A, 04/09/2026). Tick một tài khoản chẳng liên quan tới lượt mượn thì vô hại: nó không nằm
         // trong `_dsTkDaDung` nên không ai đọc tới. Bản cờ-đơn trước đây: tick B (đang mượn) chặn luôn lượt chạy
@@ -2922,34 +2913,20 @@ public partial class AccountsViewModel
             DongCuaSoXemVaBao(NhatKyCuaCuaSoXem());
         }
 
-        // Cửa sổ xem của một tài khoản được tick cũng đóng (ngăn riêng, không đụng ngăn chính).
-        if (_xemTaiKhoan is long chuXem && NganXemDangDung && ids.Contains(chuXem))
-        {
-            DongCuaSoHoSoXem();
-        }
-
         UpdateSelectedSessionStatus();
     }
 
-    /// <summary>"Dừng tất cả" — dừng mọi phiên đang chạy (đóng &amp; kill hết Brave) VÀ đóng cửa sổ xem + cửa sổ lát cắt
-    /// để lại (vô điều kiện: "tất cả" nghĩa là tất cả, và tooltip trên ribbon đang hứa đúng điều đó).</summary>
+    /// <summary>"Dừng tất cả" — dừng mọi phiên check đơn đang chạy (đóng &amp; kill hết Brave) VÀ đóng cửa sổ lát cắt
+    /// để lại. KHÔNG đụng cửa sổ list shop của Product Man (nút "Đóng list shop" / "Dừng" ở ribbon Product Man).</summary>
     [RelayCommand]
     private async Task StopAllAsync()
     {
-        HuyQuanLySp();
         // Chủ động dừng HẲN ⇒ không chạy lại check đơn (người dùng chốt 18/08/2026). Đặt TRƯỚC lượt đóng cửa sổ
         // vì chính lượt đó là chỗ TraHoSo chạy. "Tất cả" = mọi tài khoản đang bị tạm dừng bởi lượt mượn.
         _dsTkNguoiDungDungTay.UnionWith(_dsTkDaDung);
         // "Tất cả" nghĩa là tất cả — kể cả một lượt hoãn đang ngủ chờ tới 22:00. Không huỷ nó thì app tự mở
         // Brave sau khi người dùng đã bảo dừng (phản biện 29/08/2026, NẶNG).
         HuyLuotHoanChayLaiCheckDon("người dùng bấm Dừng tất cả");
-        // Cửa sổ xem (hồ sơ riêng) cũng là "tất cả": đóng trước, không phụ thuộc ngăn chính.
-        if (NganXemDangDung)
-        {
-            var nhatKyXem = NhatKyCuaTaiKhoan(_xemTaiKhoan ?? _editingId);
-            DongCuaSoHoSoXem();
-            _services.Log.Append(nhatKyXem, CauDaDongCuaSoXem);
-        }
         DongCuaSoXemVaBao(NhatKyCuaCuaSoXem());
         await _services.Sessions.StopAllAsync();
         UpdateSelectedSessionStatus();
@@ -2959,8 +2936,7 @@ public partial class AccountsViewModel
     internal const string CauDaDongCuaSoXem = "Đã đóng cửa sổ list shop.";
 
     /// <summary>
-    /// "Đóng cửa sổ" (nút cạnh "Mở list shop") — đóng cửa sổ xem (Mở list shop / Mở shop) mà khung cố ý để lại; không có cửa sổ
-    /// xem thì huỷ lượt đang chạy trên hồ sơ chính + đóng cửa sổ lát cắt (như cũ).
+    /// "Đóng cửa sổ" — huỷ lượt đang chạy trên hồ sơ chính + đóng cửa sổ lát cắt để lại (Chạy thử / Dò DOM / KM…). KHÔNG đụng cửa sổ list shop (Product Man).
     /// <para>Nút này TỒN TẠI vì trước 18/08/2026 mọi câu chữ đều bảo người dùng "bấm ■ Dừng", mà
     /// <c>grep CanStop</c> trên toàn bộ <c>.xaml</c> ra 0 chỗ bind: không hề có nút ■ Dừng nào. Người dùng chỉ
     /// còn hai đường là "Dừng tất cả" trên ribbon (giết luôn mọi phiên khác) hoặc tắt app.</para>
@@ -2968,16 +2944,6 @@ public partial class AccountsViewModel
     [RelayCommand]
     private void DongCuaSoXem()
     {
-        // Ngăn xem (hồ sơ riêng) có cửa sổ / đang mở dở ⇒ CHỈ đóng nó; KHÔNG đụng lát cắt hồ sơ chính (KM/Combo/Flash đang chạy
-        // không được bị huỷ vì người dùng đóng cửa sổ xem). Ngăn xem trống ⇒ hành vi cũ.
-        if (NganXemDangDung)
-        {
-            var nhatKy = NhatKyCuaTaiKhoan(_xemTaiKhoan ?? _editingId);
-            DongCuaSoHoSoXem();
-            _services.Log.Append(nhatKy, CauDaDongCuaSoXem);
-            BusyStatus = CauDaDongCuaSoXem;
-            return;
-        }
         DongCuaSoXemVaBao(NhatKyCuaCuaSoXem());
     }
 
@@ -3001,8 +2967,6 @@ public partial class AccountsViewModel
     {
         // Dùng THẲNG property, đừng chép lại biểu thức của nó: "có cái gì để đóng không" và "nút có bấm được
         // không" phải là CÙNG một câu hỏi, hai bản chép tay là hai bản trôi lệch.
-        // CHỈ ngăn chính (cửa sổ lát cắt / lát cắt đang bay): cửa sổ xem đóng ở `DongCuaSoHoSoXem` và tự báo ở nơi gọi — tính cả nó ở đây
-        // là báo "đã đóng cửa sổ list shop" lần hai (Dừng tất cả) hoặc báo cho một cửa sổ mà hàm này không hề đóng.
         var coCuaSo = CuaSoXemDangMo || _bridgeRunning;
         TryKillPoc();
         if (!coCuaSo)
@@ -3037,7 +3001,6 @@ public partial class AccountsViewModel
     [RelayCommand]
     private void Stop()
     {
-        if (_editingId is long idQl) { HuyQuanLySp(idQl); }
         var wasBridge = _bridgeRunning;
 
         // Y1: "Dừng" là người dùng bảo dừng tài khoản đang xem ⇒ ghi vào tập "đã bảo dừng" TRƯỚC `TraHoSo` (nó là tài khoản mà một lượt chuyển giao / lượt mượn có thể đang chờ chạy lại)
@@ -3053,12 +3016,6 @@ public partial class AccountsViewModel
         // + đóng cửa sổ POC. Chạy KỂ CẢ khi _editingId null (chỉ có bridge, chưa mở phiên production nào).
         TryKillPoc();
         TraHoSoNeuKhongCoLatCat(); // cửa sổ đi rồi ⇒ trả hồ sơ (nhả khoá + chạy lại tập đã dừng) — N1: lát cắt còn bay thì `finally` của nó trả
-
-        // Cửa sổ xem của tài khoản đang xem (ngăn riêng): "Dừng" đóng luôn.
-        if (_editingId is long idXem && CuaSoHoSoXemThuocTaiKhoan(idXem))
-        {
-            DongCuaSoHoSoXem();
-        }
 
         if (_editingId is long accountId)
         {
@@ -3227,7 +3184,6 @@ public partial class AccountsViewModel
     {
         OnPropertyChanged(nameof(CanStop));
         OnPropertyChanged(nameof(CuaSoXemDangMo));
-        OnPropertyChanged(nameof(CuaSoHoSoXemDangMo));
         OnPropertyChanged(nameof(CoTheDongCuaSo));
     }
 
@@ -3303,90 +3259,6 @@ public partial class AccountsViewModel
         },
         // Đọc 1 shop + xử đơn y như check đơn — chạy được cho cả tài khoản vào thẳng banhang.
         choPhepVaoThang: true);
-
-    /// <summary>
-    /// <b>"Mở list shop"</b> (nút ở ribbon tab Product Man, nhóm "Tự động"; trước đây ở hàng đầu tab "Shops" của màn Tài khoản) — mở Brave SẠCH + extension bằng hồ sơ RIÊNG cho xem của tài khoản
-    /// (<c>profiles/xem/&lt;id&gt;-&lt;kind&gt;</c>, khác hồ sơ check đơn) → SSO "Kênh Người bán" → trang chọn shop
-    /// (<c>/portal/shop</c>) → đọc danh sách shop (đổ luôn vào lưới tab "Shops") → <b>DỪNG</b>. Không mở "Chi tiết"
-    /// shop nào, không lặp shop, và <b>không đóng cửa sổ</b>: cả mục đích là giao cửa sổ đang đăng nhập lại cho
-    /// người dùng tự thao tác.
-    /// <para>Chạy trên khung xem (<see cref="MoTrenHoSoXemAsync"/>): KHÔNG dừng check đơn / KM / Flash, không mượn hồ sơ chính,
-    /// không xin khoá xuyên máy. Lần đầu trên hồ sơ mới phải đăng nhập (có thể chờ nhập mã); lần sau giữ cookie.</para>
-    /// <para>Vì sao không mở thẳng <c>/portal/shop</c> hộ người dùng: Shopee sticky-redirect vào shop mở lần trước
-    /// (server-side) — phải đi qua SSO như vòng chạy thật mới chắc về được trang chọn shop.</para>
-    /// <para><b>Bấm lại khi cửa sổ xem của CHÍNH tài khoản này còn sống</b> ⇒ chỉ đưa cửa sổ đó lên trước (khôi phục nếu thu nhỏ), KHÔNG mở lại
-    /// và KHÔNG giết: người dùng dùng cửa sổ này cho việc thủ công dài (gắn video bằng extension). Muốn mở mới thì bấm "Đóng cửa sổ" trước.
-    /// Product Man "Mở shop" thì vẫn thay cửa sổ (phải điều hướng tới đúng shop).</para>
-    /// <para>Cửa sổ để lại đóng khi: "Dừng tất cả" · "Dừng đã chọn" (nếu tài khoản đó đang tick) · "Đóng cửa sổ" · hub
-    /// <c>stop-all</c> của tài khoản đó · mở một lượt xem cho tài khoản khác · tắt app (trình duyệt nằm trong
-    /// Job Object KILL_ON_JOB_CLOSE). Bắt đầu vòng check đơn / KM không đóng nó (dấu giết làn Xem khác làn Chính).</para>
-    /// </summary>
-    [RelayCommand]
-    private Task MoListShopAsync() => MoListShopChoTaiKhoanAsync(null);
-
-    /// <summary>
-    /// "Mở list shop" cho tài khoản CHỈ ĐỊNH (null = tài khoản đang chọn <c>_editingId</c>). Nút "Mở list shop" đã chuyển sang ribbon tab Product Man
-    /// (plan 2026-12-10), nơi người dùng chọn tài khoản trong ô chọn — nên không thể chỉ dựa vào <c>_editingId</c>.
-    /// </summary>
-    public Task MoListShopChoTaiKhoanAsync(long? accountId) => MoListShopChoTaiKhoanAsync(accountId, null);
-
-    /// <summary>
-    /// Như <see cref="MoListShopChoTaiKhoanAsync(long?)"/> nhưng BÁO kết cục thật (<see cref="KetCucLatCat"/>): ribbon Product Man cần phân biệt "đã mở" với "đang bận / không có tài khoản / bị huỷ / lỗi" thay vì đọc <c>BusyStatus</c>.
-    /// </summary>
-    internal Task MoListShopChoTaiKhoanAsync(long? accountId, Action<KetCucLatCat>? baoKetCuc) => MoTrenHoSoXemAsync(
-        tenViec: "Mở list shop",
-        accountIdChiDinh: accountId,
-        dungLaiCuaSoCungTaiKhoan: true,
-        cauBatDau: "Mở list shop: mở Brave sạch + extension bằng hồ sơ RIÊNG cho xem của tài khoản này (song song với check đơn, không dừng gì) → SSO 'Kênh Người bán' → trang chọn shop, rồi DỪNG (cửa sổ để nguyên cho bạn xem).",
-        trangThaiBatDau: "Đang mở list shop trên hồ sơ riêng — lần đầu phải đăng nhập + có thể chờ bạn nhập mã, vài phút...",
-        than: async (phien, login, ct) =>
-        {
-            var result = await ThanMoListShop(phien, login, ct);
-            if (result.Captcha)
-            {
-                return KetLuanLatCat.Chung(
-                    "Mở list shop: PHÁT HIỆN captcha/verify" + DuoiCauTheoCuaSo(phien)
-                    + " Xác minh xong thì bấm lại nút.");
-            }
-            if (result.Error is not null)
-            {
-                return new KetLuanLatCat(
-                    "Mở list shop chưa xong: " + result.Error + DuoiCauTheoCuaSo(phien),
-                    "Mở list shop: " + result.Error);
-            }
-            return KetLuanLatCat.Chung(
-                $"Mở list shop OK: {result.Shops.Count} shop — cửa sổ Brave đang ở trang chọn shop, để nguyên cho bạn thao tác. "
-                + "Bấm 'Đóng list shop' (ribbon Product Man) hoặc 'Đóng cửa sổ' (màn Tài khoản) khi xem xong.");
-        },
-        // Khác "Chạy thử (bridge)": danh sách đọc được ĐỔ THẲNG vào lưới tab "Shops", y như vòng chạy thật.
-        doVaoLuoiShops: true,
-        baoKetCuc: baoKetCuc);
-
-    /// <summary>
-    /// Đường vào của ribbon Product Man cho "Mở list shop": chạy rồi ÁNH XẠ kết cục thật thành (đã mở?, câu). Không ném.
-    /// </summary>
-    public async Task<(bool DaMo, string Cau)> MoListShopChoTuDongAsync(long accountId)
-    {
-        KetCucLatCat? kc = null;
-        await MoListShopChoTaiKhoanAsync(accountId, k => kc = k);
-        return AnhXaKetCucMoListShop(kc, BusyStatus);
-    }
-
-    /// <summary>PURE — kết cục khung xem → (đã mở list shop?, câu cho người dùng). DangBan ⇒ KHÔNG bắt đầu, nói rõ việc đang giữ cửa sổ xem (không dùng lại <c>BusyStatus</c> của lượt cũ).</summary>
-    internal static (bool DaMo, string Cau) AnhXaKetCucMoListShop(KetCucLatCat? kc, string? busyStatus)
-    {
-        var chuaRo = string.IsNullOrWhiteSpace(busyStatus) ? "Đã mở list shop." : busyStatus!;
-        return kc?.Kieu switch
-        {
-            KieuKetCucLatCat.DangBan => (false, $"Cửa sổ xem đang bận ({(string.IsNullOrWhiteSpace(kc.ThongDiep) ? "một lượt khác" : kc.ThongDiep)}) — đợi xong hoặc bấm 'Đóng list shop' rồi thử lại."),
-            KieuKetCucLatCat.KhongCoTaiKhoan => (false, string.IsNullOrWhiteSpace(kc.ThongDiep) ? "Chưa chọn tài khoản." : char.ToUpperInvariant(kc.ThongDiep![0]) + kc.ThongDiep[1..]),
-            KieuKetCucLatCat.BiChanTinhNang => (false, chuaRo),
-            KieuKetCucLatCat.KhongMuonDuocHoSo => (false, string.IsNullOrWhiteSpace(kc.ThongDiep) ? chuaRo : kc.ThongDiep!),
-            KieuKetCucLatCat.BiHuy => (false, "Đã dừng — chưa mở list shop."),
-            KieuKetCucLatCat.Loi => (false, $"Lỗi mở list shop: {kc.ThongDiep}"),
-            _ => (true, chuaRo),
-        };
-    }
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════
     // "Dò DOM KM" — LÁT CẮT CHẨN ĐOÁN, GIỮ LÂU DÀI (không còn là thí nghiệm tạm của pha 1).
@@ -4102,15 +3974,8 @@ public partial class AccountsViewModel
     internal void DoDanhSachShopVaoLuoi(
         long accountId, IReadOnlyList<ShopListItem> shops, bool luotChayMoi = false)
     {
-        // Tài khoản "vào thẳng banhang": shop đọc từ shop_info nên ShopId là shop_id THẬT → lưu luôn (xem UpsertShops).
-        var acc = _services.Accounts.GetById(accountId);
-        var kieu = acc?.KieuDangNhap ?? KieuDangNhap.Subaccount;
-        _services.Results.UpsertShopsTheoKieu(accountId, shops, kieu);
-        _services.RaiseShopListChanged(accountId, luotChayMoi);
-        // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được: "Mở list shop" là đúng lúc người dùng sắp bấm
-        // "Đồng bộ SP". Chạy nền, mỗi nhãn một lần mỗi phiên app (BaoDanhShopHub).
-        var emailNhatKy = acc?.Email;
-        _services.BaoDanhShop.BaoNen(accountId, shops,
+        var emailNhatKy = _services.Accounts.GetById(accountId)?.Email;
+        _services.GhiDanhSachShopDocDuoc(accountId, shops, luotChayMoi,
             string.IsNullOrWhiteSpace(emailNhatKy) ? null : m => _services.Log.Append(emailNhatKy, m));
     }
 
@@ -4258,32 +4123,26 @@ public partial class AccountsViewModel
     /// <para>Tách riêng để mọi nơi cần dựng phiên đi CHUNG một công thức hồ sơ — hai nơi tự dựng đường riêng là
     /// hai công thức trôi lệch, mà lệch hồ sơ nghĩa là mở NHẦM profile: mất cookie, phải đăng nhập lại từ đầu.</para>
     /// </summary>
-    /// <param name="lan">Làn cầu nối: null / <see cref="LanCauNoi.Chinh"/> = hồ sơ chính (check đơn + lát cắt); <see cref="LanCauNoi.Xem"/> = hồ sơ xem + cổng 47822.</param>
-    /// <param name="onShopListRead">Callback đổ danh sách shop đọc được vào lưới tab "Shops" — "Mở list shop" / "Mở shop"
-    /// truyền vào. "Chạy thử (bridge)" cố ý để null: nó là lát cắt kiểm chứng, chỉ đọc, không ghi DB.</param>
+    /// <param name="onShopListRead">Callback đổ danh sách shop đọc được vào lưới tab "Shops" — vòng KM/Combo truyền vào.
+    /// "Chạy thử (bridge)" cố ý để null: nó là lát cắt kiểm chứng, chỉ đọc, không ghi DB. (Cửa sổ list shop / làn Xem do Product Man dựng phiên riêng — Shopee.ProductMan.XemLane.)</param>
     private OrdersBridgeSession TaoPhienCauNoi(long accountId, string? province, string email,
-        Action<IReadOnlyList<ShopListItem>>? onShopListRead = null, LanCauNoi? lan = null)
+        Action<IReadOnlyList<ShopListItem>>? onShopListRead = null)
     {
         var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
-        // Làn Xem: hồ sơ RIÊNG `profiles/xem/<id>-<kind>` + cổng 47822; log gắn nhãn để phân biệt với nhật ký check đơn cùng tài khoản.
-        var laLanXem = lan is not null && !ReferenceEquals(lan, LanCauNoi.Chinh);
-        var userDataDir = laLanXem
-            ? BrowserProfilePaths.ForAccountXem(baseDir, accountId, BrowserLocator.LoaiHoSo)
-            : BrowserProfilePaths.ForAccount(baseDir, accountId, BrowserLocator.LoaiHoSo);
+        var userDataDir = BrowserProfilePaths.ForAccount(baseDir, accountId, BrowserLocator.LoaiHoSo);
         var invoiceDir = _services.Settings.GetInvoiceFolder(); // GĐ3: thư mục lưu phiếu (Cài đặt)
         var phien = new OrdersBridgeSession(userDataDir,
-            laLanXem ? m => _services.Log.Append(email, "[Cửa sổ xem] " + m) : m => _services.Log.Append(email, m), invoiceDir, province, onShopListRead: onShopListRead,
+            m => _services.Log.Append(email, m), invoiceDir, province, onShopListRead: onShopListRead,
             // Ba cột KM | Combo | Flash Sale. Rót cho MỌI lát cắt, không cần cờ như `doVaoLuoiShops`: callback này
             // chỉ được gọi TỪ TRONG vòng tạo chương trình, nên lệnh "Chạy thử (bridge)"/"Mở list shop" không bao
             // giờ chạm tới nó.
             onShopChuongTrinh: (loai, shopLabel, dangChay, soSanPham)
                 => GhiTienDoChuongTrinh(accountId, loai, shopLabel, dangChay, soSanPham),
-            // Cấu hình Hub cấp cho extension Product Man — CHỈ được hỏi khi lát cắt là "Mở list shop" (nạp Product Man); các lát cắt khác không nạp nên không bao giờ gọi hook này.
+            // Cấu hình Hub cấp cho extension Product Man — chỉ được hỏi khi phiên nạp Product Man (làn Xem, Product Man dựng); các lát cắt check đơn không nạp nên không bao giờ gọi hook này.
             layCauHinhHub: () => _services.LayCauHinhHubChoExtension?.Invoke(),
             onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
                 _services.GhiSoSpShopDocDuoc(accountId, shopLogin, tongSp, gioiHanSp,
-                    m => _services.Log.Append(email, m)),
-            lan: lan);
+                    m => _services.Log.Append(email, m)));
         // Chỗ nối test: cho test chặn lượt chạy thật trước khi nó phóng trình duyệt (mặc định null = không làm gì).
         PhienCauNoiDuocDungChoTest?.Invoke(phien);
         return phien;

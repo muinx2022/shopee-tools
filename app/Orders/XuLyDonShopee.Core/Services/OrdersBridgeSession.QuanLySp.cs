@@ -106,9 +106,10 @@ public sealed partial class OrdersBridgeSession
     /// <param name="khoa">Khoá điều khiển (16–128 ký tự [0-9a-f]) — ghi vào app-config.json của bản chép Product Man và gửi kèm lệnh xuống extension Đơn hàng.</param>
     /// <param name="tienDo">Nhận chữ tiến độ (gọi từ mọi luồng; lỗi trong callback bị nuốt).</param>
     /// <param name="khiXongShop">Gọi NGAY khi mỗi shop có kết quả (xong / lỗi) — để form hiện bảng kết quả dần, không đợi hết lượt. Lỗi trong callback bị nuốt.</param>
+    /// <param name="khiXacMinhShop">Gọi khi đã XÁC MINH CHẮC shop vừa mở: (dòng picker, shop_id đọc từ <c>shop_info</c>, tên shop_info). Khác null ⇒ MỖI shop (mọi việc) đọc <c>shop_info</c> lặp tới khi chắc (cùng luật xác minh của lượt Xoá bản nháp); không chắc ⇒ KHÔNG gọi (việc vẫn chạy). Null ⇒ không đọc thêm (hành vi cũ). Lỗi trong callback bị nuốt.</param>
     public async Task<KetQuaQuanLySp> ChayQuanLySpMoiShopAsync(
         OrdersLoginParams login, ViecQuanLySp viec, string khoa, Action<TienDoQuanLySp>? tienDo, CancellationToken ct = default,
-        Action<KetQuaQuanLySpMotShop>? khiXongShop = null)
+        Action<KetQuaQuanLySpMotShop>? khiXongShop = null, Action<ShopListItem, string, string?>? khiXacMinhShop = null)
     {
         var ketQua = new List<KetQuaQuanLySpMotShop>();
         // Chặn SỚM, trước mọi việc (không đặt khoá, không phóng trình duyệt, không nhả debugger của một cầu nối chưa dùng).
@@ -144,7 +145,7 @@ public sealed partial class OrdersBridgeSession
 
             var nhan = viec.TenViec();
             L($"[Quản lý SP — {nhan}] {shops.Count} shop — bắt đầu.");
-            var lyDoDung = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, ct).ConfigureAwait(false);
+            var lyDoDung = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, khiXacMinhShop, ct).ConfigureAwait(false);
             return new KetQuaQuanLySp(ketQua, tong, _channel.CaptchaSeen && lyDoDung is not null && lyDoDung.StartsWith("captcha", StringComparison.OrdinalIgnoreCase), lyDoDung, null);
         }
         catch (OperationCanceledException) { huy = true; throw; }
@@ -171,7 +172,8 @@ public sealed partial class OrdersBridgeSession
     /// <summary>Vòng shop của <see cref="ChayQuanLySpMoiShopAsync"/>. Trả lý do dừng sớm (null = chạy hết).</summary>
     private async Task<string?> ChayCacShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, ViecQuanLySp viec, string khoa, string nhan,
-        List<KetQuaQuanLySpMotShop> ketQua, Action<TienDoQuanLySp>? tienDo, Action<KetQuaQuanLySpMotShop>? khiXongShop, CancellationToken ct)
+        List<KetQuaQuanLySpMotShop> ketQua, Action<TienDoQuanLySp>? tienDo, Action<KetQuaQuanLySpMotShop>? khiXongShop,
+        Action<ShopListItem, string, string?>? khiXacMinhShop, CancellationToken ct)
     {
         void ThemKetQua(KetQuaQuanLySpMotShop mot)
         {
@@ -234,7 +236,20 @@ public sealed partial class OrdersBridgeSession
                         L($"{dem}: HỎNG — {xm.LyDo}. Không xoá gì, đi tiếp.");
                         boQuaShop = true;
                     }
-                    else { shopIdDaXacMinh = xm.ShopId; }
+                    else { shopIdDaXacMinh = xm.ShopId; xm.GhiNhanShop(khiXacMinhShop, shop); }
+                }
+                else if (khiXacMinhShop is not null)
+                {
+                    // Đồng bộ / Gắn video: đọc shop_info chắc chắn để ghi sp_shop_id (map shop Product Man → tài khoản check đơn). KHÔNG chắc ⇒ bỏ qua ghi, việc vẫn chạy.
+                    var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
+                    if (xm.Captcha || _channel.CaptchaSeen)
+                    {
+                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "rơi captcha khi xác minh shop"));
+                        daCoKetQua = true;
+                        return $"captcha khi xác minh shop {shop.ShopName}";
+                    }
+                    if (xm.ShopId is not null) { xm.GhiNhanShop(khiXacMinhShop, shop); }
+                    else { L($"{dem}: không xác minh chắc được shop ({xm.LyDo}) — KHÔNG ghi sp_shop_id, việc vẫn chạy."); }
                 }
 
                 if (!boQuaShop)
@@ -306,7 +321,15 @@ public sealed partial class OrdersBridgeSession
     }
 
     /// <summary>Kết quả <see cref="XacMinhShopTruocXoaAsync"/>: <c>ShopId</c> khác null = ĐÃ xác minh (shop_id dùng cho lệnh xoá); null = không xoá, <c>LyDo</c> là câu ghi cho shop.</summary>
-    internal sealed record KetQuaXacMinhTruocXoa(string? ShopId, string? LyDo, bool Captcha);
+    internal sealed record KetQuaXacMinhTruocXoa(string? ShopId, string? LyDo, bool Captcha, string? TenShop = null)
+    {
+        /// <summary>Báo callback xác minh (nuốt lỗi) — chỉ khi đã xác minh CHẮC (<see cref="ShopId"/> khác rỗng).</summary>
+        internal void GhiNhanShop(Action<ShopListItem, string, string?>? khiXacMinhShop, ShopListItem dong)
+        {
+            if (khiXacMinhShop is null || string.IsNullOrWhiteSpace(ShopId)) { return; }
+            try { khiXacMinhShop(dong, ShopId!, TenShop); } catch { /* ghi sp_shop_id là phụ */ }
+        }
+    }
 
     /// <summary>Kết luận của <see cref="DoiChieuShopTruocXoa"/>.</summary>
     internal enum KetLuanTruocXoa { DocTiep, Dung, Sai }
@@ -356,7 +379,7 @@ public sealed partial class OrdersBridgeSession
         }
 
         var cuoi = cacLan[^1].Ket;
-        if (ketLuan.KetLuan == KetLuanTruocXoa.Dung) { return new KetQuaXacMinhTruocXoa(ketLuan.ShopId, null, false); }
+        if (ketLuan.KetLuan == KetLuanTruocXoa.Dung) { return new KetQuaXacMinhTruocXoa(ketLuan.ShopId, null, false, cuoi.ShopName); }
         if (ketLuan.KetLuan == KetLuanTruocXoa.Sai)
         {
             return new KetQuaXacMinhTruocXoa(null, $"sai shop — không xoá (dòng \"{NhanShop(dong)}\" id {dong.ShopId} mở ra shop {cuoi.ShopId} \"{cuoi.ShopName}\")", false);

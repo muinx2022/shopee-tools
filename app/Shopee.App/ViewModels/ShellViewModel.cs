@@ -10,6 +10,7 @@ using Shopee.Core.Infrastructure;
 using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
 using Shopee.Suite.Services;
+using Shopee.ProductMan.XemLane;
 using Shopee.Upload;
 using Shopee.Upload.Services;
 using HarvestModule = Shopee.Workspace.HarvestModule;
@@ -76,6 +77,15 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public ProductManModule ProductMan { get; }
 
+    /// <summary>Host cửa sổ list shop (làn Xem) của Product Man; null khi module check đơn không dựng được. Đóng ở đường thoát app (<see cref="DongCuaSoXemKhiThoat"/>).</summary>
+    public XemLaneHost? XemLane { get; private set; }
+
+    /// <summary>Thoát app / dừng-êm trước khi cập nhật: huỷ lượt tự động + đóng Brave làn Xem + dọn bản chép tạm (Job Object là lưới cuối). Idempotent, không ném.</summary>
+    public void DongCuaSoXemKhiThoat()
+    {
+        try { XemLane?.Dispose(); } catch { /* bỏ qua khi thoát */ }
+    }
+
     /// <summary>Nhóm ribbon "Tự động" của tab Product Man (null chỉ trong lúc constructor đang dựng).</summary>
     private AutoProductManRibbon? _autoRibbon;
     private RibbonTab? _productManTab;
@@ -129,6 +139,7 @@ public sealed partial class ShellViewModel : ObservableObject
         UpdateService.PrepareShutdownAsync = async () =>
         {
             await OrdersModuleHost.StopAsync();
+            DongCuaSoXemKhiThoat();
             await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
             await Harvest!.ShutdownAsync();   // dừng runner Harvest + đẩy nốt outbox (chạy trên UI thread, có hạn)
         };
@@ -199,8 +210,14 @@ public sealed partial class ShellViewModel : ObservableObject
 
         // ── Tab: Product Man (GĐ3) — LUÔN có. "Mở shop" / mở link SP đi THẲNG sang module check đơn (cửa sổ Xem) trong cùng tiến trình;
         // không có module check đơn thì Product Man vẫn chạy, nút Mở shop báo "check đơn chưa chạy". Init chạy sau khi cửa sổ hiện. ──
-        IMoCuaSoXem? moCuaSoXem = ordersVm is null ? null
-            : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync, AutoHooks.TuAccounts(ordersVm.AccountsVm));
+        // Cửa sổ list shop (làn Xem) THUỘC Product Man (plans/2026-12-10-cua-so-list-shop-ve-product-man.md): một host cho cả process, lấy dữ liệu check đơn qua XemLaneServices;
+        // check đơn chỉ hỏi qua ICuaSoXemGuard (AppServices.CuaSoXemGuard) trước khi đụng hồ sơ — KHÔNG còn dừng / đóng nó.
+        if (ordersVm is not null && OrdersModuleHost.Services is { } ordersServices)
+        {
+            XemLane = new XemLaneHost(new XemLaneServices(ordersServices, () => ordersVm.AccountsVm.TaiKhoanDangChon));
+            ordersServices.CuaSoXemGuard = XemLane;
+        }
+        IMoCuaSoXem? moCuaSoXem = XemLane;
         ProductMan = new ProductManModule(new ProductManModuleOptions { MoCuaSoXem = moCuaSoXem });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
         // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).

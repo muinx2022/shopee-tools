@@ -1,5 +1,5 @@
-using System.Collections.Generic;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,27 +7,18 @@ using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
 using XuLyDonShopee.Core.Services.MoShop;
 
-namespace XuLyDonShopee.App.ViewModels;
+namespace Shopee.ProductMan.XemLane;
 
 /// <summary>
-/// <b>"Mở shop"</b> — Product Man (app Upload) nhờ app check đơn mở một shop Shopee cụ thể bằng cửa sổ Brave của HỒ SƠ XEM riêng của tài khoản check đơn
-/// (plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md §3–§4, phần S; từ 2026-12-09 chạy trên hồ sơ xem — plans/2026-12-09-ho-so-xem-rieng-cho-mo-shop.md).
-/// <para>Hai việc, cả hai do <see cref="MoShopPipeServer"/> gọi từ luồng pipe và <b>marshal về UI thread</b> ở đây (mọi việc chạm ViewModel nằm trên UI thread):</para>
-/// <list type="bullet">
-/// <item><c>query</c> (<see cref="HoiMoShop"/>): CHỈ ĐỌC — tìm tài khoản (S1) + xem ngăn xem có rảnh không + cờ <c>closesWindow</c>. Không đổi gì trên máy.</item>
-/// <item><c>open</c> (<see cref="MoMoShopAsync"/>): đi <see cref="MoTrenHoSoXemAsync"/> (tenViec "Mở shop") — KHÔNG mượn hồ sơ chính, KHÔNG dừng check đơn / KM / Flash, KHÔNG xin khoá xuyên máy,
-/// KHÔNG đóng cửa sổ khi xong (cửa sổ là của người dùng). Thân lệnh là <see cref="OrdersBridgeSession.MoShopAsync"/>; kết cục của khung nhận qua <c>baoKetCuc</c> nên MỌI lối ra
-/// (kể cả khung từ chối) đều ra ĐÚNG MỘT kết quả.</item>
-/// </list>
-/// <b>Nghĩa các cờ từ 2026-12:</b> <c>stopsCheck</c> LUÔN <c>false</c> (cửa sổ xem chạy ở hồ sơ riêng, không dừng gì); <c>closesWindow</c> = đang có cửa sổ xem sẽ bị thay;
-/// <c>pendingRun</c>/<c>running</c> = <c>null</c>. Chỉ mã <c>busy</c> (một lượt xem khác đang mở dở) còn từ chối; mã <c>flash</c> không còn được trả (hằng giữ để tương thích).
+/// <b>"Mở shop"</b> của host làn Xem — Product Man nhờ mở một shop Shopee cụ thể bằng cửa sổ Brave của HỒ SƠ XEM riêng của tài khoản check đơn
+/// (plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md §3–§4; chạy trên hồ sơ xem từ 2026-12-09; chuyển sang Product Man 2026-12-10).
+/// <para><c>query</c> (<see cref="HoiMoShop"/>): CHỈ ĐỌC — tìm tài khoản (S1) + xem ngăn xem có rảnh không + cờ <c>closesWindow</c>. <c>open</c> (<see cref="MoMoShopAsync"/>): đi
+/// <see cref="MoTrenHoSoXemAsync"/> (tenViec "Mở shop"), KHÔNG đóng cửa sổ khi xong. Cờ: <c>stopsCheck</c> LUÔN false; <c>closesWindow</c> = đang có cửa sổ xem sẽ bị thay; chỉ mã <c>busy</c> còn từ chối.</para>
 /// </summary>
-public partial class AccountsViewModel
+public sealed partial class XemLaneHost
 {
     /// <summary>Tên việc của lát cắt "Mở shop" — hiện trong nhật ký và trong câu "đang giữ cầu nối" của lệnh khác.</summary>
     internal const string TenViecMoShop = "Mở shop";
-
-    private IMoShopXuLy? _boXuLyMoShop;
 
     /// <summary>
     /// CHỖ NỐI TEST: thân việc "mở shop" trên phiên cầu nối. Mặc định = <see cref="OrdersBridgeSession.MoShopAsync"/> — đường THẬT, phóng Brave. Test PHẢI thay bằng bản giả:
@@ -37,17 +28,13 @@ public partial class AccountsViewModel
     internal Func<OrdersBridgeSession, OrdersLoginParams, long, string?, Action<string>?, CancellationToken, Task<KetQuaMoShop>> ThanMoShop { get; set; }
         = (phien, login, idShop, nhan, tienDo, ct) => phien.MoShopAsync(login, idShop, nhan, tienDo, ct);
 
-    /// <summary>Cầu nối cho server pipe (<see cref="MoShopPipeServer"/>): marshal về UI thread rồi gọi <see cref="HoiMoShop"/> / <see cref="MoMoShopAsync"/>.</summary>
-    public IMoShopXuLy BoXuLyMoShop => _boXuLyMoShop ??= new BoXuLyMoShopQuaVm(this);
+    // ── IMoShopXuLy (giao thức "Mở shop"): marshal về UI thread rồi gọi HoiMoShop / MoMoShopAsync ──
 
-    private sealed class BoXuLyMoShopQuaVm(AccountsViewModel vm) : IMoShopXuLy
-    {
-        public Task<MoShopTraLoi> HoiAsync(MoShopYeuCau yeuCau, CancellationToken ct)
-            => vm.TrenUiAsync(() => Task.FromResult(vm.HoiMoShop(yeuCau)));
+    Task<MoShopTraLoi> IMoShopXuLy.HoiAsync(MoShopYeuCau yeuCau, CancellationToken ct)
+        => TrenUiAsync(() => Task.FromResult(HoiMoShop(yeuCau)));
 
-        public Task<MoShopTraLoi> MoAsync(MoShopYeuCau yeuCau, Action<string> tienDo, CancellationToken ct)
-            => vm.TrenUiAsync(() => vm.MoMoShopAsync(yeuCau, tienDo, ct));
-    }
+    Task<MoShopTraLoi> IMoShopXuLy.MoAsync(MoShopYeuCau yeuCau, Action<string> tienDo, CancellationToken ct)
+        => TrenUiAsync(() => MoMoShopAsync(yeuCau, tienDo, ct));
 
     /// <summary>
     /// Chạy <paramref name="viec"/> trên UI thread (ngay nếu đã ở đó). Mọi ngoại lệ thành code <c>error</c> — hàm này KHÔNG ném (server pipe không được chết vì lỗi
@@ -72,8 +59,8 @@ public partial class AccountsViewModel
             }
         }
 
-        if (UiCoQuyen()) { Chay(); }
-        else { UiXepHang(Chay); }
+        if (XemLaneUi.CoQuyen()) { Chay(); }
+        else { XemLaneUi.XepHang(Chay); }
         return tcs.Task;
     }
 
@@ -110,8 +97,8 @@ public partial class AccountsViewModel
             catch { tcs.TrySetResult(false); }
         }
 
-        if (UiCoQuyen()) { Chay(); }
-        else { UiXepHang(Chay); }
+        if (XemLaneUi.CoQuyen()) { Chay(); }
+        else { XemLaneUi.XepHang(Chay); }
         return tcs.Task;
     }
 
@@ -129,8 +116,7 @@ public partial class AccountsViewModel
     internal bool MoTrangTrenCuaSoXem(string url, long sellerShopId)
     {
         if (LyDoKhongMoTrang(url, sellerShopId) is not null || _xemTaiKhoan is not long accountId) { return false; }
-        var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
-        var dir = BrowserProfilePaths.ForAccountXem(baseDir, accountId, BrowserLocator.LoaiHoSo);
+        var dir = BrowserProfilePaths.ForAccountXem(_svc.BaseDir, accountId, BrowserLocator.LoaiHoSo);
         string? exe = null;
         try { exe = _xemCuaSo?.MainModule?.FileName; } catch { /* không đọc được module → tìm Brave */ }
         exe ??= BrowserLocator.FindBraveExecutable();
@@ -156,7 +142,7 @@ public partial class AccountsViewModel
     /// <summary><c>query</c>: S1 → rảnh/bận → cờ. KHÔNG đổi gì trên máy. Gọi trên UI thread. <c>stopsCheck</c> luôn false; <c>pendingRun</c>/<c>running</c> null.</summary>
     internal MoShopTraLoi HoiMoShop(MoShopYeuCau yeuCau)
     {
-        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _services.Results.LayShopChoMoShop());
+        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _svc.Results.LayShopChoMoShop());
         if (tim.Code != MoShopMa.Ok)
         {
             return MoShopTraLoi.Tao(tim.Code, tim.Message);
@@ -176,10 +162,10 @@ public partial class AccountsViewModel
     /// <para><c>closesWindow</c> của kết quả = lượt này đã thay một cửa sổ xem cũ (đo ngay trước khi mở); <c>stopsCheck</c> luôn false.</para>
     /// </summary>
     /// <param name="ct">Token của server pipe (= app đang đóng). <b>Cố ý chưa nối vào khung</b>: client đứt KHÔNG được huỷ lượt (cửa sổ là của người dùng), còn app đóng thì Job Object
-    /// <c>KILL_ON_JOB_CLOSE</c> giết Brave và khung tự dọn qua đường huỷ sẵn có (<see cref="DongCuaSoXem"/> / Dừng).</param>
+    /// <c>KILL_ON_JOB_CLOSE</c> giết Brave và khung tự dọn qua đường huỷ sẵn có (<see cref="DongCuaSoHoSoXem"/> / Dừng).</param>
     internal Task<MoShopTraLoi> MoMoShopAsync(MoShopYeuCau yeuCau, Action<string> tienDo, CancellationToken ct)
     {
-        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _services.Results.LayShopChoMoShop());
+        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _svc.Results.LayShopChoMoShop());
         if (tim.Code != MoShopMa.Ok || tim.AccountId is not long accountId)
         {
             return Task.FromResult(MoShopTraLoi.Tao(tim.Code == MoShopMa.Ok ? MoShopMa.Error : tim.Code, tim.Message));
@@ -212,9 +198,8 @@ public partial class AccountsViewModel
                 var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDo, c);
                 ketQuaThan = MoShopTraLoi.Tao(kq.Code, kq.Message, tim.Entry, tim.Account, stopsCheck: false, closes);
                 if (MoShopMa.LaThanhCong(kq.Code)) { _xemSellerShopId = idShop; }   // cửa sổ xem đang ở đúng shop này (Product Man mở link SP dựa vào đây)
-                return KetLuanLatCat.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");
+                return KetLuan.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");
             },
-            doVaoLuoiShops: true,
             accountIdChiDinh: accountId,
             // Z3: đo cửa sổ SAU khi khung đã dọn xong (callback này chạy CUỐI CÙNG): còn cửa sổ xem để lại ⇒ windowOpen=true.
             baoKetCuc: ketCuc => tcs.TrySetResult(ChotCuaSoSauLuot(GhepKetQuaMoShop(ketCuc, ketQuaThan, tim.Entry, tim.Account, stops: false, closes), CuaSoHoSoXemDangMo)));
@@ -236,28 +221,24 @@ public partial class AccountsViewModel
         => kq with { WindowOpen = conCuaSo, StopsCheck = kq.StopsCheck && conCuaSo };
 
     /// <summary>
-    /// PURE — gộp kết cục của KHUNG với kết quả của THÂN lệnh thành đúng một kết quả. Khung chạy xong (<see cref="KieuKetCucLatCat.HoanTat"/>) và thân có kết quả ⇒ dùng kết quả
+    /// PURE — gộp kết cục của KHUNG với kết quả của THÂN lệnh thành đúng một kết quả. Khung chạy xong (<see cref="KieuKetCuc.HoanTat"/>) và thân có kết quả ⇒ dùng kết quả
     /// của thân. Mọi lối ra khác (từ chối im lặng / không mượn được hồ sơ / huỷ / lỗi) thành code của hợp đồng, kèm câu giải thích.
     /// </summary>
     internal static MoShopTraLoi GhepKetQuaMoShop(
-        KetCucLatCat ketCuc, MoShopTraLoi? ketQuaThan, string? entry, string? account, bool stops, bool closes)
+        KetCuc ketCuc, MoShopTraLoi? ketQuaThan, string? entry, string? account, bool stops, bool closes)
     {
-        if (ketCuc.Kieu == KieuKetCucLatCat.HoanTat && ketQuaThan is not null)
+        if (ketCuc.Kieu == KieuKetCuc.HoanTat && ketQuaThan is not null)
         {
             return ketQuaThan;
         }
 
         return ketCuc.Kieu switch
         {
-            KieuKetCucLatCat.DangBan => MoShopTraLoi.Tao(MoShopMa.Busy,
+            KieuKetCuc.DangBan => MoShopTraLoi.Tao(MoShopMa.Busy,
                 $"Đang mở cửa sổ xem '{ketCuc.ThongDiep}' — đợi nó xong rồi thử lại.", entry, account),
-            // Khung xem không mượn hồ sơ nên không phát ra kết cục này; giữ nhánh cho khung chính / hợp đồng cũ.
-            KieuKetCucLatCat.KhongMuonDuocHoSo => MoShopTraLoi.Tao(MoShopMa.Busy,
-                (string.IsNullOrWhiteSpace(ketCuc.ThongDiep) ? "Không mượn được hồ sơ của tài khoản" : ketCuc.ThongDiep) + " — chưa mở gì, thử lại sau.",
-                entry, account, stops, closes),
-            KieuKetCucLatCat.BiHuy => MoShopTraLoi.Tao(MoShopMa.Cancelled,
+            KieuKetCuc.BiHuy => MoShopTraLoi.Tao(MoShopMa.Cancelled,
                 "Lượt mở shop bị huỷ (đóng cửa sổ / dừng) — cửa sổ đã đóng.", entry, account, stops, closes),
-            KieuKetCucLatCat.BiChanTinhNang => MoShopTraLoi.Tao(MoShopMa.Error,
+            KieuKetCuc.BiChanTinhNang => MoShopTraLoi.Tao(MoShopMa.Error,
                 ketCuc.ThongDiep ?? "Tính năng này chưa hỗ trợ cho tài khoản đó.", entry, account),
             _ => MoShopTraLoi.Tao(MoShopMa.Error,
                 "Lỗi khi mở shop: " + (string.IsNullOrWhiteSpace(ketCuc.ThongDiep) ? "không rõ" : ketCuc.ThongDiep), entry, account, stops, closes),

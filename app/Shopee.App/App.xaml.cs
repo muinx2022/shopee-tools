@@ -171,6 +171,10 @@ public partial class App : Application
         var ordersStop = Task.Run(OrdersModuleHost.StopAsync);
         var ordersDeadline = DateTime.UtcNow + OrdersModuleHost.HanDungKhiThoat;
 
+        // Cửa sổ list shop (làn Xem) thuộc Product Man: đóng Brave của nó + dọn bản chép tạm (check đơn không còn đóng hộ).
+        try { _shell?.DongCuaSoXemKhiThoat(); }
+        catch (Exception ex) { TryLog("XemLane.Dispose", ex); }
+
         // Product Man: dừng máy chủ video + việc nền, nhả mutex dữ liệu (đợi tối đa vài giây, không treo thoát).
         try { _shell?.ProductMan.Shutdown(); }
         catch (Exception ex) { TryLog("ProductMan.Shutdown", ex); }

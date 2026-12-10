@@ -465,28 +465,29 @@ public class FlashGoiKheNghiTests
     [StaFact]
     public async Task ConCuaSoHoSoXemDangMo_VanMoGoi()
     {
-        using var cuaSo = new CuaSoGia();
         using var ban = Ban.Dung();
-        ban.Vm.DonTamLanXem = _ => { };
-        // Gói flash sẽ MỞ (cửa sổ xem không chặn): chặn nó ở cửa khoá xuyên máy như các bài "gói mở" khác — KHÔNG để thân flash thật phóng Brave.
+        // Gói flash sẽ MỞ (cửa sổ xem không chặn): chặn nó ở cửa khoá xuyên máy như các bài "gói mở" khác — KHÔNG để thân flash thật chạy.
         ban.Services.AcquireAccountLease = (_, _) => Task.FromResult(new OrdersLeaseResult(false, "may-kia"));
-        ban.Vm.ThanMoListShop = (phien, _, _) =>
-        {
-            phien.Process = cuaSo.TienTrinh;
-            return Task.FromResult(new XuLyDonShopee.Core.Services.OrdersBridgeSliceResult([], null, null, false, null));
-        };
+        var guard = new GuardXemGia { Chu = ban.Id };   // cửa sổ xem (Product Man) đang giữ hồ sơ riêng của tài khoản
+        ban.Services.CuaSoXemGuard = guard;
         ban.Vm.Reload();
         ban.Vm.SelectedRow = ban.Vm.Accounts.First(a => a.Id == ban.Id);
-        await ban.Vm.MoListShopCommand.ExecuteAsync(null);
-        Assert.True(ban.Vm.CuaSoHoSoXemDangMo, "Tiền đề của test hỏng: phải còn một cửa sổ xem.");
         Assert.False(ban.Vm.CuaSoXemDangMo);
 
         await ban.Vm.NhipLichFlashAsync(BayGio);
 
         Assert.Equal(BayGio, ban.Services.KmConfig.Get(ban.Id).FlashLanThuTuDong);   // nhịp đã vào tới thân: gói MỞ (bị cửa khoá chặn sau đó)
         Assert.DoesNotContain(ban.Services.Log.Snapshot("flash@mail.com"), e => e.Message.Contains("CHƯA mở được"));
-        Assert.True(cuaSo.TienTrinh is { HasExited: false }, "gói flash không được giết cửa sổ xem");
-        ban.Vm.DongCuaSoXemCommand.Execute(null);
+        Assert.Empty(guard.DaDong);   // gói flash không được đụng cửa sổ xem
+        Assert.Equal(ban.Id, guard.Chu);
+    }
+
+    private sealed class GuardXemGia : ICuaSoXemGuard
+    {
+        public long? Chu { get; set; }
+        public List<long> DaDong { get; } = new();
+        public bool ThuocTaiKhoan(long accountId) => Chu == accountId;
+        public void DongCuaTaiKhoan(long accountId) => DaDong.Add(accountId);
     }
 
     /// <summary>Một tiến trình rẻ tiền THẬT đóng vai "cửa sổ Brave để lại" — cùng khuôn với
