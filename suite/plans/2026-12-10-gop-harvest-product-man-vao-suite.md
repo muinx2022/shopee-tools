@@ -97,7 +97,7 @@ Mã cũ không mất: tag `archive/truoc-gop-1-app` ở commit ngay trước khi
 Shopee.Module.CheckAccount, Shopee.Module.UpdateProduct}`, `workspace/extensions/shopee-scrape`, `suite/extensions/{shopee-scrape, shopee-search}`,
 `suite/suite/Shopee.Module.{Search, CheckAccount, UpdateProduct, MultiBrave}` (phần nào phiên BigSeller chưa xoá), bản `Shopee.Toolkit` thừa,
 icon scrape/update, code BigSeller còn trong `workspace/` (Core `BigSeller/`, `Upload/Import/BigSellerShopImport.cs` + nút/lệnh `ImportShopsCommand`,
-`SellerSource.BigSellerAccount`), `backend/` (tuỳ câu 7.1).
+`SellerSource.BigSellerAccount`), `backend/` (ShopeeBackend — app độc lập, không thuộc app gộp), `AccountStore`/`ShopeeBackendDbRepo` + `SuitePaths.ShopeeBackendDbPath`.
 **Đưa ra khỏi git:** `data/*` (chép ra ngoài repo trước — đây là dữ liệu thật của người dùng), `shopee_data.db`; thêm `.gitignore`.
 Hub đang **link file nguồn** từ `suite/suite/Shopee.Core`, `orders`, `Module.Search` (`ProductResult`, `ExcelExporter`), `Shopee.Toolkit`
 ⇒ mọi lần dời/xoá phải sửa `Shopee.Hub.Web.csproj` và build lại Hub.
@@ -152,13 +152,19 @@ Mỗi giai đoạn: một nhánh/commit riêng, build 0 warning + test xanh, r�
 - [ ] Một `ShopeeSuite.exe` chạy cùng lúc cả ba, đúng quy tắc Brave mục 1.
 - [ ] Máy đang dùng 3 app cũ: mở bản mới thấy đủ acc Harvest, tiến độ cào, shop Product Man, cấu hình Hub.
 
-## 7. Còn cần người dùng trả lời
+## 7. Trả lời của người dùng & việc còn mở
 
-1. **`backend/` (ShopeeBackend)**: Harvest lấy acc Shopee người mua từ `%AppData%\ShopeeBackend\Data\shopee_data.db`. Còn dùng app ShopeeBackend
-   để thêm/sửa acc không, hay chỉ thêm acc ngay trong Harvest? Không dùng ⇒ xoá mã `backend/`, app mới vẫn đọc file DB ở chỗ cũ.
-2. **Dữ liệu nhạy cảm đã nằm trong lịch sử git** (danh sách login, xlsx tài khoản, `shopee_data.db`): chỉ gỡ khỏi repo từ nay, hay **xoá
-   khỏi toàn bộ lịch sử** (viết lại lịch sử + force-push — mọi bản clone khác phải clone lại)? Nếu repo public, nên đổi mật khẩu các acc đó.
-3. **Bắt đầu khi nào**: GĐ0 cần nhánh gỡ BigSeller merge xong và ~275 file dở ở cây chính được commit — người dùng chốt ai commit việc dở đó.
+Đã trả lời (10/12):
+- **ShopeeBackend** (`backend/`) **không dùng** ở phiên bản này — là app độc lập, không liên quan app đang gộp ⇒ app gộp **không đọc**
+  `shopee_data.db` nữa; mã `backend/` ra khỏi repo này (nằm ở tag lưu trữ).
+- **"Harvest lấy dữ liệu từ check đơn"** — hiện code Harvest lấy link cần cào từ **file Excel** người dùng chọn và acc người mua từ
+  **`shopee_data.db` của ShopeeBackend** (`AccountStore` → `ShopeeBackendDbRepo`); chưa có đường nào lấy từ check đơn. **Cần làm rõ**
+  "dữ liệu" là acc hay danh sách SP cần cào (xem câu hỏi ở báo cáo phiên). Đây là thay đổi hành vi Harvest, làm ở GĐ4.
+- **Việc dở ở cây chính**: phiên này đã commit `f11fda2` (93 file thật; ~180 file chỉ khác xuống dòng git tự bỏ); build 4 sln xanh, chưa chạy test.
+  Phối hợp với phiên "Thay thế BigSeller bằng Quản lý SP": nhánh gỡ BigSeller merge vào `feat/harvest-app` trước, phiên này mới dời/xoá `suite/` + `server/`.
+
+Còn mở: dữ liệu nhạy cảm đã nằm trong lịch sử git — mặc định chỉ gỡ khỏi repo từ nay (`git rm --cached` + `.gitignore`); xoá khỏi lịch sử
+(viết lại + force-push) chỉ làm khi người dùng bảo.
 
 ## 8. Rủi ro & lưu ý
 
