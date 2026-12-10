@@ -145,6 +145,11 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
   các hàm `HubClient.Legacy` không ai gọi. CÒN GIỮ (xem báo cáo GĐ2b): `HttpCoordinationHub`/`ICoordinationHub`/`AppModeStore` (test còn dùng hàm tĩnh),
   `ScrapeLinkSource`/`PendingRewriteJournal` + `GetProductSheets/Links/PostProductRewritten` (Harvest còn gọi route Hub đã gỡ — xử ở GĐ4).
   Script: `scripts/publish-suite.cmd`, `scripts/release-suite.cmd`, `scripts/publish-harvest-productman.cmd` (mới).
+  **Phản biện GĐ2b:** không lỗi chặn; không file nào mất khi dời; Harvest và Product Man bản publish mở được với thư mục dữ liệu tạm (cửa sổ lên,
+  tắt sạch). Bản chép `extensions/shopee-orders/shared/seller-sync-core.js` lệch nguồn từ `f11fda2` (test trước đây tự bỏ qua) — đã chép lại nguyên byte,
+  check đơn không đổi hành vi (flow-product-sync chỉ dùng phần giống nhau). **Lưu ý vận hành:** publish giờ ra `publish\ShopeeSuite`,
+  `publish\ShopeeHarvest`, `publish\ShopeeProductMan` ở gốc repo — bản đang chạy cũ ở `suite\publish`, `workspace\publish` không còn được cập nhật.
+  Còn nhỏ: `sync-shared` chỉ phủ shopee-orders (shared của Harvest không được canh lệch); vài chú thích còn ghi `workspace/…`.
 
 ### GĐ3 — Product Man thành module
 - `Shopee.ProductMan` thư viện; MainWindow → UserControl (mục 2.4); composition của `App.xaml.cs` → `ProductManModule.Init/Shutdown`.
