@@ -527,6 +527,54 @@ public class MoShopVmTests
     }
 
     [StaFact]
+    public async Task MoTrangSp_ChiMoLenCuaSoXem_KhiSong_Ranh_VaDungShop()
+    {
+        const string url = "https://banhang.shopee.vn/portal/product/1119166713";
+        using var cuaSoMoi = new CuaSoGia();
+        using var rig = new Rig();
+        var id = TaiKhoanSubacc(rig);
+        new ThanGia { Chay = (phien, _) => { phien.Process = cuaSoMoi.TienTrinh; return Task.FromResult(new KetQuaMoShop("ok", "Đã mở đúng shop")); } }.Gan(rig.Vm);
+        var phong = new List<IReadOnlyList<string>>();
+        rig.Vm.PhongLenhMoTrang = (args, _) => { phong.Add(args); return true; };
+
+        // Chưa có cửa sổ Xem → không mở, dự phòng ở Product Man.
+        Assert.Contains("chưa mở", rig.Vm.LyDoKhongMoTrang(url, 123));
+        Assert.False(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 123));
+
+        await rig.Vm.MoMoShopAsync(Yc, _ => { }, default);   // "Mở shop" của shop 123 xong, cửa sổ ở lại
+        TatSuKienThoat(rig.Vm);
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
+
+        // Khớp shop + rảnh → mở lên cửa sổ Xem.
+        Assert.Null(rig.Vm.LyDoKhongMoTrang(url, 123));
+        Assert.True(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 123));
+        var lenh = Assert.Single(phong);
+        Assert.Equal(url, lenh[1]);
+        Assert.StartsWith("--user-data-dir=", lenh[0]);
+
+        // Shop khác (Product Man đang xem SP của shop 456) → KHÔNG đẩy sang cửa sổ đang ở shop 123.
+        Assert.Contains("shop khác", rig.Vm.LyDoKhongMoTrang(url, 456));
+        Assert.False(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 456));
+        Assert.False(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 0));
+        Assert.Single(phong);
+
+        // Đang bận (một lượt Mở shop / Mở list shop chưa xong) → không đụng cửa sổ.
+        DatCo(rig.Vm, "_xemDangMo", true);
+        Assert.Contains("bận", rig.Vm.LyDoKhongMoTrang(url, 123));
+        Assert.False(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 123));
+        DatCo(rig.Vm, "_xemDangMo", false);
+        Assert.Single(phong);
+
+        // Link lạ không bao giờ đi qua.
+        Assert.NotNull(rig.Vm.LyDoKhongMoTrang("file:///C:/x.exe", 123));
+
+        // Cửa sổ đóng → quay về dự phòng.
+        rig.Vm.DongCuaSoXemCommand.Execute(null);
+        Assert.False(await rig.Vm.MoTrangTrenCuaSoXemAsync(url, 123));
+        Assert.Single(phong);
+    }
+
+    [StaFact]
     public async Task Open_DongCuaSoXemCuTruoc_CuaSoCuBiThay_Khi_ClosesWindowLaTrue()
     {
         using var cuaSoCu = new CuaSoGia();

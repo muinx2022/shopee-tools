@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using Shopee.Core.Coordination;
 using Shopee.Core.Harvest;
+using Shopee.Core.Infrastructure;
 using Shopee.Core.MassUpload.Seller;
 using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Services;
@@ -38,6 +39,9 @@ public sealed class ProductManModuleOptions
     /// <summary>false = không chạy nhịp nền 5 phút (test).</summary>
     public bool StartBackgroundSync { get; init; } = true;
 
+    /// <summary>Dựng dịch vụ xuất (test thay bản giả). Mặc định <see cref="ExportService"/> thật (mở <c>upload.db</c>). Bản giả → không dựng máy chủ video.</summary>
+    public Func<Action<string>, IExportService>? ExportFactory { get; init; }
+
     /// <summary>Cửa sổ chủ cho hộp thoại (mặc định cửa sổ chính của app).</summary>
     public Func<Window?>? Owner { get; init; }
 }
@@ -54,10 +58,12 @@ public sealed class ProductManModuleOptions
 /// </summary>
 public sealed class ProductManModule
 {
+    private const string RedactorKey = "productman";
     private readonly ProductManModuleOptions _o;
     private readonly Dispatcher _dispatcher;
     private Mutex? _mutex;
-    private ExportService? _export;
+    private IExportService? _export;
+    private ExportService? _exportReal;
     private VideoServer? _videoServer;
     private DispatcherTimer? _syncTimer;
     private bool _shutdown;
@@ -96,11 +102,29 @@ public sealed class ProductManModule
         }
         catch (Exception ex)
         {
-            try { _mutex?.Dispose(); } catch { /* bỏ qua */ }
-            _mutex = null;
-            Tab.Main = null;
+            AbortStart();   // dựng dở: nhả hết (kể cả export/UploadStore đã mở) để "Thử lại" bắt đầu sạch
             Tab.BlockedMessage = $"Không khởi động được Product Man: {ex.Message}";
         }
+    }
+
+    /// <summary>StartCore ném giữa chừng: dừng nhịp nền/máy chủ video đã dựng, đóng export (UploadStore) nửa vời, bỏ bộ che, nhả mutex. Không ném.</summary>
+    private void AbortStart()
+    {
+        try { _syncTimer?.Stop(); } catch { /* bỏ qua */ }
+        _syncTimer = null;
+        try { _videoServer?.Dispose(); } catch { /* bỏ qua */ }
+        _videoServer = null;
+        try { ErrorRedaction.Remove(RedactorKey); } catch { /* bỏ qua */ }
+        var half = _export;
+        _export = null;
+        _exportReal = null;
+        if (half is not null)
+        {
+            try { Task.Run(async () => await half.DisposeAsync().ConfigureAwait(false)).Wait(TimeSpan.FromSeconds(3)); } catch { /* bỏ qua */ }
+        }
+        Tab.Main = null;
+        try { _mutex?.Dispose(); } catch { /* bỏ qua */ }
+        _mutex = null;
     }
 
     private void Retry()
@@ -113,7 +137,9 @@ public sealed class ProductManModule
     {
         Action<string> log = msg => { try { _dispatcher.BeginInvoke(() => Tab.Main?.Log(msg)); } catch { /* đang thoát */ } };
         var store = new SellerAccountStore(log: log);
-        var export = new ExportService(log: log, hub: _o.Hub);
+        IExportService export;
+        if (_o.ExportFactory is { } factory) export = factory(log);
+        else { var real = new ExportService(log: log, hub: _o.Hub); _exportReal = real; export = real; }
         _export = export;
         var xem = _o.MoCuaSoXem;
         var vm = new MainViewModel(
@@ -129,6 +155,7 @@ public sealed class ProductManModule
             typedConfirm: (question, count) => TypedCountDialog.Ask(question, count, Owner()),
             mergeConfirm: (question, moi, conLai) => MergeDeleteDialog.Ask(question, moi, conLai, Owner()));
         Tab.Main = vm;
+        ErrorRedaction.Set(RedactorKey, vm.Redact);   // lỗi Product Man hiện ở hộp thoại / ghi crash log của Suite vẫn che key Kiot + mật khẩu proxy như exe cũ
 
         var notice = HubMismatchNotice(
             File.Exists(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile) ? new HubClientConfigStore(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile).Current : null,
@@ -149,7 +176,9 @@ public sealed class ProductManModule
     /// Chỉ báo — không file nào bị ghi đè.</summary>
     public static string? HubMismatchNotice(HubClientConfig? old, HubClientConfig current)
     {
-        if (old is null || !old.IsConfigured || !current.IsConfigured) return null;
+        if (old is null || !old.IsConfigured) return null;
+        if (!current.IsConfigured)
+            return $"Hub của app chưa cấu hình, nhưng Hub cũ của Product Man có sẵn ({old.BaseUrl.Trim()}) — mở Cài đặt của app, chép URL + token Hub vào rồi lưu (app không tự đọc và không ghi đè file nào).";
         static string Norm(string u) => u.Trim().TrimEnd('/').ToLowerInvariant();
         if (Norm(old.BaseUrl) == Norm(current.BaseUrl)) return null;
         return $"Hub cũ của Product Man ({old.BaseUrl.Trim()}) khác Hub của app ({current.BaseUrl.Trim()}) — app dùng Hub của app; không sửa file nào.";
@@ -170,7 +199,8 @@ public sealed class ProductManModule
             var token = _o.ApiToken ?? (() => CoordinationRuntime.HarvestHubAccess()?.ApiToken);
             // Máy xuất không có ổ video của máy cào: SP không có bản cục bộ thì lấy video từ Hub (kho đệm riêng upload\video-cache).
             var media = new LocalMediaSettingsStore(ProductManPaths.LocalMediaFile);   // shared\local-media.json CŨ (Workspace), chung với Harvest
-            var service = new VideoService(_export!.Store, () => media.Load(),
+            if (_exportReal is null) return;   // bản giả của test: không có UploadStore → không dựng máy chủ video
+            var service = new VideoService(_exportReal.Store, () => media.Load(),
                 (ids, ct) => FetchFromHubAsync(hub, ids, ct), log,
                 hubVideos: new HubVideoSource(hub), hubSkuLookup: (skus, ct) => LookupSkusOnHubAsync(hub, skus, ct));
             _ = Task.Run(() => { try { service.CleanCache(); } catch { /* dọn kho đệm là việc phụ */ } });
@@ -183,6 +213,14 @@ public sealed class ProductManModule
         }
         Tab.Main?.SetVideoServerStatus(status);
         Tab.VideoNotice = status.IsRunning ? null : status.Text;
+    }
+
+    /// <summary>Cấu hình Hub của app vừa đổi / kết nối lại (<c>CoordinationRuntime.Reconnect</c>): máy chủ video chưa chạy (thường vì lúc khởi động chưa có Hub/token) thì dựng lại ngay.
+    /// Gọi trên luồng UI.</summary>
+    public void OnHubChanged()
+    {
+        if (_shutdown || _export is null || _videoServer is not null) return;
+        RestartVideoServer();
     }
 
     /// <summary>Nút "Thử lại máy chủ video" của tab: dừng bản cũ (nếu có) rồi mở lại.</summary>
@@ -234,7 +272,32 @@ public sealed class ProductManModule
                 "Shopee Product Man", MessageBoxButton.OK, MessageBoxImage.Warning));
     }
 
-    /// <summary>Thoát: dừng nhịp nền + máy chủ video, huỷ việc đang chạy của VM (đợi tối đa <paramref name="wait"/>), nhả mutex. Idempotent, không ném.</summary>
+    /// <summary>Lý do KHÔNG được tự khởi động lại app (cập nhật do Hub đẩy) lúc này: có thay đổi chưa lưu hoặc đang xuất; null = được. Đọc được từ luồng nền.</summary>
+    public string? UpdateBlockReason
+    {
+        get
+        {
+            if (Tab.Main is not { } vm) return null;
+            if (vm.IsExporting) return "Product Man đang xuất Excel";
+            if (vm.IsDirty) return "Product Man còn thay đổi chưa lưu";
+            return null;
+        }
+    }
+
+    /// <summary>Người dùng chủ động bấm "Cập nhật &amp; khởi động lại": đang xuất thì hỏi có huỷ lượt xuất không, rồi hỏi lưu như lúc đóng (<see cref="ConfirmClose"/>). false = huỷ cập nhật.</summary>
+    public bool ConfirmUpdate(Window? owner = null)
+    {
+        if (Tab.Main is { IsExporting: true })
+        {
+            var r = MessageBox.Show(owner ?? Owner() ?? Application.Current?.MainWindow,
+                "Product Man đang xuất Excel — cập nhật sẽ HUỶ lượt xuất này. Vẫn cập nhật?", "Shopee Product Man", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (r != MessageBoxResult.Yes) return false;
+        }
+        return ConfirmClose(owner);
+    }
+
+    /// <summary>Thoát: dừng nhịp nền + máy chủ video, HUỶ việc đang chạy của VM (đợi tối đa <paramref name="wait"/>, UI vẫn được bơm nên lượt xuất đang chạy dọn xong chứ không kẹt),
+    /// đóng kho (UploadStore), nhả mutex. Idempotent, không ném.</summary>
     public void Shutdown(TimeSpan? wait = null)
     {
         if (_shutdown) return;
@@ -243,10 +306,11 @@ public sealed class ProductManModule
         _syncTimer = null;
         try { _videoServer?.Dispose(); } catch { /* đang thoát */ }
         _videoServer = null;
+        try { ErrorRedaction.Remove(RedactorKey); } catch { /* đang thoát */ }
         try
         {
             if (Tab.Main is { } vm)
-                Task.Run(vm.ShutdownAsync).Wait(wait ?? TimeSpan.FromSeconds(8));   // chạy ngoài luồng UI: ShutdownAsync có await có thể muốn về dispatcher
+                UiThreadWait.Run(vm.ShutdownAsync, wait ?? TimeSpan.FromSeconds(8), _dispatcher);
         }
         catch { /* đang thoát */ }
         try { _mutex?.Dispose(); } catch { /* đang thoát */ }

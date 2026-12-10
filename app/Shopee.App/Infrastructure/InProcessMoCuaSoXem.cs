@@ -19,7 +19,7 @@ namespace Shopee.Suite.Infrastructure;
 public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 {
     private readonly IMoShopXuLy _xuLy;
-    private readonly Func<string, Task<bool>> _moTrang;
+    private readonly Func<string, long, Task<bool>> _moTrang;
     private int _dangMo;
 
     /// <summary>Hạn chờ <c>query</c>. <c>internal</c> + settable để test rút ngắn.</summary>
@@ -30,7 +30,7 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 
     /// <param name="xuLy">Thường <c>AccountsViewModel.BoXuLyMoShop</c> (tự marshal về UI thread).</param>
     /// <param name="moTrang">Thường <c>AccountsViewModel.MoTrangTrenCuaSoXemAsync</c>.</param>
-    public InProcessMoCuaSoXem(IMoShopXuLy xuLy, Func<string, Task<bool>> moTrang)
+    public InProcessMoCuaSoXem(IMoShopXuLy xuLy, Func<string, long, Task<bool>> moTrang)
     {
         _xuLy = xuLy;
         _moTrang = moTrang;
@@ -101,12 +101,17 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { return MoShopResult.Local(MoShopCodes.Error, "Lỗi nội bộ: " + ex.Message); }
+        finally
+        {
+            // Việc thật XONG trước khi trả → nhả cờ NGAY (không đợi ContinueWith ở nền): lượt kế tiếp ngay sau không bị "busy" oan.
+            if (laOpen && viec.IsCompleted) Interlocked.Exchange(ref _dangMo, 0);
+        }
     }
 
-    public async Task<bool> MoTrangAsync(string url, CancellationToken ct = default)
+    public async Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        try { return await _moTrang(url).ConfigureAwait(false); }
+        try { return await _moTrang(url, sellerShopId).ConfigureAwait(false); }
         catch (Exception) { return false; }
     }
 }

@@ -24,7 +24,7 @@ public sealed class MainViewModelExportTests : IDisposable
 
     private string FilePath => Path.Combine(_dir, "seller-accounts.json");
 
-    private sealed class FakeExport : IExportService
+    internal sealed class FakeExport : IExportService
     {
         public string? HubProblem { get; set; }
         public string HubConfigPath => "hub.json";
@@ -145,7 +145,9 @@ public sealed class MainViewModelExportTests : IDisposable
             return Task.FromResult(BatchFiles.Remove(batchId) ? 1 : 0);
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public int Disposed;
+
+        public ValueTask DisposeAsync() { Interlocked.Increment(ref Disposed); return ValueTask.CompletedTask; }
     }
 
     private sealed class FakePrompts : IExportPrompts

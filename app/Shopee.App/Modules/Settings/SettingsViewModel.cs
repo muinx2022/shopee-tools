@@ -133,7 +133,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         ChonTabPhienBan = true;
         if (UpdateReady)
         {
-            await UpdateService.Shared.ApplyAfterPrepareAsync();
+            await UpdateService.Shared.ApplyAfterPrepareAsync(userInitiated: true);
             return;
         }
         await UpdateService.Shared.CheckAsync();

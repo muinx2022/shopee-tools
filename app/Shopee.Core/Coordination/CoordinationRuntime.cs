@@ -112,6 +112,11 @@ public static class CoordinationRuntime
         oldOrders?.Dispose();
         oldClient?.Dispose();
         Init();
+        try { Reconnected?.Invoke(); } catch { /* người nghe hỏng không được làm hỏng việc áp dụng cấu hình Hub */ }
         return Active;
     }
+
+    /// <summary>Bắn SAU mỗi <see cref="Reconnect"/> (cấu hình Hub vừa đổi / vừa kết nối lại). Module phụ thuộc Hub (máy chủ video của Product Man) nghe để tự dựng lại.
+    /// Gọi trên luồng đã gọi Reconnect (thường UI) — người nghe tự marshal nếu cần.</summary>
+    public static event Action? Reconnected;
 }

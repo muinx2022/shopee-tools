@@ -211,6 +211,13 @@
 
                 <!-- ── NHÓM TRÁI ── -->
 
+                <!-- Cảnh báo cấp module Product Man (hiện cả khi đang ở tab khác): máy chủ video không chạy / cập nhật tự động đang hoãn. Luôn hiện khi có (không co theo bề rộng). -->
+                <Border DockPanel.Dock="Left" Style="{StaticResource statusSeg}"
+                        ToolTip="Chi tiết ở tab Product Man"
+                        Visibility="{Binding ProductMan.Tab.HasFooter, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource statusText}" Foreground="{StaticResource WarningBrush}" Text="{Binding ProductMan.Tab.FooterText}" />
+                </Border>
+
                 <!-- Cụm đếm đoạn Shopee (đơn hàng): tài khoản · đơn hàng — ẩn khi hẹp. -->
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
                             Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,

@@ -24,7 +24,7 @@ public sealed class InProcessMoCuaSoXemTests
         }
     }
 
-    private static InProcessMoCuaSoXem Make(FakeXuLy x, Func<string, Task<bool>>? moTrang = null) => new(x, moTrang ?? (_ => Task.FromResult(true)));
+    private static InProcessMoCuaSoXem Make(FakeXuLy x, Func<string, long, Task<bool>>? moTrang = null) => new(x, moTrang ?? ((_, _) => Task.FromResult(true)));
 
     [Fact]
     public void AnhXaYeuCau_NhuPipe_TrimChuoi_ChiNhanIntentXoaSp_VaShopIdPhaiDuong()
@@ -184,12 +184,12 @@ public sealed class InProcessMoCuaSoXemTests
     [Fact]
     public async Task MoTrang_UyQuyenChoOrders_VaNuotLoiThanhFalse()
     {
-        var urls = new List<string>();
-        var c = Make(new FakeXuLy(), u => { urls.Add(u); return Task.FromResult(true); });
-        Assert.True(await c.MoTrangAsync("https://shopee.vn/p/1"));
-        Assert.Equal(["https://shopee.vn/p/1"], urls);
+        var urls = new List<(string, long)>();
+        var c = Make(new FakeXuLy(), (u, s) => { urls.Add((u, s)); return Task.FromResult(true); });
+        Assert.True(await c.MoTrangAsync("https://shopee.vn/p/1", 77));
+        Assert.Equal([("https://shopee.vn/p/1", 77L)], urls);
 
-        Assert.False(await Make(new FakeXuLy(), _ => Task.FromResult(false)).MoTrangAsync("https://shopee.vn/p/1"));
-        Assert.False(await Make(new FakeXuLy(), _ => throw new InvalidOperationException("x")).MoTrangAsync("https://shopee.vn/p/1"));
+        Assert.False(await Make(new FakeXuLy(), (_, _) => Task.FromResult(false)).MoTrangAsync("https://shopee.vn/p/1", 77));
+        Assert.False(await Make(new FakeXuLy(), (_, _) => throw new InvalidOperationException("x")).MoTrangAsync("https://shopee.vn/p/1", 77));
     }
 }

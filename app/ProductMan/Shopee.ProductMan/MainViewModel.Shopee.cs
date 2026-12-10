@@ -1096,6 +1096,6 @@ public sealed partial class MainViewModel
     private void OpenShopeeProduct(ShopeeProductRow? row)
     {
         if (row is null) return;
-        _shopee.OpenUrl(row.Url);
+        _shopee.OpenUrl(row.Url, SelectedHubShop?.ShopId ?? 0);
     }
 }

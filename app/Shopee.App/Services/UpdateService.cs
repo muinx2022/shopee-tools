@@ -13,6 +13,19 @@ namespace Shopee.Suite.Services;
 ///
 /// Chạy từ dev/bin (chưa cài qua Velopack) → <see cref="IsSupported"/> = false, mọi thứ no-op êm.
 /// </summary>
+/// <summary>Kết quả <see cref="UpdateService.ApplyAfterPrepareAsync"/>.</summary>
+public enum UpdateApplyResult
+{
+    /// <summary>Không có bản chờ / không hỗ trợ (chạy dev) — không làm gì.</summary>
+    NotApplicable,
+    /// <summary>Đã gọi Velopack khởi động lại (bình thường app thoát tại đây).</summary>
+    Applied,
+    /// <summary>Lệnh tự động bị HOÃN vì module còn việc dở.</summary>
+    Deferred,
+    /// <summary>Người dùng chọn Huỷ ở hộp hỏi lưu.</summary>
+    Cancelled,
+}
+
 public sealed class UpdateService
 {
     public static UpdateService Shared { get; } = new();
@@ -96,15 +109,31 @@ public sealed class UpdateService
     /// khởi động lại. Nút "Cập nhật & khởi động lại" TAY và lệnh update từ Hub đi CHUNG đường này. Không có bản
     /// pending / không hỗ trợ → no-op (trả về, app còn sống — caller lệnh-Hub coi là apply hỏng). Trần tổng ~45s:
     /// quá thì vẫn restart (job kẹt để hub sweep + resume-mine lo, không treo restart vĩnh viễn).</summary>
-    public async Task ApplyAfterPrepareAsync()
+    /// <param name="userInitiated">true = người dùng bấm nút (hỏi lưu/huỷ qua <see cref="UpdateGate.UserMayProceed"/>); false = lệnh Hub/tự động (còn việc dở thì HOÃN, không khởi động lại).</param>
+    public async Task<UpdateApplyResult> ApplyAfterPrepareAsync(bool userInitiated = true)
     {
-        if (_pending is null || !IsSupported) return;
+        if (_pending is null || !IsSupported) return UpdateApplyResult.NotApplicable;
+        if (userInitiated)
+        {
+            if (!UpdateGate.UserMayProceed())
+            {
+                Set("Đã huỷ cập nhật — bấm lại khi sẵn sàng.");
+                return UpdateApplyResult.Cancelled;
+            }
+        }
+        else if (UpdateGate.RemoteBlockReason() is { } why)
+        {
+            Set($"⏸ Hoãn cập nhật tự động: {why} — sẽ thử lại sau.");
+            UpdateGate.ReportDeferred(why);
+            return UpdateApplyResult.Deferred;
+        }
         if (PrepareShutdownAsync is { } prepare)
         {
             Set("⏳ Đang dừng việc đang chạy để cập nhật… (app sẽ tự khởi động lại)");
             try { await Task.WhenAny(prepare(), Task.Delay(TimeSpan.FromSeconds(45))); } catch { }
         }
         ApplyAndRestart();
+        return UpdateApplyResult.Applied;
     }
 
     /// <summary>

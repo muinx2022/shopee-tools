@@ -84,7 +84,7 @@ public sealed class DisabledMoShopClient : IMoCuaSoXem
     public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default) =>
         Task.FromResult(MoShopResult.Local(MoShopCodes.NotRunning, ""));
 
-    public Task<bool> MoTrangAsync(string url, CancellationToken ct = default) => Task.FromResult(false);
+    public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default) => Task.FromResult(false);
 }
 
 /// <summary>
@@ -95,5 +95,5 @@ public interface IMoCuaSoXem : IMoShopClient
 {
     /// <summary>Mở <paramref name="url"/> thành tab mới trong cửa sổ Xem ĐANG MỞ. true = đã mở; false = không có cửa sổ Xem / không mở được
     /// (người gọi dự phòng bằng trình duyệt mặc định). Không ném (trừ huỷ).</summary>
-    Task<bool> MoTrangAsync(string url, CancellationToken ct = default);
+    Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default);
 }

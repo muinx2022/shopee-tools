@@ -165,6 +165,13 @@ public sealed partial class ShellViewModel : ObservableObject
             MoCuaSoXem = ordersVm is null ? null
                 : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync),
         });
+        // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
+        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason;
+        UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate();
+        UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ProductMan.Tab.UpdateNotice = reason);
+        // Hub đổi cấu hình / kết nối lại (Cài đặt → Kết nối) → máy chủ video của Product Man chưa chạy thì dựng lại luôn.
+        Shopee.Core.Coordination.CoordinationRuntime.Reconnected += () =>
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ProductMan.OnHubChanged());
         var pmScreen = new RibbonScreenItem("Product Man", AppIcons.Inventory, ProductMan.Tab, toolTip: "Xuất Excel đăng hàng loạt · đồng bộ SP với Shopee · danh sách shop");
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
@@ -251,7 +258,7 @@ public sealed partial class ShellViewModel : ObservableObject
         if (ReferenceEquals(tab, SelectedTab)) OnPropertyChanged(nameof(CurrentScreen));
     }
 
-    /// <summary>Ctrl+1…2: chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
+    /// <summary>Ctrl+1…3 (Shopee, Product Man, Cài đặt): chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
     [RelayCommand]
     private void SelectTabAt(string? index)
     {

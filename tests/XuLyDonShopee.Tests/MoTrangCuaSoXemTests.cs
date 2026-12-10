@@ -34,7 +34,7 @@ public class MoTrangCuaSoXemTests
         vm.PhongLenhMoTrang = (_, _) => { goi++; return true; };
 
         Assert.False(vm.CuaSoHoSoXemDangMo);
-        Assert.False(await vm.MoTrangTrenCuaSoXemAsync("https://shopee.vn/product/1/2"));
+        Assert.False(await vm.MoTrangTrenCuaSoXemAsync("https://shopee.vn/product/1/2", 123));
         Assert.Equal(0, goi);
     }
 }

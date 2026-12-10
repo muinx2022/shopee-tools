@@ -103,7 +103,15 @@ public sealed class ProductManModuleTests
         Assert.Null(ProductManModule.HubMismatchNotice(old, new HubClientConfig { Enabled = true, BaseUrl = "HTTPS://CU.example.com", ApiToken = "z" }));
         Assert.Null(ProductManModule.HubMismatchNotice(null, cur));
         Assert.Null(ProductManModule.HubMismatchNotice(new HubClientConfig { Enabled = false, BaseUrl = "https://cu.example.com" }, cur));
-        Assert.Null(ProductManModule.HubMismatchNotice(old, new HubClientConfig { Enabled = false }));
+        
+        // Hub của app CHƯA cấu hình nhưng Hub cũ có sẵn → bảo người dùng chép URL/token vào Cài đặt của app (không tự đọc, không ghi đè).
+        var chuaCauHinh = ProductManModule.HubMismatchNotice(old, new HubClientConfig { Enabled = false });
+        Assert.NotNull(chuaCauHinh);
+        Assert.Contains("chưa cấu hình", chuaCauHinh);
+        Assert.Contains("cu.example.com", chuaCauHinh);
+        Assert.Contains("Cài đặt", chuaCauHinh);
+        Assert.DoesNotContain("token=", chuaCauHinh, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(ProductManModule.HubMismatchNotice(new HubClientConfig { Enabled = false }, new HubClientConfig { Enabled = false }));
     }
 
     [Fact]
@@ -197,6 +205,56 @@ public sealed class ProductManModuleTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
+    [Fact]
+    public void OnHubChanged_HubVuaCoToken_DungLaiMayChuVideo_DangChayThiKhongDung()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "pm-video-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        try
+        {
+            var settings = Path.Combine(dir, "video-server.json");
+            File.WriteAllText(settings, $"{{\"port\":{port}}}");
+            string? token = null;
+            var module = new ProductManModule(Opts(UniqueMutex(), video: true, videoSettings: settings, token: () => token));
+            try
+            {
+                module.Init();
+                Assert.False(module.VideoServerRunning);
+                Assert.Contains("máy chủ video chưa chạy", module.Tab.FooterText);   // đoạn trên thanh trạng thái của Suite
+                Assert.True(module.Tab.HasFooter);
+
+                module.OnHubChanged();                                  // Hub chưa có token → vẫn chưa chạy
+                Assert.False(module.VideoServerRunning);
+
+                token = "tok";                                          // Cài đặt → Kết nối Hub xong (Reconnect)
+                module.OnHubChanged();
+                Assert.True(module.VideoServerRunning);
+                Assert.False(module.Tab.HasFooter);
+
+                module.OnHubChanged();                                  // đang chạy: không dựng lại
+                Assert.True(module.VideoServerRunning);
+            }
+            finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void FooterText_CapNhatBiHoan_HienLyDo()
+    {
+        var module = new ProductManModule(Opts(UniqueMutex()));
+        Assert.False(module.Tab.HasFooter);
+        module.Tab.UpdateNotice = "Product Man còn thay đổi chưa lưu";
+        Assert.True(module.Tab.HasFooter);
+        Assert.Contains("Cập nhật chờ: Product Man còn thay đổi chưa lưu", module.Tab.FooterText);
+        module.Tab.UpdateNotice = null;
+        Assert.False(module.Tab.HasFooter);
+    }
+
     // ─────────────── thoát ───────────────
 
     [Theory]
@@ -223,6 +281,175 @@ public sealed class ProductManModuleTests
         Assert.True(module.ConfirmClose());   // chưa Init: không có gì để hỏi
     }
 
+    // ─────────────── dựng dở rồi hỏng ───────────────
+
+    [Fact]
+    public void Init_HongGiuaChung_DongExportNuaVoi_ThuLaiDungBanMoi()
+    {
+        var name = UniqueMutex();
+        var exports = new List<MainViewModelExportTests.FakeExport>();
+        var hong = true;
+        var o = new ProductManModuleOptions
+        {
+            MutexName = () => name, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => { var f = new MainViewModelExportTests.FakeExport(); exports.Add(f); return f; },
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => hong ? throw new InvalidOperationException("hong giua chung") : new HubClientConfig { Enabled = false },
+        };
+        var module = new ProductManModule(o);
+        try
+        {
+            module.Init();
+
+            Assert.Null(module.Tab.Main);
+            Assert.True(module.Tab.IsBlocked);
+            Assert.Contains("hong giua chung", module.Tab.BlockedMessage);
+            Assert.Equal(1, Assert.Single(exports).Disposed);        // export (UploadStore) nửa vời đã được đóng
+            using (var free = UploadSingleInstance.TryAcquire(name)) Assert.NotNull(free);   // mutex đã nhả
+
+            hong = false;
+            module.Tab.RetryCommand.Execute(null);
+
+            Assert.NotNull(module.Tab.Main);
+            Assert.Equal(2, exports.Count);                          // lần thử lại dựng bản MỚI
+            Assert.Equal(0, exports[1].Disposed);
+        }
+        finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+        Assert.Equal(1, exports[1].Disposed);
+    }
+
+    // ─────────────── cập nhật tự động ───────────────
+
+    [Fact]
+    public void UpdateBlockReason_ChuaLuuHoacDangXuat_CoLyDo_SachThiNull()
+    {
+        var module = new ProductManModule(new ProductManModuleOptions
+        {
+            MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+        });
+        try
+        {
+            Assert.Null(module.UpdateBlockReason);                  // chưa Init: không có gì để mất
+            module.Init();
+            Assert.Null(module.UpdateBlockReason);
+
+            module.Tab.Main!.IsDirty = true;
+            Assert.Contains("chưa lưu", module.UpdateBlockReason);
+
+            module.Tab.Main.IsDirty = false;
+            Assert.Null(module.UpdateBlockReason);
+        }
+        finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+    }
+
+    // ─────────────── thoát khi đang xuất ───────────────
+
+    private static void RunSta(Action body)
+    {
+        Exception? err = null;
+        var t = new Thread(() =>
+        {
+            try { body(); }
+            catch (Exception ex) { err = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        if (err is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(err).Throw();
+    }
+
+    [Fact]
+    public void Shutdown_DangXuat_HuyDonDepNhanh_KhongKetDuHanTamGiay()
+    {
+        var path = ProductManPaths.SellerAccountsFile;   // dưới test-data (data-dir.txt) — không phải %AppData% thật
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var hadFile = File.Exists(path);
+        var backup = hadFile ? File.ReadAllBytes(path) : null;
+        try
+        {
+            Assert.True(new Shopee.Core.MassUpload.Seller.SellerAccountStore(path, Path.Combine(Path.GetDirectoryName(path)!, "profiles-test")).Save(
+                new Shopee.Core.MassUpload.Seller.SellerAccountsData
+                {
+                    Accounts = [new Shopee.Core.MassUpload.Seller.SellerAccount
+                    {
+                        Id = "shop-1", Label = "Shop Một",
+                        Source = new Shopee.Core.MassUpload.Seller.SellerSource { WorkbookPath = @"D:\nguon.xlsx", Sheet = "Áo", FromRow = 3, ToRow = 40 },
+                        TemplatePaths = [@"D:\mau\100009.xlsx"],
+                    }],
+                }, browserChecks: false).Saved);
+
+            RunSta(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                // Như luồng UI thật của Suite: continuation của await trong ViewModel quay về dispatcher (không có dòng này thì không tái hiện được lỗi kẹt).
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                var started = false;
+                var export = new MainViewModelExportTests.FakeExport
+                {
+                    OnExport = async (_, _, ct) =>
+                    {
+                        started = true;
+                        await Task.Delay(Timeout.Infinite, ct);
+                        throw new InvalidOperationException("không tới");
+                    },
+                };
+                var module = new ProductManModule(new ProductManModuleOptions
+                {
+                    MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+                    ExportFactory = _ => export,
+                    OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+                    CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+                });
+                module.Init();
+                var vm = module.Tab.Main!;
+                vm.ExportCommand.Execute(null);
+                for (var i = 0; i < 100 && !started; i++) dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                Assert.True(started, "lượt xuất giả phải đang chạy");
+                Assert.True(vm.IsExporting);
+                Assert.Equal("Product Man đang xuất Excel", module.UpdateBlockReason);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                module.Shutdown(TimeSpan.FromSeconds(8));
+                sw.Stop();
+
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown mất {sw.Elapsed.TotalSeconds:0.0}s — phải dọn nhanh, không chờ hết hạn 8s");
+                Assert.Equal(1, export.Disposed);          // kho (UploadStore) đã được đóng
+                Assert.False(vm.IsExporting);
+            });
+        }
+        finally
+        {
+            try { if (backup is not null) File.WriteAllBytes(path, backup); else File.Delete(path); } catch { }
+        }
+    }
+
+    // ─────────────── bộ che bí mật ───────────────
+
+    [Fact]
+    public void Init_DangKyBoChe_LoiHienRaDaChe_ShutdownGoBoChe()
+    {
+        var module = new ProductManModule(new ProductManModuleOptions
+        {
+            MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+        });
+        try
+        {
+            module.Init();
+            var vm = module.Tab.Main!;
+            vm.AddCommand.Execute(null);
+            vm.Selected!.ShopeePassword = "MatKhauBiMat#123";
+            Assert.DoesNotContain("MatKhauBiMat#123", Shopee.Core.Infrastructure.ErrorRedaction.Apply("lỗi: MatKhauBiMat#123 sai"));
+        }
+        finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+        Assert.Equal("lỗi: MatKhauBiMat#123 sai", Shopee.Core.Infrastructure.ErrorRedaction.Apply("lỗi: MatKhauBiMat#123 sai"));   // gỡ rồi thì không che nữa
+    }
+
     // ─────────────── mở link SP ở cửa sổ Xem ───────────────
 
     private sealed class FakeXem(bool opens, bool throws = false) : IMoCuaSoXem
@@ -230,9 +457,12 @@ public sealed class ProductManModuleTests
         public List<string> Urls { get; } = [];
         public Task<MoShopResult> QueryAsync(MoShopRequest request, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> MoTrangAsync(string url, CancellationToken ct = default)
+        public List<long> Shops { get; } = [];
+
+        public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
         {
             Urls.Add(url);
+            Shops.Add(sellerShopId);
             return throws ? throw new InvalidOperationException("boom") : Task.FromResult(opens);
         }
     }
@@ -245,9 +475,10 @@ public sealed class ProductManModuleTests
         var logs = new List<string>();
         var svc = new ShopeeShopsService(() => null, xem, logs.Add, def.Add);
 
-        await svc.OpenInXemAsync("https://shopee.vn/product/1/2");
+        await svc.OpenInXemAsync("https://shopee.vn/product/1/2", 7);
 
         Assert.Equal(["https://shopee.vn/product/1/2"], xem.Urls);
+        Assert.Equal([7L], xem.Shops);   // shop của SP đi cùng yêu cầu: bên check đơn kiểm cửa sổ Xem có đang ở shop này không
         Assert.Empty(def);
         Assert.Empty(logs);
     }
@@ -262,7 +493,7 @@ public sealed class ProductManModuleTests
         var logs = new List<string>();
         var svc = new ShopeeShopsService(() => null, xem, logs.Add, def.Add);
 
-        await svc.OpenInXemAsync("https://shopee.vn/product/1/2");
+        await svc.OpenInXemAsync("https://shopee.vn/product/1/2", 7);
 
         Assert.Equal(["https://shopee.vn/product/1/2"], def);
         Assert.Contains(logs, l => l.Contains("trình duyệt mặc định"));
@@ -272,7 +503,7 @@ public sealed class ProductManModuleTests
     public void OpenUrl_KhongCoCuaSoXemNaoDuocCai_MoTrinhDuyetMacDinhThang()
     {
         var def = new List<string>();
-        new ShopeeShopsService(() => null, null, null, def.Add).OpenUrl("https://shopee.vn/x");
+        new ShopeeShopsService(() => null, null, null, def.Add).OpenUrl("https://shopee.vn/x", 7);
         Assert.Equal(["https://shopee.vn/x"], def);
     }
 
@@ -282,6 +513,6 @@ public sealed class ProductManModuleTests
         var c = DisabledMoShopClient.Instance;
         Assert.Equal(MoShopCodes.NotRunning, (await c.QueryAsync(MoShopRequest.Query(1, null, null))).Code);
         Assert.Equal(MoShopCodes.NotRunning, (await c.OpenAsync(MoShopRequest.Open(1, null, null), null)).Code);
-        Assert.False(await c.MoTrangAsync("https://shopee.vn/x"));
+        Assert.False(await c.MoTrangAsync("https://shopee.vn/x", 7));
     }
 }

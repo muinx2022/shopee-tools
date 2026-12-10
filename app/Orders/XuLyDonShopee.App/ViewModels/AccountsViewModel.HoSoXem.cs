@@ -34,6 +34,10 @@ public partial class AccountsViewModel
     /// <summary>Tài khoản của cửa sổ xem đang mở / đang mở dở; null = không có. Đặt TRƯỚC khi phóng trình duyệt.</summary>
     private long? _xemTaiKhoan;
 
+    /// <summary>Shop Product Man (<c>sellerShopId</c>) mà "Mở shop" vừa đưa cửa sổ xem tới; null = cửa sổ không do "Mở shop" mở thành công
+    /// (Mở list shop / đang mở dở / không có). Xoá mỗi lượt xem mới. Product Man chỉ được mở link SP lên cửa sổ xem khi khớp shop này.</summary>
+    private long? _xemSellerShopId;
+
     /// <summary>Tiến trình Brave của cửa sổ xem còn để lại cho người dùng thao tác (hồ sơ xem, KHÔNG phải <c>_pocProcess</c>).</summary>
     private System.Diagnostics.Process? _xemCuaSo;
 
@@ -144,6 +148,7 @@ public partial class AccountsViewModel
         _xemDangMo = true;
         _xemTungChay = true;
         _xemTenViec = tenViec;
+        _xemSellerShopId = null;
         var cts = new CancellationTokenSource();
         _xemCts = cts;
         BaoCoDoiCuaSoXem();

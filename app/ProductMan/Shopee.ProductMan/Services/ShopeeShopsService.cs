@@ -46,8 +46,12 @@ public interface IShopeeShopsService
     /// <summary>Huỷ yêu cầu xoá đang pending. Ném khi yêu cầu không còn pending (extension đã xong / bị thay) hay không có.</summary>
     Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default);
 
-    /// <summary>Mở link SP (cửa sổ Xem của check đơn, dự phòng trình duyệt mặc định).</summary>
+    /// <summary>Mở link SP bằng trình duyệt mặc định (không biết shop nào).</summary>
     void OpenUrl(string url);
+
+    /// <summary>Mở link SP của shop <paramref name="shopId"/> (shop Hub, cùng id với "Mở shop"): dùng cửa sổ Xem của check đơn CHỈ khi nó đang rảnh và đang ở đúng shop đó;
+    /// không thì trình duyệt mặc định. Mặc định (bản giả trong test) = <see cref="OpenUrl(string)"/>.</summary>
+    void OpenUrl(string url, long shopId) => OpenUrl(url);
 }
 
 /// <summary>Bản thật: Hub qua <see cref="CoordinationRuntime.Client"/> (Hub chung của cả app, như <see cref="ExportService"/>).</summary>
@@ -96,20 +100,22 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null, IMoCuaSoXem
 
     /// <summary>Mở link SP: ưu tiên tab mới trong cửa sổ Xem của check đơn (<see cref="IMoCuaSoXem.MoTrangAsync"/>); không có cửa sổ Xem / lỗi thì
     /// ghi log rồi dự phòng bằng trình duyệt mặc định của hệ thống. Không chờ (gọi từ luồng UI).</summary>
-    public void OpenUrl(string url)
+    public void OpenUrl(string url) => OpenInDefaultBrowser(url);
+
+    public void OpenUrl(string url, long shopId)
     {
         if (xem is null) { OpenInDefaultBrowser(url); return; }
-        _ = OpenInXemAsync(url);
+        _ = OpenInXemAsync(url, shopId);
     }
 
     /// <summary>Thân của <see cref="OpenUrl"/> (tách để test chờ được). Không ném.</summary>
-    internal async Task OpenInXemAsync(string url)
+    internal async Task OpenInXemAsync(string url, long shopId)
     {
         var opened = false;
-        try { opened = await xem!.MoTrangAsync(url).ConfigureAwait(false); }
+        try { opened = await xem!.MoTrangAsync(url, shopId).ConfigureAwait(false); }
         catch (Exception ex) { log?.Invoke($"Không mở được link trong cửa sổ Xem ({ex.Message})."); }
         if (opened) return;
-        log?.Invoke("Cửa sổ Xem của check đơn chưa mở (bấm \"Mở shop\" trước) — mở link bằng trình duyệt mặc định.");
+        log?.Invoke("Cửa sổ Xem không dùng được cho shop này (chưa mở, đang bận hoặc đang ở shop khác — bấm \"Mở shop\" của shop này trước) — mở link bằng trình duyệt mặc định.");
         OpenInDefaultBrowser(url);
     }
 

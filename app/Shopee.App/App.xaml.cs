@@ -189,7 +189,7 @@ public partial class App : Application
                 TryLog("UiThread", ex);
                 // Bật TRƯỚC Notify, tắt trong finally — ShowDialog ném Win32 thì không mở hộp thoại thứ hai.
                 System.Threading.Interlocked.Increment(ref _uiErrorDepth);
-                try { Dialogs.Notify(ex.Message, "Lỗi", DialogIcon.Error); }
+                try { Dialogs.Notify(Shopee.Core.Infrastructure.ErrorRedaction.Apply(ex.Message), "Lỗi", DialogIcon.Error); }   // Apply: che key/mật khẩu của module (Product Man) như exe cũ
                 finally { System.Threading.Interlocked.Decrement(ref _uiErrorDepth); }
                 return;
         }
@@ -197,6 +197,6 @@ public partial class App : Application
 
     private static void TryLog(string source, Exception? ex)
     {
-        try { File.AppendAllText(CrashLog, $"=== {source} @ {DateTimeOffset.Now:o} ===\n{ex}\n\n"); } catch { }
+        try { File.AppendAllText(CrashLog, $"=== {source} @ {DateTimeOffset.Now:o} ===\n{Shopee.Core.Infrastructure.ErrorRedaction.Apply(ex?.ToString())}\n\n"); } catch { }
     }
 }

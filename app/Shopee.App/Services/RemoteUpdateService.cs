@@ -34,6 +34,7 @@ public sealed class RemoteUpdateService
     private static readonly string FilePath = SuitePaths.RootFile("update-request.json");
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private readonly object _ioLock = new();
+    private string? _deferLoggedFor;   // RequestedAt đã ghi log "hoãn" (khỏi lặp mỗi 12s)
     private int _inflight;   // 0/1 chống xử lý chồng lấn khi poll 12s bắn lệnh trong lúc lượt trước chưa xong
 
     private RemoteUpdateService() { }
@@ -85,6 +86,18 @@ public sealed class RemoteUpdateService
             }
 
             // ── Lệnh MỚI (RequestedAt khác lần lưu) ──
+            // Module còn việc dở (Product Man: chưa lưu / đang xuất) → HOÃN: không ack, không persist, không tải. Hub còn cờ nên đẩy lại ~12s/lần, tới khi hết việc dở thì chạy tiếp.
+            if (UpdateGate.RemoteBlockReason() is { } defer)
+            {
+                if (_deferLoggedFor != requestedAt)
+                {
+                    _deferLoggedFor = requestedAt;
+                    HubLog.Warn($"⬆ Lệnh update từ Hub bị HOÃN: {defer} — sẽ thử lại khi xong việc.");
+                }
+                UpdateGate.ReportDeferred(defer);
+                return;
+            }
+            UpdateGate.ReportDeferred(null);
             HubLog.Info("⬆ Nhận lệnh update từ Hub — đang kiểm tra bản mới…");
             if (!UpdateService.Shared.IsSupported)
             {
@@ -117,7 +130,13 @@ public sealed class RemoteUpdateService
             HubLog.Info($"⬆ Có bản v{UpdateService.Shared.AvailableVersion} — dừng việc + khởi động lại…");
             await hub.TryAckUpdateAsync("restarting");
             Save(requestedAt, "restarting");
-            await UpdateService.Shared.ApplyAfterPrepareAsync();   // bình thường app THOÁT tại đây
+            var applied = await UpdateService.Shared.ApplyAfterPrepareAsync(userInitiated: false);   // bình thường app THOÁT tại đây
+            if (applied == UpdateApplyResult.Deferred)
+            {
+                // Vừa có việc dở chen vào giữa lúc kiểm và lúc áp dụng: gỡ dấu "restarting" để lượt Hub đẩy sau chạy lại từ đầu (không bị coi là apply hỏng).
+                Clear();
+                return;
+            }
 
             // Còn sống tới đây = pending mất / không áp dụng được → ack failed để Hub thôi đẩy.
             const string applyFail = "failed: không áp dụng được bản đã tải";
@@ -132,6 +151,14 @@ public sealed class RemoteUpdateService
                 if (await hub.TryAckUpdateAsync(status)) Save(requestedAt, "acked:" + status);
             }
             catch { }
+        }
+    }
+
+    private void Clear()
+    {
+        lock (_ioLock)
+        {
+            try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch { /* bỏ qua */ }
         }
     }
 

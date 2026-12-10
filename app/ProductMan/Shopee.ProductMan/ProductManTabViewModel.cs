@@ -36,12 +36,26 @@ public sealed partial class ProductManTabViewModel : ObservableObject
 
     /// <summary>Một dòng báo máy chủ video không chạy (cổng bị chiếm, chưa cấu hình Hub…); rỗng = ổn.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasNotice), nameof(NoticeText), nameof(HasVideoNotice))]
+    [NotifyPropertyChangedFor(nameof(HasNotice), nameof(NoticeText), nameof(HasVideoNotice), nameof(FooterText), nameof(HasFooter))]
     private string? _videoNotice;
+
+    /// <summary>Một dòng báo cập nhật app (Hub đẩy) đang HOÃN vì Product Man còn thay đổi chưa lưu / đang xuất; rỗng = không.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FooterText), nameof(HasFooter))]
+    private string? _updateNotice;
 
     public bool HasMain => Main is not null;
 
     public bool IsBlocked => !string.IsNullOrEmpty(BlockedMessage);
+
+    /// <summary>Đoạn ngắn cho THANH TRẠNG THÁI của Suite (hiện cả khi đang ở tab khác): máy chủ video không chạy / cập nhật đang hoãn.</summary>
+    public string FooterText => string.Join("  ·  ", new[]
+    {
+        string.IsNullOrEmpty(VideoNotice) ? null : "Product Man: máy chủ video chưa chạy",
+        string.IsNullOrEmpty(UpdateNotice) ? null : "Cập nhật chờ: " + UpdateNotice,
+    }.Where(s => s is not null));
+
+    public bool HasFooter => !string.IsNullOrEmpty(VideoNotice) || !string.IsNullOrEmpty(UpdateNotice);
 
     public bool HasVideoNotice => !string.IsNullOrEmpty(VideoNotice);
 

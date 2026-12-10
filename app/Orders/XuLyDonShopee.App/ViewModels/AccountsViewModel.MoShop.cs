@@ -101,12 +101,12 @@ public partial class AccountsViewModel
     /// <c>false</c> = không có cửa sổ xem còn sống / URL không hợp lệ / không phóng được (người gọi dự phòng bằng trình duyệt mặc định). Không ném, KHÔNG mở cửa sổ mới
     /// (không tự khởi động hồ sơ xem — việc đó của "Mở shop" / "Mở list shop"). Marshal về UI thread.
     /// </summary>
-    public Task<bool> MoTrangTrenCuaSoXemAsync(string url)
+    public Task<bool> MoTrangTrenCuaSoXemAsync(string url, long sellerShopId)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Chay()
         {
-            try { tcs.TrySetResult(MoTrangTrenCuaSoXem(url)); }
+            try { tcs.TrySetResult(MoTrangTrenCuaSoXem(url, sellerShopId)); }
             catch { tcs.TrySetResult(false); }
         }
 
@@ -115,9 +115,20 @@ public partial class AccountsViewModel
         return tcs.Task;
     }
 
-    internal bool MoTrangTrenCuaSoXem(string url)
+    /// <summary>PURE (đọc trạng thái) — vì sao KHÔNG được mở link SP của shop <paramref name="sellerShopId"/> lên cửa sổ xem; null = được. Cửa sổ xem phải còn sống,
+    /// RẢNH (không có lượt Mở shop / Mở list shop đang chạy dở) và đang ở đúng shop đó (do "Mở shop" của chính shop đó mở).</summary>
+    internal string? LyDoKhongMoTrang(string? url, long sellerShopId)
     {
-        if (!LaUrlMoDuoc(url) || !CuaSoHoSoXemDangMo || _xemTaiKhoan is not long accountId) { return false; }
+        if (!LaUrlMoDuoc(url)) { return "link không hợp lệ"; }
+        if (!CuaSoHoSoXemDangMo || _xemTaiKhoan is null) { return "cửa sổ Xem chưa mở"; }
+        if (DangMoHoSoXem) { return "cửa sổ Xem đang bận (Mở shop / Mở list shop chưa xong)"; }
+        if (sellerShopId <= 0 || _xemSellerShopId != sellerShopId) { return "cửa sổ Xem đang ở shop khác (hoặc không do Mở shop mở)"; }
+        return null;
+    }
+
+    internal bool MoTrangTrenCuaSoXem(string url, long sellerShopId)
+    {
+        if (LyDoKhongMoTrang(url, sellerShopId) is not null || _xemTaiKhoan is not long accountId) { return false; }
         var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
         var dir = BrowserProfilePaths.ForAccountXem(baseDir, accountId, BrowserLocator.LoaiHoSo);
         string? exe = null;
@@ -200,6 +211,7 @@ public partial class AccountsViewModel
                 phien.MoTrangXoaSp = yeuCau.YDinh == MoShopYeuCau.YDinhXoaSp;   // "Mở shop để xoá": sau khi mở đúng shop, phiên chuyển cửa sổ sang danh sách SP + cờ cho extension
                 var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDo, c);
                 ketQuaThan = MoShopTraLoi.Tao(kq.Code, kq.Message, tim.Entry, tim.Account, stopsCheck: false, closes);
+                if (MoShopMa.LaThanhCong(kq.Code)) { _xemSellerShopId = idShop; }   // cửa sổ xem đang ở đúng shop này (Product Man mở link SP dựa vào đây)
                 return KetLuanLatCat.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");
             },
             doVaoLuoiShops: true,

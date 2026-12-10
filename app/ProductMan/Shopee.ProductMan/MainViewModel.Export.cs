@@ -935,8 +935,8 @@ public sealed partial class MainViewModel
         try { _exportCts?.Cancel(); } catch (ObjectDisposedException) { }
         if (_exportTask is { } t)
         {
-            try { await t; } catch { }
+            try { await t.ConfigureAwait(false); } catch { }
         }
-        try { await _export.DisposeAsync(); } catch { }
+        try { await _export.DisposeAsync().ConfigureAwait(false); } catch { }
     }
 }
