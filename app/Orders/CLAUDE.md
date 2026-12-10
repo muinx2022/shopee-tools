@@ -50,7 +50,13 @@ App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nó
 - **Chính** — cổng cố định `OrdersBridgeChannel.BridgePort` = **47821** (khớp `DEFAULT_PORT` trong `content.js`/`core.js` — đổi một bên là
   gãy), hồ sơ `profiles/<id>-<kind>`: check đơn + mọi lát cắt (KM/Combo/Flash/Chạy thử/Dò DOM), mượn hồ sơ + khoá xuyên máy như cũ.
 - **Xem** — cổng **47822**, hồ sơ `profiles/xem/<id>-<kind>` (KHÔNG hậu tố `-xem`: bộ lọc giết so CHỨA CHUỖI): "Mở list shop" và
-  Product Man "Mở shop" (`AccountsViewModel.MoTrenHoSoXemAsync`), chạy SONG SONG với check đơn, không mượn hồ sơ chính, không xin khoá.
+  Product Man "Mở shop". **Từ 10/12/2026 làn này THUỘC PRODUCT MAN**: host `XemLaneHost` ở `app/ProductMan/Shopee.ProductMan.XemLane` (xem CLAUDE.md của project đó), Orders.App KHÔNG còn mã làn Xem
+  (test quét nguồn `KhongConMaXemLaneTrongOrdersTests`; ngoại lệ duy nhất: đổi kiểu đăng nhập xoá cả hai hồ sơ). Host chạy SONG SONG với check đơn, không mượn hồ sơ chính, không xin khoá, và gọi
+  `OrdersBridgeSession` của Core trực tiếp qua cổng `IXemLaneServices` (cài ở `Shopee.App/Infrastructure/XemLaneServices.cs` trên `AppServices`): đọc danh sách shop → `AppServices.GhiDanhSachShopDocDuoc` (lưới Shops + báo danh Hub),
+  số SP → `GhiSoSpShopDocDuoc`, shop_info xác minh chắc → `ResultsRepository.GhiSpShopId` (chỗ ghi duy nhất của `sp_shop_id`, không ghi rỗng).
+  **Không còn H1**: Dừng / Dừng đã chọn / Dừng tất cả / lệnh Hub stop-all / Dispose của check đơn KHÔNG đóng cửa sổ Xem; host đóng Brave Xem khi thoát app (Shell). Nút "Đóng cửa sổ" chỉ đóng lát cắt chính.
+  `AppServices.CuaSoXemGuard` (`ICuaSoXemGuard`, host cài): check đơn chỉ HỎI để từ chối đổi kiểu đăng nhập / quên shop / đổi tên đăng nhập khi cửa sổ Xem của tài khoản đang giữ hồ sơ.
+  Pipe `MoShopPipeServer` cho exe Product Man cũ không còn được khởi động (exe không còn trong repo; Product Man gọi thẳng `IMoCuaSoXem`).
   Cổng 47822 được **vá vào bản chép extension** (`OrdersBridgeLauncher.VaCongMacDinh` thay đúng 1 chỗ `const DEFAULT_PORT = 47821;` trong
   `content.js` + `core.js` — GIỮ NGUYÊN chữ dòng đó ở extension; không khớp đúng 1 chỗ thì ném và không mở, kẻo cướp cầu nối check đơn).
   Tên thư mục tạm + dấu giết của làn Xem (`od-ho-so-xem…`) TUYỆT ĐỐI không chứa `shopee-orders`. Một cửa sổ xem cho cả máy.
@@ -59,12 +65,11 @@ App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nó
   của bản chép Product Man (`ProductManExtension.DungNoiDungCauHinh`) để extension được TỰ hỏi Hub khi vào shop dù đang im lặng; làn Chính không bao giờ có cờ đó. "Mở shop để xoá" vẫn dùng intent `xoa-sp`
   + lệnh `openProductList` (`flow-product-list.js`) chỉ để điều hướng.
 
-  **Tự động Product Man** (từ 10/12/2026; ribbon tab **Product Man** → nhóm "Tự động", `AutoProductManRibbon` + hợp đồng `IAutoProductMan` trong `Shopee.ProductMan/Services/MoShopContracts.cs`, cài ở `InProcessMoCuaSoXem`/`AutoHooks` của Shopee.App; phía check đơn là
-  `AccountsViewModel.QuanLySp.cs`, cửa sổ tiến độ `QuanLySpWindow` KHÔNG modal, đóng không dừng lượt): ô chọn tài khoản check đơn (mặc định = tài khoản đang chọn ở màn Tài khoản) + **Mở list shop** (đã gỡ khỏi màn Tài khoản; `MoListShopChoTaiKhoanAsync(id)`),
+  **Tự động Product Man** (từ 10/12/2026; ribbon tab **Product Man** → nhóm "Tự động", `AutoProductManRibbon` + hợp đồng `IAutoProductMan` trong `Shopee.ProductMan/Services/MoShopContracts.cs`, cài ở `XemLaneHost` (`XemLaneHost.TuDong.cs`); cửa sổ tiến độ `QuanLySpWindow` KHÔNG modal, đóng không dừng lượt): ô chọn tài khoản check đơn (mặc định = tài khoản đang chọn ở màn Tài khoản) + **Mở list shop** (đã gỡ khỏi màn Tài khoản; `XemLaneHost.MoListShopChoTaiKhoanAsync(id)`),
   **Đồng bộ**, **Gắn video**, **Xoá bản nháp**, **Dừng**, **Đóng list shop**. Bấm việc ⇒ `DongCuaSoHoSoXem()` + ĐỢI lượt xem cũ thoát hẳn (`ChoLuotXemThoatAsync`, `_xemThoatTcs`) → `MoTrenHoSoXemAsync` →
   `OrdersBridgeSession.ChayQuanLySpMoiShopAsync` (partial `QuanLySp`; enum `ViecQuanLySp` = DongBo · Video · XoaNhap): mỗi shop `openShopDetail` → lệnh extension `sellerApp {token=shopId, viec:"sync"|"video"|"deleteDrafts", khoa}` → chờ gói `sellerAppKetQua`
   (chặng `ArmSellerApp` + `AwaitSellerAppAsync`: hạn IM LẶNG làm mới bởi gói `sellerAppTienDo` — đồng bộ 10', video 15', xoá nháp 10' — cộng trần tổng 45' / 24h / 2h mỗi shop; `ChoChang.SellerApp*`) → về picker → nghỉ 10–20s → shop kế → hết shop thì cửa sổ list shop Ở LẠI.
-  Một lượt auto một lúc (các nút tắt khi đang chạy, trừ Dừng); check đơn KHÔNG bị dừng (làn Xem, hồ sơ riêng, không xin khoá). **Xoá bản nháp** xoá TOÀN BỘ bản nháp của mọi shop của tài khoản, không hoàn tác ⇒ ribbon hỏi xác nhận MỘT lần trước khi mở gì (Huỷ ⇒ không mở gì);
+  Một lượt auto một lúc (các nút tắt khi đang chạy, trừ Dừng); check đơn KHÔNG bị dừng và cũng KHÔNG dừng được cửa sổ này (làn Xem, hồ sơ riêng, không xin khoá). **Xoá bản nháp** xoá TOÀN BỘ bản nháp của mọi shop của tài khoản, không hoàn tác ⇒ ribbon hỏi xác nhận MỘT lần trước khi mở gì (Huỷ ⇒ không mở gì);
   extension tự xác nhận bằng chính số đếm + planId của kế hoạch (`app-drive.js` `deleteDraftsStart`, tái dùng `prepareDelete`/`confirmDelete` của content.js). **Gắn video** chỉ chạy khi Product Man đã khởi động + máy chủ video 127.0.0.1:17890 chạy (`ProductManModule.VideoReady`; thiếu ⇒ ribbon báo "Product Man chưa sẵn sàng");
   giữa chừng `loai` no-app ⇒ dừng cả lượt. Dừng cả lượt khi captcha / `loai` login · no-app · hub · no-ext · rate-limit hoặc không về được picker; lỗi khác ⇒ ghi shop lỗi, sang shop kế; huỷ ⇒ `sellerAppStop` (kèm `viec`). Extension Đơn hàng (`flow-seller-app.js`) KHÔNG làm việc SP: nó tiêm
   một hàm ISOLATED vào tab shop, hàm bắn `window.postMessage({__ssApp, id, khoa, cmd})` và chờ `{__ssAppReply}` do content script Product Man (`app-drive.js`) trả. **Khoá `appDriveKey`** (32 hex, `OrdersBridgeSession.SinhKhoaDieuKhien`,
