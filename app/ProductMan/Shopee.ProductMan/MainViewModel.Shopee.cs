@@ -711,7 +711,9 @@ public sealed partial class MainViewModel
                     .ToList();
                 if (hits.Count != 1) continue;
                 _autoLinked.Add(f.Id);
-                f.ShopeeShopId = hits[0].ShopId.ToString(CultureInfo.InvariantCulture);
+                _autoEdits++;                                // tự điền: vẫn "chưa lưu" (nhắc bấm Lưu) nhưng không phải người dùng sửa → không chặn cập nhật app
+                try { f.ShopeeShopId = hits[0].ShopId.ToString(CultureInfo.InvariantCulture); }
+                finally { _autoEdits--; }
                 matched.Add($"{f.DisplayName} → {hits[0].Name} ({hits[0].ShopId})");
             }
             ShopeeShopsStatus = $"{shops.Count} shop đã đồng bộ trên Hub (cập nhật {now.ToLocalTime():HH:mm:ss})." +

@@ -110,7 +110,7 @@ public sealed class UpdateService
     /// pending / không hỗ trợ → no-op (trả về, app còn sống — caller lệnh-Hub coi là apply hỏng). Trần tổng ~45s:
     /// quá thì vẫn restart (job kẹt để hub sweep + resume-mine lo, không treo restart vĩnh viễn).</summary>
     /// <param name="userInitiated">true = người dùng bấm nút (hỏi lưu/huỷ qua <see cref="UpdateGate.UserMayProceed"/>); false = lệnh Hub/tự động (còn việc dở thì HOÃN, không khởi động lại).</param>
-    public async Task<UpdateApplyResult> ApplyAfterPrepareAsync(bool userInitiated = true)
+    public async Task<UpdateApplyResult> ApplyAfterPrepareAsync(bool userInitiated)
     {
         if (_pending is null || !IsSupported) return UpdateApplyResult.NotApplicable;
         if (userInitiated)

@@ -27,7 +27,7 @@ public sealed class ProductManModuleOptions
     /// <summary>Hub client. Mặc định <see cref="CoordinationRuntime.Client"/> (đọc tươi mỗi lần — Reconnect đổi giữa chừng vẫn đúng).</summary>
     public Func<HubClient?>? Hub { get; init; }
 
-    /// <summary>Cấu hình Hub hiện hành của app (để so với Hub cũ). Mặc định <see cref="HubClientConfigStore.Shared"/>.</summary>
+    /// <summary>Cấu hình Hub hiện hành của app (để so với Hub cũ). Mặc định <see cref="CoordinationRuntime.ResolveClientConfig"/> (cái client thật dùng).</summary>
     public Func<HubClientConfig>? CurrentHubConfig { get; init; }
 
     /// <summary>File Hub cũ để so. Mặc định <see cref="ProductManPaths.OldHubConfigFile"/>.</summary>
@@ -155,12 +155,9 @@ public sealed class ProductManModule
             typedConfirm: (question, count) => TypedCountDialog.Ask(question, count, Owner()),
             mergeConfirm: (question, moi, conLai) => MergeDeleteDialog.Ask(question, moi, conLai, Owner()));
         Tab.Main = vm;
-        ErrorRedaction.Set(RedactorKey, vm.Redact);   // lỗi Product Man hiện ở hộp thoại / ghi crash log của Suite vẫn che key Kiot + mật khẩu proxy như exe cũ
+        ErrorRedaction.Set(RedactorKey, vm.RedactAnyThread);   // lỗi Product Man hiện ở hộp thoại / ghi crash log của Suite vẫn che key Kiot + mật khẩu proxy như exe cũ; dùng bản chụp bí mật (không duyệt form) → gọi từ luồng nền không ném / bỏ sót
 
-        var notice = HubMismatchNotice(
-            File.Exists(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile) ? new HubClientConfigStore(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile).Current : null,
-            (_o.CurrentHubConfig ?? (() => HubClientConfigStore.Shared.Current))());
-        if (notice is not null)
+        if (ComputeHubNotice() is { } notice)
         {
             Tab.HubNotice = notice;
             vm.Log(notice);
@@ -170,7 +167,16 @@ public sealed class ProductManModule
         if (_o.StartVideoServer) StartVideoServer();
     }
 
-    private Window? Owner() => _o.Owner is { } f ? f() : Application.Current?.MainWindow;
+    /// <summary>Dòng báo lệch Hub cũ ↔ Hub của app (so với cấu hình client THẬT đang dùng). null = không lệch.</summary>
+    private string? ComputeHubNotice() => HubMismatchNotice(
+        File.Exists(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile) ? new HubClientConfigStore(_o.OldHubConfigPath ?? ProductManPaths.OldHubConfigFile).Current : null,
+        (_o.CurrentHubConfig ?? CoordinationRuntime.ResolveClientConfig)());
+
+    private Window? Owner()
+    {
+        try { return _o.Owner is { } f ? f() : Application.Current?.MainWindow; }
+        catch (InvalidOperationException) { return null; }   // Application của luồng khác (test / đóng muộn): không có cửa sổ chủ
+    }
 
     /// <summary>Một dòng báo khi <c>harvest\hub-client.json</c> CŨ (Hub của app Harvest/Product Man cũ) trỏ URL khác Hub của app; null = giống nhau / không có file / một bên chưa bật.
     /// Chỉ báo — không file nào bị ghi đè.</summary>
@@ -219,7 +225,9 @@ public sealed class ProductManModule
     /// Gọi trên luồng UI.</summary>
     public void OnHubChanged()
     {
-        if (_shutdown || _export is null || _videoServer is not null) return;
+        if (_shutdown || _export is null) return;
+        try { Tab.HubNotice = ComputeHubNotice(); } catch { /* báo lệch là phụ */ }   // cấu hình đổi → dòng báo cũ không còn đúng
+        if (_videoServer is not null) return;
         RestartVideoServer();
     }
 
@@ -279,7 +287,7 @@ public sealed class ProductManModule
         {
             if (Tab.Main is not { } vm) return null;
             if (vm.IsExporting) return "Product Man đang xuất Excel";
-            if (vm.IsDirty) return "Product Man còn thay đổi chưa lưu";
+            if (vm.HasUserEdits) return "Product Man còn thay đổi chưa lưu";   // KHÔNG dùng IsDirty: tự gắn shop theo tên cũng làm IsDirty = true (không phải việc của người dùng)
             return null;
         }
     }
@@ -306,13 +314,13 @@ public sealed class ProductManModule
         _syncTimer = null;
         try { _videoServer?.Dispose(); } catch { /* đang thoát */ }
         _videoServer = null;
-        try { ErrorRedaction.Remove(RedactorKey); } catch { /* đang thoát */ }
         try
         {
             if (Tab.Main is { } vm)
                 UiThreadWait.Run(vm.ShutdownAsync, wait ?? TimeSpan.FromSeconds(8), _dispatcher);
         }
         catch { /* đang thoát */ }
+        try { ErrorRedaction.Remove(RedactorKey); } catch { /* đang thoát */ }   // SAU khi dọn xong: lỗi ném lúc dọn vẫn được che key/mật khẩu
         try { _mutex?.Dispose(); } catch { /* đang thoát */ }
         _mutex = null;
     }

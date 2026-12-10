@@ -31,13 +31,17 @@ public sealed class RemoteUpdateService
 {
     public static RemoteUpdateService Shared { get; } = new();
 
-    private static readonly string FilePath = SuitePaths.RootFile("update-request.json");
+    private readonly string FilePath;
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private readonly object _ioLock = new();
     private string? _deferLoggedFor;   // RequestedAt đã ghi log "hoãn" (khỏi lặp mỗi 12s)
+    private string? _deferAckKey;     // "RequestedAt|lý do" đã ack "deferred: …" lên Hub (chỉ ack lại khi lệnh hoặc lý do ĐỔI — poll 12s không spam)
     private int _inflight;   // 0/1 chống xử lý chồng lấn khi poll 12s bắn lệnh trong lúc lượt trước chưa xong
 
-    private RemoteUpdateService() { }
+    private RemoteUpdateService() : this(SuitePaths.RootFile("update-request.json")) { }
+
+    /// <summary>Test: file trạng thái riêng.</summary>
+    internal RemoteUpdateService(string filePath) { FilePath = filePath; }
 
     /// <summary>Trạng thái đã xử lý cho 1 lệnh (persist qua restart). State: "restarting" = đã ack restarting +
     /// sắp ApplyAndRestart; "acked:&lt;status&gt;" = đã ack terminal cho lệnh này. File hỏng → coi như chưa có.</summary>
@@ -60,7 +64,7 @@ public sealed class RemoteUpdateService
         });
     }
 
-    private async Task HandleAsync(IUpdateAckSink hub, string requestedAt)
+    internal async Task HandleAsync(IUpdateAckSink hub, string requestedAt)
     {
         try
         {
@@ -95,8 +99,11 @@ public sealed class RemoteUpdateService
                     HubLog.Warn($"⬆ Lệnh update từ Hub bị HOÃN: {defer} — sẽ thử lại khi xong việc.");
                 }
                 UpdateGate.ReportDeferred(defer);
+                // Ack KHÔNG terminal: Hub hiển thị lý do ở trang máy và GIỮ cờ (vẫn đẩy lại lệnh khi hết việc dở). Chỉ gửi khi (lệnh, lý do) đổi.
+                await AckDeferredAsync(hub, requestedAt, defer, force: false);
                 return;
             }
+            _deferAckKey = null;   // qua cổng rồi: lần hoãn sau phải ack lại
             UpdateGate.ReportDeferred(null);
             HubLog.Info("⬆ Nhận lệnh update từ Hub — đang kiểm tra bản mới…");
             if (!UpdateService.Shared.IsSupported)
@@ -134,7 +141,9 @@ public sealed class RemoteUpdateService
             if (applied == UpdateApplyResult.Deferred)
             {
                 // Vừa có việc dở chen vào giữa lúc kiểm và lúc áp dụng: gỡ dấu "restarting" để lượt Hub đẩy sau chạy lại từ đầu (không bị coi là apply hỏng).
+                // Đã ack "restarting" lên Hub rồi → ack đè bằng "deferred: …" để trang máy không cứ hiện "khởi động lại…".
                 Clear();
+                await AckDeferredAsync(hub, requestedAt, UpdateGate.RemoteBlockReason() ?? "có việc dở chen vào", force: true);
                 return;
             }
 
@@ -152,6 +161,13 @@ public sealed class RemoteUpdateService
             }
             catch { }
         }
+    }
+
+    private async Task AckDeferredAsync(IUpdateAckSink hub, string requestedAt, string reason, bool force)
+    {
+        var key = requestedAt + "|" + reason;
+        if (!force && _deferAckKey == key) return;
+        if (await hub.TryAckUpdateAsync("deferred: " + reason)) _deferAckKey = key;
     }
 
     private void Clear()

@@ -1481,4 +1481,140 @@ a_1.xlsx"]) with
         Assert.Contains("Không hỏi được Hub (503)", Assert.Single(prompts.Confirms));
         Assert.True(export.Requests[1].ReplaceLedgerBatches);
     }
+    // ─────────────── đóng app giữa lúc xuất: không hộp thoại / không mở thư mục ───────────────
+
+    [Fact]
+    public async Task DongApGiuaLucXuat_MauDoiShop_KhongHoiGi_RoiXuongNhanhHuy()
+    {
+        WriteConfig();
+        var gate = new TaskCompletionSource();
+        var export = new FakeExport { OnExport = async (_, _, _) => { await gate.Task; throw new TemplateShopChangedException("999", "214522044"); } };
+        var prompts = new FakePrompts { ConfirmResult = true };
+        var vm = NewVm(export, prompts);
+
+        var run = vm.ExportCommand.ExecuteAsync(null);
+        Assert.True(vm.IsExporting);
+        var shutdown = vm.ShutdownAsync();      // đóng app: huỷ lượt xuất, đợi nó dừng
+        gate.SetResult();                        // Export vẫn ném "mẫu đổi shop" (tới sau lúc huỷ)
+        await shutdown;
+        await run;
+
+        Assert.Empty(prompts.Confirms);          // KHÔNG hộp thoại lúc đóng (lối không tương tác = huỷ)
+        Assert.Empty(prompts.ConfirmsDefaultYes);
+        Assert.Single(export.Requests);          // không chạy lại với cờ AllowTemplateShopChange
+        Assert.StartsWith("Đã huỷ", vm.ExportStatus);
+        Assert.False(vm.IsExporting);
+    }
+
+    [Fact]
+    public async Task DongApGiuaLucXuat_LoiSoSkuDaXuat_KhongHoiGoSo_KhongXoaFile()
+    {
+        WriteConfig();
+        var gate = new TaskCompletionSource();
+        var export = new FakeExport
+        {
+            OnExport = async (_, _, _) => { await gate.Task; throw new LedgerBlockedException([new LedgerBlockedBatch("lo-1", DateTimeOffset.UtcNow, "Shop", 5, 5, 1, "out")]); },
+        };
+        var prompts = new FakePrompts { ConfirmResult = true };
+        var vm = NewVm(export, prompts);
+
+        var run = vm.ExportCommand.ExecuteAsync(null);
+        var shutdown = vm.ShutdownAsync();
+        gate.SetResult();
+        await shutdown;
+        await run;
+
+        Assert.Empty(prompts.Confirms);
+        Assert.Empty(export.LedgerDeleted);      // không gỡ sổ SKU, không xoá file cũ
+        Assert.Single(export.Requests);
+    }
+
+    [Fact]
+    public async Task DongApGiuaLucXuat_XuatXongSauLucHuy_KhongMoThuMuc()
+    {
+        WriteConfig();
+        var gate = new TaskCompletionSource();
+        var export = new FakeExport
+        {
+            OnExport = async (req, _, _) => { await gate.Task; return Result(req.BatchId, [Path.Combine(req.OutputDirectory, "a_1.xlsx")]); },
+        };
+        var prompts = new FakePrompts();
+        var vm = NewVm(export, prompts);
+
+        var run = vm.ExportCommand.ExecuteAsync(null);
+        var shutdown = vm.ShutdownAsync();
+        gate.SetResult();
+        await shutdown;
+        await run;
+
+        Assert.Empty(prompts.Opened);            // không bật Explorer lúc đóng
+    }
+
+    [Fact]
+    public async Task SauKhiDongApRoi_BamXuat_KhongBatDauLuotMoi()
+    {
+        WriteConfig();
+        var export = new FakeExport();
+        var vm = NewVm(export, new FakePrompts());
+        await vm.ShutdownAsync();
+
+        await vm.ExportCommand.ExecuteAsync(null);
+
+        Assert.Empty(export.Requests);
+    }
+
+    // ─────────────── cổng cập nhật: tự gắn theo tên không phải "việc dở" của người dùng ───────────────
+
+    [Fact]
+    public async Task TuGanTheoTen_DatIsDirty_NhungKhongTinhLaNguoiDungSua_NguoiDungSuaThiTinh_LuuThiHet()
+    {
+        WriteConfig();
+        var shopee = new FakeShopee();
+        shopee.Shops.Add(Shop(214522044, "shop một"));
+        var vm = NewVm(new FakeExport(), new FakePrompts(), shopee: shopee);   // mở app: tự gắn theo tên
+
+        Assert.Equal("214522044", vm.Selected!.ShopeeShopId);
+        Assert.True(vm.IsDirty);                 // vẫn nhắc "bấm Lưu để giữ" + hỏi lúc đóng app
+        Assert.False(vm.HasUserEdits);           // nhưng KHÔNG chặn cập nhật do Hub đẩy
+
+        await vm.RefreshShopeeShopsAsync();      // nhịp 5 phút
+        Assert.False(vm.HasUserEdits);
+
+        vm.Selected.Label = "Shop Một (sửa)";
+        Assert.True(vm.HasUserEdits);
+        Assert.True(vm.TrySave());
+        Assert.False(vm.HasUserEdits);
+        Assert.False(vm.IsDirty);
+    }
+
+    // ─────────────── bộ che lỗi gọi từ luồng nền ───────────────
+
+    [Fact]
+    public async Task RedactAnyThread_DungBanChup_KhongNemKhiFormDangDoi_VaCheDuKey()
+    {
+        WriteConfig();
+        var vm = NewVm(new FakeExport(), new FakePrompts());
+        vm.Selected!.ShopeePassword = "MatKhau-Rat-Bi-Mat-99";
+        Assert.DoesNotContain("MatKhau-Rat-Bi-Mat-99", await Task.Run(() => vm.RedactAnyThread("loi: MatKhau-Rat-Bi-Mat-99 sai")));
+
+        var stop = false;
+        var worker = Task.Run(() =>
+        {
+            var n = 0;
+            while (!Volatile.Read(ref stop))
+            {
+                var t = vm.RedactAnyThread("x MatKhau-Rat-Bi-Mat-99 y");   // không được ném dù form đang bị sửa ở luồng khác
+                if (t.Contains("MatKhau-Rat-Bi-Mat-99")) return "không che: " + t;
+                n++;
+            }
+            return n > 0 ? null : "chưa chạy";
+        });
+        for (var i = 0; i < 300; i++)
+        {
+            vm.Selected.OwnKiotKey = "kiot-key-" + i;
+            vm.Settings.KiotKey = "chung-" + i;
+        }
+        Volatile.Write(ref stop, true);
+        Assert.Null(await worker);
+    }
 }

@@ -201,6 +201,8 @@ public static partial class OrdersModuleHost
     {
         foreach (var cmd in cmds)
         {
+            if (_dangThoat) return;   // app đang đóng: không chạy / không mở Brave mới (không đánh dấu đã thấy, không ack — Hub giao lại cho phiên sau)
+
             if (cmd is null || string.IsNullOrWhiteSpace(cmd.Id))
             {
                 continue;

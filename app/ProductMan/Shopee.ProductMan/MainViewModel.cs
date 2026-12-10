@@ -204,6 +204,8 @@ public sealed partial class MainViewModel : ObservableObject
         Selected = Accounts.FirstOrDefault();
         Revalidate();
         IsDirty = false;
+        HasUserEdits = false;
+        RefreshSecretSnapshot();
     }
 
     private void AddForm(AccountForm f)
@@ -211,11 +213,34 @@ public sealed partial class MainViewModel : ObservableObject
         f.Edited += OnEdited;
         f.PropertyChanged += OnAccountPropertyChanged;      // sửa shop_id → shop Hub của dòng đang chọn theo ngay
         Accounts.Add(f);
+        if (_editBatch == 0) RefreshSecretSnapshot();
+    }
+
+    /// <summary>Người dùng ĐÃ SỬA gì đó chưa lưu (khác <see cref="IsDirty"/>: tự gắn shop theo tên cũng làm IsDirty = true để nhắc "bấm Lưu để giữ" nhưng KHÔNG tính là việc dở của người dùng).
+    /// Cổng cập nhật do Hub đẩy chỉ nhìn cờ này — nếu không, tự gắn lúc khởi động / mỗi 5 phút sẽ hoãn cập nhật vĩnh viễn.</summary>
+    internal bool HasUserEdits { get; private set; }
+
+    /// <summary>&gt; 0: app đang tự điền ô (tự gắn shop theo tên) — ô đó vẫn "chưa lưu" nhưng không phải người dùng sửa.</summary>
+    private int _autoEdits;
+
+    /// <summary>Bản chụp các key/mật khẩu trên form, cập nhật ở UI thread mỗi khi form đổi — bộ che lỗi của app (<see cref="RedactAnyThread"/>) đọc bản này từ BẤT KỲ luồng nào,
+    /// không đụng <c>Accounts</c> (ObservableCollection không an toàn đa luồng: đi duyệt lúc UI đang sửa thì ném / bỏ sót).</summary>
+    private volatile string[] _secretSnapshot = [];
+
+    private void RefreshSecretSnapshot()
+    {
+        try
+        {
+            _secretSnapshot = SellerFormMapper.Secrets(Settings, Accounts).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToArray();
+        }
+        catch { /* giữ bản cũ: không để việc chụp làm hỏng thao tác sửa */ }
     }
 
     private void OnEdited()
     {
+        if (_editBatch == 0) RefreshSecretSnapshot();
         if (_silentEdits > 0) return;                        // app tự ghi (đã lưu thẳng vào file): KHÔNG đánh dấu "chưa lưu"
+        if (_autoEdits == 0) HasUserEdits = true;
         if (_editBatch > 0)
         {
             _editPending = true;
@@ -237,6 +262,7 @@ public sealed partial class MainViewModel : ObservableObject
         finally
         {
             _editBatch--;
+            if (_editBatch == 0) RefreshSecretSnapshot();
             if (_editBatch == 0 && _editPending)
             {
                 _editPending = false;
@@ -337,6 +363,7 @@ public sealed partial class MainViewModel : ObservableObject
         _loaded = data;
         _retired.Clear();
         IsDirty = false;
+        HasUserEdits = false;
         SaveStatus = $"Đã lưu lúc {DateTime.Now:HH:mm:ss}.";
         Log($"Đã lưu cấu hình ({data.Accounts.Count} {(ShowBrowserFeatures ? "tài khoản" : "shop")}) vào {_store.FilePath}.");
         return true;
@@ -706,6 +733,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>Che mọi key Kiot / mật khẩu proxy ĐANG có trên form khỏi một chuỗi sắp hiện ra màn hoặc log.</summary>
     public string Redact(string text) => SecretText.Redact(text, SellerFormMapper.Secrets(Settings, Accounts));
+
+    /// <summary>Như <see cref="Redact"/> nhưng gọi được từ MỌI luồng (đọc bản chụp <see cref="_secretSnapshot"/>, không duyệt form) — dùng cho bộ che lỗi của app (<c>ErrorRedaction</c>).</summary>
+    public string RedactAnyThread(string text) => SecretText.Redact(text, _secretSnapshot);
     /// <summary>Thêm một dòng log (luồng UI). Che mọi key/mật khẩu đang có trên form.</summary>
     public void Log(string message) => Log([message]);
 

@@ -42,7 +42,7 @@
                 }
                 @if (!string.IsNullOrEmpty(m.UpdateStatus))
                 {
-                    <div style="font-size:11px;color:#64748b">@m.UpdateStatus@(OverdueUpdate(m) ? " · ⚠ quá 10' chưa thấy lên bản mới" : "")</div>
+                    <div style="font-size:11px;color:#64748b">@m.UpdateStatus@(OverdueUpdate(m) && !m.UpdateStatus.StartsWith("⏸") ? " · ⚠ quá 10' chưa thấy lên bản mới" : "")</div>
                 }
             </td>
             <td data-label="⏳ Tồn">

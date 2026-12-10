@@ -57,6 +57,21 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Module Harvest (tab "Harvest"). <see cref="HarvestModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public HarvestModule Harvest { get; }
 
+    private readonly System.Windows.Threading.DispatcherTimer? _updateNoticeTimer;
+
+    /// <summary>Gỡ dòng "Cập nhật chờ" của Product Man / Harvest khi cổng cập nhật không còn chặn nữa. Gọi trên UI thread. Không đặt dòng mới (việc đó của <c>RemoteUpdateService</c> lúc thật sự hoãn).</summary>
+    internal void RefreshUpdateNotices()
+    {
+        try
+        {
+            if (ProductMan.Tab.UpdateNotice is null && Harvest.Tab.UpdateNotice is null) return;
+            if (UpdateGate.RemoteBlockReason() is not null) return;
+            ProductMan.Tab.UpdateNotice = null;
+            Harvest.Tab.UpdateNotice = null;
+        }
+        catch { /* soát lại là phụ */ }
+    }
+
     /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public ProductManModule ProductMan { get; }
 
@@ -186,9 +201,13 @@ public sealed partial class ShellViewModel : ObservableObject
             ProductMan.Tab.UpdateNotice = harvest ? null : reason;
             Harvest!.Tab.UpdateNotice = harvest ? reason : null;
         });
-        // Hub đổi cấu hình / kết nối lại (Cài đặt → Kết nối) → máy chủ video của Product Man chưa chạy thì dựng lại luôn.
+        // Hub đổi cấu hình / kết nối lại (Cài đặt → Kết nối) → máy chủ video của Product Man chưa chạy thì dựng lại luôn + tính lại dòng báo Hub + soát lại dòng "Cập nhật chờ".
         Shopee.Core.Coordination.CoordinationRuntime.Reconnected += () =>
-            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ProductMan.OnHubChanged());
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => { ProductMan.OnHubChanged(); RefreshUpdateNotices(); });
+        // Dòng "Cập nhật chờ: …" chỉ được đặt khi lệnh Hub bị hoãn; hết việc dở (đã lưu / xuất xong) thì phải tự tắt — Hub chỉ đẩy lại lệnh ~12 giây một lần nên không dựa vào đó.
+        _updateNoticeTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _updateNoticeTimer.Tick += (_, _) => RefreshUpdateNotices();
+        _updateNoticeTimer.Start();
         // ── Tab: Harvest (GĐ4) — LUÔN có. Chạy chung tiến trình, ĐỘC LẬP với check đơn + Product Man: tab/cài đặt/dữ liệu/Brave riêng; chỉ dùng chung khung shell + Hub client. ──
         RibbonTab? settingsTabRef = null;
         Harvest = new HarvestModule(new HarvestModuleOptions

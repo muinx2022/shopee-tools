@@ -318,6 +318,62 @@ public sealed class ProductManModuleTests
         Assert.Equal(1, exports[1].Disposed);
     }
 
+    // ─────────────── dòng báo Hub theo cấu hình hiện hành ───────────────
+
+    [Fact]
+    public void OnHubChanged_TinhLaiDongBaoHub_HetLechThiGoDong()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "pm-hub2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var oldFile = Path.Combine(dir, "hub-client.json");
+            File.WriteAllText(oldFile, "{\"Enabled\":true,\"BaseUrl\":\"https://cu.example.com\",\"ApiToken\":\"x\"}");
+            var current = new HubClientConfig { Enabled = true, BaseUrl = "https://moi.example.com", ApiToken = "y" };
+            var module = new ProductManModule(new ProductManModuleOptions
+            {
+                MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+                ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+                OldHubConfigPath = oldFile, CurrentHubConfig = () => current,
+            });
+            try
+            {
+                module.Init();
+                Assert.Contains("moi.example.com", module.Tab.HubNotice);
+
+                current = new HubClientConfig { Enabled = true, BaseUrl = "https://cu.example.com/", ApiToken = "y" };   // người dùng sửa Hub của app cho khớp
+                module.OnHubChanged();
+                Assert.Null(module.Tab.HubNotice);
+                Assert.False(module.Tab.HasNotice);
+
+                current = new HubClientConfig { Enabled = true, BaseUrl = "https://khac.example.com", ApiToken = "y" };
+                module.OnHubChanged();
+                Assert.Contains("khac.example.com", module.Tab.HubNotice);
+            }
+            finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    // ─────────────── bộ che lỗi của app ───────────────
+
+    [Fact]
+    public void BoChe_ConHoatDongTrongLucShutdown_GoSauKhiDonXong()
+    {
+        var module = new ProductManModule(new ProductManModuleOptions
+        {
+            MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+        });
+        module.Init();
+        module.Tab.Main!.Settings.KiotKey = "KIOT-KEY-RAT-BI-MAT-1234";
+        Assert.DoesNotContain("KIOT-KEY-RAT-BI-MAT-1234", Shopee.Core.Infrastructure.ErrorRedaction.Apply("lỗi KIOT-KEY-RAT-BI-MAT-1234"));
+        module.Shutdown(TimeSpan.FromSeconds(2));
+        Assert.Contains("KIOT-KEY-RAT-BI-MAT-1234", Shopee.Core.Infrastructure.ErrorRedaction.Apply("lỗi KIOT-KEY-RAT-BI-MAT-1234"));   // gỡ SAU khi dọn xong
+    }
+
     // ─────────────── cập nhật tự động ───────────────
 
     [Fact]
@@ -336,10 +392,15 @@ public sealed class ProductManModuleTests
             module.Init();
             Assert.Null(module.UpdateBlockReason);
 
-            module.Tab.Main!.IsDirty = true;
+            module.Tab.Main!.IsDirty = true;                       // dirty do app tự gắn shop theo tên (không phải người dùng sửa) → KHÔNG chặn cập nhật
+            Assert.Null(module.UpdateBlockReason);
+
+            module.Tab.Main.Settings.KiotKey = "người dùng gõ";     // người dùng sửa thật → chặn
             Assert.Contains("chưa lưu", module.UpdateBlockReason);
 
             module.Tab.Main.IsDirty = false;
+            Assert.Contains("chưa lưu", module.UpdateBlockReason);   // IsDirty không phải thước đo: cờ "người dùng sửa" mới là
+            Assert.True(module.Tab.Main.TrySave());
             Assert.Null(module.UpdateBlockReason);
         }
         finally { module.Shutdown(TimeSpan.FromSeconds(2)); }

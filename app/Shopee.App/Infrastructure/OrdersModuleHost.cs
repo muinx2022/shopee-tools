@@ -28,6 +28,12 @@ public static partial class OrdersModuleHost
     // bên dưới vốn idempotent (StopAllAsync thao tác list rỗng), cờ này chỉ để khỏi lặp công vô ích.
     private static bool _stopped;
 
+    /// <summary>App đang đóng (đặt ĐẦU TIÊN trong <c>App.RunShutdownHooks</c>, trước cả <see cref="StopAsync"/>): lệnh từ Hub không mở Brave mới giữa lúc các module đang dừng.</summary>
+    private static volatile bool _dangThoat;
+
+    internal static void DanhDauDangThoat() => _dangThoat = true;
+    internal static bool DangThoat => _dangThoat;
+
     /// <summary>VÒNG CHỜ ĐẨY chạy theo vòng đời APP (không theo phiên) — đẩy bù hàng tồn lên Hub/GSheet/đếm
     /// "Đã bán" mỗi ~2 phút. Giữ tham chiếu static để Dispose khi thoát (và để GC không gom).</summary>
     private static HubOutboxWorker? _outboxWorker;

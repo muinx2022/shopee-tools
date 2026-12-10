@@ -85,8 +85,9 @@ public static class CoordinationRuntime
     }
 
     /// <summary>Cấu hình client→Hub đang dùng: máy này là Hub → trỏ thẳng localhost (nhanh, khỏi vòng qua
-    /// tunnel); ngược lại dùng cấu hình client đã lưu (<see cref="ClientStore"/>).</summary>
-    private static HubClientConfig ResolveClientConfig()
+    /// tunnel); ngược lại dùng cấu hình client đã lưu (<see cref="ClientStore"/>). PUBLIC: UI/kiểm tra hiển thị phải dùng ĐÚNG cấu hình này (cái client thật dùng),
+    /// không đọc thẳng <see cref="HubClientConfigStore.Shared"/> — trên máy chủ Hub hai cái khác nhau.</summary>
+    public static HubClientConfig ResolveClientConfig()
     {
         var srv = HubServerConfigStore.Shared.Current;
         return srv.Enabled && !string.IsNullOrWhiteSpace(srv.ApiToken)

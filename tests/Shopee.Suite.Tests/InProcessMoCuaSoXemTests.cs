@@ -109,6 +109,25 @@ public sealed class InProcessMoCuaSoXemTests
     }
 
     [Fact]
+    public async Task Open_ContinuationMuonCuaLuotCu_KhongXoaCoCuaLuotMoi()
+    {
+        for (var i = 0; i < 60; i++)
+        {
+            var phase = 0;
+            var tcs2 = new TaskCompletionSource<MoShopTraLoi>();
+            var x = new FakeXuLy { OnOpen = (_, _, _) => phase++ == 0 ? Task.FromResult(MoShopTraLoi.Tao(MoShopMa.Ok, "xong")) : tcs2.Task };
+            var c = Make(x);
+            Assert.True((await c.OpenAsync(MoShopRequest.Open(1, null, null), null)).Ok);   // lượt 1 xong, nhả cờ trong finally
+            using var cts = new CancellationTokenSource();
+            var second = c.OpenAsync(MoShopRequest.Open(2, null, null), null, cts.Token);    // lượt 2 giữ cờ (việc thật chưa xong)
+            await Task.Delay(5);                                                              // continuation muộn của lượt 1 (nếu có) đã kịp chạy
+            Assert.Equal(MoShopCodes.Busy, (await c.OpenAsync(MoShopRequest.Open(3, null, null), null)).Code);
+            tcs2.SetResult(MoShopTraLoi.Tao(MoShopMa.Ok, "xong"));
+            await second;
+        }
+    }
+
+    [Fact]
     public async Task Open_YeuCauSai_BadRequestCucBo_KhongGoiXuLy()
     {
         var x = new FakeXuLy();

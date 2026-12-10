@@ -156,7 +156,7 @@ WHERE machine_id=$m;";
 
     /// <summary>Client báo tiến trình/kết quả tự-update. Map status → dòng hiển thị; ack TERMINAL (already-latest/
     /// unsupported/failed…) CLEAR 2 cột cờ để hub thôi đẩy lệnh; ack tiến trình (checking/restarting) GIỮ cờ (máy
-    /// đang làm, heartbeat kế còn cần lệnh). Status lạ: lưu nguyên văn, giữ cờ.</summary>
+    /// đang làm, heartbeat kế còn cần lệnh). Ack "deferred: lý do" (máy còn việc dở) giữ cờ, hiện lý do. Status lạ: lưu nguyên văn, giữ cờ.</summary>
     public void AckUpdate(string machineId, string status)
     {
         if (string.IsNullOrWhiteSpace(machineId) || string.IsNullOrWhiteSpace(status)) return;
@@ -167,6 +167,13 @@ WHERE machine_id=$m;";
         else if (s == "already-latest") { text = "🟢 máy báo đã là bản mới nhất"; clear = true; }
         else if (s == "unsupported") { text = "⚠ máy chạy bản dev (không cài qua bộ cài Velopack) — không tự update được"; clear = true; }
         else if (s.StartsWith("failed", StringComparison.OrdinalIgnoreCase)) { text = "⚠ " + s; clear = true; }
+        else if (s.StartsWith("deferred", StringComparison.OrdinalIgnoreCase))
+        {
+            // Máy hoãn vì còn việc dở (chưa lưu / đang xuất…): KHÔNG terminal — giữ cờ, máy tự chạy khi rảnh. Chỉ hiện lý do.
+            var why = s.Length > "deferred".Length ? s["deferred".Length..].TrimStart(':', ' ') : "";
+            text = "⏸ máy hoãn cập nhật" + (why.Length > 0 ? ": " + why : "") + " — sẽ tự chạy khi xong việc";
+            clear = false;
+        }
         else { text = s; clear = false; }
         lock (_gate)
         {

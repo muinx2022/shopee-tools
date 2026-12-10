@@ -20,7 +20,9 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 {
     private readonly IMoShopXuLy _xuLy;
     private readonly Func<string, long, Task<bool>> _moTrang;
-    private int _dangMo;
+    /// <summary>Mã lượt Mở shop đang giữ cờ (0 = rảnh). Mỗi lượt nhả cờ CHỈ khi cờ còn là của mình — continuation muộn của lượt cũ không xoá cờ của lượt mới.</summary>
+    private long _dangMo;
+    private long _lanChay;
 
     /// <summary>Hạn chờ <c>query</c>. <c>internal</c> + settable để test rút ngắn.</summary>
     internal TimeSpan QueryTimeout { get; set; } = MoShopGiaoThuc.HanQuery;
@@ -66,7 +68,8 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         if (yeuCau is null) return MoShopResult.Local(MoShopCodes.BadRequest, loi ?? "yêu cầu sai");
 
         var laOpen = yeuCau.Op == MoShopYeuCau.OpOpen;
-        if (laOpen && Interlocked.CompareExchange(ref _dangMo, 1, 0) != 0)
+        var maLuot = laOpen ? Interlocked.Increment(ref _lanChay) : 0;
+        if (laOpen && Interlocked.CompareExchange(ref _dangMo, maLuot, 0) != 0)
             return MoShopResult.Local(MoShopCodes.Busy, "Đang có một lượt Mở shop khác đang chạy — đợi xong rồi thử lại.");
 
         Task<MoShopTraLoi> viec;
@@ -79,11 +82,11 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         }
         catch (Exception ex)
         {
-            if (laOpen) Interlocked.Exchange(ref _dangMo, 0);
+            if (laOpen) NhaCo(maLuot);
             return MoShopResult.Local(MoShopCodes.Error, "Lỗi nội bộ: " + ex.Message);
         }
 
-        if (laOpen) _ = viec.ContinueWith(_ => Interlocked.Exchange(ref _dangMo, 0), TaskScheduler.Default);
+        if (laOpen) _ = viec.ContinueWith(_ => NhaCo(maLuot), TaskScheduler.Default);
 
         try
         {
@@ -104,9 +107,11 @@ public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         finally
         {
             // Việc thật XONG trước khi trả → nhả cờ NGAY (không đợi ContinueWith ở nền): lượt kế tiếp ngay sau không bị "busy" oan.
-            if (laOpen && viec.IsCompleted) Interlocked.Exchange(ref _dangMo, 0);
+            if (laOpen && viec.IsCompleted) NhaCo(maLuot);
         }
     }
+
+    private void NhaCo(long maLuot) => Interlocked.CompareExchange(ref _dangMo, 0, maLuot);
 
     public async Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
     {

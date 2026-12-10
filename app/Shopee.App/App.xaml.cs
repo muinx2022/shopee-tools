@@ -15,6 +15,9 @@ public partial class App : Application
     /// <summary>Hook đóng app chạy ĐÚNG MỘT LẦN (Closing của cửa sổ chính, Exit và SessionEnding đều gọi).</summary>
     private int _shutdownHooksRan;
 
+    /// <summary>Đang chạy đường Closing (hỏi + dọn). Đóng lần hai trong lúc đó bị huỷ, không chạy lại.</summary>
+    private int _closeInProgress;
+
     private ShellViewModel? _shell;
 
     /// <summary>Đang trong <see cref="HandleUiCallbackException"/> phía Notify. Lỗi của chính hộp thoại không mở hộp thoại thứ hai.</summary>
@@ -40,11 +43,10 @@ public partial class App : Application
             return;
         }
 
-        // Công tắc CHẨN ĐOÁN (mặc định TẮT, cùng họ với SHOPEESUITE_BINDING_LOG): ép WPF vẽ bằng đường PHẦN MỀM.
-        // Cần khi máy đang ở trạng thái mà đường tăng tốc D3D không "present" được — cửa sổ WPF mới hiện ra
-        // TRẮNG/ĐEN dù cây giao diện vẫn dựng đúng (đã gặp thật lúc nghiệm thu đợt 4: ảnh chụp trắng trơn trong
-        // khi UIAutomation vẫn đọc đủ phần tử). Đặt SHOPEESUITE_SOFTWARE_RENDER=1 để chụp/soi lại giao diện.
-        if (Environment.GetEnvironmentVariable("SHOPEESUITE_SOFTWARE_RENDER") == "1")
+        // VẼ PHẦN MỀM MẶC ĐỊNH (như exe Harvest cũ): nhiều cửa sổ Brave chạy cùng lúc làm GPU/DWM bị reset (0x88980406) — vẽ bằng GPU thì WPF mất bề mặt render,
+        // và UiErrorPolicy coi đó là lỗi cuối cùng → đóng cả app (kéo theo check đơn + Product Man). SoftwareOnly sống sót qua các lần reset đó.
+        // Tắt (về vẽ bằng GPU): SHOPEESUITE_HARDWARE_RENDER=1. Biến cũ SHOPEESUITE_SOFTWARE_RENDER=1 vẫn ép phần mềm (kể cả khi đặt cả HARDWARE).
+        if (UseSoftwareRendering(Environment.GetEnvironmentVariable("SHOPEESUITE_SOFTWARE_RENDER"), Environment.GetEnvironmentVariable("SHOPEESUITE_HARDWARE_RENDER")))
             System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 
         HookBindingTrace();
@@ -100,12 +102,22 @@ public partial class App : Application
         // Product Man còn thay đổi chưa lưu → hỏi như exe cũ; Huỷ = KHÔNG đóng Suite (chưa chạy hook nào).
         window.Closing += (_, e) =>
         {
-            try { if (!shell.ProductMan.ConfirmClose(window)) { e.Cancel = true; return; } }
-            catch (Exception ex) { TryLog("ProductMan.ConfirmClose", ex); }
-            // Harvest đang lấy dữ liệu → hỏi "dừng và thoát?"; Không = KHÔNG đóng Suite.
-            try { if (!shell.Harvest.ConfirmClose(window)) { e.Cancel = true; return; } }
-            catch (Exception ex) { TryLog("Harvest.ConfirmClose", ex); }
-            RunShutdownHooks();
+            // Đã dọn xong từ đường khác (SessionEnding / Exit): đóng thẳng, KHÔNG hỏi gì nữa (hộp thoại sau khi module đã tắt là vô nghĩa).
+            if (Volatile.Read(ref _shutdownHooksRan) != 0 && Volatile.Read(ref _closeInProgress) == 0) return;
+            // Re-entrancy: lúc đóng, UiThreadWait bơm UI thread → một lệnh đóng thứ hai (Alt+F4, SessionEnding…) vào lại Closing. Không hỏi / không dọn lần hai.
+            if (Interlocked.Exchange(ref _closeInProgress, 1) != 0) { e.Cancel = true; return; }
+            var closing = false;
+            try
+            {
+                try { if (!shell.ProductMan.ConfirmClose(window)) { e.Cancel = true; return; } }
+                catch (Exception ex) { TryLog("ProductMan.ConfirmClose", ex); }
+                // Harvest đang lấy dữ liệu → hỏi "dừng và thoát?"; Không = KHÔNG đóng Suite.
+                try { if (!shell.Harvest.ConfirmClose(window)) { e.Cancel = true; return; } }
+                catch (Exception ex) { TryLog("Harvest.ConfirmClose", ex); }
+                closing = true;
+                RunShutdownHooks();
+            }
+            finally { if (!closing) Interlocked.Exchange(ref _closeInProgress, 0); }   // huỷ đóng → cho phép đóng lại sau
         };
         Exit += (_, _) => RunShutdownHooks();
         SessionEnding += (_, _) => RunShutdownHooks();
@@ -127,6 +139,9 @@ public partial class App : Application
         }));
     }
 
+    /// <summary>Có vẽ bằng PHẦN MỀM không: mặc định CÓ; chỉ <c>HARDWARE_RENDER=1</c> (không kèm <c>SOFTWARE_RENDER=1</c>) mới tắt.</summary>
+    internal static bool UseSoftwareRendering(string? softwareEnv, string? hardwareEnv) => softwareEnv == "1" || hardwareEnv != "1";
+
     /// <summary>
     /// Dừng êm: dừng module đơn hàng (kill hết phiên Brave). Chạy đúng một lần dù
     /// được gọi từ nhiều đường (Closing / Exit / SessionEnding).
@@ -134,6 +149,25 @@ public partial class App : Application
     private void RunShutdownHooks()
     {
         if (Interlocked.Exchange(ref _shutdownHooksRan, 1) != 0) return;
+
+        // Khoá cửa sổ chính + ngừng nhận việc mới NGAY: các bước dưới bơm UI thread (UiThreadWait) nên người dùng bấm được / lệnh Hub chạy được giữa chừng.
+        // Cửa sổ vô hiệu hoá = không bấm thêm (kể cả "đóng" lần hai); cờ đơn hàng = lệnh từ Hub không mở Brave mới.
+        OrdersModuleHost.DanhDauDangThoat();
+        try
+        {
+            if (MainWindow is { } w)
+            {
+                void Lock() { w.IsEnabled = false; w.Title = (w.Title ?? "").Replace(" — Đang đóng…", "") + " — Đang đóng…"; }
+                if (w.Dispatcher.CheckAccess()) Lock(); else w.Dispatcher.BeginInvoke(new Action(Lock));
+            }
+        }
+        catch (Exception ex) { TryLog("RunShutdownHooks.LockWindow", ex); }
+
+        // Module đơn hàng đi ĐẦU và chạy SONG SONG với hai module kia (nền thread-pool, hạn riêng 20 giây): Harvest có thể tốn ~20 giây lúc đóng,
+        // đặt đơn hàng sau nó là ăn hết thời gian ân hạn của Windows log-off trước khi check đơn kịp dừng êm (Brave sót chỉ chết theo Job Object).
+        // Không GetResult() trên UI thread (continuation về dispatcher bị chặn sẽ kẹt vĩnh viễn) — chạy thread-pool + chờ có hạn.
+        var ordersStop = Task.Run(OrdersModuleHost.StopAsync);
+        var ordersDeadline = DateTime.UtcNow + OrdersModuleHost.HanDungKhiThoat;
 
         // Product Man: dừng máy chủ video + việc nền, nhả mutex dữ liệu (đợi tối đa vài giây, không treo thoát).
         try { _shell?.ProductMan.Shutdown(); }
@@ -143,16 +177,15 @@ public partial class App : Application
         try { _shell?.Harvest.Shutdown(); }
         catch (Exception ex) { TryLog("Harvest.Shutdown", ex); }
 
-        // Module đơn hàng: dừng vòng "Chạy tự động" + kill hết phiên Brave (block như app gốc, tránh Brave mồ côi).
-        // KHÔNG chặn UI thread vô hạn: chạy trên thread-pool + chờ có hạn (bản cũ GetResult() thẳng trên UI thread
-        // kẹt vĩnh viễn khi continuation của DungMoShopAsync/StopAllAsync bị đẩy về dispatcher đang bị chặn).
         try
         {
-            if (!OrdersModuleHost.DungDongBoCoHan(OrdersModuleHost.HanDungKhiThoat))
+            var left = ordersDeadline - DateTime.UtcNow;
+            if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+            if (!ordersStop.Wait(left))
                 TryLog("RunShutdownHooks", new TimeoutException(
                     $"Dừng module đơn hàng quá {OrdersModuleHost.HanDungKhiThoat.TotalSeconds:0} giây — bỏ qua và thoát tiếp (Brave sót chết theo Job Object)."));
         }
-        catch { }
+        catch { /* StopAsync lỗi = đã cố hết sức, không phải treo */ }
     }
 
     /// <summary>

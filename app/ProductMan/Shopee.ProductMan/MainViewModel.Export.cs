@@ -274,8 +274,17 @@ public sealed partial class MainViewModel
         return _exportTask;
     }
 
+    /// <summary>Hỏi Có/Không nhưng KHÔNG mở hộp thoại khi app đang đóng (<see cref="ShutdownAsync"/> bơm UI lúc chờ lượt xuất dừng — một hộp thoại bật lên ở đó là chặn thoát / hiện sau khi cửa sổ biến mất):
+    /// đang đóng thì lấy lối an toàn không tương tác = KHÔNG (dừng, không xuất, không gỡ sổ, không xoá file).</summary>
+    private bool ConfirmUnlessShutdown(bool yesDefault, string title, string message)
+    {
+        if (_shuttingDown) return false;
+        return yesDefault ? Prompts.ConfirmDefaultYes(title, message) : Prompts.Confirm(title, message);
+    }
+
     private async Task RunExportAsync(AccountForm f)
     {
+        if (_shuttingDown) return;
         var parseErrors = new List<string>();
         var account = SellerFormMapper.ToAccount(f, parseErrors);
         var settings = SellerFormMapper.ToSettings(Settings, _loaded.Settings, []);
@@ -319,7 +328,7 @@ public sealed partial class MainViewModel
                 return;
             }
             // Hub lỗi: con số chỉ theo sổ của máy này, số trùng thật CHƯA BIẾT — vẫn phải hỏi dù đếm ra 0.
-            if ((preview.Count > 0 || preview.HubError is not null) && !Prompts.Confirm("Xuất cả SP đã có trên Shopee?",
+            if ((preview.Count > 0 || preview.HubError is not null) && !ConfirmUnlessShutdown(yesDefault: false, "Xuất cả SP đã có trên Shopee?",
                     preview.HubError is { } he
                         ? $"Đang tick \"Xuất cả SP đã có trên Shopee\" nhưng KHÔNG kiểm được với Hub ({he}) — số SP trùng thật chưa biết " +
                           $"(sổ của máy này: {preview.Count}/{preview.SourceItems} SP đã xuất trước).\n\nXuất cả thì SP đã có trên Shopee sẽ " +
@@ -334,6 +343,11 @@ public sealed partial class MainViewModel
             Log($"Xác nhận xuất cả {preview.Count} SP đã có trên Shopee ({batchId}).");
         }
 
+        if (_shuttingDown)   // đang đóng (đã qua các câu hỏi ở trên mà shutdown chen vào) → không bắt đầu lượt xuất mới
+        {
+            ExportStatus = "Không xuất — app đang đóng.";
+            return;
+        }
         IsExporting = true;
         ExportResultText = "";
         ExportPercent = 0;
@@ -357,8 +371,9 @@ public sealed partial class MainViewModel
                 }
                 catch (TemplateShopChangedException changed) when (!attempt.AllowTemplateShopChange)
                 {
+                    _exportCts!.Token.ThrowIfCancellationRequested();   // đã huỷ / đang đóng → không hỏi gì thêm, rơi xuống nhánh "Đã huỷ"
                     // Mẫu có shop_id khác lần trước: chưa làm gì — hỏi, đồng ý thì chạy lại (cùng mã lượt, lượt chưa được tạo).
-                    if (!Prompts.Confirm("Mẫu của shop khác?", $"{changed.Message}\n\nCó thể đã chọn nhầm file mẫu tải từ shop khác. " +
+                    if (!ConfirmUnlessShutdown(yesDefault: false, "Mẫu của shop khác?", $"{changed.Message}\n\nCó thể đã chọn nhầm file mẫu tải từ shop khác. " +
                                          "Vẫn xuất bằng mẫu này?"))
                     {
                         _exportRun = null;
@@ -371,8 +386,9 @@ public sealed partial class MainViewModel
                 }
                 catch (TemplateShopeeShopMismatchException mismatch) when (!attempt.AllowTemplateShopeeShopMismatch)
                 {
+                    _exportCts!.Token.ThrowIfCancellationRequested();   // đã huỷ / đang đóng → không hỏi gì thêm, rơi xuống nhánh "Đã huỷ"
                     // GĐ10: ô D2 của mẫu khác shop_id đang gắn — chưa làm gì. Mặc định DỪNG.
-                    if (!Prompts.Confirm("Mẫu khác shop Shopee đang gắn?", $"{mismatch.Message}\n\nCó thể chọn nhầm file mẫu, hoặc gắn nhầm shop_id. " +
+                    if (!ConfirmUnlessShutdown(yesDefault: false, "Mẫu khác shop Shopee đang gắn?", $"{mismatch.Message}\n\nCó thể chọn nhầm file mẫu, hoặc gắn nhầm shop_id. " +
                                          "Vẫn xuất (chống trùng theo shop đang gắn)?"))
                     {
                         _exportRun = null;
@@ -385,13 +401,14 @@ public sealed partial class MainViewModel
                 }
                 catch (ShopeeShopNotReadyException notReady) when (!attempt.AllowUnsyncedShopee)
                 {
+                    _exportCts!.Token.ThrowIfCancellationRequested();   // đã huỷ / đang đóng → không hỏi gì thêm, rơi xuống nhánh "Đã huỷ"
                     // GĐ10: shop chưa gắn / chưa đồng bộ → mặc định DỪNG (không chống trùng được với SP đã có trên shop, vd đăng bằng công cụ khác).
                     // Đồng bộ chỉ hơi cũ (quá 24 giờ) → hỏi, mặc định CÓ. Sổ SKU đã xuất vẫn chặn dù chọn Có.
                     var stale = notReady.Kind == ShopeeShopNotReadyKind.Stale;
                     var text = stale
                         ? $"{notReady.Message}\n\nXuất tiếp (chống trùng theo dữ liệu cũ)?"
                         : $"{notReady.Message}\n\nXuất tiếp KHÔNG chống trùng với SP đã có trên shop thì SP đó có thể bị xuất lại (đăng trùng). Vẫn xuất?";
-                    var yes = stale ? Prompts.ConfirmDefaultYes("Đồng bộ shop hơi cũ", text) : Prompts.Confirm("Chưa chống trùng được", text);
+                    var yes = stale ? ConfirmUnlessShutdown(yesDefault: true, "Đồng bộ shop hơi cũ", text) : ConfirmUnlessShutdown(yesDefault: false, "Chưa chống trùng được", text);
                     if (!yes)
                     {
                         _exportRun = null;
@@ -404,6 +421,7 @@ public sealed partial class MainViewModel
                 }
                 catch (LedgerBlockedException ledger) when (!attempt.ReplaceLedgerBatches)
                 {
+                    _exportCts!.Token.ThrowIfCancellationRequested();   // đã huỷ / đang đóng → không hỏi gì thêm, rơi xuống nhánh "Đã huỷ"
                     // v7: SP chỉ bị sổ SKU đã xuất chặn — chưa làm gì. Có = gỡ sổ + xoá file cũ của các lượt đó rồi xuất lại; Không = xuất như cũ
                     // (bỏ các SP đó). Cả hai đều chạy lại với ReplaceLedgerBatches = true nên không hỏi lần nữa.
                     await ResolveLedgerBlockedAsync(ledger, attempt, ledgerWarnings, batchId);
@@ -411,8 +429,9 @@ public sealed partial class MainViewModel
                 }
                 catch (ShopeeDuplicateCheckException dup) when (!attempt.SkipShopeeCheckOnHubError)
                 {
+                    _exportCts!.Token.ThrowIfCancellationRequested();   // đã huỷ / đang đóng → không hỏi gì thêm, rơi xuống nhánh "Đã huỷ"
                     // GĐ10: Hub lỗi khi chống trùng — chưa làm gì. Mặc định DỪNG (hộp hỏi chọn sẵn "Không"); không bao giờ âm thầm bỏ bước này.
-                    if (!Prompts.Confirm("Không chống trùng được", $"{dup.Message}\n\nXuất tiếp KHÔNG chống trùng thì SP đã có trên Shopee " +
+                    if (!ConfirmUnlessShutdown(yesDefault: false, "Không chống trùng được", $"{dup.Message}\n\nXuất tiếp KHÔNG chống trùng thì SP đã có trên Shopee " +
                                          "có thể bị xuất lại (đăng trùng). Vẫn xuất?"))
                     {
                         _exportRun = null;
@@ -432,7 +451,7 @@ public sealed partial class MainViewModel
             if (result.Files.Count > 0)
             {
                 LastExportFolder = request.OutputDirectory;
-                Prompts.OpenFolder(request.OutputDirectory);
+                if (!_shuttingDown) Prompts.OpenFolder(request.OutputDirectory);   // đang đóng: không bật Explorer
             }
         }
         catch (OperationCanceledException) when (_exportCts.IsCancellationRequested)
@@ -554,7 +573,7 @@ public sealed partial class MainViewModel
                 Log($"Không xem trước được việc gỡ sổ của lượt {b.BatchId}: {ex.Message}");
             }
         }
-        if (!Prompts.Confirm("Xuất lại SP của lượt cũ?", BuildLedgerBlockedMessage(ledger.Batches, previews)))
+        if (!ConfirmUnlessShutdown(yesDefault: false, "Xuất lại SP của lượt cũ?", BuildLedgerBlockedMessage(ledger.Batches, previews)))
         {
             Log($"Xuất {batchId}: giữ sổ SKU của {ledger.Batches.Count} lượt cũ, bỏ {ledger.Batches.Sum(b => b.BlockedItems)} SP đã xuất.");
             return;
