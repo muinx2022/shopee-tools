@@ -56,7 +56,8 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
     public void Dispose() => _poller.Dispose();
 
     public FleetSnapshot CurrentFleet => _fleet;
-    public IReadOnlyList<LeaseRecord> ActiveLeases() => _fleet.Leases;
+    // Hub đã gỡ khoá việc: /fleet luôn trả Leases = [] (FleetSnapshot.Leases giữ tên field nhưng kiểu object) → không còn khoá nào.
+    public IReadOnlyList<LeaseRecord> ActiveLeases() => [];
     public IReadOnlyList<AccountLease> ActiveAccountLeases() => _fleet.AccountLeases;
     public string MachineId => _machineId;
 

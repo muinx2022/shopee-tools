@@ -4,10 +4,6 @@ using BraveArgs = Shopee.Toolkit.Browser.BraveArgs;
 
 namespace Shopee.Core.Browser;
 
-/// <summary>Trình duyệt Chromium được hỗ trợ. CDP giống hệt nhau giữa chúng — chỉ khác đường
-/// dẫn exe + tên tiến trình để dọn dẹp.</summary>
-public enum BrowserKind { Edge, Brave }
-
 /// <summary>
 /// Mở một cửa sổ trình duyệt Chromium riêng (Edge hoặc Brave), bật CDP (remote debugging) và
 /// proxy. Mỗi tài khoản dùng một profile riêng (thư mục user-data-dir) để cookie/đăng nhập

@@ -6,7 +6,7 @@ namespace Shopee.Toolkit.MsLogin;
 
 /// <summary>
 /// Bộ selector + từ khoá của form đăng nhập Microsoft/Outlook, DÙNG CHUNG cho mọi nơi app tự mở hộp thư
-/// (module Đơn hàng: xác minh đăng nhập Shopee qua mail; Hub/BigSeller: đọc mã 6 số). Driver hai bên KHÁC nhau
+/// (module Đơn hàng: xác minh đăng nhập Shopee qua mail; Hub/app cũ: đọc mã 6 số). Driver hai bên KHÁC nhau
 /// (Playwright "human-like" vs locator API headless) nên KHÔNG gộp — thứ trùng và hay hỏng cùng lúc là chính
 /// các CHUỖI selector này: Microsoft đổi form thì phải sửa ĐÚNG MỘT chỗ, không để một bên vá còn bên kia gãy.
 /// <para>
@@ -82,7 +82,7 @@ public static class MsLoginSelectors
     /// trim, hạ chữ thường — tức đưa text đọc từ trang về ĐÚNG dạng của <see cref="UsePasswordNeedles"/> /
     /// <see cref="OtherWaysNeedles"/> để so <c>Contains</c>. TRỊ lỗi NFC/NFD: text tiếng Việt trên form Microsoft
     /// ở dạng tổ hợp dấu (NFD) KHÔNG khớp literal dựng sẵn (NFC) dù mắt thấy giống.
-    /// <para>DÙNG CHUNG hai phía (module Đơn hàng qua <c>LoginParsers</c>, Hub/BigSeller qua
+    /// <para>DÙNG CHUNG hai phía (module Đơn hàng qua <c>LoginParsers</c>, Hub/app cũ qua
     /// <c>HotmailOtpReader</c>) — trước đây là hai bản chép tay trùng logic. Đặt trong CHÍNH file này thay vì
     /// file riêng vì hub chỉ <c>Compile</c>-link đúng file này từ Toolkit (xem
     /// <c>server/Shopee.Hub.Web/Shopee.Hub.Web.csproj</c>), tách ra file mới thì hub không thấy.</para>

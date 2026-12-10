@@ -6,7 +6,7 @@ namespace Shopee.Core.Coordination;
 /// path tương đối gốc "/". Endpoint có tham số động (file theo tên, log theo query) chỉ để phần TĨNH ở đây,
 /// caller tự nối phần động.
 /// </summary>
-public static class HubRoutes
+public static partial class HubRoutes
 {
     public const string Health = "/health";
 
@@ -15,97 +15,40 @@ public static class HubRoutes
     public const string MachineHeartbeat = "/machines/heartbeat";
     public const string MachineUpdateAck = "/machines/update-ack";
     public const string Fleet = "/fleet";
-    public const string Roles = "/roles";
-
-    // ── Khoá việc (lease) ──
-    public const string LeasesAcquire = "/leases/acquire";
-    public const string LeasesHeartbeat = "/leases/heartbeat";
-    public const string LeasesRelease = "/leases/release";
 
     // ── Khoá tài khoản ──
     public const string AccountsReserve = "/accounts/reserve";
     public const string AccountsRelease = "/accounts/release";
     public const string AccountsHeartbeat = "/accounts/heartbeat";
-    public const string AccountsErrored = "/accounts/errored";
-    public const string AccountsErroredClear = "/accounts/errored/clear";
-    /// <summary>Affinity tk↔máy (Scrape): POST ghi "nhà" máy này cho các tk; GET đọc danh sách home + cờ binding.</summary>
-    public const string AccountsHome = "/accounts/home";
-
-    // ── Sổ hoàn thành (ledger) ──
-    public const string Ledger = "/ledger";
-    public const string LedgerSet = "/ledger/set";
-    /// <summary>POST: mở lại các dòng ĐÃ BỎ QUA của 1 việc — bỏ chúng khỏi vùng phủ + xoá sổ + status về
-    /// stopped. Route MỚI (08/2026): client cũ không gọi nên hub mới deploy trước là vô hại.</summary>
-    public const string LedgerReopenSkipped = "/ledger/reopen-skipped";
-
-    // ── Vai trò máy + giao việc ──
-    public const string Assignments = "/assignments";
-    public const string AssignmentsClaim = "/assignments/claim";
-    public const string AssignmentsStatus = "/assignments/status";
-    public const string AssignmentsCancel = "/assignments/cancel";
-    public const string AssignmentsResume = "/assignments/resume";
-    public const string AssignmentsResumeMine = "/assignments/resume-mine";
-
-    // ── Kho gộp kết quả Search ──
-    public const string SearchProducts = "/search-products";
-    public const string SearchProductsCount = "/search-products/count";
-    public const string SearchProductsClear = "/search-products/clear";
 
     // ── Log tập trung ──
     public const string Logs = "/logs";
     public const string LogsClear = "/logs/clear";
 
-    // ── Kho sản phẩm (Postgres — thay dần workbook Excel) ──
-    public const string ProductsSheets = "/products/sheets";
-    public const string ProductsLinks = "/products/links";
-    public const string ProductsRecordMap = "/products/record-map";
-    public const string ProductsImportIds = "/products/import-ids";
-    public const string ProductsRewritePending = "/products/rewrite-pending";
-    public const string ProductsRewritten = "/products/rewritten";
-    public const string ProductsAppend = "/products/rows/append";
-    // ── RESUME per-SP (tiến độ Import/Update bền xuyên kill) ──
-    public const string ProductsMarkImported = "/products/mark-imported";
-    public const string ProductsMarkUpdated = "/products/mark-updated";
-    public const string ProductsResetStoreProgress = "/products/reset-store-progress";
-    // ── Trang "📦 Dữ liệu" (mọi shop) — client desktop thao tác qua các route này ──
-    public const string ProductsAllData = "/products/all-data";
-    public const string ProductsMarkSold = "/products/mark-sold";
+    // ── Kho SP Shopee (Postgres) ──
     /// <summary>+1 "Đã bán" theo SKU khớp tuyệt đối (mọi shop) — module Đơn hàng gọi khi đơn chuyển sang đã-giao.</summary>
     public const string ProductsMarkSoldBySku = "/products/mark-sold-by-sku";
-    public const string ProductsResetSold = "/products/reset-sold";
-    public const string ProductsRegenSkus = "/products/regen-skus";
-    public const string ProductsDeleteRows = "/products/rows/delete";
-    public const string ProductsUpdateRow = "/products/rows/update";
-    public const string ProductsInsertRow = "/products/rows/insert";
-    public const string ProductsSkuExists = "/products/sku-exists";
     /// <summary>POST — tra SKU → dòng Product Man của MỌI shop (<see cref="ProductBySkusRequest"/> → <see cref="ProductBySkusResponse"/>); khớp tuyệt đối upper(btrim(sku)); &gt; 2000 SKU → 400 <c>too-many-skus</c>.</summary>
     public const string ProductsBySkus = "/products/by-skus";
 
     // ── Kho dữ liệu SP Shopee do app Harvest cào (JSON PDP get_pc) ── (prefix /api như nhóm đơn hàng: tránh đụng
-    //    route trang Blazor). Bản chép từ suite/suite/Shopee.Core/Coordination/HubRoutes.cs — sửa thì sửa cả hai.
+    //    route trang Blazor)
     /// <summary>POST: upsert tối đa <see cref="HarvestedProductLimits.MaxBatch"/> SP/lần, idempotent theo
-    /// <c>rawHash</c>. Body bắt buộc <c>clientNow</c> (thiếu → 400). Trả <c>results[{index, itemId, ok, applied, reason?}]</c>
-    /// đúng thứ tự + đủ số mục của request; lỗi Postgres lớp 22/23/54 → <c>ok=false</c> cho mục đó; lỗi phía Hub (mất kết
-    /// nối Postgres, lớp 53/57/08/40) → 503 <c>pg-unavailable</c> CẢ lô; lớp còn lại → 500 CẢ lô. Client giữ lô, lùi dần;
-    /// chỉ SP gửi lẻ bị 500 lặp (có SP khác vào xen giữa) mới bị đánh lỗi. Client: <see cref="Harvest.HarvestOutboxWorker"/>.</summary>
+    /// <c>rawHash</c>. Body bắt buộc <c>clientNow</c> (thiếu → 400). Trả <c>results[{index, itemId, ok, applied, reason?}]</c> đúng thứ tự + đủ số mục của request (khoá
+    /// theo CHỈ SỐ mục, không theo itemId); mục trùng hash hoặc cũ hơn bản Hub đang giữ (<c>harvestedAt</c>) cũng là
+    /// <c>ok=true</c> → client xoá đúng mục đó khỏi hàng đợi. Lỗi Postgres lớp 22/23/54 → <c>ok=false</c> cho mục đó;
+    /// lỗi phía Hub (mất kết nối Postgres, lớp 53/57/08/40) → 503 <c>pg-unavailable</c> CẢ lô; lớp còn lại → 500 CẢ lô.
+    /// Client giữ lô, lùi dần; chỉ SP gửi lẻ bị 500 lặp (có SP khác vào xen giữa) mới bị đánh lỗi.</summary>
     public const string HarvestedProductsBatch = "/api/harvested-products/batch";
     /// <summary>POST body <see cref="HarvestedKnownRequest"/> (≤ <see cref="HarvestedKnownLimits.MaxItems"/> itemId, trùng thì
     /// khử; <c>maxAgeDays</c> 1..<see cref="HarvestedKnownLimits.MaxAgeDays"/>) → <see cref="HarvestedKnownResponse"/>: các itemId
     /// ĐÃ có dữ liệu với mốc lấy gần nhất (<c>harvested_products.harvested_at</c>, đồng hồ Hub) còn trong hạn. KHÔNG trả raw.
     /// App Harvest dùng để bỏ qua SP đã có (không mở trang). Thiếu itemIds → 400 <c>item-ids-required</c>; quá trần → 400
-    /// <c>too-many-ids</c>; maxAgeDays sai → 400 <c>max-age-days</c>. Client: <c>HubClient.GetHarvestedKnownAsync</c>.</summary>
+    /// <c>too-many-ids</c>; maxAgeDays sai → 400 <c>max-age-days</c>.</summary>
     public const string HarvestedProductsKnown = "/api/harvested-products/known";
-    /// <summary>GET <c>?account=&amp;sheet=</c> → số dòng nguồn đã có dữ liệu + số SP khác nhau.</summary>
+    /// <summary>GET <c>?account=&amp;sheet=</c> → số dòng nguồn đã có dữ liệu + số SP khác nhau. App Harvest gọi KHÔNG tham số
+    /// ở nút "Kiểm tra kết nối" để thử token (2xx = token đúng) — đừng gỡ route này.</summary>
     public const string HarvestedProductsStats = "/api/harvested-products/stats";
-    /// <summary>GET <c>?account=&amp;sheet=&amp;from=&amp;to=&amp;afterRow=&amp;afterItemId=&amp;limit=</c> → 1 trang
-    /// <see cref="HarvestedRowsPage"/>: các liên kết trong dải [from..to] của ĐÚNG (account, sheet) (so khớp CHÍNH XÁC,
-    /// phân biệt hoa thường — như batch đã lưu) đã nối SP có dữ liệu, sắp theo (rowNo, itemId). from/to/rowNo là CHỈ SỐ
-    /// DÒNG NÉN theo Harvest, CÓ THỂ CŨ sau chèn/xoá dòng — chỉ để tra cứu/thống kê, KHÔNG dùng để đăng SP (dùng
-    /// <see cref="HarvestedProductsByItems"/>). Mỗi trang tối đa
-    /// <see cref="HarvestedProductLimits.MaxRowsPage"/>. Trang kế: gửi lại <c>afterRow</c>/<c>afterItemId</c> lấy từ
-    /// <c>next</c>; <c>next</c> null = hết. Thiếu account/sheet → 400 <c>account-sheet-required</c>; to &lt; from → 400
-    /// <c>bad-range</c>. Client: <c>HubClient.GetHarvestedRowsAsync</c> (workspace).</summary>
-    public const string HarvestedProductsRows = "/api/harvested-products/rows";
     /// <summary>POST body <see cref="HarvestedByItemsRequest"/> (≤ <see cref="HarvestedProductLimits.MaxByItems"/> itemId,
     /// trùng thì khử) → <see cref="HarvestedByItemsResponse"/>: SP có dữ liệu kèm raw (JSON lồng); id chưa có thì không
     /// trả. Thiếu itemIds → 400 <c>item-ids-required</c>; quá trần → 400 <c>too-many-ids</c>; mảng rỗng → 200 rỗng.
@@ -156,6 +99,10 @@ public static class HubRoutes
     /// được ghi từ lúc lượt bắt đầu → đặt <c>gone_at</c>; thiếu phần → 409 <c>sync-incomplete</c>. Lỗi body → 400 (<c>sync-id</c>,
     /// <c>part</c>, <c>items-required</c>, <c>too-many-items</c>, <c>complete-statuses</c>, <c>bad-item</c> kèm <c>index</c> +
     /// <c>reason</c>) — cả phần không ghi gì.</item>
+    /// <item>Đọc dần (app check đơn): <c>sync</c> nhận thêm <see cref="SellerShopSyncRequest.ObservedAgeMs"/> (tuổi của lúc đọc, mili giây; Hub tính observedAt = now() − tuổi; bỏ qua SP mất / gỡ cứng sau lúc đó, trả <c>skipped</c>; sai tuổi → 400 <c>observed-age</c>);
+    /// <c>POST {shopId}/doc-dan-chot</c> body <see cref="SellerShopDocDanChotRequest"/> → <see cref="SellerShopDocDanChotResponse"/>: lệnh CHỐT riêng, đánh mất theo DANH SÁCH id đích danh
+    /// và ghi <c>last_sync_at = asOf</c> (asOf = now() − <see cref="SellerShopDocDanChotRequest.AsOfAgeMs"/>), một transaction (dọn luôn các lượt <c>sync</c> bỏ dở quá 2 ngày của shop), khoá dòng shop (<c>SELECT … FOR UPDATE</c>); 404 <c>shop-unknown</c>, 409 <c>hub-newer</c> (kèm <c>lastSyncAt</c>), 400 <c>sync-id</c> /
+    /// <c>as-of</c> / <c>gone-ids</c> / <c>too-many-gone-ids</c> / <c>complete-statuses</c> — xem <see cref="SellerShopDocDanChotErrors"/>.</item>
     /// <item><c>GET {shopId}/products?status=&amp;includeGone=&amp;afterItemId=&amp;limit=</c> → <see cref="SellerShopProductsPage"/>.</item>
     /// <item><c>POST {shopId}/by-sku</c> body <see cref="SellerShopBySkuRequest"/> → <see cref="SellerShopBySkuResponse"/>: SP khớp SKU
     /// (trim, không phân biệt hoa thường), KỂ CẢ SP đã mất (quá trần → 400 <c>too-many-skus</c>).</item>
@@ -181,7 +128,7 @@ public static class HubRoutes
     /// 409 <c>days-too-short</c> (yêu cầu cũ có Days &lt; MinDeleteDays) / <c>orders-shop-not-linked</c> / <c>orders-shop-changed</c> (ghép đã đổi so với lúc tạo) / <c>sales-data-warning</c>, các 409 này KHÔNG trả <c>Items</c>);
     /// <c>GET {shopId}/delete-requests/unconfirmed</c> → <see cref="SellerShopDeleteUnconfirmed"/> (yêu cầu <c>unconfirmed</c> gần nhất + id đã gửi lệnh xoá; 404 <c>no-unconfirmed-delete-request</c>);
     /// <c>POST {shopId}/delete-requests</c> với <c>mergeWithPending=true</c>: gộp phần SP MỚI với phần CÒN LẠI (chưa có kết quả) của yêu cầu pending đang chờ thành yêu cầu mới (cũ → <c>cancelled</c> "đã gộp vào #N"); <c>confirmedCount</c> = tổng của tập gộp.
-    /// <c>POST {shopId}/delete-requests/{id}/progress</c> (check đơn báo từng lô; app Upload không gọi).
+    /// <c>POST {shopId}/delete-requests/{id}/progress</c> body <see cref="SellerShopDeleteProgressRequest"/> → <see cref="SellerShopDeleteProgressResponse"/> (check đơn báo từng lô; yêu cầu vẫn <c>pending</c> tới khi mọi SP có kết quả; 409 khi bên khác giữ chỗ / không còn pending).
     /// <c>POST {shopId}/delete-requests/{id}/result</c> body <see cref="SellerShopDeleteResultRequest"/> → <see cref="SellerShopDeleteResultResponse"/>
     /// (<c>verified=true</c>: gỡ hẳn dòng SP đã xoá, → <c>done</c>; <c>verified=false</c>: chỉ ghi <c>attempted</c>, → <c>unconfirmed</c>, không gỡ dòng; gửi lại vô hại;
     /// 404 <c>delete-request-not-found</c>, 400 <c>ids-overlap</c> / <c>too-many-items</c>);
@@ -191,7 +138,8 @@ public static class HubRoutes
     /// Client: <c>HubClient.SyncSellerShopAsync</c> / <c>GetSellerShopsAsync</c> / <c>GetSellerShopProductsAsync</c> /
     /// <c>GetSellerShopBySkuAsync</c> / <c>SetSellerShopOrdersShopAsync</c> / <c>GetSellerShopSalesAsync</c> /
     /// <c>GetSellerShopOrdersShopsAsync</c> / <c>CreateSellerShopDeleteRequestAsync</c> / <c>GetSellerShopDeleteCurrentAsync</c> /
-    /// <c>CancelSellerShopDeleteRequestAsync</c> (workspace); extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
+    /// <c>CancelSellerShopDeleteRequestAsync</c> (workspace); đọc dần (app check đơn, suite): <c>HubClient.ChotDocDanSellerShopAsync</c> + <c>SyncSellerShopAsync</c> (kèm <c>observedAt</c>);
+    /// extension <c>workspace/extensions/shopee-seller-sync</c>.</summary>
     public const string SellerShops = "/api/seller-shops";
 
     /// <summary>GET → <see cref="SellerShopOrdersShopListResponse"/>: các shop bên app check đơn (id, tên, username của bảng <c>shops</c> trên
@@ -208,7 +156,7 @@ public static class HubRoutes
     // ── Gương danh bạ tài khoản Đơn hàng + lệnh hub → suất đơn hàng ──
     /// <summary>Client đẩy GƯƠNG danh bạ tài khoản Đơn hàng của máy mình (login + shop con + trạng thái phiên +
     /// 3 ô đăng nhập từ 11/08/2026; KHÔNG cookie). Hub thay TOÀN BỘ danh bạ của đúng máy đó — trừ 3 ô đăng nhập,
-    /// nơi ô rỗng không xoá giá trị đang giữ. Như app cũ, CỐ Ý nằm ngoài tiền tố
+    /// nơi ô rỗng không xoá giá trị đang giữ. CỐ Ý nằm ngoài tiền tố
     /// <c>config/</c> nên không dính chặn <c>AllowClientConfigPush</c>.</summary>
     public const string OrdersAccounts = "/orders/accounts";
 
@@ -242,6 +190,10 @@ public static class HubRoutes
     public const string Orders = "/api/orders";
     public const string OrdersStats = "/api/orders/stats";
     public const string OrdersPush = "/api/orders/push";
+    /// <summary>POST — app check đơn báo số SP đang đăng / hạn mức của MỘT shop (<see cref="OrdersShopProductCountRequest"/>). Cùng khoá shop + cùng quyền "Client" như <see cref="OrdersPush"/>.</summary>
+    public const string OrdersShopProductCount = "/api/orders/shop-product-count";
+    /// <summary>POST — app check đơn báo vừa GHÉ một shop (<see cref="OrdersShopVisitRequest"/>): nguồn của cờ "shop đang trong vòng check đơn" (<see cref="SellerShopOrdersShop.LastVisitAt"/>). Quyền "Client".</summary>
+    public const string OrdersShopVisit = "/api/orders/shop-visit";
     /// <summary>Client đẩy file phiếu PDF (base64, lô ≤5) của các đơn ĐÃ lên hub → hub lưu đĩa + đặt slip_at.</summary>
     public const string OrdersSlip = "/api/orders/slip";
     /// <summary>Client báo sự kiện lỗi app (vd. không đặt được địa chỉ) → Hub quyết định gửi webhook lỗi app.</summary>

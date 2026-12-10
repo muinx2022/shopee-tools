@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Shopee.Core.Coordination;
 
 /// <summary>
@@ -10,21 +12,40 @@ public static class CoordinationRuntime
 {
     public static HubClient? Client { get; private set; }
 
-    /// <summary>Nhịp sống của SUẤT ĐƠN HÀNG. null = chưa cấu hình Hub.</summary>
+    /// <summary>Nhịp sống của SUẤT ĐƠN HÀNG. null = chưa cấu hình Hub (hoặc <see cref="ClientOnly"/>).</summary>
     public static OrdersSlotHeartbeat? OrdersSlot { get; private set; }
 
     /// <summary>true nếu máy này đã kết nối tới một Hub (hub-mode tại chỗ hoặc client).</summary>
     public static bool Active => Client is not null;
 
+    /// <summary>true → <see cref="Init"/> (và <see cref="Reconnect"/>) chỉ dựng <see cref="Client"/> (không suất đơn hàng,
+    /// không heartbeat máy). Đặt MỘT lần lúc khởi động, trước lần init đầu (app Harvest / Product Man). Mặc định false.</summary>
+    public static bool ClientOnly { get; set; }
+
+    private static HubClientConfigStore? _clientStore;
+
+    /// <summary>Kho cấu hình client→Hub mà init / <see cref="Reconnect"/> đọc. Mặc định <see cref="HubClientConfigStore.Shared"/>;
+    /// app Harvest / Product Man đặt kho RIÊNG (<c>harvest\hub-client.json</c>) MỘT lần lúc khởi động, trước init.
+    /// Gán null = về mặc định.</summary>
+    [AllowNull]
+    public static HubClientConfigStore ClientStore
+    {
+        get => _clientStore ?? HubClientConfigStore.Shared;
+        set => _clientStore = value;
+    }
+
     /// <summary>
-    /// Khởi tạo điều phối client: <see cref="Client"/> (nếu Hub đã cấu hình) rồi <see cref="InitOrdersSlot"/>.
-    /// Dùng cả lúc khởi động lẫn lúc <see cref="Reconnect"/>.
+    /// Khởi tạo điều phối client: <see cref="Client"/> (nếu Hub đã cấu hình) rồi <see cref="InitOrdersSlot"/> (bỏ qua khi
+    /// <see cref="ClientOnly"/>). Dùng cả lúc khởi động lẫn lúc <see cref="Reconnect"/>.
     /// </summary>
     public static void Init()
     {
         InitClientOnlyFromConfig();
-        InitOrdersSlot();
+        if (!ClientOnly) InitOrdersSlot();
     }
+
+    /// <summary>Tên cũ của <see cref="Init"/> (app Harvest / Product Man gọi bằng tên này).</summary>
+    public static void InitForCurrentMode() => Init();
 
     /// <summary>
     /// Khởi tạo CHỈ <see cref="Client"/> (đẩy đơn/phiếu/+1-đã-bán lên Hub). Việc ĐĂNG KÝ MÁY đi qua
@@ -52,14 +73,25 @@ public static class CoordinationRuntime
         OrdersSlot = new OrdersSlotHeartbeat(client, MachineIdentity.Shared.MachineId);
     }
 
+    /// <summary>GĐ7: URL / token / mã máy Hub mà app đang dùng — app Harvest truyền cho extension <c>shopee-harvest</c> để
+    /// extension TỰ đẩy SP lên Hub (cùng token chung). null = chưa nối Hub. Đọc tươi mỗi lần (Reconnect đổi cấu hình giữa
+    /// chừng vẫn đúng). KHÔNG ghi giá trị này ra log.</summary>
+    public static Harvest.HarvestHubAccess? HarvestHubAccess()
+    {
+        if (Client is null) return null;
+        var cfg = ResolveClientConfig();
+        if (!cfg.IsConfigured || string.IsNullOrWhiteSpace(cfg.ApiToken)) return null;
+        return new Harvest.HarvestHubAccess(cfg.BaseUrl.TrimEnd('/'), cfg.ApiToken, MachineIdentity.Shared.MachineId);
+    }
+
     /// <summary>Cấu hình client→Hub đang dùng: máy này là Hub → trỏ thẳng localhost (nhanh, khỏi vòng qua
-    /// tunnel); ngược lại dùng cấu hình client đã lưu.</summary>
+    /// tunnel); ngược lại dùng cấu hình client đã lưu (<see cref="ClientStore"/>).</summary>
     private static HubClientConfig ResolveClientConfig()
     {
         var srv = HubServerConfigStore.Shared.Current;
         return srv.Enabled && !string.IsNullOrWhiteSpace(srv.ApiToken)
             ? new HubClientConfig { Enabled = true, BaseUrl = $"http://localhost:{srv.Port}", ApiToken = srv.ApiToken }
-            : HubClientConfigStore.Shared.Current;
+            : ClientStore.Current;
     }
 
     /// <summary>

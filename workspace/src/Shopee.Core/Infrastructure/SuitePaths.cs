@@ -1,19 +1,34 @@
 namespace Shopee.Core.Infrastructure;
 
 /// <summary>
-/// Vị trí dữ liệu dùng chung của Shopee Workspace. Mọi dữ liệu người dùng (settings, profile, file
-/// kết quả) nằm dưới <see cref="Root"/> = %AppData%\ShopeeBackend\Workspace\&lt;module&gt; để không bị xoá khi
-/// build lại, và để các module chia sẻ một gốc thống nhất.
+/// Vị trí dữ liệu dùng chung của các app Shopee. Mọi dữ liệu người dùng (settings, profile, file
+/// kết quả) nằm dưới <see cref="Root"/> để không bị xoá khi build lại, và để các module chia sẻ một gốc thống nhất.
+/// Gốc phụ thuộc EXE CHỦ (tạm thời, trong lúc gộp app — xem <see cref="IsWorkspaceRoot"/>): app Suite =
+/// <c>%AppData%\ShopeeSuite</c>; app Harvest / Product Man cũ = <c>%AppData%\ShopeeBackend\Workspace</c>.
 /// </summary>
 public static class SuitePaths
 {
+    /// <summary>Tên knob trong <c>runtimeconfig.json</c> (csproj: <c>&lt;RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" /&gt;</c>).</summary>
+    public const string DataRootKnob = "Shopee.DataRoot";
+
     /// <summary>
-    /// %AppData%\ShopeeBackend\Workspace — gốc kho dữ liệu của app này. Nếu có file <c>data-dir.txt</c> đặt CẠNH .exe
-    /// và chứa một đường dẫn, dùng <c>&lt;đường dẫn đó&gt;\ShopeeBackend\Workspace</c> làm gốc — cho phép một bản app
+    /// true = exe chủ chọn gốc dữ liệu kiểu Workspace (<c>%AppData%\ShopeeBackend\Workspace</c>: app Harvest / Product Man cũ và
+    /// các test của chúng — csproj khai knob <see cref="DataRootKnob"/> = <c>Workspace</c>). false (mặc định) = gốc Suite
+    /// (<c>%AppData%\ShopeeSuite</c>). Đọc MỘT lần; phải đứng TRƯỚC <see cref="Root"/> trong file (thứ tự khởi tạo static).
+    /// </summary>
+    public static bool IsWorkspaceRoot { get; } =
+        string.Equals(AppContext.GetData(DataRootKnob) as string, "Workspace", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gốc kho dữ liệu của app này: <c>%AppData%\ShopeeSuite</c> (Suite) hoặc <c>%AppData%\ShopeeBackend\Workspace</c>
+    /// (<see cref="IsWorkspaceRoot"/>). Nếu có file <c>data-dir.txt</c> đặt CẠNH .exe và chứa một đường dẫn, dùng
+    /// <c>&lt;đường dẫn đó&gt;\ShopeeSuite</c> (hoặc <c>\ShopeeBackend\Workspace</c>) làm gốc — cho phép một bản app
     /// khác (vd bản "sync") giữ kho dữ liệu RIÊNG, KHÔNG đụng dữ liệu của bản gốc. Đường dẫn tương đối
     /// được tính theo thư mục .exe; marker lỗi/trống → quay về %AppData%.
     /// </summary>
-    public static string Root { get; } = Path.Combine(ResolveAppDataBase(), "ShopeeBackend", "Workspace");
+    public static string Root { get; } = IsWorkspaceRoot
+        ? Path.Combine(ResolveAppDataBase(), "ShopeeBackend", "Workspace")
+        : Path.Combine(ResolveAppDataBase(), "ShopeeSuite");
 
     /// <summary>
     /// %AppData%\ShopeeBackend\Data\shopee_data.db — DB chung với ShopeeBackend.

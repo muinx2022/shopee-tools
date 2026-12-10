@@ -6,7 +6,7 @@ namespace Shopee.Core.Coordination;
 /// path tương đối gốc "/". Endpoint có tham số động (file theo tên, log theo query) chỉ để phần TĨNH ở đây,
 /// caller tự nối phần động.
 /// </summary>
-public static class HubRoutes
+public static partial class HubRoutes
 {
     public const string Health = "/health";
 

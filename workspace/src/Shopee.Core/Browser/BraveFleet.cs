@@ -296,7 +296,7 @@ public static class BraveFleet
     {
         try
         {
-            var procs = SoleAppPeerNames.SelectMany(Process.GetProcessesByName).ToArray();
+            var procs = (SuitePaths.IsWorkspaceRoot ? SoleAppPeerNames : SuiteOnlyPeerNames).SelectMany(Process.GetProcessesByName).ToArray();
             try { return procs.Length <= 1; }
             finally { foreach (var p in procs) p.Dispose(); }
         }
@@ -309,11 +309,16 @@ public static class BraveFleet
     internal static readonly string[] SoleAppPeerNames =
         ["ShopeeWorkspace", "ShopeeScrape", "ShopeeUpdate", "ShopeeSuite", "ShopeeHarvest"];
 
+    /// <summary>Exe chủ gốc kiểu Suite (<see cref="SuitePaths.IsWorkspaceRoot"/> = false): chỉ đếm ShopeeSuite khác — đúng hành vi
+    /// của app Suite trước khi hai bản Core hợp nhất (Harvest / Product Man cũ dùng gốc dữ liệu RIÊNG, không chung persistent-data).</summary>
+    internal static readonly string[] SuiteOnlyPeerNames = ["ShopeeSuite"];
+
     private static bool IsSoleSweepInstance()
     {
         try
         {
-            var procs = SweepPeerProcessNames(ManagedRoot).SelectMany(Process.GetProcessesByName).ToArray();
+            var peers = SuitePaths.IsWorkspaceRoot ? SweepPeerProcessNames(ManagedRoot) : SuiteOnlyPeerNames;
+            var procs = peers.SelectMany(Process.GetProcessesByName).ToArray();
             try { return procs.Length <= 1; }
             finally { foreach (var p in procs) p.Dispose(); }
         }

@@ -1,34 +1,22 @@
-﻿using Shopee.Core.Accounts;
 using Shopee.Core.Browser;
 
 namespace Shopee.Core.Infrastructure;
 
 /// <summary>
-/// Dọn dẹp ĐĨA lúc khởi động app — chạy TỰ ĐỘNG trên mọi máy client (không cần dọn tay). Giải quyết việc
-/// ổ C đầy rất nhanh khi chạy Scrape nhiều Brave: profile Brave của app là BỀN (giữ cookie chống captcha)
-/// và không bao giờ bị xoá → cache phình + profile mồ côi tích tụ vô hạn.
+/// Dọn dẹp ĐĨA lúc khởi động app — chạy TỰ ĐỘNG trên mọi máy client (không cần dọn tay). BEST-EFFORT (mọi lỗi
+/// bị nuốt, không chặn khởi động):
+///  1) XOÁ RÁC DI SẢN: %AppData%\ShopeeStatApp\profiles (app cũ, không còn dùng).
+///  2) XOÁ file tạm ssck_*.db / mbr-*.ldb rò ở %TEMP% (di sản các module cũ).
+/// Profile trình duyệt của module Đơn hàng do <c>BraveFleet.StartupSweep</c> + lưới riêng của module lo.
 ///
-/// Ba nhóm việc, đều BEST-EFFORT (mọi lỗi bị nuốt, không chặn khởi động):
-///  1) DỌN CACHE mọi profile Brave của app (persistent-data, shared, check-account, app cũ) — xoá
-///     Default\Cache, Safe Browsing, component_crx_cache, GPU/shader cache… GIỮ cookie/đăng nhập.
-///  2) XOÁ PROFILE MỒ CÔI: thư mục theo account.Id không còn trong kho tài khoản (đã xoá/nhập lại → Id mới),
-///     và các bản clone lane "-p{n}" của app cũ (tạm thời, seed cookie mỗi lần chạy).
-///  3) XOÁ RÁC DI SẢN: %AppData%\ShopeeStatApp\profiles (app cũ, không còn dùng) + file tạm ssck_*.db rò ở %TEMP%.
-///
-/// AN TOÀN ĐA-INSTANCE: chỉ chạy khi đây là ShopeeWorkspace DUY NHẤT trên máy (các instance khác có thể đang
-/// mở Brave dùng chung persistent-data → không đụng cache/profile của chúng giữa chừng). Chạy trên luồng
-/// nền nên KHÔNG chặn UI khởi động dù phải duyệt hàng chục GB.
+/// AN TOÀN ĐA-INSTANCE: chỉ chạy khi đây là ShopeeSuite DUY NHẤT trên máy. Chạy trên luồng nền nên KHÔNG
+/// chặn UI khởi động.
 /// </summary>
 public static class StartupJanitor
 {
     /// <summary>Kênh log tuỳ chọn (best-effort).</summary>
     public static Action<string>? Notice { get; set; }
 
-    // ── Ngưỡng an toàn (chống xoá nhầm dữ liệu vừa tạo) ──
-    // Profile mồ côi (Id không còn trong kho): chỉ xoá nếu KHÔNG dùng > ngưỡng này. Để RỘNG (14 ngày) vì có
-    // luồng "gỡ tạm acc khỏi Hub rồi thêm lại cùng Id" (BackupService mirror) — cửa sổ ngắn sẽ xoá nhầm
-    // profile của acc chỉ tạm vắng, làm mất cookie login khi acc quay lại.
-    private static readonly TimeSpan OrphanMinAge = TimeSpan.FromDays(14);
     // Rác di sản ShopeeStatApp\profiles: app hiện KHÔNG ghi vào đó → quá 7 ngày coi như bỏ hẳn.
     private static readonly TimeSpan LegacyStaleAge = TimeSpan.FromDays(7);
     // File tạm ssck_*.db / mbr-*.ldb ở %TEMP%: quá 1 ngày là rò từ phiên trước.
@@ -39,9 +27,7 @@ public static class StartupJanitor
     private static Timer? _periodicTimer;
 
     /// <summary>Chạy NGAY 1 lần trên luồng nền, RỒI LẶP LẠI mỗi <paramref name="periodicHours"/> giờ. Idempotent
-    /// (gọi nhiều lần chỉ có tác dụng lần đầu), không ném. Lặp định kỳ là để máy client scrape qua NHIỀU ĐÊM
-    /// không tắt app vẫn được dọn cache/profile mồ côi giữa chừng — trước đây chỉ dọn lúc khởi động nên ổ vẫn
-    /// phình dần trong suốt phiên chạy dài.</summary>
+    /// (gọi nhiều lần chỉ có tác dụng lần đầu), không ném.</summary>
     public static void RunInBackground(double periodicHours = 8)
     {
         if (Interlocked.CompareExchange(ref _started, 1, 0) != 0)
@@ -51,8 +37,8 @@ public static class StartupJanitor
         _periodicTimer = new Timer(_ => RunGuarded(), null, period, period);
     }
 
-    // Bọc Run() với chốt chống CHỒNG NHỊP: một lần dọn có thể duyệt hàng chục GB, lâu hơn chu kỳ timer → bỏ
-    // nhịp nếu nhịp trước chưa xong (cùng cách RunMaintenance của BraveFleet). Nuốt lỗi, không chặn.
+    // Bọc Run() với chốt chống CHỒNG NHỊP: một lần dọn có thể lâu hơn chu kỳ timer → bỏ
+    // nhịp nếu nhịp trước chưa xong. Nuốt lỗi, không chặn.
     private static void RunGuarded()
     {
         if (Interlocked.CompareExchange(ref _runBusy, 1, 0) != 0) return;
@@ -64,93 +50,22 @@ public static class StartupJanitor
     /// <summary>Thực thi dọn dẹp (đồng bộ). Public để test/gọi tay được.</summary>
     public static void Run()
     {
-        // Đa-instance: nhường việc dọn cho instance duy nhất để không xoá cache/profile mà instance khác
-        // (dùng chung persistent-data) đang mở dở.
+        // Đa-instance: nhường việc dọn cho instance duy nhất để không xoá thứ mà instance khác đang dùng.
         if (!BraveFleet.IsSoleAppInstance())
         {
-            Notice?.Invoke("Bỏ qua dọn dẹp khởi động: có ShopeeWorkspace khác đang chạy.");
+            Notice?.Invoke("Bỏ qua dọn dẹp khởi động: có ShopeeSuite khác đang chạy.");
             return;
         }
 
-        var live = new HashSet<string>(
-            AccountStore.Shared.Accounts.Select(a => a.Id).Where(id => !string.IsNullOrWhiteSpace(id)),
-            StringComparer.OrdinalIgnoreCase);
-
-        // CHỐT AN TOÀN: chỉ xoá profile "mồ côi" theo Id khi kho tài khoản đọc được (khác rỗng). AccountStore.Load
-        // NUỐT mọi lỗi và để danh sách RỖNG khi accounts.json tạm không đọc được (AV khoá, đọc lỗi, chưa ghi
-        // xong…). Nếu vẫn xoá theo "không nằm trong live" khi live rỗng → xoá SẠCH mọi profile → mất toàn bộ
-        // cookie login → Shopee bắn captcha hàng loạt. Rỗng → chỉ dọn cache (an toàn), KHÔNG xoá profile.
-        var deleteOrphans = live.Count > 0;
-        if (!deleteOrphans)
-            Notice?.Invoke("Kho tài khoản rỗng/không đọc được → chỉ dọn cache, KHÔNG xoá profile mồ côi.");
-
         long freed = 0;
-        var persistent = SuitePaths.ModuleDir("persistent-data");
-        var shared = SuitePaths.ModuleDir("shared");
 
-        // 1) Profile SCRAPE (persistent-data\profiles) — key = account.Id. Dọn cache tất cả + xoá mồ côi.
-        freed += SweepAccountProfiles(Path.Combine(persistent, "profiles"), live, deleteOrphans);
-        // 2) Profile NGUỒN COOKIE (shared\profiles) — key = account.Id. Chỉ dùng để đọc cookie nên cache là
-        //    rác 100%; xoá cache + xoá mồ côi.
-        freed += SweepAccountProfiles(Path.Combine(shared, "profiles"), live, deleteOrphans);
-        // 3) Profile check-account (theo username) — CHỈ dọn cache, KHÔNG xoá cả profile (xem lý do ở hàm).
-        freed += PruneCheckAccountProfiles(Path.Combine(SuitePaths.Root, "check-account", "profiles"));
-        // 4) Rác di sản app cũ ShopeeStatApp\profiles (KHÔNG đụng tasks.db/settings.json).
+        // 1) Rác di sản app cũ ShopeeStatApp\profiles (KHÔNG đụng tasks.db/settings.json).
         freed += SweepLegacyStatProfiles();
-        // 5) File tạm rò ở %TEMP%.
+        // 2) File tạm rò ở %TEMP%.
         freed += SweepTempJunk();
 
         if (freed > 0)
             Notice?.Invoke($"🧹 Dọn dẹp khởi động: giải phóng ~{freed / (1024 * 1024)} MB trên đĩa.");
-    }
-
-    // ── Profile theo account.Id (persistent-data\profiles, shared\profiles) ──
-    private static long SweepAccountProfiles(string root, HashSet<string> liveIds, bool deleteOrphans)
-    {
-        if (!Directory.Exists(root)) return 0;
-        long freed = 0;
-        foreach (var dir in SafeEnumerateDirectories(root))
-        {
-            var id = Path.GetFileName(dir);
-            if (liveIds.Contains(id))
-            {
-                freed += BraveCachePolicy.PruneProfileCache(dir);
-            }
-            else if (deleteOrphans && Age(dir) > OrphanMinAge)
-            {
-                // Id không còn trong kho + đủ cũ → mồ côi (tk đã xoá hoặc nhập lại với Id mới). Xoá cả profile.
-                freed += BraveCachePolicy.DeleteDirBestEffort(dir);
-            }
-            else
-            {
-                // Không xoá mồ côi (kho rỗng/không chắc, hoặc profile còn mới) → vẫn dọn cache cho an toàn.
-                freed += BraveCachePolicy.PruneProfileCache(dir);
-            }
-        }
-        return freed;
-    }
-
-    // ── check-account\profiles (theo username): CHỈ dọn cache, KHÔNG xoá cả profile ──
-    // Profile ở đây là BẢN LOGIN DUY NHẤT của tk đã check OK, cho tới khi user bấm "Lưu vào kho chung"
-    // (SaveToShared copy cookie sang shared RỒI mới xoá nguồn). Nếu xoá theo tuổi ở đây sẽ mất cookie của tk
-    // OK CHƯA kịp lưu → khi lưu thấy thiếu profile → phải check lại → login mới → captcha (đúng thứ cần tránh).
-    // Bản đã lưu thì nguồn đã bị SaveToShared xoá ngay nên không tích tụ; phần còn lại prune cache là đủ nhẹ.
-    private static long PruneCheckAccountProfiles(string root)
-    {
-        if (!Directory.Exists(root)) return 0;
-        long freed = 0;
-        foreach (var dir in SafeEnumerateDirectories(root))
-            freed += BraveCachePolicy.PruneProfileCache(dir);
-        return freed;
-    }
-
-    private static long PruneAllProfileCaches(string root)
-    {
-        if (!Directory.Exists(root)) return 0;
-        long freed = 0;
-        foreach (var dir in SafeEnumerateDirectories(root))
-            freed += BraveCachePolicy.PruneProfileCache(dir);
-        return freed;
     }
 
     // ── Rác di sản %AppData%\ShopeeStatApp\profiles (app cũ standalone; suite hiện KHÔNG ghi vào đây) ──

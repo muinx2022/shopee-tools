@@ -2,7 +2,7 @@ namespace Shopee.Core.Infrastructure;
 
 /// <summary>
 /// Đọc/ghi file JSON kiểu "kho cấu hình" — gom đúng MỘT khuôn vốn bị chép ở 13 store của suite
-/// (accounts.json, bigseller.json, machine.json, op-progress.json…):
+/// (accounts.json, app cũ, machine.json, op-progress.json…):
 /// <list type="bullet">
 ///   <item>ĐỌC: thiếu file / đọc lỗi / JSON hỏng → trả <c>null</c>, KHÔNG ném — store tự quyết định
 ///   giá trị thay thế (danh sách rỗng, config mặc định…).</item>
@@ -55,7 +55,7 @@ public static class JsonAtomicFile
     /// của nó rồi mới ghi file NGOÀI lock (AiConfigStore, HubClientConfigStore, HubServerConfigStore) —
     /// giữ đúng thứ tự vốn có thay vì kéo cả lượt ghi đĩa vào trong lock.
     /// Tên file tạm DUY NHẤT theo pid+guid + retry <c>File.Move</c> — cùng bài với
-    /// <c>BigSellerCookieEngine.WriteAtomic</c>. Trước đây mọi store dùng chung tên cố định
+    /// mã cũ. Trước đây mọi store dùng chung tên cố định
     /// <c>&lt;file&gt;.tmp</c>: app chạy song song nhiều tiến trình (shortcut <c>--mode</c>) thì 2 tiến trình
     /// giẫm lên cùng một file tạm ⇒ bên này Move xong bên kia mất file ⇒ Save trả false ⇒ caller
     /// (vd <c>AccountStore.Add</c>) HOÀN TÁC dù dữ liệu đã ghi được. Tmp mồ côi bị xoá khi ghi hỏng.
@@ -73,7 +73,7 @@ public static class JsonAtomicFile
             for (var attempt = 0; ; attempt++)
             {
                 try { File.Move(tmp, path, overwrite: true); return true; }
-                // Số lần/nhịp retry lấy y theo BigSellerCookieEngine.WriteAtomic, NHƯNG bắt rộng hơn: khi 2
+                // Số lần/nhịp retry lấy y theo app cũ, NHƯNG bắt rộng hơn: khi 2
                 // tiến trình thay cùng một đích, Windows trả ACCESS_DENIED (⇒ UnauthorizedAccessException)
                 // chứ KHÔNG phải IOException — chỉ bắt IOException là retry chết đúng lúc cần nhất
                 // (test Save_HaiLuongCungGhiMotFile_* đỏ ngay). WriteAtomic đang dính đúng lỗ này.

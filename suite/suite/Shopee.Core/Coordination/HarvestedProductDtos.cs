@@ -6,7 +6,7 @@ namespace Shopee.Core.Coordination;
 // gửi lại cùng hash = SP không đổi → Hub không ghi lại, không tăng harvest_count.
 
 /// <summary>Giới hạn của <see cref="HubRoutes.HarvestedProductsBatch"/>.</summary>
-public static class HarvestedProductLimits
+public static partial class HarvestedProductLimits
 {
     /// <summary>Số SP tối đa mỗi lần đẩy — quá thì Hub trả 400 CẢ request (client phải tự chia lô).</summary>
     public const int MaxBatch = 50;

@@ -1268,7 +1268,7 @@ public sealed class HarvestAppTests
         Assert.True(app.IndexOf("CoordinationRuntime.ClientStore = ", StringComparison.Ordinal)
                     < app.IndexOf("CoordinationRuntime.InitForCurrentMode();", StringComparison.Ordinal));
         var rt = Src(Path.Combine("src", "Shopee.Core", "Coordination", "CoordinationRuntime.cs"));
-        Assert.Contains("InitClientOnlyFromConfig();", Between(rt, "if (ClientOnly)", "var mode ="));
+        Assert.Contains("InitClientOnlyFromConfig();", Between(rt, "public static void Init()", "if (!ClientOnly) InitOrdersSlot();"));   // ClientOnly: chỉ dựng client, bỏ suất đơn hàng
         Assert.Equal(Path.Combine(Shopee.Core.Infrastructure.SuitePaths.ModuleDir("harvest"), "hub-client.json"),
             Modules.Harvest.HarvestHubPort.Store.FilePath);
         Assert.NotEqual(Shopee.Core.Infrastructure.SuitePaths.RootFile("hub-client.json"), Modules.Harvest.HarvestHubPort.Store.FilePath);

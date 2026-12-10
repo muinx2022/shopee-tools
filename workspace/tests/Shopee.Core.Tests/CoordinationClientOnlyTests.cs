@@ -5,7 +5,7 @@ namespace Shopee.Core.Tests;
 
 /// <summary>
 /// GĐ7.1 — app Harvest: init Hub CHỈ-CLIENT (<see cref="CoordinationRuntime.ClientOnly"/>) với kho cấu hình Hub RIÊNG
-/// (<see cref="CoordinationRuntime.ClientStore"/>, <c>harvest\hub-client.json</c>). Không dựng <see cref="HttpCoordinationHub"/>
+/// (<see cref="CoordinationRuntime.ClientStore"/>, <c>harvest\hub-client.json</c>). Không dựng HttpCoordinationHub
 /// (không heartbeat / poll /fleet / lease / kéo cấu hình cũ), không suất đơn hàng, cả lúc khởi động lẫn lúc nối lại; lưu cấu
 /// hình Harvest không tạo / sửa <c>hub-client.json</c> chung của app Scrape / Update. Test đổi static → reset ở finally.
 /// (Core.Tests có <c>data-dir.txt</c> → SuitePaths là thư mục test, không đụng %AppData% thật.)
@@ -56,7 +56,6 @@ public sealed class CoordinationClientOnlyTests : IDisposable
     private static void AssertClientOnly()
     {
         Assert.NotNull(CoordinationRuntime.Client);
-        Assert.Null(CoordinationRuntime.Hub);
         Assert.Same(NoOpCoordinationHub.Instance, Coordination.Coordination.Hub);
         Assert.Null(CoordinationRuntime.OrdersSlot);
     }

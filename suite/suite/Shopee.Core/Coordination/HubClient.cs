@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -9,7 +10,7 @@ namespace Shopee.Core.Coordination;
 /// Client HTTP gọi tới Hub (qua Cloudflare Tunnel). Gửi sẵn header X-Api-Token + X-Machine-Id.
 /// Timeout ngắn để phát hiện offline nhanh; lỗi mạng → ném exception cho lớp trên xử lý (chặn việc).
 /// </summary>
-public sealed class HubClient : IDisposable
+public sealed partial class HubClient : IDisposable
 {
     private readonly HttpClient _http;
     /// <summary>Client riêng cho endpoint TẢI/ĐẨY dữ liệu KHỐI LỚN (kho gộp Search) — timeout dài, vì 8s của
@@ -18,12 +19,20 @@ public sealed class HubClient : IDisposable
     private readonly string _machineId;
     public string BaseUrl { get; }
 
-    public HubClient(HubClientConfig cfg, string machineId)
+    public HubClient(HubClientConfig cfg, string machineId) : this(cfg, machineId, null) { }
+
+    /// <summary>Cho TEST: mọi request đi qua <paramref name="handler"/> giả (null = handler mặc định như bản thường).
+    /// Handler dùng chung cho 2 client nên không để HttpClient tự dispose nó.</summary>
+    internal HubClient(HubClientConfig cfg, string machineId, HttpMessageHandler? handler)
     {
         BaseUrl = (cfg.BaseUrl ?? "").TrimEnd('/');
         _machineId = machineId ?? "";
-        _http = new HttpClient { BaseAddress = new Uri(BaseUrl), Timeout = TimeSpan.FromSeconds(8) };
-        _bulkHttp = new HttpClient { BaseAddress = new Uri(BaseUrl), Timeout = TimeSpan.FromMinutes(5) };
+        _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        _http.BaseAddress = new Uri(BaseUrl);
+        _http.Timeout = TimeSpan.FromSeconds(8);
+        _bulkHttp = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        _bulkHttp.BaseAddress = new Uri(BaseUrl);
+        _bulkHttp.Timeout = TimeSpan.FromMinutes(5);
         if (!string.IsNullOrWhiteSpace(cfg.ApiToken))
         {
             _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Api-Token", cfg.ApiToken);
@@ -41,6 +50,9 @@ public sealed class HubClient : IDisposable
     public Task LeaveAsync(string? slotId = null, CancellationToken ct = default)
         => PostAsync(HubRoutes.MachineLeave, new MachineLeaveRequest(string.IsNullOrEmpty(slotId) ? _machineId : slotId), ct);
 
+    /// <summary>Báo Hub xoá máy này khỏi danh sách (khi người dùng chủ động Ngắt kết nối) — id máy, không phải id suất.</summary>
+    public Task LeaveAsync(CancellationToken ct) => LeaveAsync(null, ct);
+
     public async Task<bool> PingAsync(CancellationToken ct = default)
     {
         try { return (await _http.GetAsync(HubRoutes.Health, ct)).IsSuccessStatusCode; }
@@ -56,9 +68,6 @@ public sealed class HubClient : IDisposable
     }
     public Task ReleaseAccountsAsync(AccountReleaseRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.AccountsRelease, req, ct);
     public Task HeartbeatAccountsAsync(AccountReleaseRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.AccountsHeartbeat, req, ct);
-
-    // ── Log lên Hub (HubLog) ──
-    public Task AppendLogAsync(AppendLogRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.Logs, req, ct);
 
     // ── Nhịp máy + bảng ──
     /// <summary>Gửi nhịp máy; TRẢ VỀ phản hồi (kênh Hub đẩy lệnh xuống client, vd lệnh update app). Lỗi HTTP/mạng
@@ -87,6 +96,13 @@ public sealed class HubClient : IDisposable
         r.EnsureSuccessStatusCode();
         return true;
     }
+
+    // ── Log tập trung (tab Log gom log nhiều máy) ──
+    public Task AppendLogAsync(AppendLogRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.Logs, req, ct);
+    public async Task<List<LogEntry>> LogsAsync(long after, int max, CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<List<LogEntry>>($"{HubRoutes.Logs}?after={after}&max={max}", ct) ?? [];
+    public async Task ClearLogsAsync(CancellationToken ct = default)
+    { var r = await _http.PostAsync(HubRoutes.LogsClear, null, ct); r.EnsureSuccessStatusCode(); }
 
     // ── Cấu hình dùng chung module Đơn hàng (khối GSheet) ──
     // Dùng _http (control-plane 8s): payload chỉ 2 chuỗi. GET trả null khi hub CŨ chưa có route (404 →
@@ -219,99 +235,264 @@ public sealed class HubClient : IDisposable
         return await r.Content.ReadFromJsonAsync<OrdersPushResult>(ct);
     }
 
-    /// <summary>Dữ liệu thống kê đơn dùng chung từ Hub cho khoảng <c>[fromUtc, toUtcExclusive)</c> — hai MỐC UTC
-    /// client tính SẴN từ ngày địa phương người dùng, gửi dạng ISO-8601 "o" (hub không suy diễn múi giờ). Trả null
-    /// nếu hub không phản hồi / route chưa có / hub CŨ chỉ hiểu ?from=&amp;to= (BadRequest); client sẽ fallback
-    /// local. Huỷ CHỦ ĐỘNG (ct) thì ném tiếp. Dùng _http vì payload nhỏ.</summary>
-    public async Task<SharedOrderStatistics?> GetOrderStatisticsAsync(DateTime fromUtc, DateTime toUtcExclusive, string? shopLogin, CancellationToken ct = default)
+    // ── Kho dữ liệu SP Harvest: hỏi SP nào ĐÃ có dữ liệu còn hạn (app Harvest bỏ qua, không mở trang) ──
+    /// <summary>Hỏi <see cref="HubRoutes.HarvestedProductsKnown"/>: tự khử trùng + bỏ id ≤ 0, chia lô
+    /// <see cref="HarvestedKnownLimits.MaxItems"/>, gộp kết quả (itemId → mốc lấy gần nhất). id không có trong kết quả = Hub
+    /// chưa có hoặc đã quá hạn <paramref name="maxAgeDays"/>. Dùng _http (body nhỏ, không raw). Lỗi: non-2xx →
+    /// HttpRequestException; body không đọc được → InvalidOperationException. Một lô hỏng là ném cả lời gọi — caller (Harvest)
+    /// khi đó chỉ dựa vào dữ liệu cục bộ, không được coi phần đã hỏi được là đủ.</summary>
+    public async Task<Dictionary<long, DateTimeOffset>> GetHarvestedKnownAsync(IEnumerable<long> itemIds, int maxAgeDays,
+        CancellationToken ct = default)
     {
-        try
+        var known = new Dictionary<long, DateTimeOffset>();
+        foreach (var lo in itemIds.Where(i => i > 0).Distinct().Chunk(HarvestedKnownLimits.MaxItems))
         {
-            var url = $"{HubRoutes.OrdersStats}?fromUtc={Uri.EscapeDataString(fromUtc.ToString("o", CultureInfo.InvariantCulture))}"
-                + $"&toUtc={Uri.EscapeDataString(toUtcExclusive.ToString("o", CultureInfo.InvariantCulture))}";
-            if (!string.IsNullOrWhiteSpace(shopLogin))
-            {
-                url += $"&shop={Uri.EscapeDataString(shopLogin)}";
-            }
-            return await _http.GetFromJsonAsync<SharedOrderStatistics>(url, ct);
+            using var r = await _http.PostAsJsonAsync(HubRoutes.HarvestedProductsKnown, new HarvestedKnownRequest([.. lo], maxAgeDays), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<HarvestedKnownResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho known.");
+            foreach (var it in body.Items ?? []) known[it.ItemId] = it.HarvestedAt;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch { return null; }
+        return known;
     }
 
-    /// <summary>Số đơn ĐÃ "chuẩn bị hàng" theo shop trong ĐÚNG một ngày (<paramref name="day"/> = <c>yyyy-MM-dd</c>
-    /// giờ địa phương của máy chuẩn bị đơn) — nguồn cho cột "Chuẩn bị hàng" tab "Kết quả". Trả list RỖNG = hub bảo
-    /// ngày đó chưa shop nào có đơn; trả null = KHÔNG lấy được (offline / timeout / hub CŨ chưa có route) → caller
-    /// GIỮ số cục bộ. Dùng _http (control-plane 8s) như các truy vấn UI khác, KHÔNG _bulkHttp.</summary>
-    public async Task<IReadOnlyList<PrepareStatItem>?> GetPrepareStatsAsync(string day, CancellationToken ct = default)
+    // ── Kho dữ liệu SP Harvest: đẩy lô SP đã cào (outbox → Hub) ──
+    // Dùng _bulkHttp (timeout dài): lô ≤50 SP × 60–120 KB JSON ≈ vài MB qua tunnel. KHÔNG ném theo mã HTTP — worker
+    // outbox cần phân biệt 400 batch-too-large / 400 khác / 413 / 500 / 503 / 401 để chọn hành động; chỉ lỗi MẠNG
+    // (HttpRequestException) và timeout (TaskCanceledException khi ct chưa huỷ) mới ném.
+    /// <summary>POST lô lên <see cref="HubRoutes.HarvestedProductsBatch"/>. Trả mã HTTP; <c>Body</c> = phản hồi đã parse
+    /// khi 2xx (null nếu body không đọc được); <c>ErrorCode</c> = trường <c>error</c> trong body JSON của phản hồi lỗi
+    /// (vd <c>batch-too-large</c>, <c>client-now</c>, <c>pg-not-ready</c>) nếu có.</summary>
+    public async Task<(HttpStatusCode Status, HarvestedProductBatchResponse? Body, string? ErrorCode)> PostHarvestedBatchAsync(
+        HarvestedProductBatchRequest request, CancellationToken ct = default)
     {
+        using var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.HarvestedProductsBatch, request, ct);
+        if (r.IsSuccessStatusCode)
+        {
+            try { return (r.StatusCode, await r.Content.ReadFromJsonAsync<HarvestedProductBatchResponse>(ct), null); }
+            catch (JsonException) { return (r.StatusCode, null, null); }
+            catch (NotSupportedException) { return (r.StatusCode, null, null); }
+        }
+        string? code = null;
         try
         {
-            return await _http.GetFromJsonAsync<List<PrepareStatItem>>(
-                $"{HubRoutes.PrepareStats}?day={Uri.EscapeDataString(day)}", ct);
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String)
+                code = e.GetString();
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } // huỷ CHỦ ĐỘNG → cho xuyên
-        catch { return null; }
+        catch (JsonException) { /* body không phải JSON (proxy/Cloudflare) → không có mã */ }
+        return (r.StatusCode, null, code);
     }
 
-    // ── Phiếu in: client đẩy LÔ file phiếu PDF (base64, ≤5) của các đơn ĐÃ lên hub → hub lưu đĩa + set slip_at.
-    // Dùng _bulkHttp (timeout dài): lô ≤5 PDF ~1,5MB qua tunnel. Hub CŨ (chưa có route) → 404 →
-    // EnsureSuccessStatusCode ném → hook OrdersModuleHost bắt trả null → không mark, thử lại lượt sau (an toàn).
-    public async Task<OrdersSlipPushResult?> PushOrderSlipsAsync(OrdersSlipPushRequest req, CancellationToken ct = default)
+    // ── Kho dữ liệu SP Harvest: ĐỌC theo itemId (đường bước đăng SP lên Shopee dùng) ──
+    /// <summary>Đọc SP đã harvest theo danh sách itemId qua <see cref="HubRoutes.HarvestedProductsByItems"/>: tự khử trùng,
+    /// chia lô <see cref="HarvestedProductLimits.MaxByItems"/>, gộp kết quả (theo thứ tự id đầu vào, đã khử trùng). id chưa
+    /// có dữ liệu thì không có trong kết quả — caller tự đánh "chưa harvest". Dùng _bulkHttp (mỗi lô ~4 MB raw). Lỗi:
+    /// non-2xx → HttpRequestException (StatusCode phân biệt 503 pg-not-ready / 400 với mất mạng); body không đọc được →
+    /// InvalidOperationException. Một lô hỏng là ném cả lời gọi (không trả kết quả thiếu âm thầm).</summary>
+    public async Task<List<HarvestedItemData>> GetHarvestedByItemsAsync(IEnumerable<long> itemIds, CancellationToken ct = default)
     {
-        var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.OrdersSlip, req, ct);
+        var all = new List<HarvestedItemData>();
+        foreach (var lo in itemIds.Distinct().Chunk(HarvestedProductLimits.MaxByItems))
+        {
+            using var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.HarvestedProductsByItems, new HarvestedByItemsRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<HarvestedByItemsResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho by-items.");
+            all.AddRange(body.Items ?? []);
+        }
+        return all;
+    }
+
+    // ── Kho ảnh CÔNG KHAI có hạn: đẩy 1 ảnh (JPG/PNG ≤ 2 MB) để Shopee kéo qua URL không token ──
+    /// <summary>PUT 1 ảnh lên <see cref="HubRoutes.PublicMedia"/>. KHÔNG ném theo mã HTTP (caller phân biệt 507
+    /// <c>media-quota-exceeded</c> / <c>disk-low</c> → dừng lượt, 503 <c>public-base-url-missing</c> → Hub cấu hình thiếu,
+    /// 413 <c>too-large</c>, 415 <c>unsupported-type</c>, 401); chỉ lỗi mạng / timeout mới ném.
+    /// <para>Trả <c>Body</c> khác null CHỈ KHI thành công trọn vẹn: 2xx + body đọc được + <c>Url</c> là URL https công
+    /// khai (host không phải localhost / loopback / IP riêng). KHÔNG tự ghép <see cref="BaseUrl"/> (địa chỉ client dùng
+    /// có thể là LAN/tunnel nội bộ mà Shopee không kéo được). 2xx mà không đạt các điều kiện trên → client tự gán
+    /// <see cref="HttpStatusCode.BadGateway"/> + <c>ErrorCode</c> <c>bad-response</c> (body null/JSON hỏng),
+    /// <c>url-missing</c> hoặc <c>url-not-public</c> — LUÔN có ErrorCode.</para>
+    /// <para>502 cũng có thể đến THẬT từ Cloudflare khi tunnel/origin lỗi (body HTML, không có mã). Phân biệt bằng
+    /// <c>ErrorCode</c>: 502 CÓ mã = cấu hình hỏng, ảnh CÓ THỂ đã được lưu trên Hub (nằm tới khi hết hạn) — KHÔNG thử lại,
+    /// dừng lượt và báo; 502 KHÔNG mã = lỗi tạm thời đường truyền — thử lại được.</para></summary>
+    public async Task<(HttpStatusCode Status, PublicMediaUploadResponse? Body, string? ErrorCode)> UploadPublicMediaAsync(
+        byte[] image, CancellationToken ct = default)
+    {
+        using var content = new ByteArrayContent(image);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        using var r = await _bulkHttp.PutAsync(HubRoutes.PublicMedia, content, ct);
+        if (r.IsSuccessStatusCode)
+        {
+            PublicMediaUploadResponse? body;
+            try { body = await r.Content.ReadFromJsonAsync<PublicMediaUploadResponse>(ct); }
+            catch (JsonException) { body = null; }
+            catch (NotSupportedException) { body = null; }
+            if (body is null) return (HttpStatusCode.BadGateway, null, "bad-response");
+            if (string.IsNullOrWhiteSpace(body.Url)) return (HttpStatusCode.BadGateway, null, "url-missing");
+            if (!IsPublicHttpsUrl(body.Url)) return (HttpStatusCode.BadGateway, null, "url-not-public");
+            return (r.StatusCode, body, null);
+        }
+        string? code = null;
+        try
+        {
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String)
+                code = e.GetString();
+        }
+        catch (JsonException) { /* body không phải JSON (proxy/Cloudflare) → không có mã */ }
+        return (r.StatusCode, null, code);
+    }
+
+    /// <summary>URL Shopee kéo được: tuyệt đối, https, host là tên miền có ít nhất một dấu chấm (không phải tên một nhãn
+    /// kiểu <c>hub</c>), không phải <c>localhost</c> / <c>*.localhost</c> (kể cả dấu chấm cuối), không phải IP không định
+    /// tuyến công khai: IPv4 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16; IPv6 <c>::</c>, <c>::1</c>,
+    /// fe80::/10, fc00::/7 (IPv4 nhúng trong IPv6 xét theo IPv4).</summary>
+    internal static bool IsPublicHttpsUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps) return false;
+        var host = u.IdnHost.Trim('[', ']').TrimEnd('.');
+        if (host.Length == 0 || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!IPAddress.TryParse(host, out var ip)) return host.Contains('.');
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip)) return false;
+        var b = ip.GetAddressBytes();
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return !(ip.Equals(IPAddress.IPv6Any) || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) || (b[0] & 0xFE) == 0xFC);
+        return !(b[0] == 0 || b[0] == 10 || (b[0] == 100 && (b[1] & 0xC0) == 64) || (b[0] == 169 && b[1] == 254)
+                 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168));
+    }
+
+    /// <summary>Xoá 1 ảnh ở kho công khai theo <c>Path</c> Hub trả lúc upload (vd <c>/api/media/…jpg</c>). 200 và 404 đều
+    /// là xong (404 = đã không còn: đã xoá / job dọn đã dọn). Path không thuộc kho ảnh → false, không gọi Hub. Mã khác hoặc
+    /// lỗi mạng → false, không ném (như <see cref="DeleteFileAsync"/>); huỷ của caller thì ném tiếp. Dùng _http.</summary>
+    public async Task<bool> DeletePublicMediaAsync(string path, CancellationToken ct = default)
+    {
+        var prefix = HubRoutes.PublicMedia + "/";
+        if (string.IsNullOrEmpty(path) || !path.StartsWith(prefix, StringComparison.Ordinal)
+            || path.Length == prefix.Length || path.IndexOf('/', prefix.Length) >= 0) return false;
+        try
+        {
+            using var r = await _http.DeleteAsync(prefix + Uri.EscapeDataString(path[prefix.Length..]), ct);
+            return r.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (OperationCanceledException) { throw; }
+        catch { return false; }
+    }
+
+    // ── Kho ẢNH GỐC trên Hub (GĐ9): Harvest đẩy ảnh lúc cào, Upload lấy link ảnh đổi MD5 theo shop ──
+    /// <summary>Hỏi <see cref="HubRoutes.SourceImagesMissing"/> những id kho gốc CHƯA có: khử trùng, chia lô
+    /// <see cref="SourceImageLimits.MaxIdsPerCall"/>, gộp theo thứ tự đầu vào. id sai luật
+    /// (<see cref="SourceImageLimits.IsValidId"/>) → ArgumentException TRƯỚC khi gọi Hub (Hub sẽ 400 cả lô). Dùng _http.
+    /// Lỗi: non-2xx → HttpRequestException; body không đọc được → InvalidOperationException; một lô hỏng là ném cả lời
+    /// gọi.</summary>
+    public async Task<List<string>> GetMissingSourceImagesAsync(IEnumerable<string> ids, CancellationToken ct = default)
+    {
+        var all = DistinctValidSourceIds(ids);
+        var missing = new List<string>();
+        foreach (var lo in all.Chunk(SourceImageLimits.MaxIdsPerCall))
+        {
+            using var r = await _http.PostAsJsonAsync(HubRoutes.SourceImagesMissing, new SourceImageIdsRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<SourceImageMissingResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho source-images/missing.");
+            missing.AddRange(body.Missing ?? []);
+        }
+        return missing;
+    }
+
+    /// <summary>PUT 1 ảnh gốc (JPEG/PNG ≤ <see cref="SourceImageLimits.MaxBytes"/>) lên
+    /// <see cref="HubRoutes.SourceImages"/>/<paramref name="id"/>. Idempotent: id đã có ảnh dùng được → 200
+    /// <c>Existed=true</c>, Hub không ghi lại; có file hỏng → Hub THAY, <c>Replaced=true</c>. KHÔNG ném theo mã HTTP (caller
+    /// phân biệt 507 <c>source-quota-exceeded</c> / <c>disk-low</c> → dừng đẩy; 413 <c>too-large</c> / 415
+    /// <c>unsupported-type</c> (WebP…) / 400 <c>corrupt-image</c> → bỏ ảnh đó; 401); chỉ lỗi mạng / timeout mới ném. id sai
+    /// luật → ArgumentException. 2xx mà body hỏng → (502, null, <c>bad-response</c>). Dùng _bulkHttp.</summary>
+    public async Task<(HttpStatusCode Status, SourceImagePutResponse? Body, string? ErrorCode)> PutSourceImageAsync(
+        string id, byte[] image, CancellationToken ct = default)
+    {
+        if (!SourceImageLimits.IsValidId(id)) throw new ArgumentException($"mã ảnh sai luật: '{id}'", nameof(id));
+        using var content = new ByteArrayContent(image);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        using var r = await _bulkHttp.PutAsync(HubRoutes.SourceImages + "/" + id, content, ct);
+        if (!r.IsSuccessStatusCode) return (r.StatusCode, null, await ReadErrorCodeAsync(r, ct));
+        SourceImagePutResponse? body;
+        try { body = await r.Content.ReadFromJsonAsync<SourceImagePutResponse>(ct); }
+        catch (JsonException) { body = null; }
+        catch (NotSupportedException) { body = null; }
+        return body is null ? (HttpStatusCode.BadGateway, null, "bad-response") : (r.StatusCode, body, null);
+    }
+
+    /// <summary>Lấy link công khai ảnh ĐỔI MD5 theo shop (<see cref="HubRoutes.SourceImagesLinks"/>): khử trùng, chia lô
+    /// <see cref="SourceImageLimits.MaxIdsPerCall"/>, gộp <c>Items</c> + <c>Missing</c> theo thứ tự đầu vào. Link không hạn
+    /// (Hub đổi MD5 lúc Shopee đến lấy), sống chừng nào ảnh gốc còn đúng bytes đó; <c>Missing</c> = chưa có hoặc ảnh gốc hỏng
+    /// (dự phòng: tải CDN). id sai luật hoặc shopKey rỗng / dài quá
+    /// <see cref="SourceImageLimits.MaxShopKeyLength"/> → ArgumentException. KHÔNG ném theo mã HTTP: lô đầu tiên non-2xx →
+    /// trả (mã, null, mã lỗi Hub, vd 503 <c>public-base-url-missing</c>) và bỏ kết quả các lô trước (gọi lại là ra y hệt,
+    /// Hub không ghi gì). 2xx mà body hỏng → (502, null, <c>bad-response</c>); có URL không phải https công khai
+    /// (<see cref="IsPublicHttpsUrl"/>) → (502, null, <c>url-not-public</c>). Dùng _http.</summary>
+    public async Task<(HttpStatusCode Status, SourceImageLinksResponse? Body, string? ErrorCode)> GetSourceImageLinksAsync(
+        string shopKey, IEnumerable<string> ids, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(shopKey) || shopKey.Length > SourceImageLimits.MaxShopKeyLength)
+            throw new ArgumentException($"shopKey phải dài 1..{SourceImageLimits.MaxShopKeyLength} ký tự", nameof(shopKey));
+        var all = DistinctValidSourceIds(ids);
+        var items = new List<SourceImageLink>();
+        var missing = new List<string>();
+        foreach (var lo in all.Chunk(SourceImageLimits.MaxIdsPerCall))
+        {
+            using var r = await _http.PostAsJsonAsync(HubRoutes.SourceImagesLinks, new SourceImageLinksRequest(shopKey, [.. lo]), ct);
+            if (!r.IsSuccessStatusCode) return (r.StatusCode, null, await ReadErrorCodeAsync(r, ct));
+            SourceImageLinksResponse? body;
+            try { body = await r.Content.ReadFromJsonAsync<SourceImageLinksResponse>(ct); }
+            catch (JsonException) { body = null; }
+            catch (NotSupportedException) { body = null; }
+            if (body?.Items is null || body.Missing is null) return (HttpStatusCode.BadGateway, null, "bad-response");
+            if (body.Items.Any(i => !IsPublicHttpsUrl(i.Url)))
+                return (HttpStatusCode.BadGateway, null, "url-not-public");
+            items.AddRange(body.Items);
+            missing.AddRange(body.Missing);
+        }
+        return (HttpStatusCode.OK, new SourceImageLinksResponse(items, missing), null);
+    }
+
+    /// <summary>Xoá 1 ảnh gốc (DELETE <see cref="HubRoutes.SourceImages"/>/<paramref name="id"/>). true = đã xoá; false = Hub
+    /// không có ảnh đó (404). id sai luật → ArgumentException; mã khác → HttpRequestException. Link đã phát của ảnh đó hỏng.
+    /// Dùng _http.</summary>
+    public async Task<bool> DeleteSourceImageAsync(string id, CancellationToken ct = default)
+    {
+        if (!SourceImageLimits.IsValidId(id)) throw new ArgumentException($"mã ảnh sai luật: '{id}'", nameof(id));
+        using var r = await _http.DeleteAsync(HubRoutes.SourceImages + "/" + id, ct);
+        if (r.StatusCode == HttpStatusCode.NotFound) return false;
         r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<OrdersSlipPushResult>(ct);
+        return true;
     }
 
-    /// <summary>Báo sự kiện lỗi app (vd. không đặt địa chỉ) → Hub gửi webhook. Hub cũ chưa có route → ném → caller fallback local.</summary>
-    public Task ReportOrdersAppAlertAsync(OrdersAppAlertRequest req, CancellationToken ct = default)
-        => PostAsync(HubRoutes.OrdersAppAlert, req, ct);
+    /// <summary>Dung lượng Hub (<see cref="HubRoutes.SourceImagesStats"/>): ổ đĩa, kho gốc, kho ảnh tạm. Lỗi: non-2xx →
+    /// HttpRequestException; body không đọc được → InvalidOperationException. Dùng _http.</summary>
+    public async Task<SourceImageStatsResponse> GetSourceImageStatsAsync(CancellationToken ct = default) =>
+        await _http.GetFromJsonAsync<SourceImageStatsResponse>(HubRoutes.SourceImagesStats, ct)
+        ?? throw new InvalidOperationException("Hub trả body rỗng cho source-images/stats.");
 
-    /// <summary>Upsert banner lỗi địa chỉ (hiện lại nếu đã dismiss). Trả <c>rev</c> Hub vừa cấp. Hub cũ → ném.</summary>
-    public Task<long> UpsertPickupAlertAsync(OrdersPickupAlertRequest req, CancellationToken ct = default)
-        => PostLayRevAsync(HubRoutes.OrdersPickupAlertsUpsert, req, ct);
-
-    /// <summary>Dismiss banner lỗi địa chỉ (bấm X). Trả <c>rev</c> Hub vừa cấp. Hub cũ → ném.</summary>
-    public Task<long> DismissPickupAlertAsync(OrdersPickupAlertRequest req, CancellationToken ct = default)
-        => PostLayRevAsync(HubRoutes.OrdersPickupAlertsDismiss, req, ct);
-
-    /// <summary>Kéo mọi banner của tài khoản (kể cả đã dismiss) để merge local. Hub cũ → null.</summary>
-    public async Task<List<OrdersPickupAlertItem>?> GetPickupAlertsAsync(string accountLogin, CancellationToken ct = default)
+    /// <summary>Xoá SẠCH kho ảnh gốc trên Hub (DELETE <see cref="HubRoutes.SourceImages"/>, tự gửi chuỗi xác nhận
+    /// <see cref="SourceImageLimits.DeleteAllConfirm"/>) — gọi viên phải hỏi người dùng TRƯỚC: link ảnh của các file đã xuất
+    /// mà chưa đẩy lên Shopee sẽ hỏng. Không đụng kho ảnh tạm. <c>Remaining</c> = số Hub đếm lại sau khi xoá (khác 0 = còn
+    /// file không xoá được). Lỗi: non-2xx → HttpRequestException. Dùng _bulkHttp (xoá vài chục nghìn file có thể lâu).</summary>
+    public async Task<SourceImageDeleteAllResponse> DeleteAllSourceImagesAsync(CancellationToken ct = default)
     {
-        try
+        using var req = new HttpRequestMessage(HttpMethod.Delete, HubRoutes.SourceImages)
         {
-            var url = $"{HubRoutes.OrdersPickupAlerts}?accountLogin={Uri.EscapeDataString(accountLogin ?? "")}";
-            return await _http.GetFromJsonAsync<List<OrdersPickupAlertItem>>(url, ct) ?? [];
-        }
-        catch (HttpRequestException) { return null; }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return null; }
-        catch (System.Text.Json.JsonException) { return null; }
-    }
-
-    // ── File-sync ──
-    public async Task<List<FileManifestEntry>> ManifestAsync(CancellationToken ct = default)
-        => await _http.GetFromJsonAsync<List<FileManifestEntry>>(HubRoutes.Manifest, ct) ?? [];
-
-    private async Task PostAsync<T>(string path, T body, CancellationToken ct)
-    {
-        var r = await _http.PostAsJsonAsync(path, body, ct);
+            Content = JsonContent.Create(new SourceImageDeleteAllRequest(SourceImageLimits.DeleteAllConfirm)),
+        };
+        using var r = await _bulkHttp.SendAsync(req, ct);
         r.EnsureSuccessStatusCode();
-    }
-
-    /// <summary>POST rồi đọc <c>rev</c> trong body. Hub đời cũ trả body rỗng/khác dạng → 0 (coi như chưa biết
-    /// rev, client sẽ nhận rev thật ở lượt GET kế) chứ KHÔNG coi là lỗi đẩy.</summary>
-    private async Task<long> PostLayRevAsync<T>(string path, T body, CancellationToken ct)
-    {
-        var r = await _http.PostAsJsonAsync(path, body, ct);
-        r.EnsureSuccessStatusCode();
-        try
-        {
-            var ack = await r.Content.ReadFromJsonAsync<OrdersPickupAlertAck>(ct);
-            return ack?.Rev ?? 0;
-        }
-        catch (JsonException) { return 0; }
-        catch (NotSupportedException) { return 0; }
+        return await r.Content.ReadFromJsonAsync<SourceImageDeleteAllResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho DELETE source-images.");
     }
 
     // ── "SP trên Shopee" của từng shop — CHỈ phần app check đơn (suite) cần: đẩy ảnh chụp sau check đơn + tự ghép shop (plans/2026-11-30-dong-bo-sp-sau-check-don.md).
@@ -390,9 +571,9 @@ public sealed class HubClient : IDisposable
         (await _http.GetFromJsonAsync<SellerShopListResponse>(HubRoutes.SellerShops, ct)
          ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops.")).Shops ?? [];
 
-    /// <summary>HẾT SP của shop (lặp các trang <c>products</c>, mỗi trang ≤ <see cref="SellerShopLimits.MaxProductsPage"/>), xếp itemId tăng — bản chép của
-    /// <c>workspace/src/Shopee.Core/Coordination/HubClient.cs</c> (đọc dần: pha đối chiếu + chốt cần danh sách SP Hub đang giữ, KỂ CẢ SP đã mất). <paramref name="status"/> null/rỗng = mọi trạng thái;
-    /// <paramref name="includeGone"/> = kèm SP đã mất. Hub trả con trỏ không tiến → InvalidOperationException. Dùng _bulkHttp.</summary>
+    /// <summary>HẾT SP của shop (lặp các trang <c>products</c>, mỗi trang ≤ <see cref="SellerShopLimits.MaxProductsPage"/>), xếp itemId tăng.
+    /// <paramref name="status"/> null/rỗng = mọi trạng thái; <paramref name="includeGone"/> = kèm SP đã mất. Hub trả con trỏ không tiến →
+    /// InvalidOperationException. Dùng _bulkHttp.</summary>
     public async Task<List<SellerShopProduct>> GetSellerShopProductsAsync(long shopId, string? status = null, bool includeGone = false,
         CancellationToken ct = default)
     {
@@ -411,6 +592,49 @@ public sealed class HubClient : IDisposable
             after = next;
         }
     }
+
+    /// <summary>SP của shop (mọi trạng thái, KỂ CẢ SP đã mất) có SKU sản phẩm khớp một trong <paramref name="skus"/> (<c>by-sku</c>, không
+    /// phân biệt hoa thường): trim + khử trùng (không phân biệt hoa thường),
+    /// chia lô <see cref="SellerShopLimits.MaxSkusPerCall"/>, gộp kết quả (khử trùng theo itemId). <c>Synced</c> / <c>LastSyncAt</c> lấy từ
+    /// lần gọi đầu (hoặc một lần gọi rỗng khi không có SKU). Một lô lỗi là ném cả lời gọi — KHÔNG trả kết quả thiếu (chống trùng thiếu là
+    /// xuất trùng âm thầm): non-2xx → HttpRequestException; body không đọc được → InvalidOperationException. Dùng _http.</summary>
+    public async Task<SellerShopBySkuResponse> GetSellerShopBySkuAsync(long shopId, IEnumerable<string> skus, CancellationToken ct = default)
+    {
+        var list = skus.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var items = new List<SellerShopProduct>();
+        var seen = new HashSet<long>();
+        SellerShopBySkuResponse? first = null;
+        var lots = list.Count == 0 ? [Array.Empty<string>()] : list.Chunk(SellerShopLimits.MaxSkusPerCall).ToArray();
+        foreach (var lo in lots)
+        {
+            using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/by-sku"), new SellerShopBySkuRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<SellerShopBySkuResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops by-sku.");
+            first ??= body;
+            foreach (var p in body.Items ?? []) if (seen.Add(p.ItemId)) items.Add(p);
+        }
+        return new SellerShopBySkuResponse(first!.Synced, first.LastSyncAt, items);
+    }
+
+    /// <summary>Tra SKU → dòng Product Man của MỌI shop (<see cref="HubRoutes.ProductsBySkus"/>): chuẩn hoá (trim, bỏ rỗng, khử trùng không phân biệt hoa thường), chia lô 2000, nối kết quả.
+    /// Một lô lỗi là ném cả lời gọi (không trả thiếu): non-2xx → HttpRequestException; body rỗng → InvalidOperationException. Dùng _http.</summary>
+    public async Task<List<ProductSkuRow>> FindProductsBySkusAsync(IEnumerable<string> skus, CancellationToken ct = default)
+    {
+        var list = skus.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var items = new List<ProductSkuRow>();
+        foreach (var lo in list.Chunk(SellerShopLimits.MaxSkusPerCall))
+        {
+            using var r = await _http.PostAsJsonAsync(HubRoutes.ProductsBySkus, new ProductBySkusRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<ProductBySkusResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho products by-skus.");
+            items.AddRange(body.Items ?? []);
+        }
+        return items;
+    }
+
+    // ── GĐ15 "Shopee Product Man": ghép shop bán ↔ shop check đơn, "bán gần nhất" của SP ──
 
     /// <summary>Các shop bên app check đơn (bảng <c>shops</c> của Hub; chỉ id / tên / username) để ghép với shop bán
     /// (<see cref="HubRoutes.SellerShopOrdersShops"/>). Lỗi: non-2xx → HttpRequestException. Dùng _http.</summary>
@@ -440,11 +664,46 @@ public sealed class HubClient : IDisposable
         return true;
     }
 
-    /// <summary>Yêu cầu xoá MỚI NHẤT của shop (mọi trạng thái; <c>GET delete-requests/current</c>); null = chưa có (404 <c>no-delete-request</c>). Lỗi khác ném. Dùng _http.</summary>
+    /// <summary>"Bán gần nhất" + số đơn của từng SP chưa mất của shop (<c>GET {shopId}/sales</c>). <b>null</b> = shop CHƯA ghép shop check
+    /// đơn (409 <c>orders-shop-not-linked</c>). <paramref name="days"/> (1..3650) = cửa sổ N ngày để Hub tính khoảng trống đơn + tỉ lệ khớp. Lỗi khác (404, 5xx) → HttpRequestException. Dùng _bulkHttp (quét hết đơn của shop).</summary>
+    public async Task<SellerShopSalesResponse?> GetSellerShopSalesAsync(long shopId, int? days = null, CancellationToken ct = default)
+    {
+        var url = SellerShopUrl(shopId, "/sales") + (days is { } n ? "?days=" + n.ToString(CultureInfo.InvariantCulture) : "");
+        using var r = await _bulkHttp.GetAsync(url, ct);
+        if (r.StatusCode == HttpStatusCode.Conflict && await ReadErrorCodeAsync(r, ct) == "orders-shop-not-linked") return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopSalesResponse>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops sales.");
+    }
+
+    // ── GĐ15 đợt 2: yêu cầu xoá SP đang hoạt động (app tạo → extension xoá trên Seller Centre → Hub gỡ dòng SP) ──
+
+    /// <summary>Tạo yêu cầu xoá <paramref name="itemIds"/> của shop (<c>POST {shopId}/delete-requests</c>): Hub lọc lại bằng số liệu bán mới với
+    /// <paramref name="days"/> ngày, chỉ lưu SP còn đủ điều kiện (<see cref="SellerShopDeleteRequestInfo.RequestedCount"/>; số bị loại ở
+    /// <see cref="SellerShopDeleteRequestInfo.ExcludedCount"/>) và huỷ yêu cầu pending cũ của shop. Hub từ chối (400 body sai / id không thuộc shop,
+    /// 404 shop, 409 <c>orders-shop-not-linked</c> / <c>no-eligible-items</c>) → HttpRequestException kèm mã lỗi của Hub trong message và
+    /// <see cref="HttpRequestException.StatusCode"/>. <paramref name="mode"/> = <see cref="SellerShopDeleteModes"/> (null = <c>unsold</c>; <c>manual</c> = xoá thủ công, <paramref name="days"/> nên = 0). Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo> CreateSellerShopDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default, int? confirmedCount = null, bool mergeWithPending = false)
+    {
+        // confirmedCount = số người dùng ĐÃ GÕ xác nhận trên Product Man (phải bằng itemIds.Count; với mergeWithPending = TỔNG của tập gộp: SP mới + SP còn lại của yêu cầu đang chờ): check đơn tự xoá chỉ khi có số này, và không bao giờ xoá nhiều hơn.
+        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests"), new SellerShopDeleteCreateRequest(itemIds, days, mode, confirmedCount, mergeWithPending), ct);
+        if (!r.IsSuccessStatusCode)
+        {
+            // 409 sales-data-warning: Hub tự chặn vì dữ liệu đơn xấu — đưa chữ của từng cảnh báo vào message để user thấy VÌ SAO.
+            var (code, warnings) = await ReadErrorAndWarningsAsync(r, ct);
+            throw new HttpRequestException($"Hub từ chối tạo yêu cầu xoá ({(int)r.StatusCode} {code ?? r.ReasonPhrase})." +
+                                           (warnings.Count > 0 ? " " + string.Join(" ", warnings) : ""), null, r.StatusCode);
+        }
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests.");
+    }
+
+    /// <summary>Yêu cầu xoá MỚI NHẤT của shop, mọi trạng thái (<c>GET {shopId}/delete-requests/current</c>). <b>null</b> = shop chưa có yêu cầu nào
+    /// (404 <c>no-delete-request</c>). Lỗi khác (404 khác, 5xx) → HttpRequestException. Dùng _http.</summary>
     public async Task<SellerShopDeleteRequestInfo?> GetSellerShopDeleteCurrentAsync(long shopId, CancellationToken ct = default)
     {
         using var r = await _http.GetAsync(SellerShopUrl(shopId, "/delete-requests/current"), ct);
-        if (r.StatusCode == System.Net.HttpStatusCode.NotFound && await ReadErrorCodeAsync(r, ct) == "no-delete-request") return null;
+        if (r.StatusCode == HttpStatusCode.NotFound && await ReadErrorCodeAsync(r, ct) == "no-delete-request") return null;
         r.EnsureSuccessStatusCode();
         return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
                ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/current.");
@@ -514,9 +773,53 @@ public sealed class HubClient : IDisposable
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /// <summary>Huỷ yêu cầu xoá đang pending (<c>DELETE {shopId}/delete-requests/{requestId}</c>); trả bản yêu cầu sau khi huỷ. 404
+    /// <c>delete-request-not-found</c> / 409 <c>delete-request-not-pending</c> (extension đã xong / yêu cầu đã bị thay) → HttpRequestException kèm mã lỗi
+    /// và status. Dùng _http.</summary>
+    public async Task<SellerShopDeleteRequestInfo> CancelSellerShopDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default)
+    {
+        if (requestId <= 0) throw new ArgumentOutOfRangeException(nameof(requestId), "requestId phải > 0");
+        using var r = await _http.DeleteAsync(SellerShopUrl(shopId, "/delete-requests/" + requestId.ToString(CultureInfo.InvariantCulture)), ct);
+        if (!r.IsSuccessStatusCode)
+            throw new HttpRequestException($"Hub từ chối huỷ yêu cầu xoá ({(int)r.StatusCode} {await ReadErrorCodeAsync(r, ct) ?? r.ReasonPhrase}).", null, r.StatusCode);
+        return await r.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(ct)
+               ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests (huỷ).");
+    }
+
     private static string SellerShopUrl(long shopId, string tail) =>
         shopId > 0 ? $"{HubRoutes.SellerShops}/{shopId.ToString(CultureInfo.InvariantCulture)}{tail}"
             : throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");
+
+    /// <summary>Khử trùng (giữ thứ tự) + kiểm luật id; id sai → ArgumentException.</summary>
+    private static List<string> DistinctValidSourceIds(IEnumerable<string> ids)
+    {
+        var all = ids.Distinct(StringComparer.Ordinal).ToList();
+        var bad = all.FirstOrDefault(i => !SourceImageLimits.IsValidId(i));
+        if (bad is not null || all.Contains(null!)) throw new ArgumentException($"mã ảnh sai luật: '{bad}'", nameof(ids));
+        return all;
+    }
+
+    /// <summary>Mã <c>error</c> + chữ các cảnh báo (<c>warnings[].text</c>, 409 <c>sales-data-warning</c>) trong body JSON; body không đọc được → (null, rỗng).</summary>
+    private static async Task<(string? Code, List<string> Warnings)> ReadErrorAndWarningsAsync(HttpResponseMessage r, CancellationToken ct)
+    {
+        var warnings = new List<string>();
+        try
+        {
+            var text = await r.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, warnings);
+            string? code = doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+            if (doc.RootElement.TryGetProperty("warnings", out var w) && w.ValueKind == JsonValueKind.Array)
+                foreach (var x in w.EnumerateArray())
+                    if (x.ValueKind == JsonValueKind.Object && x.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 } s)
+                        warnings.Add(s);
+            // 400 confirmed-count khi GỘP: Hub nói tổng thực tế của tập gộp (SP trùng chỉ tính một lần) để người dùng gõ lại đúng.
+            if (code == "confirmed-count" && doc.RootElement.TryGetProperty("expected", out var ex) && ex.ValueKind == JsonValueKind.Number && ex.TryGetInt32(out var soDung))
+                warnings.Add($"Số SP thực tế của yêu cầu là {soDung:N0} (SP trùng chỉ tính một lần) — gõ đúng số đó hoặc chọn lại.");
+            return (code, warnings);
+        }
+        catch (JsonException) { return (null, warnings); }
+    }
 
     /// <summary>Trường <c>error</c> trong body JSON của phản hồi lỗi; body không phải JSON (proxy/Cloudflare) → null.</summary>
     private static async Task<string?> ReadErrorCodeAsync(HttpResponseMessage r, CancellationToken ct)
@@ -533,6 +836,290 @@ public sealed class HubClient : IDisposable
         return null;
     }
 
+    /// <summary>Dữ liệu thống kê đơn dùng chung từ Hub cho khoảng <c>[fromUtc, toUtcExclusive)</c> — hai MỐC UTC
+    /// client tính SẴN từ ngày địa phương người dùng, gửi dạng ISO-8601 "o" (hub không suy diễn múi giờ). Trả null
+    /// nếu hub không phản hồi / route chưa có / hub CŨ chỉ hiểu ?from=&amp;to= (BadRequest); client sẽ fallback
+    /// local. Huỷ CHỦ ĐỘNG (ct) thì ném tiếp. Dùng _http vì payload nhỏ.</summary>
+    public async Task<SharedOrderStatistics?> GetOrderStatisticsAsync(DateTime fromUtc, DateTime toUtcExclusive, string? shopLogin, CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"{HubRoutes.OrdersStats}?fromUtc={Uri.EscapeDataString(fromUtc.ToString("o", CultureInfo.InvariantCulture))}"
+                + $"&toUtc={Uri.EscapeDataString(toUtcExclusive.ToString("o", CultureInfo.InvariantCulture))}";
+            if (!string.IsNullOrWhiteSpace(shopLogin))
+            {
+                url += $"&shop={Uri.EscapeDataString(shopLogin)}";
+            }
+            return await _http.GetFromJsonAsync<SharedOrderStatistics>(url, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    /// <summary>Số đơn ĐÃ "chuẩn bị hàng" theo shop trong ĐÚNG một ngày (<paramref name="day"/> = <c>yyyy-MM-dd</c>
+    /// giờ địa phương của máy chuẩn bị đơn) — nguồn cho cột "Chuẩn bị hàng" tab "Kết quả". Trả list RỖNG = hub bảo
+    /// ngày đó chưa shop nào có đơn; trả null = KHÔNG lấy được (offline / timeout / hub CŨ chưa có route) → caller
+    /// GIỮ số cục bộ. Dùng _http (control-plane 8s) như các truy vấn UI khác, KHÔNG _bulkHttp.</summary>
+    public async Task<IReadOnlyList<PrepareStatItem>?> GetPrepareStatsAsync(string day, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _http.GetFromJsonAsync<List<PrepareStatItem>>(
+                $"{HubRoutes.PrepareStats}?day={Uri.EscapeDataString(day)}", ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } // huỷ CHỦ ĐỘNG → cho xuyên
+        catch { return null; }
+    }
+
+    // ── Phiếu in: client đẩy LÔ file phiếu PDF (base64, ≤5) của các đơn ĐÃ lên hub → hub lưu đĩa + set slip_at.
+    // Dùng _bulkHttp (timeout dài): lô ≤5 PDF ~1,5MB qua tunnel. Hub CŨ (chưa có route) → 404 →
+    // EnsureSuccessStatusCode ném → hook OrdersModuleHost bắt trả null → không mark, thử lại lượt sau (an toàn).
+    public async Task<OrdersSlipPushResult?> PushOrderSlipsAsync(OrdersSlipPushRequest req, CancellationToken ct = default)
+    {
+        var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.OrdersSlip, req, ct);
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<OrdersSlipPushResult>(ct);
+    }
+
+    /// <summary>Báo sự kiện lỗi app (vd. không đặt địa chỉ) → Hub gửi webhook. Hub cũ chưa có route → ném → caller fallback local.</summary>
+    public Task ReportOrdersAppAlertAsync(OrdersAppAlertRequest req, CancellationToken ct = default)
+        => PostAsync(HubRoutes.OrdersAppAlert, req, ct);
+
+    /// <summary>Upsert banner lỗi địa chỉ (hiện lại nếu đã dismiss). Trả <c>rev</c> Hub vừa cấp. Hub cũ → ném.</summary>
+    public Task<long> UpsertPickupAlertAsync(OrdersPickupAlertRequest req, CancellationToken ct = default)
+        => PostLayRevAsync(HubRoutes.OrdersPickupAlertsUpsert, req, ct);
+
+    /// <summary>Dismiss banner lỗi địa chỉ (bấm X). Trả <c>rev</c> Hub vừa cấp. Hub cũ → ném.</summary>
+    public Task<long> DismissPickupAlertAsync(OrdersPickupAlertRequest req, CancellationToken ct = default)
+        => PostLayRevAsync(HubRoutes.OrdersPickupAlertsDismiss, req, ct);
+
+    /// <summary>Kéo mọi banner của tài khoản (kể cả đã dismiss) để merge local. Hub cũ → null.</summary>
+    public async Task<List<OrdersPickupAlertItem>?> GetPickupAlertsAsync(string accountLogin, CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"{HubRoutes.OrdersPickupAlerts}?accountLogin={Uri.EscapeDataString(accountLogin ?? "")}";
+            return await _http.GetFromJsonAsync<List<OrdersPickupAlertItem>>(url, ct) ?? [];
+        }
+        catch (HttpRequestException) { return null; }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    // ── File-sync ──
+    public async Task<List<FileManifestEntry>> ManifestAsync(CancellationToken ct = default)
+        => await _http.GetFromJsonAsync<List<FileManifestEntry>>(HubRoutes.Manifest, ct) ?? [];
+
+    public async Task<byte[]?> DownloadAsync(string name, CancellationToken ct = default)
+    {
+        // _bulkHttp (5') CHỨ KHÔNG _http (8s): workbook Excel vài MB tải qua Cloudflare Tunnel thường > 8s →
+        // trước đây TimeoutException bị nuốt ở PullAccountsAsync → WorkbookPath KHÔNG rebase (giữ đường máy Hub)
+        // → client ở XA scrape lỗi, dù client cùng LAN (tải nhanh) vẫn chạy. 8s chỉ hợp control-plane JSON nhỏ.
+        var r = await _bulkHttp.GetAsync(HubRoutes.Files + EncodePath(name), ct);
+        if (r.StatusCode == HttpStatusCode.NotFound) return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>
+    /// Tải file từ Hub thẳng xuống <paramref name="destPath"/> qua Stream (không buffer trong RAM).
+    /// 404 → trả false. Thành công → ghi atomic qua .part rồi Move, trả true.
+    /// Mọi lỗi mạng / HTTP khác → ném exception cho caller xử lý.
+    /// </summary>
+    public async Task<bool> DownloadToFileAsync(
+        string name, string destPath, CancellationToken ct = default)
+    {
+        using var r = await _bulkHttp.GetAsync(
+            HubRoutes.Files + EncodePath(name),
+            HttpCompletionOption.ResponseHeadersRead, ct);
+        if (r.StatusCode == HttpStatusCode.NotFound) return false;
+        r.EnsureSuccessStatusCode();
+
+        var part = destPath + "." + Guid.NewGuid().ToString("N") + ".part";
+        var dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        try
+        {
+            await using (var src = await r.Content.ReadAsStreamAsync(ct))
+            await using (var dst = new FileStream(part, FileMode.Create, FileAccess.Write,
+                             FileShare.None, 81920, useAsync: true))
+                await src.CopyToAsync(dst, ct);
+            File.Move(part, destPath, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            try { File.Delete(part); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>Hạn "không có byte mới" khi tải video Hub cho Product Man (<see cref="DownloadToFileLimitedAsync"/>).</summary>
+    public static readonly TimeSpan LimitedDownloadIdleTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>Hạn TỔNG của một lượt tải video Hub cho Product Man — dưới 120 giây extension chờ file.</summary>
+    public static readonly TimeSpan LimitedDownloadTotalTimeout = TimeSpan.FromSeconds(100);
+
+    /// <summary>
+    /// Tải file từ Hub xuống <paramref name="destPath"/> qua Stream, CÓ TRẦN: <paramref name="maxBytes"/> cắt GIỮA luồng (header khai bao nhiêu cũng không tin; vượt là dừng, xoá
+    /// file dở, ném <see cref="InvalidDataException"/>); <paramref name="idleTimeout"/> = hạn không nhận thêm byte nào; <paramref name="totalTimeout"/> = hạn cả lượt kể từ lúc
+    /// gửi request. Hết hạn (không phải do <paramref name="ct"/> huỷ) → <see cref="TimeoutException"/>. 404 → false. Mọi lỗi khác → ném, file dở bị xoá. Hàm RIÊNG, không đổi
+    /// <see cref="DownloadToFileAsync"/> (workflow app cũ / scrape dùng hàm đó với file lớn hơn nhiều). Ghi thẳng vào <paramref name="destPath"/> (người gọi đưa đường dẫn tạm
+    /// riêng của mình rồi đổi tên sau khi kiểm). Dùng _bulkHttp.
+    /// </summary>
+    public async Task<bool> DownloadToFileLimitedAsync(string name, string destPath, long maxBytes, TimeSpan idleTimeout, TimeSpan totalTimeout, CancellationToken ct = default)
+    {
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        total.CancelAfter(totalTimeout);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+        var dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var created = false;
+        try
+        {
+            idle.CancelAfter(totalTimeout);   // lúc chờ header: chỉ hạn tổng
+            using var r = await _bulkHttp.GetAsync(HubRoutes.Files + EncodePath(name), HttpCompletionOption.ResponseHeadersRead, idle.Token);
+            if (r.StatusCode == HttpStatusCode.NotFound) return false;
+            r.EnsureSuccessStatusCode();
+            if (r.Content.Headers.ContentLength is { } declared && declared > maxBytes)
+                throw new InvalidDataException($"Hub khai {declared} byte, vượt trần {maxBytes}.");
+            await using var src = await r.Content.ReadAsStreamAsync(idle.Token);
+            await using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            created = true;
+            var buffer = new byte[81920];
+            long sum = 0;
+            while (true)
+            {
+                idle.CancelAfter(idleTimeout);
+                var n = await src.ReadAsync(buffer, idle.Token);
+                if (n == 0) break;
+                sum += n;
+                if (sum > maxBytes) throw new InvalidDataException($"Hub gửi quá trần {maxBytes} byte.");
+                await dst.WriteAsync(buffer.AsMemory(0, n), idle.Token);
+            }
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            DeletePartial(destPath, created);
+            throw new TimeoutException("Hub không gửi đủ file trong thời hạn.");
+        }
+        catch
+        {
+            DeletePartial(destPath, created);
+            throw;
+        }
+
+        static void DeletePartial(string path, bool created)
+        {
+            if (created) try { File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Tải một file NHỎ (meta video ≤ 1 MB) từ Hub vào bộ nhớ, CÓ TRẦN: <paramref name="maxBytes"/> cắt GIỮA luồng (header khai bao nhiêu cũng không tin; vượt → <see cref="InvalidDataException"/>),
+    /// <paramref name="idleTimeout"/> = hạn không nhận thêm byte, <paramref name="totalTimeout"/> = hạn cả lượt. Hết hạn (không phải do <paramref name="ct"/> huỷ) → <see cref="TimeoutException"/>.
+    /// 404 → null. Hàm RIÊNG, không đổi <see cref="DownloadAsync"/>. Dùng _bulkHttp.
+    /// </summary>
+    public async Task<byte[]?> DownloadBytesLimitedAsync(string name, int maxBytes, TimeSpan idleTimeout, TimeSpan totalTimeout, CancellationToken ct = default)
+    {
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        total.CancelAfter(totalTimeout);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+        try
+        {
+            idle.CancelAfter(totalTimeout);   // lúc chờ header: chỉ hạn tổng
+            using var r = await _bulkHttp.GetAsync(HubRoutes.Files + EncodePath(name), HttpCompletionOption.ResponseHeadersRead, idle.Token);
+            if (r.StatusCode == HttpStatusCode.NotFound) return null;
+            r.EnsureSuccessStatusCode();
+            if (r.Content.Headers.ContentLength is { } declared && declared > maxBytes)
+                throw new InvalidDataException($"Hub khai {declared} byte, vượt trần {maxBytes}.");
+            await using var src = await r.Content.ReadAsStreamAsync(idle.Token);
+            using var ms = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            while (true)
+            {
+                idle.CancelAfter(idleTimeout);
+                var n = await src.ReadAsync(buffer, idle.Token);
+                if (n == 0) break;
+                if (ms.Length + n > maxBytes) throw new InvalidDataException($"Hub gửi quá trần {maxBytes} byte.");
+                ms.Write(buffer, 0, n);
+            }
+            return ms.ToArray();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("Hub không gửi đủ file trong thời hạn.");
+        }
+    }
+
+    public async Task<FilePutResponse> UploadAsync(string name, byte[] data, int? ifMatch, CancellationToken ct = default)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Put, HubRoutes.Files + EncodePath(name)) { Content = new ByteArrayContent(data) };
+        if (ifMatch.HasValue) req.Headers.TryAddWithoutValidation("If-Match", ifMatch.Value.ToString());
+        // _bulkHttp (5'): đẩy workbook vài MB qua tunnel cũng cần timeout dài (Hub đẩy lên localhost thì nhanh,
+        // nhưng client đẩy Search/handoff qua tunnel thì 8s không đủ). Đối xứng với DownloadAsync.
+        var r = await _bulkHttp.SendAsync(req, ct);
+        // 200 (ok) và 409 (conflict) đều trả JSON FilePutResponse; còn lại (401/5xx) body là text → trả lỗi
+        // HTTP rõ ràng thay vì để ReadFromJsonAsync ném JsonException khó hiểu.
+        if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.Conflict)
+            return new FilePutResponse(false, 0, $"http-{(int)r.StatusCode}");
+        return await r.Content.ReadFromJsonAsync<FilePutResponse>(ct) ?? new FilePutResponse(false, 0, "no-response");
+    }
+
+    /// <summary>
+    /// PUT nội dung file tại <paramref name="path"/> bằng stream (<see cref="FileShare.Read"/>, có Content-Length) —
+    /// không nạp cả file vào RAM. Cùng route, timeout (<c>_bulkHttp</c>) và cách đọc phản hồi như <see cref="UploadAsync"/>:
+    /// 200/409 đọc JSON, mã khác → <c>FilePutResponse(false, 0, "http-xxx")</c>.
+    /// </summary>
+    public async Task<FilePutResponse> UploadFileAsync(string name, string path, CancellationToken ct = default)
+    {
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        using var content = new StreamContent(stream, 81920);
+        content.Headers.ContentLength = stream.Length;
+        using var req = new HttpRequestMessage(HttpMethod.Put, HubRoutes.Files + EncodePath(name)) { Content = content };
+        using var r = await _bulkHttp.SendAsync(req, ct);
+        if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.Conflict)
+            return new FilePutResponse(false, 0, $"http-{(int)r.StatusCode}");
+        return await r.Content.ReadFromJsonAsync<FilePutResponse>(ct) ?? new FilePutResponse(false, 0, "no-response");
+    }
+
+    /// <summary>Xóa một file trên hub. 200 và 404 đều là xong (404 = đã không còn). Mã khác hoặc lỗi mạng → false,
+    /// không ném — vòng xóa video bỏ qua file đó rồi đi tiếp. Hủy của caller thì ném tiếp; timeout của
+    /// <c>_http</c> (không phải hủy) cũng trả false để một file treo không cắt cả lượt quét.</summary>
+    public async Task<bool> DeleteFileAsync(string name, CancellationToken ct = default)
+    {
+        try
+        {
+            using var r = await _http.DeleteAsync(HubRoutes.Files + EncodePath(name), ct);
+            return r.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (OperationCanceledException) { throw; }
+        catch { return false; }
+    }
+
+    private async Task PostAsync<T>(string path, T body, CancellationToken ct)
+    {
+        var r = await _http.PostAsJsonAsync(path, body, ct);
+        r.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>POST rồi đọc <c>rev</c> trong body. Hub đời cũ trả body rỗng/khác dạng → 0 (coi như chưa biết
+    /// rev, client sẽ nhận rev thật ở lượt GET kế) chứ KHÔNG coi là lỗi đẩy.</summary>
+    private async Task<long> PostLayRevAsync<T>(string path, T body, CancellationToken ct)
+    {
+        var r = await _http.PostAsJsonAsync(path, body, ct);
+        r.EnsureSuccessStatusCode();
+        try
+        {
+            var ack = await r.Content.ReadFromJsonAsync<OrdersPickupAlertAck>(ct);
+            return ack?.Rev ?? 0;
+        }
+        catch (JsonException) { return 0; }
+        catch (NotSupportedException) { return 0; }
+    }
+
     /// <summary>Encode từng đoạn tên (giữ '/') để URL an toàn với tên có dấu cách/ký tự lạ.</summary>
     private static string EncodePath(string name) =>
         string.Join('/', name.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
@@ -543,5 +1130,4 @@ public sealed class HubClient : IDisposable
     {
         _http.Dispose();
         _bulkHttp.Dispose();
-    }
-}
+    }}

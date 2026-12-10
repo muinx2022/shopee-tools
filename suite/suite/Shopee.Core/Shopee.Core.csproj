@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Management" Version="10.0.0" />
+    <!-- DPAPI cho WindowsOsCrypt (giải key os_crypt Chromium) — file Platform/Windows/WindowsOsCrypt.cs dùng chung với bản workspace. -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Hạ tầng thuần BCL dùng chung với module Đơn hàng (orders KHÔNG ref Shopee.Core để né dây Avalonia):
