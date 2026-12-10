@@ -84,7 +84,7 @@ public sealed class MassUploadFixtureTests : IDisposable
     {
         var names = new[] { "pdp-1tang-4model-1anh.json", "pdp-danurl-1tang-6model-anhsg.json", "pdp-video-1tang-11model-2capdm.json" };
         var products = names.Select(n => MapOk(Fixture(n), BasicSchema)).ToList();
-        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(TemplatePath(Basic), BasicSchema, products, _dir, "fx", 30));
+        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(TemplatePath(Basic), BasicSchema, products, _dir, "fx"));
         var sheet = ReadSheet(f.Path, TemplateSchema.MainSheetName);
         Assert.Equal(Enumerable.Range(7, 21), sheet.Keys.Where(r => r >= 7).OrderBy(r => r)); // 4 + 6 + 11
         Assert.Equal([(26765720617L, 7, 4), (41557430104L, 11, 6), (24395796182L, 17, 11)],

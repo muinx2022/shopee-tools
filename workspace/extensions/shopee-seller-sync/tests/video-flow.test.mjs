@@ -48,6 +48,7 @@ globalThis.chrome = {
 };
 
 // ── mạng giả (fetch toàn cục dùng bởi background: app Shopee Upload + Hub) ──
+let holdBatchPause = false;                                                                // true: nghỉ 60–120 giây giữa hai đợt chạy đúng thời gian thật (để test Dừng lúc đang nghỉ)
 const net = { planCalls: [], fileCalls: [], hubCalls: [], planFor: null, fileStatus: 200, appDown: false };
 const BYTES = new Uint8Array(1_500_000).map((_, i) => (i * 13 + 5) & 255);                   // 1,5 MB → 2 mẩu
 globalThis.fetch = async (url, init = {}) => {
@@ -73,10 +74,12 @@ globalThis.fetch = async (url, init = {}) => {
   throw new Error(`URL lạ ${url}`);
 };
 
-// import background THẬT; hẹn giờ ngắn (nghỉ giữa hai SP 3–6 giây, chuyển trang 0,3 giây) chạy ở 5 ms; hẹn giờ dài (canh trang 60 / 120 giây) giữ nguyên và unref
+// import background THẬT; hẹn giờ ngắn (chuyển trang 0,3 giây) chạy ở 5 ms; nghỉ giữa hai SP (10–20 giây) với random cố định 0.5 = đúng 15 000 msng chạy ở 5 ms; hẹn giờ dài (canh trang 60 / 120 giây) giữ nguyên và unref
 {
-  globalThis.setTimeout = (fn, ms, ...a) => { const h = realST(fn, ms <= 10_000 ? 5 : ms, ...a); if (ms > 10_000) h.unref?.(); return h; };
-  try { await import("../background.js"); } finally { globalThis.setTimeout = realST; }
+  const realRandom = Math.random;
+  Math.random = () => 0.5;                                                                  // video-run.js giữ Math.random lúc được tạo → nghỉ = 10000 + floor(0.5 × 10001) = 25000 ms
+  globalThis.setTimeout = (fn, ms, ...a) => { const quick = ms <= 10_000 || ms === 15_000 || (ms === 90_000 && !holdBatchPause); const h = realST(fn, quick ? 5 : ms, ...a); if (!quick) h.unref?.(); return h; };
+  try { await import("../background.js"); } finally { globalThis.setTimeout = realST; Math.random = realRandom; }
 }
 assert.equal(typeof bgListener, "function");
 
@@ -226,7 +229,7 @@ const loadPage = (world, tabId, url, override = null, opts = {}) => {
   attach(ctx);
   attach(pageCtx);
   if (!opts.noBridge) vm.runInContext(BRIDGE, pageCtx);          // noBridge: tab chưa F5 sau khi cập nhật extension
-  vm.runInContext(CORE, ctx);
+  vm.runInContext(planCap ? CORE.replace("maxPlanItems: 100,", `maxPlanItems: ${planCap},`) : CORE, ctx);          // planCap: trần SP mỗi đợt nhỏ lại để test chuỗi nhiều đợt không cần 100+ SP
   vm.runInContext(CONTENT, ctx);
   state.call = (msg) => new Promise((resolve) => state.listener(clone(msg), {}, (r) => resolve(clone(r))));
   state.float = float;
@@ -240,6 +243,7 @@ const startBrowser = (world, tabId = 1) => {
   onNavigate = (tid, url) => { setImmediate(() => { if (tid === tabId) current = loadPage(world, tabId, url, pageOverride?.(url)); }); };
 };
 let current = null;
+let planCap = null;                                                                        // số SP tối đa mỗi đợt lập kế hoạch (null = 100 như thật)
 let fastGaps = false;                                                                      // true: nghỉ 3 giây giữa các lần kiểm lại video chạy ngay
 let shortFetchTimeout = false;                                                            // true: hạn 30 giây của fetch bước gắn video chạy ở 50 ms (test timeout)
 let pageOverride = null;                                                                  // (url) → override sendMessage của trang mới nạp (null = không)
@@ -255,6 +259,8 @@ const resetAll = async () => {
   pageOverride = null;
   shortFetchTimeout = false;
   fastGaps = false;
+  planCap = null;
+  holdBatchPause = false;
   await local.set({ hubSettings: { url: "https://hub.test", token: "tok-hub" }, appSettings: { port: 18123 } });
   // kết thúc lượt còn sót của test trước
   await toBackground({ type: "SELLER_VIDEO_STOP" }, SELLER_SENDER(1, LIST));
@@ -271,7 +277,7 @@ test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP (1 đang bán, 1 bả
   world.addDraft(2002, "B2");
   world.addLive(1003, "B3", 1);                                                      // đã có video → kế hoạch bỏ qua
   world.addLive(1004, "");                                                           // không SKU
-  world.addDraft(2005, "B5", 15);                                                    // bit 16 tắt
+  world.addDraft(2005, "B5", 15);                                                    // chưa đủ 5 bit (thiếu vận chuyển)
   startBrowser(world);
   const list = loadPage(world, 1, LIST);
   await sleepReal(20);
@@ -296,7 +302,7 @@ test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP (1 đang bán, 1 bả
 
   // đã làm thật: SP đang bán có video; bản nháp đã được hiển thị thành SP mới có video
   assert.equal(world.live.get(1001).videos, 1);
-  assert.equal(world.drafts.size, 2 - 1);                                             // còn bản nháp B5 (bit 16 tắt) — B2 đã đăng
+  assert.equal(world.drafts.size, 2 - 1);                                             // còn bản nháp B5 (chưa đủ 5 bit) — B2 đã đăng
   const published = [...world.live.values()].find((p) => p.sku === "B2");
   assert.deepEqual([published.videos, world.live.get(1003).videos], [1, 1]);
   // thứ tự tab: trang SP 1, trang sửa SP 2 (bản nháp), rồi danh sách
@@ -831,4 +837,93 @@ test("kiểm lại sau lưu cũng có hạn 30 giây: get_product_info treo ở 
   await sleepReal(30);
   const st = await status();
   assert.equal(st.report.text.split("\n")[0], "⚠ Đã gắn 0, lỗi 0, bỏ qua 0, chưa xác minh 1");
+});
+
+// ── Tự chạy tiếp các đợt (autoContinue): background THẬT + content THẬT; trần mỗi đợt nhỏ lại (planCap) để 5 SP = 3 đợt. Nghỉ 60–120 giây (random 0.5 → 90 000 ms) chạy ở 5 ms như nghỉ giữa hai SP. ──
+/** Content ở trang danh sách hỏi trạng thái mỗi 3 giây (setInterval giả không tự chạy): bắn tay nhịp đó cho trang hiện tại. */
+const tickPoll = async () => {
+  const p = current;
+  for (let i = 0; i < p.intervals.length; i++) if (p.intervals[i].ms === 3000 && !p.cleared.has(i + 1)) await p.intervals[i].f();
+};
+const chainWorld = (n = 5) => {
+  const world = makeWorld();
+  for (let i = 1; i <= n; i++) world.addLive(1000 + i, `B${i}`);
+  return world;
+};
+
+test("TỰ CHẠY: ô 'Tự chạy tiếp các đợt sau đến hết' có sẵn trong panel, MẶC ĐỊNH TICK; Xác nhận một lần → 5 SP chạy hết 3 đợt (2 + 2 + 1) không bấm lại: nghỉ → lập kế hoạch ở trang danh sách (loại SP đã làm) → đợt kế; báo cáo tổng 'Đợt 1–3'; khoá nhả", async () => {
+  await resetAll();
+  planCap = 2;
+  const world = chainWorld(5);
+  startBrowser(world);
+  const list = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  const prep = await list.call({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(prep.ok, true, prep.error);
+  assert.equal(prep.summary.count, 2);
+  assert.equal(prep.summary.remaining, 3);
+  assert.match(prep.summary.text, /Còn 3 SP chưa kiểm/);
+  assert.match(CONTENT, /Tự chạy tiếp các đợt sau đến hết/);
+  const chk = list.float.el(".vautochk");
+  assert.equal(chk.checked, true);                                                       // mặc định tick
+  assert.equal(list.float.el(".vauto").hidden, false);
+  await list.float.el(".vgo").click();                                                  // Xác nhận trên dock (ô còn tick)
+  const sawPlanning = [];
+  await until(async () => {
+    const s = await status();
+    if (s.active && s.phase === "planning") { sawPlanning.push(s.text); await tickPoll(); }
+    return s.active === false;
+  }, "chuỗi 3 đợt kết thúc", 60_000);
+  await until(() => net.hubCalls.length >= 3, "đồng bộ Hub sau mỗi đợt");
+  assert.deepEqual([...world.live.values()].map((p) => p.videos), [1, 1, 1, 1, 1]);        // cả 5 SP có video
+  assert.ok(sawPlanning.length >= 1 && sawPlanning.every((t) => /^Đang đọc SP và lập kế hoạch đợt [23]/.test(t)), JSON.stringify(sawPlanning));
+  assert.deepEqual(navs.map((n) => n[1]).filter((u) => u !== LIST), [1, 2, 3, 4, 5].map((i) => `${ORIGIN}/portal/product/${1000 + i}`));   // mỗi SP đúng một lần, không lặp
+  assert.equal(net.planCalls.length, 3);                                                 // một lần hỏi app cho mỗi đợt (đợt 2, 3 không có panel xác nhận)
+  const rep = (await status()).report;
+  assert.equal(rep.text.split("\n")[0], "✓ Đợt 1–3: đã gắn 5, lỗi 0, bỏ qua 0");
+  assert.match(rep.text, /Đã chạy hết: không còn SP nào chưa kiểm\./);
+  assert.equal((await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 2)).ok, true);
+});
+
+test("TỰ CHẠY: bỏ tick ô → chỉ MỘT đợt như trước (còn 3 SP chưa kiểm, không nghỉ, không đợt kế); báo cáo 'Đã gắn 2'", async () => {
+  await resetAll();
+  planCap = 2;
+  const world = chainWorld(5);
+  startBrowser(world);
+  const list = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  await list.call({ type: "SELLER_VIDEO_PREPARE" });
+  list.float.el(".vautochk").checked = false;
+  await list.float.el(".vgo").click();
+  let sawChain = false;
+  await until(async () => { const s = await status(); if (s.phase === "batchPause" || s.phase === "planning") sawChain = true; return s.active === false; }, "một đợt kết thúc", 30_000);
+  await until(() => net.hubCalls.length >= 1, "đồng bộ Hub");
+  assert.equal(sawChain, false);
+  assert.deepEqual([...world.live.values()].map((p) => p.videos), [1, 1, 0, 0, 0]);
+  assert.equal((await status()).report.text.split("\n")[0], "✓ Đã gắn 2, lỗi 0, bỏ qua 0");
+  assert.equal(net.planCalls.length, 1);
+});
+
+test("TỰ CHẠY: Dừng (từ tab khác) lúc nghỉ giữa hai đợt → dừng ngay: không lập kế hoạch đợt kế, không SP nào khác bị động vào; báo cáo nêu 'đã dừng theo yêu cầu'; khoá nhả", async () => {
+  await resetAll();
+  planCap = 2;
+  holdBatchPause = true;
+  const world = chainWorld(5);
+  startBrowser(world);
+  const list = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  await list.call({ type: "SELLER_VIDEO_PREPARE" });
+  await list.float.el(".vgo").click();
+  await until(async () => (await status()).phase === "batchPause", "nghỉ giữa hai đợt", 30_000);
+  const stop = await toBackground({ type: "SELLER_VIDEO_STOP" }, SELLER_SENDER(2, LIST));
+  assert.deepEqual([stop.ok, stop.text], [true, "Đã dừng."]);
+  await sleepReal(100);
+  await tickPoll();
+  await sleepReal(50);
+  const st = await status();
+  assert.equal(st.active, false);
+  assert.match(st.report.text, /Dừng: đã dừng theo yêu cầu/);
+  assert.deepEqual([...world.live.values()].map((p) => p.videos), [1, 1, 0, 0, 0]);
+  assert.equal(net.planCalls.length, 1);
+  assert.equal((await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 2)).ok, true);
 });

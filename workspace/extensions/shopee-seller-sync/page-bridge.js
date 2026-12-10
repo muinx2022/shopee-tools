@@ -1,14 +1,13 @@
 /**
  * Shopee Seller Sync — cầu nối chạy trong MAIN world của trang banhang.shopee.vn (khai trong manifest: content_scripts, world "MAIN", document_start).
  *
- * Vì sao cần: POST "hiển thị bản nháp" (publish_product) phải kèm header chống bot `Af-Ac-Enc-Sz-Token`, do SDK của Shopee trong trang tự gắn vào
+ * Vì sao cần: POST "xoá SP đang bán" (delete_product) phải kèm header chống bot `Af-Ac-Enc-Sz-Token`, do SDK của Shopee trong trang tự gắn vào
  * window.fetch của TRANG cho từng request. Content script chạy ở isolated world có window.fetch riêng, không có token → Shopee trả HTTP 403. Script này
  * chạy cùng world với SDK nên window.fetch ở đây là bản đã được SDK bọc.
  *
  * Giao thức (window.postMessage, cùng cửa sổ): content gửi { tag, kind:"req", id, url, body }; script trả { tag, kind:"res", id, status, text } hoặc
  * { tag, kind:"res", id, error }. Bắt tay: content gửi { tag, kind:"ping", id }, script trả { tag, kind:"pong", id } (để content biết script đã nạp trước khi gửi lô 1).
- * Chỉ làm đúng MỘT việc: POST JSON tới ĐÚNG MỘT trong HAI API — `https://banhang.shopee.vn/api/tool/mass_product/publish_product/` (hiển thị bản nháp) hoặc
- * `https://banhang.shopee.vn/api/v3/product/delete_product/` (xoá SP đang bán, GĐ15 đợt 2; query tuỳ ý, body CHỈ được là { product_id_list: [số nguyên dương…] }) (kiểm origin +
+ * Chỉ làm đúng MỘT việc: POST JSON tới ĐÚNG MỘT API — `https://banhang.shopee.vn/api/v3/product/delete_product/` (xoá SP đang bán, GĐ15 đợt 2; query tuỳ ý, body CHỈ được là { product_id_list: [số nguyên dương…] }) (kiểm origin +
  * pathname; mọi URL khác bị từ chối) với credentials include và Content-Type application/json;charset=UTF-8. Lệnh xoá SP đang bán gửi thêm ĐÚNG 4 header: caller-source: local_pc, locale: vi (cố định, do cầu nối đặt) và sc-fe-session / sc-fe-ver (nếu content gửi sang, kiểm lại kiểu / độ dài); header nào khác bị bỏ. Chỉ nhận tin từ chính cửa sổ này
  * (event.source === window, cùng origin). Fetch tự huỷ sau TIMEOUT_MS.
  *
@@ -23,7 +22,6 @@
 
   const TAG = "shopee-seller-sync/bridge/v1";
   const ORIGIN = "https://banhang.shopee.vn";
-  const PATH = "/api/tool/mass_product/publish_product/";
   const PATH_DELETE_LIVE = "/api/v3/product/delete_product/";
   const MAX_DELETE_LIVE_IDS = 100;
   const TIMEOUT_MS = 60_000;
@@ -34,7 +32,7 @@
     if (typeof url !== "string") throw new Error("URL không hợp lệ");
     let u;
     try { u = new URL(url); } catch (_) { throw new Error("URL không hợp lệ"); }
-    if (u.origin !== ORIGIN || (u.pathname !== PATH && u.pathname !== PATH_DELETE_LIVE)) throw new Error("URL ngoài API hiển thị bản nháp / xoá SP đang bán của Seller Centre");
+    if (u.origin !== ORIGIN || u.pathname !== PATH_DELETE_LIVE) throw new Error("URL ngoài API xoá SP đang bán của Seller Centre");
     return u.pathname;
   };
 

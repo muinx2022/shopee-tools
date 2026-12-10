@@ -1,6 +1,6 @@
-// Nút nổi dạng DOCK giữa đáy trang (content.js, hàm mount / render / applyFold): chỉ đổi BỐ CỤC + CSS, không đổi hành vi. Khoá:
+// Nút nổi dạng DOCK giữa đỉnh trang (content.js, hàm mount / render / applyFold): chỉ đổi BỐ CỤC + CSS, không đổi hành vi. Khoá:
 //  - mọi selector cũ mà code / test dùng vẫn tồn tại ĐÚNG MỘT phần tử trong HTML thật (đọc từ root.innerHTML sau khi content.js dựng nút nổi);
-//  - hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → (vạch) → Xoá, nằm DƯỚI mọi panel / ô thông báo; mỗi nút có icon SVG inline + chữ + title;
+//  - hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → (vạch) → Xoá, nằm TRÊN CÙNG, mọi panel / ô thông báo xếp phía DƯỚI; mỗi nút có icon SVG inline + chữ + title;
 //  - đổi chữ nút Đồng bộ ("Đang bận…") chỉ đổi ô nhãn, KHÔNG xoá icon;
 //  - nút × ẩn thông báo hiện tại, chữ mới hiện lại; thu gọn tự mở khi có panel xác nhận / lượt chạy; trạng thái thu gọn nhớ trong sessionStorage.
 // content.js chạy NGUYÊN trong vm với DOM / chrome / fetch giả. Chạy: node --test "tests/*.test.mjs" (từ extensions/shopee-seller-sync).
@@ -42,7 +42,7 @@ const load = ({ drafts = [], sessionData = [], gateLock = null } = {}) => {
   const ctx = vm.createContext({
     URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, AbortController,
     console: { log() {} },
-    setTimeout: (f, ms) => { if (ms >= 2_500) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: () => {},
+    setTimeout: (f, ms) => { if (ms >= 2_500 && !(ms >= 5_000 && ms <= 10_000)) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: () => {},
     setInterval: () => 1, clearInterval: () => {},
     fetch: (url) => fetchImpl(url),
     navigator: { clipboard: { writeText: async () => {} } },
@@ -97,7 +97,7 @@ const buttonHtml = (html, cls) => {
 const OLD_SELECTORS = [
   "sync", "note", "del", "panel", "sum", "typed", "go", "cancel", "stop",
   "pub", "ppanel", "psum", "pgo", "pcopy", "pcancel", "pstop",
-  "lblock", "lreq", "lreqtxt", "lview", "lwarn", "lunc", "lunctxt", "lreconf", "lpanel", "lsum", "ltyped", "lgo", "lcancel", "lstop",
+  "lblock", "lreq", "lreqtxt", "lview", "lwarn", "lunc", "lunctxt", "lreconf", "lpanel", "lsum", "lgo", "lcancel", "lstop",
   "vbtn", "vpanel", "vsum", "vgo", "vcopy", "vcancel", "vstop", "verr", "vunv",
 ];
 
@@ -110,7 +110,20 @@ test("mọi selector cũ vẫn tồn tại ĐÚNG MỘT phần tử (kể cả .
   for (const c of ["dock", "stack", "bar", "btns", "vsep", "notebox", "noteclose", "foldbtn", "sync-lbl"]) assert.equal(counts.get(c) ?? 0, 1, `.${c}`);
 });
 
-test("hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → vạch → Xoá; hàng nút ở ĐÁY (dưới mọi panel / ô thông báo / nút Dừng / Chép)", async () => {
+test("xoá SP theo yêu cầu app: nút yêu cầu tên 'Xoá các SP đã chọn'; panel xác nhận có nút đỏ 'Xác nhận' + 'Huỷ'; ô gõ số .ltyped chỉ là phương án dự phòng (ẩn sẵn)", async () => {
+  const t = load();
+  await settle();
+  const html = t.html();
+  assert.ok(buttonHtml(html, "lview").includes("Xoá các SP đã chọn"));
+  assert.ok(!html.includes("Xem &amp; xoá"));
+  assert.match(html, /<input class="ltyped"[^>]*\bhidden\b/, "ô gõ số của xoá SP theo yêu cầu app chỉ hiện khi Product Man chưa xác nhận đủ số lượng — mặc định ẩn");
+  const go = buttonHtml(html, "lgo");
+  assert.ok(go.includes("danger") && go.includes("Xác nhận"), "nút Xác nhận màu đỏ (danger)");
+  assert.ok(buttonHtml(html, "lcancel").includes("Huỷ"));
+  assert.ok(html.includes('class="typed"'), "ô gõ số của xoá BẢN NHÁP vẫn còn (xoá SP theo yêu cầu app: chỉ gõ khi thiếu confirmedCount)");
+});
+
+test("hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → vạch → Xoá; hàng nút ở ĐỈNH (trên mọi panel / ô thông báo / nút Dừng / Chép)", async () => {
   const t = load();
   await settle();
   const html = t.html();
@@ -118,24 +131,26 @@ test("hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → 
   const bar = at('class="bar"');
   const order = [at('class="sync"'), at('class="ok pub"'), at('class="vid vbtn"'), at('class="vsep"'), at('class="danger del"')];
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "sai thứ tự 4 nút / vạch");
-  assert.ok(order[0] > bar, "4 nút phải nằm trong hàng nút");
-  assert.ok(buttonHtml(html, "pub").includes("Hiển thị tất cả bản nháp"));
-  assert.ok(buttonHtml(html, "vbtn").includes("Gắn video cho SP có video"));
-  assert.ok(buttonHtml(html, "del").includes("Xoá tất cả bản nháp"));
+  const stack = at('class="stack"');
+  assert.ok(bar < stack, "hàng nút phải đứng TRƯỚC vùng xếp chồng (dock ở đỉnh trang)");
+  assert.ok(order[0] > bar && order[4] < stack, "4 nút phải nằm trong hàng nút");
+  assert.ok(buttonHtml(html, "pub").includes("Hiển thị bản nháp"));
+  assert.ok(buttonHtml(html, "vbtn").includes("Gắn video cho SP"));
+  assert.ok(buttonHtml(html, "del").includes("Xoá bản nháp"));
   assert.ok(buttonHtml(html, "del").includes("danger"), "nút xoá giữ màu đỏ");
-  // Sau điểm bắt đầu hàng nút chỉ còn phần tử của hàng nút (4 nút + vạch + nút thu gọn) — mọi panel / thông báo / Dừng / Chép nằm TRƯỚC.
-  const after = classCounts(html.slice(bar));
-  const allowed = new Set(["bar", "btns", "sync", "lbl", "sync-lbl", "ok", "pub", "vid", "vbtn", "vsep", "danger", "del", "foldbtn", "ic", "ic-down", "ic-up", "foldlbl", "folddot", "i"]);
+  // Từ hàng nút tới vùng xếp chồng chỉ có phần tử của hàng nút (4 nút + vạch + nút thu gọn) — mọi panel / thông báo / Dừng / Chép nằm SAU.
+  const after = classCounts(html.slice(bar, stack));
+  const allowed = new Set(["bar", "btns", "sync", "lbl", "sync-lbl", "ok", "pub", "vid", "vbtn", "vsep", "danger", "del", "foldbtn", "ic", "ic-fold", "ic-open", "foldlbl", "folddot", "i"]);
   assert.deepEqual([...after.keys()].filter((c) => !allowed.has(c)), []);
-  const before = classCounts(html.slice(0, bar));
-  for (const c of [...OLD_SELECTORS.filter((c) => !["sync", "del", "pub", "vbtn"].includes(c)), "notebox", "noteclose", "note", "acts"]) assert.ok(before.has(c), `.${c} phải nằm TRÊN hàng nút`);
+  const before = classCounts(html.slice(stack));
+  for (const c of [...OLD_SELECTORS.filter((c) => !["sync", "del", "pub", "vbtn"].includes(c)), "notebox", "noteclose", "note", "acts"]) assert.ok(before.has(c), `.${c} phải nằm DƯỚI hàng nút`);
 });
 
 test("icon: 4 nút chính + nút thu gọn + nút × có SVG inline (stroke=currentColor), có chữ (trừ ×) và title; không ảnh / font / URL ngoài", async () => {
   const t = load();
   await settle();
   const html = t.html();
-  for (const [cls, label] of [["sync", "Đồng bộ SP"], ["pub", "Hiển thị tất cả bản nháp"], ["vbtn", "Gắn video cho SP có video"], ["del", "Xoá tất cả bản nháp"]]) {
+  for (const [cls, label] of [["sync", "Đồng bộ SP"], ["pub", "Hiển thị bản nháp"], ["vbtn", "Gắn video cho SP"], ["del", "Xoá bản nháp"]]) {
     const b = buttonHtml(html, cls);
     assert.match(b, /<svg[^>]*stroke="currentColor"[^>]*>/, `${cls}: thiếu icon`);
     assert.ok(b.indexOf("<svg") < b.indexOf(`>${label}</span>`), `${cls}: icon phải nằm TRƯỚC chữ`);
@@ -204,14 +219,15 @@ test("thu gọn: bấm nút thu gọn ẩn vùng xếp chồng + hàng 4 nút, n
   t.el(".foldbtn").click();
   assert.equal(t.el(".stack").hidden, true);
   assert.equal(t.el(".btns").hidden, true);
-  assert.equal(t.el(".ic-down").hidden, true);
-  assert.equal(t.el(".ic-up").hidden, false);
+  assert.equal(t.el(".ic-fold").hidden, true);    // thu gọn → chevron xuống (mở xuống dưới)
+  assert.equal(t.el(".ic-open").hidden, false);
   assert.equal(t.el(".foldlbl").hidden, false);
   assert.equal(t.state.session.get(FOLD_KEY), "1");
   t.el(".foldbtn").click();
   assert.equal(t.el(".stack").hidden, false);
   assert.equal(t.el(".btns").hidden, false);
-  assert.equal(t.el(".ic-up").hidden, true);
+  assert.equal(t.el(".ic-open").hidden, true);    // đang mở → chevron lên (thu gọn lên đỉnh)
+  assert.equal(t.el(".ic-fold").hidden, false);
   assert.equal(t.state.session.has(FOLD_KEY), false);
   // sang trang khác (content dựng mới) mà đang thu gọn thì vẫn thu gọn
   const reopened = load({ sessionData: [[FOLD_KEY, "1"]] });
@@ -264,11 +280,24 @@ test("thu gọn TỰ MỞ khi có lượt chạy (đồng bộ đang chạy); xo
 
 test("không thêm quyền / không đổi host: host vẫn là div gắn vào body, z-index 2147483000, không nhận chuột ngoài phần tử con; manifest không đổi quyền", async () => {
   assert.match(CONTENT, /z-index:2147483000;/);
-  assert.match(CONTENT, /host\.style\.cssText = "position:fixed;left:0;right:0;bottom:12px;[^"]*pointer-events:none;[^"]*"/);
+  assert.match(CONTENT, /host\.style\.cssText = "position:fixed;left:0;right:0;top:12px;[^"]*pointer-events:none;[^"]*"/);
   assert.match(CONTENT, /host = document\.createElement\("div"\);/);
   assert.match(CONTENT, /document\.body\.appendChild\(host\);/);
   const m = JSON.parse(read("manifest.json"));
-  assert.deepEqual(m.permissions, ["storage", "cookies", "tabs"]);
-  // Gắn video lái trang bằng element.click() / dispatchEvent — không toạ độ, không elementFromPoint (dock che phần đáy trang không ảnh hưởng)
-  for (const f of ["sync-core.js", "video-run.js", "content.js"]) assert.equal(/elementFromPoint|getBoundingClientRect|clientX|clientY/.test(read(f)), false, f);
+  assert.deepEqual(m.permissions, ["storage", "cookies", "tabs", "alarms"]);   // alarms: báo thức dự phòng đánh thức lượt gắn video khi nghỉ giữa hai SP
+  // Gắn video lái trang bằng element.click() / dispatchEvent — không toạ độ, không elementFromPoint (dock che phần đỉnh trang không ảnh hưởng)
+  for (const f of ["video-run.js", "content.js"]) assert.equal(/elementFromPoint|getBoundingClientRect|clientX|clientY/.test(read(f)), false, f);
+  // sync-core.js chỉ ĐỌC getBoundingClientRect để biết hộp thoại có diện tích thật (không dùng toạ độ để bấm)
+  assert.equal(/elementFromPoint|clientX|clientY/.test(read("sync-core.js")), false, "sync-core.js");
+});
+
+test("dock: panel xác nhận gắn video có ô 'Tự chạy tiếp các đợt sau đến hết' (checkbox, tick sẵn) nằm TRONG .vpanel, trước nút Xác nhận; mỗi class đúng một phần tử", async () => {
+  const t = load();
+  await settle();
+  const html = t.html();
+  const counts = classCounts(html);
+  for (const c of ["vauto", "vautochk"]) assert.equal(counts.get(c) ?? 0, 1, `.${c}`);
+  const panel = html.slice(html.indexOf('class="vpanel"'));
+  assert.ok(panel.indexOf("vautochk") > 0 && panel.indexOf("vautochk") < panel.indexOf('class="vid vgo"'));
+  assert.match(panel, /<input class="vautochk" type="checkbox" checked> Tự chạy tiếp các đợt sau đến hết/);
 });

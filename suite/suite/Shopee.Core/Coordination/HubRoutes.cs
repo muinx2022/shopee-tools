@@ -78,6 +78,8 @@ public static class HubRoutes
     public const string ProductsUpdateRow = "/products/rows/update";
     public const string ProductsInsertRow = "/products/rows/insert";
     public const string ProductsSkuExists = "/products/sku-exists";
+    /// <summary>POST — tra SKU → dòng Product Man của MỌI shop (<see cref="ProductBySkusRequest"/> → <see cref="ProductBySkusResponse"/>); khớp tuyệt đối upper(btrim(sku)); &gt; 2000 SKU → 400 <c>too-many-skus</c>.</summary>
+    public const string ProductsBySkus = "/products/by-skus";
 
     // ── Kho dữ liệu SP Shopee do app Harvest cào (JSON PDP get_pc) ── (prefix /api như nhóm đơn hàng: tránh đụng
     //    route trang Blazor)

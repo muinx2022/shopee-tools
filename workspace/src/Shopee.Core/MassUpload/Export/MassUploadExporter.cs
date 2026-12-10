@@ -25,6 +25,9 @@ namespace Shopee.Core.MassUpload.Export;
 /// của cả các tài khoản đó. null = chỉ <see cref="ShopKey"/>.</param>
 /// <param name="AllowTemplateShopeeShopMismatch">(GĐ10) true = user đã xác nhận xuất dù ô D2 của file mẫu khác shop_id Shopee đang gắn
 /// (<see cref="TemplateShopeeShopMismatchException"/>).</param>
+/// <param name="ReplaceLedgerBatches">true = user đã trả lời hộp "Xuất lại SP của lượt cũ?" (<see cref="LedgerBlockedException"/>): lượt này KHÔNG dừng hỏi nữa;
+/// SP còn nằm trong sổ SKU đã xuất thì bỏ như thường (nếu user chọn Có, app đã gỡ sổ của các lượt cũ trước khi chạy lại nên không còn SP nào bị chặn). Mặc định
+/// false = SP chỉ bị chặn bởi sổ (không phải bởi Hub) làm lượt dừng để hỏi.</param>
 /// <param name="DropOutOfStock">true = bỏ SP / phân loại hết hàng theo <c>has_stock</c> lúc cào (luật ở <see cref="MassUploadMapper.Map(ShopeeListing, MassUploadDefaults, TemplateSchema, Func{string, ImageResolution}, AttributeDictionary?, MassUploadLimits?, VariationStandard?, string?, bool)"/>);
 /// SP bỏ vì hết hàng nằm trong <see cref="MassUploadExportResult.Skipped"/>. Mặc định false = như cũ.</param>
 public sealed record MassUploadExportRequest(
@@ -47,7 +50,8 @@ public sealed record MassUploadExportRequest(
     IReadOnlyList<string>? ShopKeysOfShopeeShop = null,
     bool AllowTemplateShopeeShopMismatch = false,
     bool AllowUnsyncedShopee = false,
-    bool DropOutOfStock = false);
+    bool DropOutOfStock = false,
+    bool ReplaceLedgerBatches = false);
 
 /// <summary>(GĐ9) Ảnh SP chưa có trong kho ảnh gốc Hub: tải từ CDN Shopee như cũ (mặc định), hay bỏ hẳn SP đó.</summary>
 public enum MissingHubImagePolicy { DownloadFromCdn, SkipProduct }
@@ -135,6 +139,26 @@ public sealed class TemplateShopChangedException(string templateShopId, string p
 {
     public string TemplateShopId { get; } = templateShopId;
     public string PreviousShopId { get; } = previousShopId;
+}
+
+/// <summary>(v7) Một lượt cũ đang chặn SP của lượt xuất mới qua sổ SKU đã xuất.</summary>
+/// <param name="BatchId">Mã lượt cũ.</param>
+/// <param name="CreatedAt">Lúc tạo lượt (null = không còn dòng <c>export_batch</c>).</param>
+/// <param name="ShopLabel">Tên shop của lượt (rỗng = không còn dòng <c>export_batch</c>).</param>
+/// <param name="BlockedItems">Số SP nguồn của lượt xuất mới bị lượt này chặn (chỉ tính SP KHÔNG thấy trên Shopee qua Hub).</param>
+/// <param name="LedgerSkus">Tổng số SKU của lượt cũ trong sổ.</param>
+/// <param name="Files">Số file ghi nhận của lượt cũ (<c>export_batch.files</c>).</param>
+/// <param name="OutputDir">Thư mục ra của lượt cũ (null = không biết).</param>
+public sealed record LedgerBlockedBatch(string BatchId, DateTimeOffset? CreatedAt, string ShopLabel, int BlockedItems, int LedgerSkus,
+    int Files, string? OutputDir);
+
+/// <summary>(v7) Có SP nguồn bị chặn CHỈ bởi sổ SKU đã xuất (không thấy trên Shopee qua Hub). Chưa làm gì (chưa tạo lượt, chưa ghi file). App hỏi
+/// user có "xuất lại" không; trả lời xong chạy lại với <see cref="MassUploadExportRequest.ReplaceLedgerBatches"/> = true.</summary>
+public sealed class LedgerBlockedException(IReadOnlyList<LedgerBlockedBatch> batches)
+    : Exception($"{batches.Sum(b => b.BlockedItems)} SP nguồn đã xuất ở {batches.Count} lượt cũ (chưa thấy trên Shopee).")
+{
+    /// <summary>MỌI lượt cũ có SKU khớp một SP nguồn bị sổ chặn (một SKU có thể nằm ở nhiều lượt), mới nhất trước.</summary>
+    public IReadOnlyList<LedgerBlockedBatch> Batches { get; } = batches;
 }
 
 /// <summary>(GĐ10) Hub lỗi khi hỏi SP đã có trên shop Shopee (chống trùng). Chưa làm gì (chưa tạo lượt, chưa ghi file). Mặc định DỪNG; user
@@ -400,6 +424,7 @@ public sealed class MassUploadExporter
         var staging = StagingDirectory(req.OutputDirectory, req.BatchId);
         var moved = new List<string>();
         var ledgerWritten = false;
+        var filesRecorded = false;
         var exported = 0;
         try
         {
@@ -568,7 +593,7 @@ public sealed class MassUploadExporter
                 Directory.CreateDirectory(staging);
                 var prefix = $"{shopName}_{template.GroupName}_{stamp}";
                 var files = await Task.Run(() => MassUploadTemplateWriter.WriteFiles(template.Path, template.Schema, products, staging,
-                    prefix, defaults.ProductsPerFile), CancellationToken.None).ConfigureAwait(false);
+                    prefix), CancellationToken.None).ConfigureAwait(false);
                 for (var i = 0; i < files.Count; i++)
                     written.Add((files[i].Path,
                         Path.Combine(req.OutputDirectory, $"{prefix}_{(i + 1).ToString(CultureInfo.InvariantCulture)}.xlsx")));
@@ -603,6 +628,13 @@ public sealed class MassUploadExporter
                 File.Move(staged, final, overwrite: false);
                 moved.Add(final);
             }
+            // v7: ghi đường dẫn file của lượt (để lần "xuất lại" sau xoá được file cũ). Lỗi ghi không làm hỏng lượt (chỉ mất khả năng xoá tự động).
+            filesRecorded = true;   // đặt TRƯỚC: ghi dở cũng được dọn ở catch
+            try { await _store.RecordExportFilesAsync(req.BatchId, moved, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
+            {
+                _log?.Invoke($"[xuất] lượt {req.BatchId}: không ghi được danh sách file vào upload.db ({ex.Message}) — xoá tay file cũ khi xuất lại");
+            }
             if (!TryDeleteDirectory(staging))
                 _log?.Invoke($"[xuất] không xoá được thư mục tạm (đã rỗng) {staging} — hãy xoá tay");
             exported = total;
@@ -633,6 +665,11 @@ public sealed class MassUploadExporter
                     leftoverNote += $" Không xoá được sổ SKU đã xuất của lượt ({delEx.Message}) — bấm \"Lượt này không đẩy lên Shopee\" ở lượt {req.BatchId}.";
                     _log?.Invoke($"[xuất] lượt {req.BatchId}: không xoá được sổ SKU đã xuất: {delEx.Message}");
                 }
+            }
+            if (filesRecorded)
+            {
+                try { await _store.DeleteExportFilesOfBatchAsync(req.BatchId, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception delEx) { _log?.Invoke($"[xuất] lượt {req.BatchId}: không xoá được danh sách file của lượt: {delEx.Message}"); }
             }
             var cancelled = ex is OperationCanceledException && ct.IsCancellationRequested;
             try
@@ -687,7 +724,8 @@ public sealed class MassUploadExporter
     }
 
     /// <summary>Một SP nguồn bị coi là "đã có" và câu giải thích.</summary>
-    private sealed record ExistingHit(ExportSourceRow Row, string Text, bool Gone, bool FromLedger);
+    private sealed record ExistingHit(ExportSourceRow Row, string Text, bool Gone, bool FromLedger,
+        IReadOnlyList<ExportedSkuEntry>? LedgerEntries = null);
 
     /// <summary>
     /// (GĐ10) Tìm các SP nguồn đã có — so SKU trim + không phân biệt hoa thường, trong phạm vi MỘT shop:
@@ -746,12 +784,14 @@ public sealed class MassUploadExporter
         {
             throw new MassUploadExportException($"Không đọc được sổ SKU đã xuất (upload.db): {ex.Message}", ex);
         }
-        var ledgerBySku = new Dictionary<string, ExportedSkuEntry>(StringComparer.Ordinal);
-        var ledgerById = new Dictionary<long, ExportedSkuEntry>();
+        var ledgerBySku = new Dictionary<string, List<ExportedSkuEntry>>(StringComparer.Ordinal);
+        var ledgerById = new Dictionary<long, List<ExportedSkuEntry>>();
         foreach (var e in ledgerRows)
         {
-            ledgerBySku.TryAdd(Key(e.Sku), e);
-            ledgerById.TryAdd(e.ItemId, e);
+            if (!ledgerBySku.TryGetValue(Key(e.Sku), out var bySkuList)) ledgerBySku[Key(e.Sku)] = bySkuList = [];
+            bySkuList.Add(e);
+            if (!ledgerById.TryGetValue(e.ItemId, out var byIdList)) ledgerById[e.ItemId] = byIdList = [];
+            byIdList.Add(e);
         }
 
         var hits = new List<ExistingHit>();
@@ -781,12 +821,49 @@ public sealed class MassUploadExporter
                 }
                 continue;
             }
-            if (ledgerBySku.TryGetValue(Key(row.Sku), out var e) || ledgerById.TryGetValue(row.ItemId, out e))
+            // Một SKU có thể nằm ở nhiều lượt: gom MỌI dòng sổ khớp (theo SKU hoặc itemId nguồn), mới nhất trước; ghi chú lấy dòng đầu.
+            var matches = (ledgerBySku.TryGetValue(Key(row.Sku), out var skuMatches) ? skuMatches : [])
+                .Concat(ledgerById.TryGetValue(row.ItemId, out var idMatches) ? idMatches : [])
+                .DistinctBy(m => (m.BatchId, Key(m.Sku))).OrderByDescending(m => m.ExportedAt).ThenBy(m => m.BatchId, StringComparer.Ordinal).ToList();
+            if (matches.Count > 0)
+            {
+                var e = matches[0];
                 hits.Add(new ExistingHit(row,
                     $"đã xuất ở lượt {e.BatchId} lúc {Short(e.ExportedAt)}, chưa thấy trên Shopee (SKU {row.Sku}) — đồng bộ lại nếu đã đẩy; " +
-                    "nếu lượt đó KHÔNG đẩy lên Shopee, bấm \"Lượt này không đẩy lên Shopee\" ở danh sách lượt", false, true));
+                    "nếu lượt đó KHÔNG đẩy lên Shopee, bấm \"Lượt này không đẩy lên Shopee\" ở danh sách lượt", false, true, matches));
+            }
         }
         return (hits, hubError, existing?.Synced == true, existing?.LastSyncAt);
+    }
+
+    /// <summary>(v7) Gom các lượt cũ chặn SP nguồn (mọi dòng sổ khớp, không chỉ dòng đầu của mỗi SP) thành <see cref="LedgerBlockedException"/>.</summary>
+    private async Task<LedgerBlockedException> BuildLedgerBlockedAsync(IReadOnlyList<ExistingHit> ledgerHits, CancellationToken ct)
+    {
+        var blocked = new Dictionary<string, HashSet<ExportSourceRow>>(StringComparer.Ordinal);
+        foreach (var h in ledgerHits)
+            foreach (var m in h.LedgerEntries ?? [])
+            {
+                if (!blocked.TryGetValue(m.BatchId, out var rows)) blocked[m.BatchId] = rows = [];
+                rows.Add(h.Row);
+            }
+        IReadOnlyList<ExportBatchInfo> known;
+        try
+        {
+            known = await _store.ListBatchesAsync(int.MaxValue, ct).ConfigureAwait(false);
+            var batches = new List<LedgerBlockedBatch>();
+            foreach (var (id, rows) in blocked)
+            {
+                var info = known.FirstOrDefault(b => b.BatchId == id);
+                var skus = await _store.CountExportedSkusOfBatchAsync(id, ct).ConfigureAwait(false);
+                batches.Add(new LedgerBlockedBatch(id, info?.CreatedAt, info?.ShopLabel ?? "", rows.Count, skus, info?.Files ?? 0, info?.OutputDir));
+            }
+            return new LedgerBlockedException(batches.OrderByDescending(b => b.CreatedAt ?? DateTimeOffset.MinValue)
+                .ThenBy(b => b.BatchId, StringComparer.Ordinal).ToList());
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
+        {
+            throw new MassUploadExportException($"Không đọc được sổ SKU đã xuất (upload.db): {ex.Message}", ex);
+        }
     }
 
     /// <summary>(GĐ10) Chống trùng của lượt xuất (xem <see cref="FindExistingAsync"/>): bỏ SP đã có (ghi chú từng SP), trừ khi tick "Xuất cả SP
@@ -833,6 +910,9 @@ public sealed class MassUploadExporter
                     "(vd qua BigSeller) chưa được thấy, có thể bị xuất trùng.", age);
             notices.Add($"Lần đồng bộ cuối của shop Shopee {sid2} cách đây {ageText} — chống trùng theo dữ liệu cũ; bạn đã chọn xuất tiếp.");
         }
+        // (v7) SP chỉ bị sổ chặn (không thấy trên Shopee qua Hub): dừng hỏi user có "xuất lại" không — chưa tạo lượt, chưa ghi gì.
+        if (!req.ExportExistingOnShopee && !req.ReplaceLedgerBatches && hits.Any(h => h.FromLedger))
+            throw await BuildLedgerBlockedAsync(hits.Where(h => h.FromLedger).ToList(), ct).ConfigureAwait(false);
         var hitRows = new HashSet<ExportSourceRow>(hits.Select(h => h.Row));
         foreach (var h in hits)
             found.Add(new ExportItemNote(h.Row.ExcelRow, h.Row.ItemId, h.Row.Link,

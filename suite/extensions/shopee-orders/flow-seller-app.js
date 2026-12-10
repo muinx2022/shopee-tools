@@ -1,0 +1,262 @@
+// "Quản lý SP" — app nhờ extension Product Man (shopee-seller-sync) trong CỬA SỔ XEM chạy Đồng bộ SP / Sync video (gắn video) cho shop đang mở (plans/2026-12-09-quan-ly-sp-qua-cua-so-xem.md).
+//
+// Extension này KHÔNG tự làm việc SP: nó chỉ là cái ống. Với mỗi lệnh `sellerApp` nó tiêm (world ISOLATED, mỗi lần một lệnh) một hàm vào tab shop, hàm đó bắn `window.postMessage({__ssApp:true, id, khoa, cmd})`
+// và chờ `{__ssAppReply:true, id, …}` do content script của Product Man (app-drive.js) trả. DOM/`window` của trang dùng chung giữa hai world ISOLATED nên hai content script nghe được tin của nhau.
+// `khoa` = `appDriveKey` do C# sinh mỗi lần mở cửa sổ xem và ghi vào app-config.json của bản chép Product Man (chỉ làn Xem) — không có khoá khớp thì Product Man im lặng.
+//
+// Lệnh: {action:"sellerApp", token, viec:"sync"|"video", khoa, shopId?}  — chạy cho tab shop HIỆN TẠI (orderTabIdStrict), không bao giờ mở tab.
+//       {action:"sellerAppStop", token, viec?, khoa?}                    — huỷ: gửi `videoStop` (nếu là video) và dừng hỏi; KHÔNG trả lời gì.
+// Các bước của `sellerApp`: ping (thử lại tới HAN.choPingMs chờ content Product Man nạp) → `syncStart` | `videoStart` (trả NGAY, việc dài chạy nền trong trang) → hỏi `…Status` mỗi HAN.nhipHoiMs (mỗi lần MỘT
+// executeScript mới: tab có thể đang chuyển trang — gắn video chuyển trang liên tục; không trả lời = tạm thời, im quá HAN.imLangToiDaMs liền ⇒ kết thúc lỗi).
+//
+// Gói gửi về C# (đều kèm `token`, đúng khuôn các gói pageData khác):
+//   {action:"pageData", kind:"sellerAppTienDo",  token, data:{text}}                                    (chỉ khi chữ đổi, hoặc mỗi HAN.nhipSongMs làm nhịp sống)
+//   {action:"pageData", kind:"sellerAppKetQua", token, data:{ok, viec, tomTat, loai?}}                  (ĐÚNG MỘT gói; loai ∈ no-app | hub | no-ext | rate-limit | login | captcha | other khi ok=false)
+// ⚠ KHÔNG BAO GIỜ gửi `{action:"error"}` (gói `error` fault chặng đang chờ phía C# — xem flow-product-sync.js): mọi kết cục, kể cả ngoại lệ, thành MỘT gói sellerAppKetQua. Lệnh bị huỷ thì im lặng.
+
+import { send, orderTabIdStrict, LOI_MAT_TAB_SHOP } from "./core.js";
+import { phanLoaiUrlTab } from "./flow-product-sync.js";
+
+/** Các HẠN (ms) gom một chỗ — test rút ngắn bằng `Object.assign(HAN_SELLER_APP, …)`, production không đổi. */
+export const HAN_SELLER_APP = {
+  choPingMs: 60_000,        // chờ content script Product Man nạp + trả lời ping
+  moiPingMs: 3_000,         // chờ trả lời MỘT lần ping
+  nhipPingMs: 2_000,        // nghỉ giữa hai lần ping
+  motTinMs: 20_000,         // chờ trả lời một lệnh start / status / stop
+  nhipHoiMs: 5_000,         // hỏi trạng thái
+  nhipSongMs: 60_000,       // nhịp sống của gói tiến độ khi chữ không đổi
+  imLangToiDaMs: 300_000,   // không nhận được câu trả lời nào liền chừng này ⇒ kết thúc lỗi
+};
+
+export const LOAI_KET_QUA = Object.freeze(["no-app", "hub", "no-ext", "rate-limit", "login", "captcha", "other"]);
+
+/** Khoá điều khiển hợp lệ (cùng luật `APP_DRIVE_KEY_RE` của Product Man). */
+export const KHOA_HOP_LE = /^[0-9a-f]{16,128}$/;
+
+/** Lượt đang chạy theo token: { huy, tabId, viec, khoa }. */
+const luot = new Map();
+
+const cat = (s, n = 400) => String(s ?? "").slice(0, n);
+const ngu = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Phân loại câu lỗi tiếng Việt của Product Man → loai (cùng luật `classifyError` ở app-drive.js; hai bản có test khoá cùng bộ ca). */
+export function phanLoaiLoi(text) {
+  const s = String(text ?? "");
+  const cuaBenKhac = /\bHub\b|Shopee Upload/i.test(s);
+  if (/Chưa mở app Shopee Upload|sai cổng/i.test(s)) return "no-app";   // chỉ lỗi KẾT NỐI app; app Shopee Upload TỪ CHỐI (HTTP 4xx) là lỗi của riêng shop
+  if (/\bHub\b.*(token|HTTP \d{3}|không phản hồi|mạng)|token Hub/i.test(s) && !/Shopee Upload/i.test(s)) return "hub";
+  if (/Shopee đang giới hạn tần suất|rate.?limit|too many|quá nhiều yêu cầu/i.test(s) || (!cuaBenKhac && /\b429\b/.test(s))) return "rate-limit";
+  if (/captcha|\/verify|xác minh/i.test(s)) return "captcha";
+  if (/đăng nhập|chưa login|not login|dang-nhap/i.test(s) || (!cuaBenKhac && /\b401\b/.test(s))) return "login";
+  return "other";
+}
+
+/** Chữ tóm tắt kết quả gắn video từ câu trả lời `videoStatus` đã xong. */
+export function tomTatVideo(r) {
+  if (r.nothing === true) return cat(r.report || "Không có SP nào cần gắn video.");
+  const phan = [`gắn ${r.attached ?? 0}`, `lỗi ${r.failed ?? 0}`, `bỏ qua ${r.skipped ?? 0}`];
+  if ((r.unverified ?? 0) > 0) phan.push(`chưa xác minh ${r.unverified}`);
+  const dau = r.success === false ? "Gắn video dừng giữa chừng" : "Gắn video xong";
+  return cat(`${dau}: ${phan.join(", ")}.` + (r.reason ? ` Lý do: ${r.reason}.` : "") + (r.report ? " " + String(r.report).split("\n")[0] : ""));
+}
+
+/** Chữ tiến độ từ câu trả lời `…Status` đang chạy. */
+export function chuTienDo(viec, r) {
+  if (viec === "sync") return cat(r.text || "Đang đồng bộ SP…", 200);
+  const dau = r.phase === "preparing" ? "Đang lập kế hoạch gắn video" : r.phase === "starting" ? "Đang bắt đầu gắn video" : "Đang gắn video";
+  const dot = r.batch > 1 ? ` (đợt ${r.batch})` : "";
+  return cat(`${dau}${dot}${r.text ? ": " + r.text : "…"}`, 200);
+}
+
+/**
+ * HÀM CHẠY TRONG TRANG (executeScript, world ISOLATED) — phải TỰ CHỨA (được serialize độc lập). Bắn một tin cho Product Man và chờ câu trả lời cùng `id`; hết `hanMs` ⇒ `{ok:false, khongTraLoi:true}`.
+ * Không đọc / ghi gì khác của trang.
+ */
+export function pageGuiLenhSellerApp(khoa, cmd, hanMs) {
+  return new Promise((resolve) => {
+    const id = "ssapp-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let xong = false;
+    let timer = null;
+    const nghe = (ev) => {
+      const d = ev && ev.data;
+      if (ev.source === window && d && typeof d === "object" && d.__ssAppReply === true && d.id === id) ket(d);
+    };
+    const ket = (v) => {
+      if (xong) return;
+      xong = true;
+      try { window.removeEventListener("message", nghe); } catch (e) { /* bỏ */ }
+      try { clearTimeout(timer); } catch (e) { /* bỏ */ }
+      resolve(v);
+    };
+    timer = setTimeout(() => ket({ ok: false, khongTraLoi: true }), hanMs);
+    window.addEventListener("message", nghe);
+    window.postMessage({ __ssApp: true, id, khoa, cmd }, window.location.origin);
+  });
+}
+
+/** Một lần bắn lệnh vào tab; mọi lỗi (tab đang chuyển trang, bị đóng, discard…) ⇒ null = "tạm thời không trả lời". */
+async function guiLenh(tabId, khoa, cmd, hanMs) {
+  try {
+    const res = await chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: pageGuiLenhSellerApp, args: [khoa, cmd, hanMs] });
+    const r = res && res[0] ? res[0].result : null;
+    if (!r || typeof r !== "object" || r.khongTraLoi === true) return null;
+    return r;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Tab còn ở Seller Centre đã đăng nhập không: trả null (ổn / đang tải) hoặc { loai, tomTat } để kết thúc lượt. */
+async function kiemTab(tabId) {
+  let tab = null;
+  try { tab = await chrome.tabs.get(tabId); } catch (_) { /* tab không còn */ }
+  if (!tab) return { loai: "other", tomTat: LOI_MAT_TAB_SHOP };
+  const url = tab.url || tab.pendingUrl || "";
+  if (!url) return null;                                   // đang tải, chưa có URL
+  const l = phanLoaiUrlTab(url);
+  if (l === null) return null;
+  if (l === "captcha") return { loai: "captcha", tomTat: "Shopee hiện trang xác minh/captcha trong tab shop." };
+  if (l === "dang-nhap" || l === "ngoai-seller") return { loai: "login", tomTat: "Tab shop bị đưa ra trang đăng nhập / ngoài Seller Centre (" + cat(String(url).split("?")[0], 120) + ")." };
+  return { loai: "other", tomTat: LOI_MAT_TAB_SHOP };
+}
+
+/**
+ * `{action:"sellerApp", token, viec, khoa, shopId?}` — KHÔNG BAO GIỜ ném, không gửi `error`: mọi kết cục là MỘT gói `sellerAppKetQua` (trừ khi bị huỷ).
+ */
+export async function doSellerApp(cmd) {
+  const token = String((cmd && cmd.token) || "");
+  if (!token) { send({ action: "progress", message: "Quản lý SP: lệnh không có token — bỏ." }); return; }
+  const viec = cmd.viec === "video" ? "video" : cmd.viec === "sync" ? "sync" : null;
+  const khoa = String(cmd.khoa || "");
+  if (luot.has(token)) { send({ action: "progress", message: "Quản lý SP: lượt token này đang chạy — bỏ lệnh trùng." }); return; }
+
+  let daGui = false;
+  const run = { huy: false, tabId: null, viec, khoa };
+  let daGuiStart = false;   // đã gửi (hoặc định gửi) videoStart: lượt video có thể đang chạy trong trang
+  const chot = async (ok, tomTat, loai) => {
+    if (daGui || run.huy) return;
+    daGui = true;
+    // Mọi đường lỗi của lượt VIDEO phải bảo Product Man dừng (lệnh start có thể đã tới nơi dù câu trả lời bị mất) — làm TRƯỚC khi báo app, kẻo app chuyển tab đi.
+    if (!ok && viec === "video" && daGuiStart && run.tabId != null && KHOA_HOP_LE.test(khoa)) {
+      try { await guiLenh(run.tabId, khoa, "videoStop", HAN_SELLER_APP.motTinMs); } catch (_) { /* best-effort */ }
+    }
+    const data = { ok, viec: viec || String(cmd.viec || ""), tomTat: cat(tomTat) };
+    if (!ok) data.loai = LOAI_KET_QUA.includes(loai) ? loai : "other";
+    send({ action: "pageData", kind: "sellerAppKetQua", token, data });
+  };
+
+  try {
+    if (!viec) { await chot(false, "việc không hợp lệ: " + cat(cmd.viec, 40), "other"); return; }
+    if (!KHOA_HOP_LE.test(khoa)) { await chot(false, "thiếu / sai khoá điều khiển cửa sổ xem", "other"); return; }
+    const tabId = orderTabIdStrict();
+    if (tabId == null) { await chot(false, LOI_MAT_TAB_SHOP, "other"); return; }
+    run.tabId = tabId;
+    luot.set(token, run);
+    send({ action: "pageData", kind: "sellerAppTienDo", token, data: { text: "Extension đã nhận lệnh Quản lý SP", nhan: true } });   // gói NHẬN LỆNH: app biết extension này hiểu lệnh `sellerApp` (bản cũ không biết ⇒ im lặng ⇒ app dừng lượt sau hạn nhận lệnh)
+    const shopYeuCau = cmd.shopId == null ? null : (String(cmd.shopId).replace(/\D/g, "") || null);
+
+    // ── 1. ping: chờ content Product Man nạp ──
+    const hanPing = Date.now() + HAN_SELLER_APP.choPingMs;
+    let pong = null;
+    while (!run.huy) {
+      const loi = await kiemTab(tabId);
+      if (loi) { await chot(false, loi.tomTat, loi.loai); return; }
+      const r = await guiLenh(tabId, khoa, "ping", HAN_SELLER_APP.moiPingMs);
+      if (r && r.ok === true) { pong = r; break; }
+      if (Date.now() >= hanPing) { await chot(false, "extension Product Man (seller-sync) không phản hồi trong " + Math.round(HAN_SELLER_APP.choPingMs / 1000) + " giây — chưa nạp vào cửa sổ xem, hoặc bản chép cũ không có cổng điều khiển.", "no-ext"); return; }
+      await ngu(HAN_SELLER_APP.nhipPingMs);
+    }
+    if (run.huy) return;
+    if (shopYeuCau && pong.shopId && String(pong.shopId) !== shopYeuCau) {
+      await chot(false, `tab đang ở shop ${pong.shopId}, KHÁC shop yêu cầu ${shopYeuCau} — không chạy gì.`, "other");
+      return;
+    }
+
+    // ── 2. start (trả ngay) ──
+    const lenhStart = viec === "sync" ? "syncStart" : "videoStart";
+    let soLanGuiStart = 0;
+    let batDau = null;
+    daGuiStart = true;
+    for (let lan = 0; lan < 3 && !run.huy; lan++) {
+      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs);
+      soLanGuiStart++;
+      if (r) { batDau = r; break; }
+      await ngu(HAN_SELLER_APP.nhipPingMs);
+    }
+    if (run.huy) return;
+    if (!batDau) { await chot(false, "Product Man không trả lời lệnh bắt đầu.", "other"); return; }
+    if (batDau.ok !== true) {
+      // "busy" ở lần gửi THỨ HAI trở đi (lần trước không nhận được câu trả lời — start của chính mình đã chạy) ⇒ coi như đã bắt đầu; ngoài ra là lỗi thật.
+      if (!(batDau.reason === "busy" && soLanGuiStart > 1)) {
+        const ly = String(batDau.reason ?? batDau.error ?? "không bắt đầu được");
+        await chot(false, batDau.reason === "busy" ? "Product Man đang bận một lượt khác trong tab này." : ly, batDau.loai || phanLoaiLoi(ly));
+        return;
+      }
+    }
+
+    // ── 3. hỏi trạng thái tới khi xong ──
+    const lenhHoi = viec === "sync" ? "syncStatus" : "videoStatus";
+    let lanCuoiThay = Date.now();
+    let chuCuoi = null;
+    let lanBaoCuoi = 0;
+    while (!run.huy) {
+      await ngu(HAN_SELLER_APP.nhipHoiMs);
+      if (run.huy) return;
+      const loi = await kiemTab(tabId);
+      if (loi) { await chot(false, loi.tomTat, loi.loai); return; }
+      const r = await guiLenh(tabId, khoa, lenhHoi, HAN_SELLER_APP.motTinMs);
+      const bay = Date.now();
+      if (r && r.ok === true) {
+        lanCuoiThay = bay;
+        if (r.done === true) {
+          if (viec === "sync") {
+            if (r.result && r.result.ok === true) await chot(true, r.result.text || "Đã đồng bộ SP.");
+            else { const ly = String(r.error || (r.result && r.result.text) || "đồng bộ không thành công"); await chot(false, ly, phanLoaiLoi(ly)); }
+          } else if (r.success === true) {
+            await chot(true, tomTatVideo(r));
+          } else {
+            daGuiStart = false;                                    // Product Man đã báo xong (thất bại): không còn lượt nào để dừng
+            const ly = String(r.reason || "gắn video không thành công");
+            await chot(false, r.attached != null ? tomTatVideo(r) : ly, LOAI_KET_QUA.includes(r.loai) && r.loai !== "other" ? r.loai : phanLoaiLoi(ly));
+          }
+          return;
+        }
+        const chu = chuTienDo(viec, r);
+        if (chu !== chuCuoi || bay - lanBaoCuoi >= HAN_SELLER_APP.nhipSongMs) {
+          chuCuoi = chu;
+          lanBaoCuoi = bay;
+          if (!run.huy) send({ action: "pageData", kind: "sellerAppTienDo", token, data: { text: chu } });
+        }
+      } else if (bay - lanCuoiThay > HAN_SELLER_APP.imLangToiDaMs) {
+        await chot(false, "Product Man không phản hồi suốt " + Math.round(HAN_SELLER_APP.imLangToiDaMs / 60000) + " phút (tab đang treo / đã đóng?).", "other");
+        return;
+      }
+    }
+  } catch (e) {
+    await chot(false, "lỗi extension: " + cat((e && e.message) || e, 200), "other");
+  } finally {
+    luot.delete(token);
+  }
+}
+
+/** `{action:"sellerAppStop", token, viec?, khoa?}` — huỷ lượt: dừng hỏi + (video) bảo Product Man dừng. KHÔNG trả lời gì, không ném. */
+export async function doSellerAppStop(cmd) {
+  try {
+    const token = String((cmd && cmd.token) || "");
+    const run = luot.get(token);
+    let tabId = null;
+    let khoa = String((cmd && cmd.khoa) || "");
+    let viec = cmd && cmd.viec === "video" ? "video" : null;
+    if (run) {
+      run.huy = true;
+      tabId = run.tabId;
+      khoa = run.khoa;
+      viec = run.viec;
+    } else {
+      tabId = orderTabIdStrict();
+    }
+    if (viec === "video" && tabId != null && KHOA_HOP_LE.test(khoa)) {
+      await guiLenh(tabId, khoa, "videoStop", HAN_SELLER_APP.motTinMs);
+    }
+  } catch (_) { /* huỷ là best-effort */ }
+}

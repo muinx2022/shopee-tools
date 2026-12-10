@@ -7,7 +7,7 @@ từ Hub để:
 - **chống xuất trùng**: SP nguồn có SKU (`B#####`) trùng SP còn trên shop thì không xuất lại.
 
 Đồng bộ **chỉ đọc** Shopee (3 API danh sách: thông tin shop, Đang hoạt động, Bản nháp). Chỉ có bốn việc là thao tác GHI lên Shopee (ba việc cũ + **Gắn video**, mục "Gắn video" bên dưới): nút xanh
-**"Hiển thị tất cả bản nháp"** (đăng), nút đỏ **"Xoá tất cả bản nháp"** (xoá) và khối đỏ **"Xoá SP theo yêu cầu app"** (xoá SP ĐANG BÁN, chỉ theo yêu cầu app tạo trên Hub) — ba mục bên dưới. Extension không bao giờ gửi cookie hay phiên đăng nhập Shopee lên Hub.
+**"Hiển thị bản nháp"** (đăng), nút đỏ **"Xoá bản nháp"** (xoá) và khối đỏ **"Xoá SP theo yêu cầu app"** (xoá SP ĐANG BÁN, chỉ theo yêu cầu app tạo trên Hub) — ba mục bên dưới. Extension không bao giờ gửi cookie hay phiên đăng nhập Shopee lên Hub.
 
 ## Cài (một lần, trên Brave / Chrome bạn đang dùng hằng ngày)
 
@@ -26,12 +26,15 @@ Cập nhật bản mới: chép đè thư mục, bấm nút tải lại (↻) c�
 ## Dùng
 
 1. Đăng nhập Seller Centre của shop cần đồng bộ.
-2. Bấm **Đồng bộ SP** — ở popup của extension, hoặc nút nổi nhỏ góc dưới trái trang.
+2. Bấm **Đồng bộ SP** — ở popup của extension, hoặc thanh nút nổi giữa đỉnh trang.
 3. Chờ (vài giây tới vài phút tuỳ số SP; giữa các trang có nghỉ 0,3–0,8 giây). Xong thấy: số SP đang hoạt động / bản nháp, số SP không đọc
    được, số SP Hub đánh dấu "không còn", thời gian.
 4. Trong app Shopee Upload: mở màn **Đồng bộ Shopee** → chọn shop trong danh sách bên trái → **Làm mới**. Muốn app chống xuất trùng cho
    shop nào thì gắn shop đó ở màn **Xuất Excel** (ô "Chọn trong các shop đã đồng bộ"; app tự gắn nếu tên shop trùng tài khoản /
    nhãn).
+
+Ngoại lệ hết trang của Bản nháp: số bản nháp chia hết cỡ trang thì trang kế (quá cuối) Shopee có thể trả `code 0` mà không có `data`; chỉ khi đã
+đọc đủ total SP khác nhau thì extension coi đó là hết danh sách (ghi log), còn lại vẫn là lỗi "thiếu data" kèm đoạn phản hồi để chẩn đoán.
 
 Extension **dừng và không gửi gì** (dữ liệu cũ trên Hub giữ nguyên) khi:
 
@@ -44,12 +47,12 @@ Extension **dừng và không gửi gì** (dữ liệu cũ trên Hub giữ nguy�
 
 Đăng nhập lại / thử lại sau.
 
-## Xoá tất cả bản nháp
+## Xoá bản nháp
 
 Nút đỏ ở cuối popup ("Vùng nguy hiểm") và dưới nút Đồng bộ của nút nổi. **Xoá thật trên Shopee, không hoàn tác được.** Chỉ xoá BẢN NHÁP, không bao
 giờ gửi id SP đang hoạt động.
 
-1. Bấm **Xoá tất cả bản nháp**. Extension gọi `shop_info` rồi đọc **hết mọi trang** bản nháp VÀ **hết mọi trang SP đang hoạt động** (cùng hàm đọc và
+1. Bấm **Xoá bản nháp**. Extension gọi `shop_info` rồi đọc **hết mọi trang** bản nháp VÀ **hết mọi trang SP đang hoạt động** (cùng hàm đọc và
    cùng các chốt "đọc đủ" như đồng bộ, tự thử lại cả lượt một lần khi đọc thiếu). Đọc thiếu / lỗi thì **không xoá được gì**. Id dùng để XOÁ chỉ lấy
    từ khoá `id` của dòng bản nháp (không dùng `product_id` / `item_id`).
 2. Hiện tên shop, shop_id, **số bản nháp N** và 5 tên đầu. Bản nháp có id **trùng một SP đang hoạt động** bị **loại khỏi kế hoạch** và được báo
@@ -75,7 +78,7 @@ giờ gửi id SP đang hoạt động.
 không gửi gì; đang nghỉ giữa hai lô thì dừng ngay. Vẫn đọc lại để xác nhận, báo "Đã dừng: đã xoá X, còn Y bản nháp" và đồng bộ lên Hub. Trạng thái
 (tiến độ, nút Dừng) nằm trong tab Seller Centre — đóng popup rồi mở lại vẫn thấy.
 
-**Nếu tab bị đóng / F5 giữa chừng:** lượt xoá dừng ở lô đang làm. Lần bấm **Xoá tất cả bản nháp** sau sẽ đọc lại danh sách thật và chỉ xoá **phần còn
+**Nếu tab bị đóng / F5 giữa chừng:** lượt xoá dừng ở lô đang làm. Lần bấm **Xoá bản nháp** sau sẽ đọc lại danh sách thật và chỉ xoá **phần còn
 lại** (không có "nhớ" lượt trước). Bấm **Đồng bộ SP** để Hub / app cập nhật.
 
 **Bấm Huỷ ngay sau khi bấm Xoá** thì Huỷ chuyển thành Dừng (không báo "không xoá gì" khi lượt xoá đang chạy): nếu chưa gửi lô nào thì không POST gì.
@@ -90,84 +93,65 @@ Request xoá (user gửi 2026-11-20): `POST /api/tool/mass_product/delete_produc
 script cùng origin (`credentials: include`; chỉ URL này mới được POST). Header `sc-fe-session` / `sc-fe-ver` chỉ gửi theo nếu lấy được (tên nơi lưu là
 đoán). Log `[seller-sync] delete_product lô 1 response …` trong console của trang cho biết dạng response thật.
 
-## Hiển thị tất cả bản nháp
+## Hiển thị bản nháp
 
-Nút xanh **Hiển thị tất cả bản nháp** (popup: khối "Hiển thị bản nháp" ngay trên "Vùng nguy hiểm"; nút nổi: trên nút xoá). **Đăng thật lên Shopee** các bản
-nháp đủ điều kiện của shop đang mở — như bấm link "Hiển thị" từng SP trong tab Bản nháp của Seller Centre. Không mất dữ liệu nên **không bắt gõ số**,
-nhưng vẫn phải bấm **Xác nhận** sau khi xem tóm tắt.
+Nút xanh **Hiển thị bản nháp** (popup: khối "Hiển thị bản nháp" ngay trên "Vùng nguy hiểm"; nút nổi: trên nút xoá). **Đăng thật lên Shopee** các bản
+nháp của shop đang mở bằng cách **lái chính giao diện Seller Centre** — như người dùng tick "Chọn tất cả" rồi bấm nút **Hiển thị** ở tab Bản nháp, lặp lại.
+Không mất dữ liệu nên **không bắt gõ số**, nhưng vẫn phải bấm **Xác nhận** sau khi xem chữ giải thích.
 
-1. Bấm **Hiển thị tất cả bản nháp**. Extension gọi `shop_info` rồi đọc **hết mọi trang** bản nháp (cùng hàm đọc và cùng các chốt "đọc đủ" như xoá /
-   đồng bộ, tự thử lại cả lượt một lần khi đọc thiếu) **và hết mọi trang SP đang hoạt động**, y như xoá: bản nháp có id **trùng một SP đang bán** bị **loại khỏi
-   kế hoạch** và báo riêng. Đọc thiếu / lỗi thì không đăng được gì.
-2. Chia bản nháp thành hai nhóm theo `validation_flag` của từng SP:
-   - **đăng được**: `validation_flag & 16` khác 0 (bit 16 bật);
-   - **chưa đủ điều kiện**: bit 16 tắt (hoặc dòng không có `validation_flag` — không đoán, bỏ qua và đếm riêng).
+**Không còn gọi API `publish_product`** (từ 2026-12-08): POST theo lô 100 dù nghỉ 5–10 giây vẫn bị Shopee trả HTTP 429. Bây giờ extension chỉ thao tác trên
+DOM của trang Bản nháp (`https://banhang.shopee.vn/portal/product/list/unpublished/draft`); mọi request đăng là của chính Seller Centre. Cầu nối main world
+(`page-bridge.js`) không còn đường đăng — chỉ còn dùng cho "Xoá SP đang bán". Extension không đọc bản nháp qua API trước khi đăng (bước **Hiển thị bản nháp** chỉ
+hiện hộp xác nhận), và không bỏ qua / liệt kê SKU nào — Shopee tự quyết SP nào đăng được (nút mờ + lý do).
 
-   Lý do là cùng điều kiện với giao diện Seller Centre: bản nháp bit 16 tắt thì link "Hiển thị" bị **mờ** và Shopee từ chối nếu cố đăng (đã kiểm trên
-   11+ SP thật 2026-11-26; thường do thiếu nhóm màu chuẩn `101054` hoặc thiếu thuộc tính bắt buộc của danh mục — cần mở SP đó trên Seller Centre để
-   điền nốt). Cờ "có nguy cơ vi phạm" (`quality_violation_result = 1`) **không chặn** — vẫn đăng được.
-3. Hiện tóm tắt: **"Sẽ hiển thị X SP của <shop> (shop_id N); bỏ qua Y SP chưa đủ điều kiện (link Hiển thị mờ)"** + 5 SKU đầu của nhóm bị bỏ qua (SP không
-   có SKU thì hiện tên) và "và N SP khác"; nếu có thì thêm dòng **"Bỏ qua N bản nháp trùng id SP đang bán"** (nhóm này không nằm trong nhóm "chưa đủ
-   điều kiện"; trùng id thì loại trước, bất kể bit 16). Nút **Chép SKU bỏ qua** chép **đủ** danh sách vào clipboard (cũng có trong console, tiền tố `[seller-sync]`,
-   dòng "chưa đủ điều kiện (đủ danh sách)"). Mỗi kế hoạch có một `planId`; popup / nút nổi gửi kèm `planId` khi xác nhận, **không khớp kế hoạch hiện tại
-   thì bị từ chối** (kế hoạch cũ không dùng lại được). Kế hoạch giữ **3 phút**; quá hạn thì phải đọc lại. Chỉ có **một kế hoạch một lúc** (đọc kế hoạch
-   xoá thì kế hoạch hiển thị bị bỏ và ngược lại). Không có SP nào đăng được thì chỉ báo, không có gì để xác nhận.
-4. Bấm **Xác nhận**: ngay trước lô đầu, extension **đọc lại** toàn bộ bản nháp và chỉ gửi id **có trong kế hoạch VÀ vẫn là bản nháp VÀ vẫn có bit 16** (báo
-   rõ "kế hoạch X, gửi Y: Z không còn trong bản nháp, V trùng SP đang bán, W không còn đủ điều kiện"); shop đã đổi so với lúc đọc thì huỷ.
-5. Gửi theo **lô 20 id**, nghỉ ngẫu nhiên 1–2 giây giữa các lô (cùng cỡ lô / nhịp với xoá). Trước MỖI lô gọi lại `shop_info`: shop đã đổi giữa lượt thì
-   **dừng**, không gửi lô sau, **không đồng bộ dữ liệu shop mới lên Hub**. Popup / nút nổi hiện tiến độ **"lô x/y"**. **Không đóng hay F5 tab Seller
-   Centre trong lúc đăng.**
-6. Đếm theo từng SP trong `data.result[]`: `code === 0` là thành công; `code` khác 0 là lỗi của riêng SP đó — **không dừng lượt**, các lô sau vẫn gửi; lỗi
-   được **gộp theo `user_message` / `message`** ("12 SP: This product duplicates another in your shop…"). Khi có `data.result` (mảng không rỗng) thì **luôn dùng
-   kết quả từng SP, kể cả khi `code` / `error` cấp ngoài khác 0** — Shopee trả `code 1000100006 "all failed"` (hoặc thất bại một phần) kèm result theo SP, đó là
-   lỗi theo SP chứ không phải lỗi lô. Chỉ lỗi **cả lô** mới dừng: **HTTP 429** ("Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút rồi chạy lại phần còn
-   lại"; cũng áp khi đọc danh sách / kiểm shop bị 429), **HTTP 403** ("Shopee chặn lệnh (403) — thử F5 tab Seller Centre rồi chạy lại"), HTTP khác 200,
-   response không phải JSON object, `code` hoặc `error` cấp ngoài khác 0 **mà `data.result` không có kết quả cho id nào của lô** (thiếu / rỗng / phần tử
-   không có `unpublished_id` hoặc chỉ có id ngoài lô — giữ nguyên câu của Shopee, vd "system error: please retry later"), **response sai dạng (thiếu
-   `data.result`)**, lỗi mạng / trang không trả lời — dừng ngay, không gửi các lô sau. Khớp một phần thì là lỗi theo SP; id thiếu kết quả được báo kèm câu
-   code ngoài.
-   **Dừng sớm:** 2 lô **liên tiếp** đều không SP nào lên và cùng `code` / `error` ngoài khác 0 (vd "all failed" vì cả đống bản nháp trùng nhau) thì dừng, báo
-   "Dừng sớm: N lô liền đều lỗi (…) — kiểm lại các SP rồi chạy lại" — không bắn hết 100 POST cho 2.000 bản nháp trùng. Lô có SP lên, hoặc khác code ngoài,
-   hoặc code ngoài = 0 (lỗi theo SP thuần), thì chạy tiếp. Id có trong lô mà response không nhắc tới tính là lỗi "response không có kết quả cho SP này" — **trừ khi lần đọc
-   lại cho thấy id đó đã rời bản nháp** (khi đó coi là đã lên, không báo lỗi). Lỗi `code != 0` do Shopee báo thì luôn giữ nguyên trong câu báo, kể cả khi SP
-   vẫn rời bản nháp.
-7. Đã gửi POST nào (kể cả lô lỗi) thì **luôn** đọc lại **hết các trang** bản nháp để xác nhận: những id đã gửi mà **vẫn còn trong bản nháp = chưa lên**
-   (không tính là đã hiển thị, kể cả khi response báo `code 0`). Báo **"✓ Đã hiển thị A/B SP; còn C bản nháp (N lỗi: …)"** (✗ thay ✓ khi A < B hoặc có
-   SP lỗi) hoặc "Đã dừng: đã hiển thị A/B SP, còn C bản nháp (gửi x/y lô)". Rồi tự **đồng bộ lên Hub** như bấm "Đồng bộ SP" (trừ khi shop đã đổi) để
-   app thấy ngay.
+**Luồng:**
 
-**Nút "Dừng hiển thị"** (hiện cạnh tiến độ, ở cả popup và nút nổi; **Huỷ** ngay sau Xác nhận cũng chuyển thành Dừng): lô đang gửi dở vẫn chạy xong (không
-cắt ngang được một request đã đi), từ lô sau không gửi gì; đang nghỉ giữa hai lô thì dừng ngay. Vẫn đọc lại để xác nhận và đồng bộ lên Hub. Trạng thái
-(tiến độ, nút Dừng) nằm trong tab Seller Centre — đóng popup rồi mở lại vẫn thấy.
+1. Bấm **Hiển thị bản nháp** → (chỉ ĐỌC, một lần) `GET /api/v3/opt/mpsku/list/get_product_count_limit` lấy `data.current_published` (đang dùng suất) và `data.publish_limit` (giới hạn shop, chỉ tin khi ≥ 50): hộp xác nhận ghi thêm *"Giới hạn shop: L SP, đang dùng U, còn trống Z → lượt này hiển thị tối đa Z SP."*; **Z = 0 → "Shop đã hết suất (U/L)…", không có Xác nhận**; không đọc được (429 / lỗi / code ≠ 0) → *"(không đọc được giới hạn shop — sẽ dựa vào nút Hiển thị của Shopee)"* và vẫn cho xác nhận. Hộp xác nhận: *"Sẽ tự tick "Chọn tất cả" rồi bấm "Hiển thị" của Shopee trên trang Bản nháp, lặp lại sau mỗi lần trang tải lại
+   cho tới khi hết bản nháp hiển thị được. Bấm Xác nhận để bắt đầu."* Chưa đụng trang, chưa gọi API nào. Kế hoạch (`planId`) giữ 3 phút, mỗi lúc chỉ một kế hoạch
+   (như xoá); **Xác nhận** phải gửi đúng `planId` của kế hoạch đang hiện (kế hoạch lạ / quá hạn bị từ chối). "Chép SKU bỏ qua" luôn rỗng (ẩn).
+2. **Xác nhận** → lấy **khoá chung giữa các tab** (loại `publish`), lưu trạng thái lượt chạy vào **`sessionStorage` của tab** (khoá `seller-sync-ui-publish-run`:
+   `active`, `startedAt`, `updatedAt`, `round`, `clicks`, `removed`, `lastIds` (id vừa bấm), `noProgress`, `stopRequested`, `shopId`, `before` (số bản nháp lúc đầu),
+   `lastNote` (chữ hộp thoại / tooltip gần nhất), `log` (30 dòng cuối)). Tab chưa ở trang Bản nháp thì **tự chuyển tới đó** (`location.assign`), content script mới ở trang đích
+   tự chạy tiếp. Lệnh trả về ngay (`started` / `navigating`); tiến độ xem ở nút nổi / popup (đang chạy thì popup hiện tiến độ, có nút **Dừng hiển thị**).
+3. **Mỗi vòng** (trên trang Bản nháp, sau khi bảng tải xong — chờ có dòng hoặc chữ "Không có dữ liệu", không chờ lúc còn vòng quay, tối đa 45 giây):
+   - (a) **Kiểm tiến triển của lần bấm trước**: trong các id đã bấm có id nào không còn ở danh sách không? Có → ghi nhận; không → `noProgress++`;
+     **2 vòng liền không SP nào rời danh sách → dừng** (kèm chữ hộp thoại / tooltip đã bắt được). Bảng trống → xong **"đã hết bản nháp"**.
+   - (b) **Nghỉ ngẫu nhiên 5–10 giây** (`LIMITS.publishDelayMinMs/MaxMs`) trước vòng sau (không nghỉ ở vòng đầu; **Dừng** có tác dụng ngay trong lúc nghỉ).
+   - (c0) Lúc bắt đầu đọc LẠI hạn mức, lưu `run.quota` {limit, used, left, at} (+ `quotaBase`) vào sessionStorage. Mỗi vòng, suất còn trống ~ `left − số SP đã rời bản nháp kể từ lúc đọc`; nếu biết và **nhỏ hơn số dòng hiển thị được ở trang** → **không** "Chọn tất cả", tick thẳng chừng đó dòng đầu (cùng đường "tick N dòng" + chờ nút sáng + bỏ tick từ dưới lên như (d); có số trong tooltip thì lấy min). Ta đếm ≤ 0 thì **không dừng mù** — vẫn để giao diện Shopee quyết. Tóm tắt cuối thêm *"Giới hạn shop L; lúc bắt đầu đã dùng U, còn trống Z; đã hiển thị N."*.
+   - (c) Bấm nhãn **"Chọn tất cả"** ở đầu bảng; chờ thanh dưới hiện và các dòng đã tick. Nút **Hiển thị** của thanh dưới **không mờ** → bấm.
+   - (d) Nút mờ (vd *"Bạn đã chọn quá số sản phẩm tối đa được hiển thị"* khi shop chỉ còn vài chỗ hiển thị, hoặc có SP chưa đủ điều kiện): **bỏ tick hết**, rồi **chọn dần** từ trên xuống,
+     **chỉ các dòng mà nút "Hiển thị" riêng của dòng không mờ** (dòng có nút mờ = không hiển thị được, **không bao giờ tick**). Sau mỗi lần tick (nghỉ `settleMs`, chờ tối đa `buttonTimeoutMs`)
+     xem nút thanh dưới: còn sáng → giữ dòng; vừa mờ → **bỏ tick dòng đó và dừng chọn** (đã chạm số còn được hiển thị). Log *"Chọn dần: giữ 10/20 dòng…"*; giữ ≥ 1 dòng và nút sáng → bấm.
+     Vòng sau hết chỗ thì nút riêng của mọi dòng mờ → dừng. **Không dòng nào có nút riêng bấm được → bấm "trang sau"** (SPA, không tải lại; **không đổi cỡ trang**) rồi làm lại bước này;
+     hết trang, hoặc dòng đầu tiên đã làm nút thanh dưới mờ (số còn lại = 0) → **dừng với lý do của Shopee**, vd *"Shopee không cho hiển thị: Bạn đã chọn quá số sản phẩm tối đa được hiển thị"*
+     (✓ nếu đã hiển thị được SP nào trước đó — tóm tắt có thêm dòng *"Đã hiển thị N SP trước khi Shopee chặn"* —, ✗ nếu chưa).
+     **Số trong tooltip:** nếu lý do có số (vd *"Chỉ có thể hiển thị tối đa 69 sản phẩm đang ẩn…"*) → bỏ tick hết rồi tick luôn N dòng đầu có nút riêng sáng (không kiểm từng dòng), chờ nút thanh dưới sáng
+     (đọc lại sau 1,2 giây cho chắc) rồi bấm; còn mờ → **bỏ tick từ dưới lên** từng dòng (nghỉ + chờ sau mỗi lần) tới khi sáng, về 0 thì dừng kèm lý do; N = 0 → dừng. Lý do không có số → chọn dần như trên
+     (nghỉ 0,8 giây sau mỗi lần tick vì trang 100 dòng cập nhật chậm) và cuối cùng cũng bỏ tick từ dưới lên nếu nút còn mờ (đề phòng đọc trạng thái cũ).
+   - (e) Trước khi bấm, lưu `lastIds` + `round` + `clicks` vào sessionStorage. Sau khi bấm: nếu hiện **hộp thoại `.eds-modal`** trong vài giây thì ghi chữ của nó (vào `lastNote` + log);
+     là hộp **xác nhận** (nút **primary** có chữ Xác nhận / Hiển thị / Đồng ý / OK / Tiếp tục…) → bấm nút primary đó **một lần**; chỉ báo kết quả → đóng bằng nút primary / nút đóng; tối đa 3 hộp nối nhau.
+     **Không bao giờ bấm nút Xóa / Ẩn / Huỷ**; hộp thoại có chữ "xóa/xoá" → dừng ngay, không bấm gì trong hộp.
+   - (f) Chờ **Shopee tải lại hẳn** (content script chết, trạng thái ở sessionStorage đưa bản chạy tiếp) hoặc **làm mới tại chỗ** (danh sách đổi / vòng quay bật rồi tắt), tối đa 60 giây;
+     hết hạn thì coi là vòng không tiến triển nếu SP còn nguyên.
+4. **Chạy tiếp sau khi trang tải lại:** lúc content script khởi động, nếu `sessionStorage` có trạng thái `active` còn hiệu lực (**≤ 30 phút** kể từ lần cập nhật cuối; cũ hơn / sai dạng thì bỏ)
+   và URL là trang Bản nháp → **lấy lại khoá `publish`** (cho phép nhận lại khoá còn hạn của **chính tab này, cùng loại** — trang cũ đã chết không nhả được; tab khác đang giữ khoá thì **dừng**
+   với thông báo "đang chạy ở tab khác (…)") rồi chạy tiếp vòng lặp, hiện tiến độ ở nút nổi. Tab không còn ở trang Bản nháp thì trạng thái bị bỏ.
+5. **Kết thúc** (hết bản nháp / Shopee không cho đăng nữa / 2 vòng không tiến triển / Dừng / lỗi): xoá trạng thái, hiện **tóm tắt** — số vòng, số lần bấm Hiển thị, số SP đã rời bản nháp,
+   **bản nháp trước → sau** (số "N Sản Phẩm" nếu đọc được trên trang, không thì số dòng ở trang đầu) và lý do dừng; nếu đã bấm ít nhất một lần thì **tự đồng bộ lên Hub** (như "Đồng bộ SP")
+   rồi nhả khoá. Đồng bộ cuối lượt gặp **HTTP 429** → chờ 90 giây rồi đồng bộ lại, tối đa 2 lần (vẫn giữ khoá); vẫn lỗi thì tóm tắt ghi *"Chưa đồng bộ lên Hub — vài phút nữa bấm 'Đồng bộ SP'."*. Số bản nháp "trước → sau" đọc từ phần tử có chữ đúng *"N Sản Phẩm"* (không lẫn nút "Thêm 1 sản phẩm mới"). **Không hẹn tải lại trang** sau lượt này (chính lượt này đã đi qua nhiều lần tải lại của Shopee).
 
-**Nếu tab bị đóng / F5 giữa chừng:** lượt đăng dừng ở lô đang làm. Lần bấm **Hiển thị tất cả bản nháp** sau sẽ đọc lại danh sách thật và chỉ đăng **phần
-còn lại** (không có "nhớ" lượt trước). Bấm **Đồng bộ SP** để Hub / app cập nhật.
+**Nút "Dừng hiển thị"** (nút nổi và popup; **Huỷ** khi đang chạy cũng thành Dừng): đặt cờ dừng (lưu cả vào sessionStorage để tải lại cũng không chạy tiếp); vòng đang bấm dở chạy xong rồi dừng, không bấm thêm.
+Mất khoá chung giữa chừng (heartbeat bị từ chối) cũng tự Dừng.
 
-**Khoá:** đang đồng bộ / đang xoá / đang hiển thị thì không chạy việc khác — một cờ bận trong tab, cộng khoá chung giữa các tab (cùng cơ chế với xoá, `kind`
-= `publish`). Tab khác bấm sẽ thấy "đang chạy ở tab khác (hiển thị bản nháp, N giây trước)".
+**Selector dùng** (đã chụp từ trang thật; nằm trong `DRAFT_UI` của `sync-core.js`): nhãn "Chọn tất cả" `.draft-product-list-table-header label.eds-checkbox.product-checkbox`; dòng
+`.draft-product-list-table-row` với ô tick `.product-checkbox input.eds-checkbox__input` (`name` = id bản nháp); nút Hiển thị của dòng `.draft-product-list-table-action button` (mờ: class `disabled` +
+thuộc tính `disabled`, lý do ở `.eds-popover__content` trong `.eds-popover` bao quanh); thanh dưới `.fix-footer` (`.fix-selected-text .count`) và nút Hiển thị
+`.fix-footer .fix-operation button` chọn theo **đúng chữ "Hiển thị" + class `eds-button--primary`** (không bao giờ theo vị trí, nên "Xóa" / "Ẩn" cùng thanh không bị bấm); bảng trống `.eds-table__empty`, đang tải
+`.eds-table__loading`; hộp thoại `.eds-modal`; trang sau `.eds-pagination.product-list-pagination .eds-pager__button-next`. **Chưa quan sát thật** sau khi bấm Hiển thị (trên shop thử nút đang mờ): có hộp xác nhận / toast / tải lại hẳn hay làm mới tại chỗ — code xử lý cả các khả năng đó;
+console / ô kết quả ghi chữ hộp thoại để chỉnh lại nếu cần.
 
-Request đăng (user bắt được 2026-11-26): `POST /api/tool/mass_product/publish_product/?SPC_CDS=…&SPC_CDS_VER=2`, body
-`{"unpublished_ids":[1119253003,1119253002],"unlisted":false}`; response `{"code":0,"message":"success","user_message":"success","data":{"result":
-[{"unpublished_id":1119253003,"product_id":46522326147,"code":0,"message":"success","user_message":"success","transify_key":""}, …]}}`. Khi cả lô bị từ chối
-Shopee trả `{"code":1000100006,"message":"all failed",…,"data":{"result":[{"unpublished_id":…,"code":1000100256,"message":"This product duplicates another in
-your shop. Please modify it or remove the duplicate."}]}}` (SP trùng SP khác trong shop — sửa hoặc xoá bản trùng trên Seller Centre). Log `[seller-sync]
-publish_product lô 1 response …` trong console của trang cho biết dạng response thật.
-
-**Vì sao đăng phải gửi từ chính trang (cầu nối main world):** Shopee đòi header chống bot **`Af-Ac-Enc-Sz-Token`** cho từng request ghi; SDK trong trang tự gắn nó
-vào `window.fetch` của TRANG. Content script chạy ở isolated world có `window.fetch` riêng, không có token → POST từ content script bị **HTTP 403** (và các
-request đọc sau đó dễ bị **429**). Vì vậy extension có thêm `page-bridge.js`, khai trong `manifest.json` là content script **`world: "MAIN"`**,
-`run_at: document_start`, chỉ trên `https://banhang.shopee.vn/*` (cách này không bị CSP của trang chặn như thẻ `<script src>` tiêm vào, và không cần
-`web_accessible_resources` / quyền `scripting` / sửa background nên không thêm quyền hay host nào). Luồng: content script (`makeBridgePostJson` trong
-`sync-core.js`) kiểm URL rồi `window.postMessage({tag, kind:"req", id, url, body})`; `page-bridge.js` chỉ nhận tin **từ chính cửa sổ (`event.source ===
-window`, cùng origin)** có đúng `tag`, kiểm lại URL lần nữa (**đúng origin + pathname `/api/tool/mass_product/publish_product/`**, URL khác bị từ chối), gọi
-`window.fetch` của trang (`credentials: include`, `Content-Type: application/json;charset=UTF-8`, tự huỷ sau 60 giây) rồi trả `{tag, kind:"res", id, status,
-text}` (hoặc `error`); content chỉ nhận trả lời **đúng id** của yêu cầu, từ chính cửa sổ, cùng origin, và ném lỗi nếu quá 65 giây không có trả lời ("trang
-không trả lời … thử F5 tab Seller Centre"). **Bắt tay trước lô 1:** content gửi `{tag, kind:"ping", id}`, `page-bridge.js` trả `{kind:"pong", id}`; không có
-pong trong 3 giây (script chưa nạp — vd tab chưa F5 sau khi cập nhật extension) thì báo **"Cầu nối trong trang chưa nạp — F5 tab Seller Centre rồi chạy
-lại"**, không gửi POST nào, không tính là đã gửi (không đồng bộ lại Hub). Vì content script `world: "MAIN"` cần Chrome 111+, `manifest.json` có
-`"minimum_chrome_version": "111"`. Cầu nối không chuyển cookie / token ra ngoài, chỉ trả status + body response. **Xoá bản nháp KHÔNG đổi: vẫn gửi
-thẳng từ content script** (`makePostJson`, chỉ URL `delete_product`; chưa kiểm xem API xoá có cùng đòi token chống bot hay không); `makePostJson` chặn URL
-đăng và cầu nối chặn URL xoá.
+**Khoá:** đang đồng bộ / đang xoá / đang hiển thị thì không chạy việc khác — một cờ bận trong tab (`busy`), cộng khoá chung giữa các tab (`kind` = `publish`).
+Tab khác bấm sẽ thấy "đang chạy ở tab khác (hiển thị bản nháp, N giây trước)".
 
 **Sau khi cập nhật extension** (chép đè thư mục): vào `chrome://extensions` (Brave: `brave://extensions`) bấm nút tải lại **↻** của Shopee Seller Sync, rồi
 **F5 các tab Seller Centre đang mở** — không thì popup có nút mới nhưng tab vẫn chạy content script cũ (báo "Không gọi được trang" hoặc không có phản hồi).
@@ -176,19 +160,35 @@ thẳng từ content script** (`makePostJson`, chỉ URL `delete_product`; chưa
 
 **Đây là thao tác GHI nguy hiểm nhất: SP đang bán bị xoá khỏi Shopee, KHÔNG hoàn tác được.** Extension không tự quyết xoá gì: danh sách SP do **app tạo trên
 Hub** (màn "Đồng bộ Shopee" → lọc "Không bán được trong…" → tick SP → "Yêu cầu xoá X SP khỏi Shopee"; Hub tự loại SP vừa có đơn). Extension chỉ lấy yêu cầu
-của ĐÚNG shop đang mở, cho user xem + gõ số xác nhận, xoá, rồi báo kết quả thật lên Hub (Hub gỡ hẳn các SP đã xoá khỏi danh sách shop → SKU đó xuất Excel đăng lại được).
+của ĐÚNG shop đang mở, cho user xem tóm tắt + bấm Xác nhận, xoá, rồi báo kết quả thật lên Hub (Hub gỡ hẳn các SP đã xoá khỏi danh sách shop → SKU đó xuất Excel đăng lại được).
 
-**Cách dùng:** mở Seller Centre của đúng shop (tab `banhang.shopee.vn`). Nếu Hub có yêu cầu `pending` của shop này, nút nổi góc dưới trái và popup (khối
-**"Xoá SP theo yêu cầu app"**, trong "Vùng nguy hiểm") hiện **"App yêu cầu xoá N SP của <shop> (shop_id …)" + nút "Xem & xoá"**. Bấm → extension đọc **hết** danh
+**Cách dùng:** mở Seller Centre của đúng shop (tab `banhang.shopee.vn`). Nếu Hub có yêu cầu `pending` của shop này, thanh nút nổi giữa đỉnh trang và popup (khối
+**"Xoá SP theo yêu cầu app"**, trong "Vùng nguy hiểm") hiện **"App yêu cầu xoá N SP của <shop> (shop_id …)" + nút "Xoá các SP đã chọn"**. Bấm → extension đọc **hết** danh
 sách Đang hoạt động (mọi trang) và hiện: "App yêu cầu xoá N SP của <shop> (shop_id); sẽ xoá X SP đang bán; Y không còn đang bán (bỏ qua); Z bị Hub loại (đã có đơn
-mới…)", kèm 5 SKU đầu sẽ xoá. **Gõ đúng X** rồi bấm **Xoá SP**. Kế hoạch giữ 3 phút, mỗi lúc chỉ một kế hoạch (dùng chung cơ chế với xoá / hiển thị bản nháp).
+mới…)", kèm 5 SKU đầu sẽ xoá. Bấm nút đỏ **Xác nhận** để xoá ngay (**không gõ lại số** — số SP đã gõ một lần ở Product Man và Hub giữ làm `confirmedCount`; nút **Huỷ** bỏ kế hoạch).
+**Chỉ khi** `confirmedCount` là số nguyên dương VÀ số SP sẽ xoá ≤ `confirmedCount` (cùng luật `DuocXoaTuDong` của check đơn cũ) mới được xác nhận một chạm. Yêu cầu không có `confirmedCount` (Hub nhận yêu cầu
+không kèm số: Product Man cũ / client khác), `confirmedCount` = 0, hoặc nhỏ hơn số SP sẽ xoá → panel nói rõ lý do ("Yêu cầu chưa được gõ xác nhận số lượng ở Product Man" / "số SP sẽ xoá (X) lớn hơn số đã xác nhận ở
+Product Man (Y)") và hiện ô **gõ số**: phải gõ đúng số SP sẽ xoá, sai thì từ chối ngay (kế hoạch còn nguyên). Trước lô 1 lõi hỏi Hub LẠI: kế hoạch đã hiện đường một chạm mà `confirmedCount` giờ nhỏ hơn / mất → không xoá
+(`current` trước mỗi lô cũng kiểm nếu có trả số).
+Đổi shop (SPA) khi kế hoạch còn chờ xác nhận → kế hoạch bị gỡ (đang xoá thì không đụng). Cửa sổ xem giữ kết quả hỏi Hub gần nhất của từng shop: quay lại shop cũ trong 60 giây (không hỏi lại) vẫn thấy nút đã có.
+Xác nhận gắn với ĐÚNG kế hoạch đang hiện (`planId`): kế hoạch khác / quá hạn → từ chối; bên trong lõi vẫn đối chiếu số SP của kế hoạch. Kế hoạch giữ 3 phút, mỗi lúc chỉ một kế hoạch (dùng chung cơ chế với xoá / hiển thị bản nháp).
+
+**Từ 09/12/2026 đây là CÁCH DUY NHẤT xoá SP đang bán theo yêu cầu app** — app check đơn không còn tự xoá khi ghé shop. Luồng thường dùng: Product Man tạo yêu cầu → mở shop ở cửa sổ xem
+("Mở list shop" trên app check đơn, hoặc nút "Mở shop để xoá" của Product Man) → vào đúng shop → bấm "Xoá các SP đã chọn" → kiểm tra tóm tắt → Xác nhận. Hash `#shopee-tools=xoa-sp` (do
+"Mở shop để xoá" gắn) tự mở sẵn bảng tóm tắt + nút Xác nhận (vẫn KHÔNG tự xoá — phải bấm).
+
+**Tự hỏi Hub trong cửa sổ xem (chế độ im lặng + cờ `deleteCheck`):** extension ở cửa sổ xem chạy im lặng (`quietAuto: true`, không tự gọi gì khi nạp trang) NHƯNG app check đơn ghi thêm
+`deleteCheck: true` vào `app-config.json` CHỈ cho cửa sổ xem (làn Xem; làn check đơn chính không nạp extension này, và nếu có nạp thì không có cờ ⇒ im lặng hoàn toàn). Khi có cờ, extension
+tự hỏi Hub "shop này có yêu cầu xoá đang chờ không" để hiện nút **"Xoá các SP đã chọn"**: (1) một lần khi trang nạp và đang ở TRONG một shop; (2) khi URL SPA đi từ trang chọn shop
+(`/portal/shop`) vào một shop, hoặc sang shop KHÁC (khoá shop = `cnsc_shop_id` trong URL; đổi trang trong cùng shop không hỏi lại). Ở trang chọn shop không hỏi gì. Tối đa **một lần / shop / phút**.
+Mỗi lần hỏi chỉ là `shop_info` + MỘT GET `delete-requests/pending` — không đọc danh sách SP, không đồng bộ, không xoá, không hỏi `unconfirmed`.
 
 **Các chốt an toàn (mỗi chốt có test trong `tests/delete-live*.test.mjs`):**
 
 1. **Id chỉ lấy từ `Items` của yêu cầu Hub** (`GET /api/seller-shops/{shopId}/delete-requests/pending`). Danh sách live chỉ dùng để *loại bớt*, không bao giờ để *thêm*:
    không có đường nào gửi id nằm ngoài `Items` của Hub, kể cả khi SP đó đang live. `assertDeleteLiveBody` kiểm lần cuối ngay trước mỗi POST.
 2. **Shop của yêu cầu khác shop của tab → từ chối** (báo cả hai shop_id), không đọc live, không xoá gì. Hub tự trả `409 orders-shop-not-linked` nếu shop chưa ghép shop check đơn → báo nguyên văn.
-3. **Ngay trước lô 1** (sau khi user gõ số): đọc lại hết live **và hỏi lại Hub**. `requestId` đổi hoặc yêu cầu không còn → huỷ ("yêu cầu đã bị huỷ / thay trên app"), không gửi gì,
+3. **Ngay trước lô 1** (sau khi user bấm Xác nhận): đọc lại hết live **và hỏi lại Hub**. `requestId` đổi hoặc yêu cầu không còn → huỷ ("yêu cầu đã bị huỷ / thay trên app"), không gửi gì,
    không báo kết quả. Chỉ gửi id ∈ kế hoạch ∩ `Items` mới của Hub ∩ live mới (SP vừa có đơn bị Hub bỏ khỏi `Items` thì không bị xoá).
 4. **Hỏi Hub trước MỖI lô** (vòng sửa 1, R3): `GET delete-requests/current` (qua background, lệnh `SELLER_DEL_REQ_CURRENT`) phải trả yêu cầu mới nhất của shop đúng `requestId` của lượt này và còn `pending`.
    Khác đi (app bấm Huỷ, bị thay bằng yêu cầu khác, Hub không còn yêu cầu) hoặc Hub lỗi / trả sai dạng / không trả lời → **dừng như bấm Dừng** ("yêu cầu đã bị huỷ / thay trên app" hoặc "không hỏi được Hub trước lô N"):
@@ -214,20 +214,21 @@ yêu cầu xoá hoặc đồng bộ thành công sau**. Khi đó user thấy rõ
 cho tới khi gửi hết). Hub từ chối vĩnh viễn (4xx, vd id không thuộc shop) thì không xếp hàng — báo "Hub từ chối kết quả xoá (…)".
 
 **Request xoá** (user bắt được 2026-11-27, xoá tay 2 SP trên tab live): `POST https://banhang.shopee.vn/api/v3/product/delete_product/?version=3.1.0&SPC_CDS=<cookie>&SPC_CDS_VER=2`,
-body `{"product_id_list":[46522336894,46522336879]}`, **không có `Af-Ac-Enc-Sz-Token` trong request mẫu**. Extension gửi nó **qua cầu nối main world** (`page-bridge.js`, giống `publish_product`:
+body `{"product_id_list":[46522336894,46522336879]}`, **không có `Af-Ac-Enc-Sz-Token` trong request mẫu**. Extension gửi nó **qua cầu nối main world** (`page-bridge.js`: Shopee đòi header chống bot `Af-Ac-Enc-Sz-Token` mà SDK trong trang chỉ gắn vào `window.fetch` của TRANG; không có nó thì HTTP 403 — cầu nối là content script `world: "MAIN"`, `run_at: document_start`, chỉ trên `banhang.shopee.vn`, cần Chrome 111+,
+kiểm origin + pathname + `event.source === window`, bắt tay ping / pong trước lô 1, hết hạn 60 / 65 giây):
 đi bằng `window.fetch` của chính trang, giống hệt trình duyệt thật). Lệnh xoá còn gửi thêm **đúng 4 header** như request thật: `Content-Type`, `caller-source: local_pc`, `locale: vi` (hai cái này do cầu nối tự đặt, cố định) và
-`sc-fe-session` / `sc-fe-ver` nếu content đọc được (cùng `pageHeaders` với xoá bản nháp); header nào khác content gửi sang đều bị bỏ. `makeBridgePostJson({ …, path: API.deleteLive })` chỉ nhận đúng path này; hàm mặc định chỉ nhận API hiển thị; `makePostJson`
-(xoá bản nháp) chặn cả hai. `page-bridge.js` có allow-list **đúng hai path** (hiển thị bản nháp, xoá SP đang bán — **không** có xoá bản nháp) và với path xoá còn kiểm body: chỉ khoá `product_id_list`,
+`sc-fe-session` / `sc-fe-ver` nếu content đọc được (cùng `pageHeaders` với xoá bản nháp); header nào khác content gửi sang đều bị bỏ. `makeBridgePostJson({ …, path: API.deleteLive })` chỉ nhận đúng path này; hàm mặc định cũng chỉ nhận path này (hiển thị bản nháp không còn đi qua cầu nối); `makePostJson`
+(xoá bản nháp) chặn nó. `page-bridge.js` có allow-list **đúng một path** (xoá SP đang bán — **không** có xoá bản nháp, **không** có hiển thị bản nháp) và với path xoá còn kiểm body: chỉ khoá `product_id_list`,
 mảng 1–100 số nguyên dương. **Chưa có response mẫu**: log `[seller-sync] delete_product (live) lô 1 response …` trong console của trang ghi lại dạng thật (kể cả nếu có kết quả theo từng SP) — chưa dựa vào nó.
 
 **Hai chế độ yêu cầu (đợt 2b, trường `mode` của `pending` / `current`):** `unsold` = "Xoá SP không bán được theo yêu cầu app" (Hub đã lọc theo số bán, như trên); `manual` = **"Xoá THỦ CÔNG theo yêu cầu app (không kiểm số bán)"**:
 Hub KHÔNG kiểm số liệu bán nên SP đang bán chạy cũng có thể nằm trong `Items`; hộp xác nhận (popup + nút nổi) ghi rõ chế độ và nhắc điều này. Thiếu `mode` = `unsold` (Hub cũ); **giá trị lạ → từ chối cả yêu cầu, không xoá gì**.
-Mọi chốt còn lại giữ nguyên cho cả hai chế độ (gõ số, Items ∩ live, hỏi Hub trước MỖI lô, đọc lại, `verified`). Thêm một chốt: `mode` của kế hoạch phải trùng `mode` Hub trả lúc hỏi lại trước lô 1 **và** ở `current` trước mỗi lô — khác (kể cả `current` không còn trường `mode`)
+Mọi chốt còn lại giữ nguyên cho cả hai chế độ (xác nhận đúng kế hoạch, Items ∩ live, hỏi Hub trước MỖI lô, đọc lại, `verified`). Thêm một chốt: `mode` của kế hoạch phải trùng `mode` Hub trả lúc hỏi lại trước lô 1 **và** ở `current` trước mỗi lô — khác (kể cả `current` không còn trường `mode`)
 là yêu cầu đã bị thay → dừng như Hub huỷ.
 
 **Hub chặn (409):** `pending` có thể trả `409 sales-data-warning` (dữ liệu bán hàng đang có cảnh báo — extension hiện **nguyên văn các `text` cảnh báo**, không xoá) hoặc `409 orders-shop-changed` (ghép shop check đơn đã bị đổi từ lúc tạo yêu cầu).
 
-**Nếu tab bị đóng / F5 giữa chừng:** lượt xoá dừng ở lô đang làm, **chưa báo Hub** (tab đã mất). Mở lại Seller Centre: Hub vẫn thấy yêu cầu `pending` với đủ SP → bấm Xem & xoá lại, extension đọc
+**Nếu tab bị đóng / F5 giữa chừng:** lượt xoá dừng ở lô đang làm, **chưa báo Hub** (tab đã mất). Mở lại Seller Centre: Hub vẫn thấy yêu cầu `pending` với đủ SP → bấm "Xoá các SP đã chọn" lại, extension đọc
 live thật và chỉ gửi phần còn live (SP đã xoá rồi không còn trong live nên không bị gửi lại); Hub sẽ nhận kết quả của lần đó. Bấm **Đồng bộ SP** để Hub cập nhật trạng thái SP đã mất.
 
 ## Bố trí giao diện và tải lại trang (đợt 2c)
@@ -236,17 +237,17 @@ live thật và chỉ gửi phần còn live (SP đã xoá rồi không còn tro
 1. **Đồng bộ SP** (cam). Popup có thêm "Cài đặt Hub" dạng link nhỏ ngay dưới nút.
 2. **Ô kết quả chung** — MỘT ô cố định ngay dưới "Đồng bộ SP" (popup: `#result`; nút nổi: dòng chữ dưới nút Đồng bộ). Mọi thao tác ghi kết quả / tiến độ vào ô này, không còn chữ kết quả riêng dưới từng nút. Chọn vị trí này vì chỉ có một chỗ để nhìn, không nhảy giữa các khối
    khi panel mở / đóng, và popup (ngắn) vẫn thấy ngay. Popup có thêm dòng "Lần gần nhất" (đồng bộ lần trước) dưới ô này.
-3. **Yêu cầu từ app** (viền đỏ) — "App yêu cầu xoá N SP … — thủ công / không bán được" + "Xem & xoá", "Xác nhận lại lần xoá trước", cảnh báo kết quả chưa báo được Hub, panel gõ số, nút Dừng. **Ẩn cả khối khi không có việc** (popup hiện thêm khi Hub báo lỗi cần đọc, vd cảnh báo dữ liệu).
-4. **Bản nháp** (xanh) — "Hiển thị tất cả bản nháp" + panel + Dừng.
-5. **Vùng nguy hiểm** (dưới cùng, viền đỏ) — "Xoá tất cả bản nháp" + panel + Dừng.
+3. **Yêu cầu từ app** (viền đỏ) — "App yêu cầu xoá N SP … — thủ công / không bán được" + "Xoá các SP đã chọn", "Xác nhận lại lần xoá trước", cảnh báo kết quả chưa báo được Hub, panel tóm tắt + nút Xác nhận / Huỷ, nút Dừng. **Ẩn cả khối khi không có việc** (popup hiện thêm khi Hub báo lỗi cần đọc, vd cảnh báo dữ liệu).
+4. **Bản nháp** (xanh) — "Hiển thị bản nháp" + panel + Dừng.
+5. **Vùng nguy hiểm** (dưới cùng, viền đỏ) — "Xoá bản nháp" + panel + Dừng.
 
 **Tải lại trang sau thao tác THÀNH CÔNG.** Sau thao tác do user bấm (popup hoặc nút nổi) mà kết quả trọn vẹn, extension tải lại tab Seller Centre để trang thấy dữ liệu mới. Quyết định là hàm thuần `shouldReloadAfter(op, r, ctx)` trong `sync-core.js`:
 
 | Thao tác | Tải lại khi |
 |---|---|
 | Đồng bộ SP | đồng bộ ok |
-| Hiển thị tất cả bản nháp | lượt chạy hết (không dừng, không lô lỗi, không đổi shop), đọc lại được, đồng bộ sau đó ok, **và không có SP nào bị Shopee từ chối riêng** (có thì KHÔNG tải lại, để user đọc danh sách lỗi trong ô kết quả + console); còn id ở bản nháp thì cũng không |
-| Xoá tất cả bản nháp | xoá hết + đọc lại xác nhận + đồng bộ ok |
+| Hiển thị bản nháp | **không bao giờ** — lượt lái giao diện tự đi qua nhiều lần tải lại của Shopee, xong thì chỉ hiện tóm tắt (không hẹn tải lại) |
+| Xoá bản nháp | xoá hết + đọc lại xác nhận + đồng bộ ok |
 | Xoá SP theo yêu cầu app | `verified:true`, không dừng, không id chưa xoá, đã báo Hub ok, đồng bộ ok |
 | Xác nhận lại lần xoá trước | `verified:true` **và không còn id chưa xoá** (còn thì không tải lại, như xoá SP), báo Hub ok, đồng bộ ok |
 
@@ -261,15 +262,19 @@ và **không báo lỗi đỏ** khi mất kết nối tạm với content script
 
 ## Gắn video (GĐ11b)
 
-Khối **Video** (chàm) ở popup và ở nút nổi, nằm **sau "Bản nháp", trước "Vùng nguy hiểm"** — nút **"Gắn video cho SP có video"**. Extension **lái giao diện sửa SP** của Seller Centre (gán file vào ô video, bấm Xác nhận ở hộp cắt video, chờ Shopee xử lý, bấm lưu) cho SP đang bán và bản nháp có video trên ổ của app **Shopee Upload**. Không tự dựng body lưu SP. **Bản nháp được gắn video xong thì bấm "Hiển thị" = ĐĂNG luôn SP đó** (trang nháp không có nút lưu nháp); SP đang bán bấm "Cập nhật". SP "Đã ẩn" chưa làm.
+Khối **Video** (chàm) ở popup và ở nút nổi, nằm **sau "Bản nháp", trước "Vùng nguy hiểm"** — nút **"Gắn video cho SP"**. Extension **lái giao diện sửa SP** của Seller Centre (gán file vào ô video, bấm Xác nhận ở hộp cắt video, chờ Shopee xử lý, bấm lưu) cho SP đang bán và bản nháp có video trên ổ của app **Shopee Upload**. Không tự dựng body lưu SP. **Bản nháp được gắn video xong thì bấm "Hiển thị" = ĐĂNG luôn SP đó** (trang nháp không có nút lưu nháp); SP đang bán bấm "Cập nhật". SP "Đã ẩn" chưa làm.
 
 **Cần:** app Shopee Upload đang mở (máy chủ video cục bộ `127.0.0.1:<cổng>`, mặc định **17890**); đổi cổng ở trang **Cài đặt** của extension, ô **"Cổng app Shopee Upload"** (để trống = 17890). Extension gọi app bằng **chính token Hub** (header `X-Api-Token`). `host_permissions` đã có `http://127.0.0.1/*` (Chrome không tính cổng trong mẫu) nên không thêm quyền nào. Chỉ **background** gọi app (content script gọi thẳng từ trang https sẽ vướng CORS / quyền mạng cục bộ).
 
 **Dùng:**
-1. Mở Seller Centre của shop → **Gắn video cho SP có video**. Extension đọc **hết** SP đang bán + bản nháp (cùng hàm đọc và chốt "đọc đủ" như đồng bộ / hiển thị bản nháp), chia nhóm rồi hỏi app (`POST /api/video/plan`, tối đa 1000 dòng một lần):
-   - SP không SKU → bỏ qua "không có SKU". Bản nháp: bit 16 của `validation_flag` tắt → "chưa đủ điều kiện hiển thị"; trùng id SP đang bán → "trùng id SP đang bán".
-   - **Nhiều SP của shop có cùng SKU → bỏ qua TẤT CẢ các SP đó** ("SKU trùng nhiều SP trên shop"), không gắn cái nào (app ghép video theo SKU nên không biết video của SP nào; app không tự chặn ca này). Đếm trùng trên **mọi SP của shop**: SP đang bán và **mọi** bản nháp, kể cả bản nháp bị loại vì thiếu bit 16 hay trùng id SP đang bán (bản nháp bị loại giữ lý do riêng, không ghi hai lần). Đếm theo số **id khác nhau**, không theo số dòng (bản nháp trùng id với SP đang bán là CÙNG MỘT SP, không làm SKU của nó thành trùng). So SKU sau `trim`, **không phân biệt hoa thường** (giống app: `ToUpperInvariant`); SP không SKU không bị coi là trùng nhau.
-   - App báo `skip` → bỏ qua kèm đúng lý do app nêu. Với dòng app báo `ready`, gọi `get_product_info` (nghỉ 0,3–0,8 giây giữa các lần): `video_list` không rỗng → "đã có video"; thiếu `video_list` / lỗi đọc → bỏ qua (không đoán là chưa có video). **Không bao giờ gắn đè.**
+1. Mở Seller Centre của shop → **Gắn video cho SP**. Extension đọc **hết** SP đang bán + bản nháp (cùng hàm đọc và chốt "đọc đủ" như đồng bộ / hiển thị bản nháp), chia nhóm rồi hỏi app (`POST /api/video/plan`, tối đa 1000 dòng một lần):
+   - SP không SKU → bỏ qua "không có SKU". Bản nháp: `validation_flag` chưa đủ 5 bit (flag & 31 ≠ 31) → "chưa đủ điều kiện hiển thị"; trùng id SP đang bán → "trùng id SP đang bán".
+   - **Nhiều SP của shop có cùng SKU → bỏ qua TẤT CẢ các SP đó** ("SKU trùng nhiều SP trên shop"), không gắn cái nào (app ghép video theo SKU nên không biết video của SP nào; app không tự chặn ca này). Đếm trùng trên **mọi SP của shop**: SP đang bán và **mọi** bản nháp, kể cả bản nháp bị loại vì chưa đủ 5 bit validation_flag hay trùng id SP đang bán (bản nháp bị loại giữ lý do riêng, không ghi hai lần). Đếm theo số **id khác nhau**, không theo số dòng (bản nháp trùng id với SP đang bán là CÙNG MỘT SP, không làm SKU của nó thành trùng). So SKU sau `trim`, **không phân biệt hoa thường** (giống app: `ToUpperInvariant`); SP không SKU không bị coi là trùng nhau.
+   - App tìm SP gốc của SKU trong **sổ đã xuất** của shop trước; SKU không có trong sổ (xuất trước khi có sổ / từ máy khác) thì tra thêm **bảng Product Man trên Hub** (mọi shop, cùng catalog): ra đúng 1 SP gốc → dùng, ra nhiều SP gốc khác nhau → bỏ qua "SKU ứng với nhiều SP gốc", không có → bỏ qua "SKU không có trong sổ đã xuất lẫn dữ liệu SP trên Hub"; Hub lỗi → "không đọc được Hub". Sổ luôn thắng khi có.
+   - App báo `skip` → bỏ qua kèm đúng lý do app nêu. Với dòng app báo `ready`, gọi `get_product_info` (nghỉ ngẫu nhiên **1–2 giây** giữa các lần): `video_list` không rỗng → "đã có video"; thiếu `video_list` / lỗi đọc → bỏ qua (không đoán là chưa có video). **Không bao giờ gắn đè.**
+   - **429 khi lập kế hoạch**: mọi lần đọc (danh sách, `shop_info`, `get_product_info`) gặp HTTP 429 thì chờ **30 / 60 / 120 / 180 giây** rồi thử lại cùng URL (4 lần; tiến độ hiện "chờ N giây rồi thử lại (lần k/4)", Huỷ được trong lúc chờ); hết lượt mới báo lỗi 429.
+   - **Nhớ SP đã có video** theo shop (`chrome.storage.local`, khoá `videoKnown:<shop_id>`, tối đa 50.000 id): thêm khi `get_product_info` thấy video và khi một SP được gắn xong; lần lập kế hoạch sau bỏ qua các SP này ("đã có video") **không gọi Shopee**.
+   - **Trần mỗi đợt**: gom đủ **100 SP chưa có video** thì dừng kiểm; phần chưa kiểm không vào danh sách bỏ qua, tóm tắt có dòng "Còn N SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp" (nếu tick "Tự chạy tiếp các đợt sau đến hết" thì tự chạy tiếp, xem bên dưới).
    - App không trả lời / sai cổng → "Chưa mở app Shopee Upload / sai cổng", không chạy.
 2. Hiện tóm tắt **"Sẽ gắn video cho X SP (A đang bán, B bản nháp — bản nháp sẽ được HIỂN THỊ (đăng)) của <shop> (shop_id N); bỏ qua Y"** + số SP bỏ qua theo từng lý do + nút **Chép danh sách bỏ qua** (mỗi dòng `SKU<TAB>lý do`). Có `planId`, giữ 3 phút, một kế hoạch một lúc (như GĐ13/14). Bấm **Xác nhận** mới chạy.
 3. **Chạy trên chính tab đó**, mỗi SP một lần chuyển trang: `/portal/product/<id>` (đang bán) hoặc `/portal/product/unpublished/<id>` (bản nháp). Ở trang sửa, content script **chỉ làm việc khi background xác nhận** tab này đang có lượt VÀ URL đúng SP đang chờ (kiểm lại ở content): trang khác không bao giờ bị động vào ô video. Một SP:
@@ -284,8 +289,10 @@ Khối **Video** (chàm) ở popup và ở nút nổi, nằm **sau "Bản nháp"
       - rồi `get_product_info(…, is_draft=false)` (tối đa 3 lần, cách 3 giây): **phải thấy `video_list` không rỗng**, không thì "đã lưu nhưng chưa thấy video".
    **Trước mỗi việc không hoàn tác được** (gán file; báo "saving"; bấm lưu) content kiểm lại: URL trang phải khớp trang sửa của SP đang làm (lệch → failed "trang đã đổi sang SP khác"), và nhịp BEAT 10 giây chưa bị background từ chối (bị từ chối = lượt đã kết thúc / mất khoá → bước dừng ngay).
    Log **mọi** tin bridge (kể cả tin không quyết định gì) trong console của trang: `[seller-sync] gắn video lưu: POST <path> HTTP … code … product_id …` — **dùng để biết request của nút "Hiển thị" (bản nháp), chưa bắt được trước đó**. **Bản nháp đã bấm "Hiển thị"**: response có `product_id` → kiểm theo id đó (không thấy video = lỗi). Không có `product_id`, hoặc không thấy response nào → thử `get_product_info(id nháp, is_draft=false)`: thấy `video_list` → attached; **không kết luận được → trạng thái "chưa xác minh"** (lý do "đã bấm Hiển thị, chưa xác minh được video — xem console / kiểm lại trên Seller Centre"). "Chưa xác minh" **không phải lỗi**, không tính vào ngưỡng 3 lỗi; báo cáo có dòng đếm riêng ("…, chưa xác minh N"), mục liệt kê và nút **Chép chưa xác minh** (popup + nút nổi). SP đang bán không thấy response lưu vẫn là lỗi "không thấy response lưu — xem console".
-4. Background nghỉ ngẫu nhiên 3–6 giây sau mỗi SP đã làm thật (SP bỏ qua không nghỉ) rồi sang SP kế. **Dừng**: nút "Dừng gắn video" (popup + nút nổi, **từ tab Seller Centre bất kỳ**) — SP đang làm chạy cho xong, không sang SP kế; đang mở trang / nghỉ giữa hai SP thì dừng ngay. **3 SP lỗi liên tiếp** (SP bỏ qua không tính, SP gắn được thì đếm lại) → tự dừng "nghi giao diện Shopee đổi". SP "chưa xác minh" (bản nháp) không cộng, không xoá bộ đếm. **Trần cứng mỗi SP 12 phút** kể từ lúc vào working (BEAT vẫn đều khi bước kẹt ở một `await` thì canh "trang im" không bắt được): chạm trần → SP lỗi "quá thời gian một SP" (tính vào đếm), BEAT sau đó trả `ok:false` để bước tự thoát. **Đã bấm Dừng mà SP đang làm chưa xong sau 3 phút** → BEAT trả `ok:false`, lượt kết thúc. Mọi lần đọc API Seller Centre của bước gắn video (`shop_info`, `get_product_info`, kiểm lại) có hạn **30 giây** (AbortController); `fetchJson` mặc định của các luồng khác không đổi. **Shop đổi giữa lượt** → dừng, không đồng bộ (dữ liệu shop khác). **Tab bị đóng** → lượt kết thúc; lần sau đọc lại từ đầu, SP đã có video tự bị bỏ qua nhờ `get_product_info`.
+4. Background nghỉ ngẫu nhiên **10–20 giây** sau mỗi SP đã làm thật — gắn được, lỗi hay chưa xác minh (SP bỏ qua không nghỉ) — rồi sang SP kế; nút nổi / popup hiện "Đang tạm nghỉ giữa các SP (còn N giây) — SP kế: k/tổng" (mất khi SP kế bắt đầu). Lúc nghỉ không có tin nào từ trang nên service worker MV3 có thể bị tắt: background đặt thêm báo thức `chrome.alarms` (quyền `alarms`, dự phòng, đặt ở max(giờ sang SP kế, +30 giây) vì báo thức không sớm hơn 30 giây) để đánh thức và đọc tiếp lượt (timer vẫn là đường chính khi service worker còn sống); nghỉ dài không bị tính là "lượt im" (ngưỡng ngắt 3 phút). **Dừng**: nút "Dừng gắn video" (popup + nút nổi, **từ tab Seller Centre bất kỳ**) — SP đang làm chạy cho xong, không sang SP kế; đang mở trang / nghỉ giữa hai SP thì dừng ngay. **3 SP lỗi liên tiếp** (SP bỏ qua không tính, SP gắn được thì đếm lại) → tự dừng "nghi giao diện Shopee đổi". SP "chưa xác minh" (bản nháp) không cộng, không xoá bộ đếm. **Trần cứng mỗi SP 12 phút** kể từ lúc vào working (BEAT vẫn đều khi bước kẹt ở một `await` thì canh "trang im" không bắt được): chạm trần → SP lỗi "quá thời gian một SP" (tính vào đếm), BEAT sau đó trả `ok:false` để bước tự thoát. **Đã bấm Dừng mà SP đang làm chưa xong sau 3 phút** → BEAT trả `ok:false`, lượt kết thúc. Mọi lần đọc API Seller Centre của bước gắn video (`shop_info`, `get_product_info`, kiểm lại) có hạn **30 giây** (AbortController); `fetchJson` mặc định của các luồng khác không đổi. **Shop đổi giữa lượt** → dừng, không đồng bộ (dữ liệu shop khác). **Tab bị đóng** → lượt kết thúc; lần sau đọc lại từ đầu, SP đã có video tự bị bỏ qua nhờ `get_product_info`.
 5. Hết lượt: tab về `/portal/product/list/all`, content **đồng bộ lên Hub** như bấm "Đồng bộ SP" (nếu đã bấm lưu ít nhất một SP và shop không đổi), rồi hiện báo cáo **"Đã gắn X, lỗi Y, bỏ qua Z"** + danh sách lỗi (SKU + lý do, 10 dòng đầu; nút **Chép lỗi** lấy đủ). Báo cáo nằm ở background nên còn sau khi chuyển trang, đóng / mở lại popup vẫn thấy tiến độ "SP x/y". Lượt **không đi qua cơ chế tải lại trang của đợt 2c**.
+
+**Tự chạy tiếp các đợt (ô "Tự chạy tiếp các đợt sau đến hết", tick sẵn):** panel xác nhận (nút nổi + popup) có ô này; một lần **Xác nhận** cho phép chuỗi chạy cho ĐÚNG shop đó, ĐÚNG tab đó (bỏ tick = một đợt như cũ). Trạng thái chuỗi nằm trong trạng thái lượt ở background (`run.chain`: `batch` = đợt đang chạy, `remaining` = số SP chưa kiểm mà kế hoạch đợt đó báo, `prior` = kết quả rút gọn của các đợt đã xong; danh sách bỏ qua gộp qua các kế hoạch ở `SKIPPED_KEY`) nên sống sót khi service worker bị tắt. Khi một đợt xong **bình thường** và đã đồng bộ Hub, nếu `remaining > 0`: pha `batchPause` — nghỉ NGẪU NHIÊN **60–120 giây** (`VIDEO.batchPauseMinMs/MaxMs`; timer là đường chính + `chrome.alarms` dự phòng như nghỉ giữa hai SP; `resume()` hẹn lại phần còn lại sau khi service worker dậy), nút nổi / popup hiện "Đang tạm nghỉ trước đợt kế (còn N giây) — đợt k"; hết nghỉ → pha `planning`: content ở trang danh sách (hỏi trạng thái mỗi 3 giây) lập kế hoạch đợt kế bằng đúng đường đọc của nút "Gắn video cho SP" (đọc đang bán + nháp, hỏi app, `get_product_info`, `videoKnown`) nhưng **không hiện panel xác nhận**, loại các SP đã làm ở đợt trước của chuỗi (`excludeIds` = mọi SP đã có kết quả: gắn được / **lỗi** / bỏ qua / chưa xác minh — SP lỗi vĩnh viễn không bị lập lại; bấm tay lần sau thử lại bình thường), rồi báo `SELLER_VIDEO_NEXT_PLAN` cho background chạy đợt kế. Trong lúc nghỉ / lập kế hoạch content gửi BEAT `{chain:true}` mỗi 10 giây (giữ khoá, báo trang còn sống; im quá 3 phút → "chuỗi tự chạy bị ngắt"). **Chuỗi dừng khi:** bấm **Dừng** (cả lúc đang chạy SP, đang đồng bộ cuối đợt, nghỉ giữa hai đợt hay đang lập kế hoạch — hai pha sau dừng ngay); đợt kết thúc bất thường (3 SP lỗi liên tiếp, shop đổi, mất khoá, tab đóng / chuyển trang, trang danh sách không phản hồi…); kế hoạch kế **không còn SP** (kết thúc bình thường); đợt gắn **0 SP mà có ≥ 1 lỗi** (hỏng toàn bộ — không lặp); shop trong tab khác shop của chuỗi; đủ **30 đợt** (`VIDEO.maxBatches`); lập kế hoạch lỗi (app không trả lời, 429 hết lượt…) — kèm lý do. `remaining = 0` thì chuỗi hết ở đợt đó. **Báo cáo cuối là TỔNG các đợt:** "Đợt 1–k: đã gắn X, lỗi Y, bỏ qua Z" + lý do dừng; "Chép lỗi" lấy lỗi của mọi đợt.
 
 **Khoá chung:** loại `attachVideo` (nhãn "gắn video"). Vì lượt đi qua nhiều lần chuyển trang (content script chết mỗi lần), **background giữ khoá và tự gia hạn** suốt lượt (nhịp 10 giây khi service worker còn sống, cộng mỗi tin từ trang: HELLO / nhịp 10 giây của content khi đang làm một SP / kết quả), nhả khi lượt xong / dừng / tab đóng / bị ngắt. Đang đồng bộ / xoá / hiển thị thì không bắt đầu được và ngược lại (báo "đang chạy ở tab khác (gắn video, N giây trước)").
 
@@ -297,15 +304,30 @@ Khối **Video** (chàm) ở popup và ở nút nổi, nằm **sau "Bản nháp"
 
 **Điểm cần thử thật trên shop** (chưa chạy trên Shopee thật): path request của nút "Hiển thị"; selector thông báo lỗi tải video (`VIDEO_UI.errorSelectors` là đoán — chốt chặn thật là các hạn chờ + `get_product_info`); selector tiến độ / lớp phủ (`VIDEO_UI.busySelectors`, đoán — nếu trang có phần tử `overlay` / `progress` luôn hiện thì SP nào cũng hết hạn "chưa xử lý xong (còn thấy phần tử …)": lý do nêu đúng selector để sửa); SDK chống bot của Shopee có chấp nhận `window.fetch` / XHR đã bị bọc không; `video_list` có luôn có mặt (kể cả rỗng) trong `get_product_info` của SP chưa có video không (thiếu thì extension bỏ qua SP đó); lượt chạy qua nhiều SP với service worker thật bị tắt.
 
+## Do app Shopee Suite điều khiển (Quản lý SP)
+
+Nút **"Quản lý SP"** của app Shopee Suite (tab Shopee) chạy **Đồng bộ SP** hoặc **Sync video** (gắn video) lần lượt từng shop của một tài khoản, ngay trong cửa sổ xem (hồ sơ Brave riêng của "Mở list shop"). App không lái giao diện của extension này; nó nhờ extension Đơn hàng tiêm một script vào tab shop, script đó nói chuyện với content script của extension này bằng `window.postMessage` (file `app-drive.js`, nạp trước `content.js`). Việc thật vẫn đi ĐÚNG hàm của các nút bấm tay (`run`, `prepareVideo` → `confirmVideo`).
+
+- **Khoá:** chỉ cửa sổ xem của app có. `app-config.json` của bản chép (làn Xem) có thêm `appDriveKey` (16–128 ký tự [0-9a-f], app sinh MỖI lần mở cửa sổ xem); background chỉ trả khoá cho content khi `quietAuto` + `deleteCheck` + khoá hợp lệ (tin `SELLER_APP_MODE`). Brave check đơn (làn Chính) và Brave cài tay không có khoá ⇒ không nhận lệnh nào. Tin sai khoá / sai nguồn / lệnh lạ bị bỏ **im lặng** (không trả lời).
+- **Tin:** `{__ssApp:true, id, khoa, cmd}` → trả lời `{__ssAppReply:true, id, …}`. `cmd`: `ping` (→ `{ok, shopId}`) · `syncStart` · `syncStatus` · `videoStart` · `videoStatus` · `videoStop`. `…Start` trả NGAY `{ok:true, started:true}` (đang chạy mà gọi lại ⇒ `{ok:false, reason:"busy"}`); kết cục đọc bằng `…Status` (`{running, done, …}`). Trạng thái lượt gần nhất nằm trong sessionStorage của tab nên sống qua tải lại / chuyển trang (gắn video chuyển trang liên tục); lượt "đang chạy" mà trang đã nạp lại bị coi là bị ngắt.
+- **Sync video** = `prepareVideo()` rồi `confirmVideo(planId, {autoContinue:true})` không qua panel: chuỗi đợt tự chạy tới hết như khi tick "Tự chạy tiếp". Kế hoạch rỗng ⇒ `nothing`; lỗi lập kế hoạch ⇒ `failed` kèm `loai` ∈ `no-app` (app Shopee Upload chưa mở) · `rate-limit` · `login` · `captcha` · `other`. **Bản nháp gắn video xong được ĐĂNG** (như extension vẫn làm).
+- Test: `tests/app-drive.test.mjs`.
+
 ## Cho người phát triển
 
 - Test: `node --test "extensions/shopee-seller-sync/tests/*.test.mjs"` (chạy từ thư mục `workspace/`).
 - Gắn video (GĐ11b): `video-run.js` (điều phối lượt ở background, store / khoá / hẹn giờ truyền vào được), `video-client.js` (gọi app cục bộ), phần thuần trong `sync-core.js` (kế hoạch, một bước một SP qua bộ chuyển DOM `makeVideoUi`, chuyển mẩu, báo cáo); test `video-*.test.mjs` (`video-flow` chạy background + content + page-bridge thật nối bằng tin nhắn).
-- `page-bridge.js`: cầu nối main world cho "Hiển thị tất cả bản nháp" và "Xoá SP đang bán theo yêu cầu app" (xem mục trên); test nạp nó vào vm cùng content script qua một bus `postMessage` giả.
-- `sync-core.js`: phần thuần (gọi API qua `fetchJson` truyền vào, chuẩn hoá, phân trang, luật "lỗi thì không có ảnh chụp"). Xoá và hiển thị bản nháp dùng
+- `page-bridge.js`: cầu nối main world chỉ cho "Xoá SP đang bán theo yêu cầu app" (xem mục trên); test nạp nó vào vm cùng content script qua một bus `postMessage` giả.
+- `sync-core.js`: phần thuần (gọi API qua `fetchJson` truyền vào, chuẩn hoá, phân trang, luật "lỗi thì không có ảnh chụp"). Xoá bản nháp và xoá SP đang bán dùng
   chung bộ máy `runWriteBatches` (chia lô, kiểm shop trước mỗi lô, nghỉ, Dừng, đọc lại xác nhận), `createWriteSession` và `makePostTo`; mỗi việc chỉ khai
-  phần riêng (`deleteSpec` / spec trong `publishDrafts`: body, cách đọc response, đọc lại trước lô đầu, câu báo).
+  phần riêng (`deleteSpec` / spec của xoá SP đang bán: body, cách đọc response, đọc lại trước lô đầu, câu báo). **Hiển thị bản nháp** không dùng bộ máy này: `DRAFT_UI` (selector),
+  `makeDraftListUi` (bộ chuyển DOM, như `makeVideoUi`), `publishUiStep` / `runPublishUi` (một vòng / vòng lặp, nhận adapter + sleep + đồng hồ), `newPublishRun` / `parsePublishRun` (trạng thái sessionStorage);
+  `content.js` chỉ nối dây (sessionStorage, khoá, hiển thị, đồng bộ Hub). Test: `publish.test.mjs` + `draft-fake.mjs` (DOM giả của trang Bản nháp + đồng hồ giả).
 - `hub-client.js`: ngoài gửi ảnh chụp, có `getDeletePending` / `postDeleteResult` / `createResultQueue` / `reportDeleteResult` cho "Xoá SP theo yêu cầu app" (thử lại 3 lần + hàng đợi `pendingDeleteResults`). Gửi ảnh chụp lên `POST /api/seller-shops/{shopId}/sync` theo phần (2.000 SP / phần, cùng `syncId`); phần nào lỗi thì
   dừng, không gửi phần cuối → Hub không chốt, không đánh dấu SP nào "không còn".
 - Dạng `products` của tab Đang hoạt động (`live_all`) chưa thấy dữ liệu thật: extension đọc phòng thủ và ghi log (console của trang,
   tiền tố `[seller-sync]`) danh sách khoá của SP để chỉnh sau.
+
+## Trang chọn shop (list shop) — khoá nút
+
+Ở trang chọn shop của Seller Centre (`banhang.shopee.vn/portal/shop`, có / không có `/`, query, hash) CHƯA mở shop nào, mà Seller Centre giữ "shop hiện tại" ở server (dính) — thao tác ở đây sẽ tác động lên shop mở lần cuối. Vì vậy nút nổi và popup **khoá mọi nút bắt đầu việc** (Đồng bộ, Gắn video, Xoá / Hiển thị bản nháp, Xoá SP theo yêu cầu app, Kiểm yêu cầu xoá) và hiện gợi ý "Chọn một shop trong danh sách để thao tác."; nút **Dừng** của lượt đang chạy vẫn dùng được. URL có `cnsc_shop_id=<số>` hoặc bất kỳ trang khác của `banhang.shopee.vn` thì coi là đã ở trong shop (tài khoản đăng nhập thẳng 1 shop không có trang chọn). Nút nổi kiểm lại URL mỗi giây (Seller Centre là SPA, đổi trang không tải lại); popup kiểm theo URL tab đang mở. Hàm thuần `dangOTrangChonShop(url)` có hai bản sao y hệt trong `content.js` và `popup.js` (test `tests/no-shop.test.mjs` khoá hai bản khớp nhau; KHÔNG đặt trong `sync-core.js`).

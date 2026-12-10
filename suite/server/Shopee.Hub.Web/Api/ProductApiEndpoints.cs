@@ -166,6 +166,17 @@ public static class ProductApiEndpoints
                 return Results.Json(new ProductCountResponse(await pdb.MarkSoldBySkuAsync(r.Skus ?? [], ct)));
             }));
 
+        // ── Đọc: tra SKU → dòng Product Man của MỌI shop (app Upload gắn video: tìm item gốc khi sổ cục bộ thiếu). Khớp tuyệt đối, không phân biệt hoa/thường + khoảng trắng.
+        //    null/rỗng → 200 danh sách rỗng; > ProductDb.SkuLookupMax → 400 too-many-skus. ──
+        api.MapPost(HubRoutes.ProductsBySkus, (ProductBySkusRequest? r, IServiceProvider sp, CancellationToken ct) =>
+            WithPg(sp, async pdb =>
+            {
+                if (r?.Skus is null || r.Skus.Count == 0) return Results.Json(new ProductBySkusResponse(new()));
+                if (r.Skus.Count > ProductDb.SkuLookupMax)
+                    return Results.BadRequest(new { error = "too-many-skus", max = ProductDb.SkuLookupMax });
+                return Results.Json(new ProductBySkusResponse(await pdb.FindRowsBySkusAsync(r.Skus, ct)));
+            }));
+
         // ── Ghi: đặt "đã bán" về 0 (xoá lịch sử bán) cho các khoá vị trí ──
         api.MapPost(HubRoutes.ProductsResetSold, (ProductKeysRequest? r, IServiceProvider sp, CancellationToken ct) =>
             WithPg(sp, async pdb =>

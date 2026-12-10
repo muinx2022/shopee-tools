@@ -23,7 +23,7 @@ public sealed class Gd0ParityTests : IDisposable
         var products = new[] { "pdp-khong-bien-the.json", "pdp-2tang-8model.json", "pdp-1tang-70model-4capdm.json" }
             .Select(f => (MassUploadProduct)MassUploadMapper.Map(Fixture(f), defaults, schema, id => cdn + id))
             .ToList();
-        var file = Assert.Single(MassUploadTemplateWriter.WriteFiles(TemplatePath(Basic), schema, products, _dir, "gd0", 30));
+        var file = Assert.Single(MassUploadTemplateWriter.WriteFiles(TemplatePath(Basic), schema, products, _dir, "gd0"));
 
         var ours = ReadSheet(file.Path, TemplateSchema.MainSheetName);
         var gd0 = ReadSheet(TemplatePath(Gd0Result), TemplateSchema.MainSheetName);
@@ -32,7 +32,8 @@ public sealed class Gd0ParityTests : IDisposable
         Assert.Equal(29, gd0Rows.Count); // 1 + 8 + 20
         Assert.Equal(gd0Rows, ourRows);
 
-        var ignored = new HashSet<string> { "C", "D", "O" };
+        // AE/AF = channel_id.5001/5004 ("Bật"): cột mới thêm sau GĐ0 (2026-12-04), file GĐ0 để trống → so riêng bên dưới.
+        var ignored = new HashSet<string> { "C", "D", "O", "AE", "AF" };
         foreach (var r in gd0Rows)
         {
             var want = gd0[r].Where(kv => !ignored.Contains(kv.Key)).ToDictionary();
@@ -46,6 +47,11 @@ public sealed class Gd0ParityTests : IDisposable
         Assert.Equal("2500000", ours[7]["K"].Value);
         Assert.Equal("Hộp", ours[8]["I"].Value);
         Assert.Equal("Cúp thế giới.", ours[16]["G"].Value);
+        foreach (var r in ourRows)
+        {
+            Assert.Equal("Bật", ours[r]["AE"].Value);
+            Assert.Equal("Bật", ours[r]["AF"].Value);
+        }
         // Cột mới thêm: D = item_id gốc, O = ảnh bảng size dùng chung.
         Assert.Equal("47908509202", ours[7]["D"].Value);
         Assert.Equal(cdn + "size", ours[35]["O"].Value);

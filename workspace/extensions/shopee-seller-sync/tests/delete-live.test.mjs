@@ -131,7 +131,7 @@ test("parseDeletePending: nhận yêu cầu đúng hợp đồng (itemId > 2^31 
     items: [{ itemId: 46_522_336_894, sku: " B1 ", name: "Áo" }, { itemId: 46_522_336_879, sku: null, name: null }], excluded: [{ itemId: 9, reason: "sold-recently" }, { itemId: 10, reason: "too-new" }],
   });
   assert.deepEqual(plain(good), {
-    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90, mode: "unsold",
+    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90, mode: "unsold", confirmedCount: null,
     items: [{ id: 46_522_336_894, sku: "B1", name: "Áo" }, { id: 46_522_336_879, sku: null, name: null }], excluded: [{ id: 9, reason: "sold-recently" }, { id: 10, reason: "too-new" }],
   });
   const withItems = (items) => ({ requestId: 5, shopId: 7, items });
@@ -558,7 +558,7 @@ test("createDeleteLiveSession: một lượt một lúc; Dừng chỉ có tác d
   assert.equal(session.running, false);
 });
 
-test("makeBridgePostJson: path xoá SP đang bán chỉ nhận ĐÚNG URL delete_product (cùng origin); mặc định (hiển thị) và makePostJson (xoá bản nháp) chặn URL này; path lạ bị chặn", async () => {
+test("makeBridgePostJson: path xoá SP đang bán chỉ nhận ĐÚNG URL delete_product (cùng origin); makePostJson (xoá bản nháp) chặn URL này; hàm mặc định cũng chỉ gửi API này (publish_product không còn đường nào); path lạ bị chặn", async () => {
   const sent = [];
   const listeners = new Set();
   const win = {
@@ -581,10 +581,11 @@ test("makeBridgePostJson: path xoá SP đang bán chỉ nhận ĐÚNG URL delete
     "https://banhang.shopee.vn/api/v3/product/delete_product", "không phải url",
   ]) await assert.rejects(() => del(bad, { product_id_list: [1] }), Error, bad);
   assert.equal(sent.length, 1);                                                   // URL xấu không gửi tin cho trang
-  // hàm mặc định (hiển thị bản nháp) KHÔNG gửi được API xoá SP đang bán
-  await assert.rejects(() => mk()(URL_OK, { product_id_list: [1] }), /URL ngoài API hiển thị bản nháp/);
-  // path ngoài danh sách (API xoá bản nháp, đường đọc, linh tinh) không tạo được hàm cầu nối
-  for (const path of [core.API.deleteDraft, core.API.live, "/api/v3/product/delete_product", "/", "__proto__"]) {
+  // hàm mặc định chỉ còn API xoá SP đang bán: publish_product (đã bỏ — hiển thị lái giao diện) bị chặn trước khi gửi tin
+  await assert.rejects(() => mk()("https://banhang.shopee.vn/api/tool/mass_product/publish_product/?SPC_CDS=x", { unpublished_ids: [1], unlisted: false }), /URL ngoài API xoá SP đang bán/);
+  assert.equal(sent.length, 1);
+  // path ngoài danh sách (API xoá bản nháp, đường đọc, publish_product, linh tinh) không tạo được hàm cầu nối
+  for (const path of [core.API.deleteDraft, "/api/tool/mass_product/publish_product/", core.API.live, "/api/v3/product/delete_product", "/", "__proto__"]) {
     await assert.rejects(() => mk(path)(`https://banhang.shopee.vn${path}`, { product_id_list: [1] }), /không được phép đi qua cầu nối/, path);
   }
   assert.equal(sent.length, 1);
@@ -595,7 +596,7 @@ test("makeBridgePostJson: path xoá SP đang bán chỉ nhận ĐÚNG URL delete
   assert.equal(calls.length, 0);
 });
 
-test("page-bridge.js (main world): nhận path xoá SP đang bán với body { product_id_list: [số nguyên dương…] }; từ chối body lạ / API xoá bản nháp; hiển thị bản nháp vẫn chạy", async () => {
+test("page-bridge.js (main world): nhận path xoá SP đang bán với body { product_id_list: [số nguyên dương…] }; từ chối body lạ / API xoá bản nháp; publish_product bị từ chối (cầu nối không còn đường hiển thị)", async () => {
   const fetched = [];
   const out = [];
   const ls = new Set();
@@ -641,11 +642,11 @@ test("page-bridge.js (main world): nhận path xoá SP đang bán với body { p
   }
   assert.equal(fetched.length, 2);
 
-  // hiển thị bản nháp không bị ảnh hưởng (body của nó không bị bắt khuôn product_id_list)
+  // publish_product không còn đi qua cầu nối: bị từ chối, không fetch
   const pub = `https://banhang.shopee.vn/api/tool/mass_product/publish_product/?SPC_CDS=x&SPC_CDS_VER=2`;
   await send(req({ unpublished_ids: [1], unlisted: false }, pub, "r4"));
-  assert.equal(fetched.length, 3);
-  assert.equal(fetched[2].init.body, '{"unpublished_ids":[1],"unlisted":false}');
+  assert.match(out.splice(0)[0].error, /URL ngoài API xoá SP đang bán/);
+  assert.equal(fetched.length, 2);
 });
 
 test("assertDeleteLiveBody (lớp chặn cuối trước POST): chỉ cho body { product_id_list } mà MỌI id ∈ danh sách được phép; id lạ (kể cả đang live) / chưa có danh sách / khoá thừa / rỗng → ném", () => {
@@ -910,7 +911,7 @@ test("R6 dây nối lớp 2 (shop_info đầu ≠ cuối trong lúc đọc live)
 
 // ── Header cầu nối ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-test("header cầu nối: tin xoá SP đang bán kèm caller-source: local_pc + locale: vi + sc-fe-session / sc-fe-ver (nếu đọc được; header lạ bị bỏ); tin hiển thị bản nháp KHÔNG có header phụ", async () => {
+test("header cầu nối: tin xoá SP đang bán kèm caller-source: local_pc + locale: vi + sc-fe-session / sc-fe-ver (nếu đọc được; header lạ bị bỏ); URL publish_product bị chặn trước khi gửi tin", async () => {
   const sent = [];
   const listeners = new Set();
   const win = {
@@ -929,11 +930,11 @@ test("header cầu nối: tin xoá SP đang bán kèm caller-source: local_pc + 
   await assert.rejects(() => throws(URL_OK, { product_id_list: [1] }), /trang không trả lời/);
   assert.deepEqual(plain(sent[2].headers), { "caller-source": "local_pc", locale: "vi" });
   const pub = core.makeBridgePostJson({ ...t, extraHeaders: () => ({ "sc-fe-ver": "1.2.3" }) });
-  await assert.rejects(() => pub(`https://banhang.shopee.vn/api/tool/mass_product/publish_product/?SPC_CDS=x`, { unpublished_ids: [1], unlisted: false }), /trang không trả lời/);
-  assert.equal("headers" in sent[3], false);
+  await assert.rejects(() => pub(`https://banhang.shopee.vn/api/tool/mass_product/publish_product/?SPC_CDS=x`, { unpublished_ids: [1], unlisted: false }), /URL ngoài API xoá SP đang bán/);
+  assert.equal(sent.length, 3);
 });
 
-test("page-bridge.js: lệnh xoá SP đang bán gửi ĐÚNG 4 header (Content-Type + caller-source + locale cố định + sc-fe-*); header lạ / giá trị xấu bị bỏ; hiển thị bản nháp không nhận header phụ", async () => {
+test("page-bridge.js: lệnh xoá SP đang bán gửi ĐÚNG 4 header (Content-Type + caller-source + locale cố định + sc-fe-*); header lạ / giá trị xấu bị bỏ; publish_product không còn được gửi", async () => {
   const fetched = [];
   const ls = new Set();
   const loc = { origin: "https://banhang.shopee.vn" };
@@ -960,8 +961,9 @@ test("page-bridge.js: lệnh xoá SP đang bán gửi ĐÚNG 4 header (Content-T
     assert.deepEqual(headersOf(fetched.length - 1), { "Content-Type": "application/json;charset=UTF-8", "caller-source": "local_pc", locale: "vi" });
   }
   const pub = "https://banhang.shopee.vn/api/tool/mass_product/publish_product/?SPC_CDS=x&SPC_CDS_VER=2";
+  const before = fetched.length;
   await send(req({ "sc-fe-ver": "1.2.3", "caller-source": "local_pc" }, pub, { unpublished_ids: [1], unlisted: false }));
-  assert.deepEqual(headersOf(fetched.length - 1), { "Content-Type": "application/json;charset=UTF-8" });                                                   // hiển thị bản nháp: như cũ
+  assert.equal(fetched.length, before);                                                                                                                     // publish_product: không fetch
 });
 
 // ══ Vòng sửa 2 ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -1110,4 +1112,34 @@ test("2b: judgeDeleteCurrent so mode: cùng mode → null; khác → câu 'bị 
   assert.equal(core.judgeDeleteCurrent(cur(), { requestId: 5, shopId: 7, mode: "unsold" }, 0), null);
   assert.match(core.judgeDeleteCurrent(cur("unsold"), { requestId: 5, shopId: 7, mode: "manual" }, 1), /chế độ lúc xác nhận: manual, Hub đang có: unsold/);
   assert.match(core.judgeDeleteCurrent(cur("weird"), { requestId: 5, shopId: 7, mode: "unsold" }, 1), /chế độ xoá lạ/);
+});
+
+// ───────── Vòng sửa sau phản biện (09/12/2026): confirmedCount → xác nhận một chạm ─────────
+
+test("parseConfirmedCount / parseDeletePending: chỉ nhận số nguyên dương an toàn (kiểu number); thiếu / 0 / âm / chuỗi / số lẻ → null", () => {
+  for (const [v, want] of [[12, 12], [1, 1], [2 ** 40, 2 ** 40], [0, null], [-3, null], ["12", null], [1.5, null], [null, null], [undefined, null], [2 ** 53, null], [NaN, null], [true, null]]) {
+    assert.equal(core.parseConfirmedCount(v), want, String(v));
+    const p = core.parseDeletePending({ requestId: 5, shopId: 7, items: [], confirmedCount: v });
+    assert.equal(p.confirmedCount, want, `pending ${String(v)}`);
+  }
+  assert.equal(core.parseDeletePending({ requestId: 5, shopId: 7, items: [] }).confirmedCount, null);
+});
+
+test("oneClickCheck: một chạm CHỈ khi confirmedCount dương VÀ số SP sẽ xoá ≤ confirmedCount (mirror DuocXoaTuDong); không thì ok:false + lý do", () => {
+  assert.deepEqual(plain(core.oneClickCheck(12, 12)), { ok: true, why: null });
+  assert.deepEqual(plain(core.oneClickCheck(20, 12)), { ok: true, why: null });
+  for (const c of [null, undefined, 0, -1, "12", 1.5]) assert.match(core.oneClickCheck(c, 12).why, /Yêu cầu chưa được gõ xác nhận số lượng ở Product Man/, String(c));
+  const small = core.oneClickCheck(8, 12);
+  assert.equal(small.ok, false);
+  assert.match(small.why, /số SP sẽ xoá \(12\) lớn hơn số đã xác nhận ở Product Man \(8\)/);
+  assert.equal(core.oneClickCheck(8, 0).ok, false);                                  // kế hoạch rỗng không có gì để một chạm
+});
+
+test("judgeDeleteCurrent: kế hoạch oneClick mà current (nếu có trả số) ghi confirmedCount < số SP → dừng; current không trả số / kế hoạch gõ tay → không ảnh hưởng", () => {
+  const plan = { requestId: 5, shopId: 7, mode: "unsold", items: ids(12).map((id) => ({ id })), oneClick: true };
+  const cur = (extra = {}) => ({ ok: true, current: { requestId: 5, shopId: 7, status: "pending", ...extra } });
+  assert.equal(core.judgeDeleteCurrent(cur({ confirmedCount: 12 }), plan, 1), null);
+  assert.equal(core.judgeDeleteCurrent(cur(), plan, 1), null);                       // current không mang số: fresh (từ pending) đã kiểm chặt
+  assert.match(core.judgeDeleteCurrent(cur({ confirmedCount: 5 }), plan, 1), /số đã xác nhận ở Product Man \(5\) nhỏ hơn số SP của kế hoạch \(12\)/);
+  assert.equal(core.judgeDeleteCurrent(cur({ confirmedCount: 5 }), { ...plan, oneClick: false }, 1), null);   // đã gõ số tay thì không cần confirmedCount
 });

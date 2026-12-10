@@ -9,12 +9,10 @@ namespace Shopee.Core.MassUpload;
 /// <param name="WidthCm">Rộng (cm, cột AB).</param>
 /// <param name="HeightCm">Cao (cm, cột AC).</param>
 /// <param name="SizeChartImageKey">Khoá ảnh bảng size dùng chung, đưa qua resolver ảnh để lấy URL cho cột O của MỌI SP.</param>
-/// <param name="ProductsPerFile">Số SP tối đa mỗi file (plan GĐ5 "Nhịp chạy": 30).</param>
 public sealed record MassUploadDefaults(
     int StockPerVariation,
     int WeightGrams,
     int LengthCm,
     int WidthCm,
     int HeightCm,
-    string SizeChartImageKey,
-    int ProductsPerFile = 30);
+    string SizeChartImageKey);

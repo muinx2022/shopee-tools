@@ -38,8 +38,11 @@ const makeDom = () => {
   return { root, el: (sel) => root.querySelector(sel), host };
 };
 
+// confirmedCount: mặc định = số SP của yêu cầu (Product Man đã gõ đủ → đường MỘT CHẠM); `null` = Hub không có số (yêu cầu cũ) → trường bị bỏ; số khác = đúng số đó.
+const confirmedOf = (hub) => (hub.confirmedCount === undefined ? hub.items.length : hub.confirmedCount);
 const hubJson = (hub) => ({
   ...(hub.mode === undefined ? {} : { mode: hub.mode }),
+  ...(confirmedOf(hub) === null ? {} : { confirmedCount: confirmedOf(hub) }),
   requestId: hub.requestId, shopId: hub.shopId, createdAt: "2026-11-27T01:00:00Z", days: 90,
   items: hub.items.map((id) => ({ itemId: id, sku: `B${String(id).slice(-5)}`, name: `SP ${id}` })),
   excluded: (hub.excluded ?? []).map((id) => ({ itemId: id, reason: "sold-recently" })),
@@ -90,7 +93,7 @@ const setup = ({
     // holdTimers: giữ hẹn giờ tải lại (đúng 1500 ms) để test tự kích (fireTimers) — kiểm nhánh "lúc hẹn giờ lại bận" và việc chỉ giữ MỘT hẹn giờ; còn lại chạy ngay như cũ.
     setTimeout: (f, ms) => {
       if (holdTimers && ms === 1500) { const id = ++state.timerSeq; state.timers.set(id, f); return id; }
-      if (ms >= 2_500) return realSetTimeout(f, ms);
+      if (ms >= 2_500 && !(ms >= 5_000 && ms <= 10_000)) return realSetTimeout(f, ms);
       f(); return 0;
     },
     clearTimeout: (h) => { state.timers.delete(h); realClearTimeout(h); },
@@ -126,7 +129,7 @@ const setup = ({
             case "SELLER_DEL_REQ_CURRENT": {
               state.currentCalls = (state.currentCalls ?? 0) + 1;
               if (state.hub.currentError) return { ok: false, reason: state.hub.currentError };
-              return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? (state.hub.none ? "done" : "pending"), ...(state.hub.mode === undefined ? {} : { mode: state.hub.mode }) } };
+              return { ok: true, current: { requestId: state.hub.requestId, shopId: state.hub.shopId, status: state.hub.status ?? (state.hub.none ? "done" : "pending"), ...(state.hub.mode === undefined ? {} : { mode: state.hub.mode }), ...(confirmedOf(state.hub) === null ? {} : { confirmedCount: confirmedOf(state.hub) }) } };
             }
             case "SELLER_DEL_REQ_UNCONFIRMED": {
               state.unconfirmedCalls = (state.unconfirmedCalls ?? 0) + 1;
@@ -172,7 +175,8 @@ const setup = ({
   vm.runInContext(CONTENT, ctx);
   const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, (r) => { state.events.push("response"); resolve(r); }); });
   const prepare = () => call({ type: "SELLER_DELLIVE_PREPARE" });
-  const confirm = (prep, typed) => call({ type: "SELLER_DELLIVE_CONFIRM", typed, planId: prep.summary.planId });
+  // Từ 09/12/2026 KHÔNG còn gõ số: xác nhận chỉ mang planId (tham số thứ hai của các lời gọi cũ bị bỏ qua).
+  const confirm = (prep) => call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId });
   return { state, call, prepare, confirm, el: dom.el, lock };
 };
 
@@ -181,7 +185,7 @@ const standard = (n = 45, extra = {}) => {
   return setup({ live: [...items, ...ids(20, 900_000_000_000)], hub: { requestId: 5, shopId: 7, items, excluded: ids(3, 100) }, ...extra });
 };
 
-test("luồng đầy đủ: Hub có yêu cầu → prepare (kế hoạch) → gõ sai không xoá → gõ đúng xoá QUA CẦU NỐI → đọc lại → BÁO HUB TRƯỚC → rồi mới đồng bộ lại", async () => {
+test("luồng đầy đủ: Hub có yêu cầu → prepare (kế hoạch) → kế hoạch lạ không xoá → bấm Xác nhận xoá QUA CẦU NỐI → đọc lại → BÁO HUB TRƯỚC → rồi mới đồng bộ lại", async () => {
   const { state, call, prepare, confirm } = standard(45, { reloadable: false });   // không tải lại: test còn thao tác tiếp trên cùng trang
   await settle();
   const st0 = await call({ type: "SELLER_DELLIVE_STATUS" });                      // vào trang đã hỏi Hub một lần
@@ -194,12 +198,13 @@ test("luồng đầy đủ: Hub có yêu cầu → prepare (kế hoạch) → g�
   eq([prep.summary.count, prep.summary.requested, prep.summary.shopId, prep.summary.shopName, prep.summary.preview.length], [45, 48, 7, "shop7", 5]);
   assert.match(prep.summary.text, /App yêu cầu xoá 48 SP của shop7 \(shop_id 7\); sẽ xoá 45 SP đang bán/);
   assert.match(prep.summary.text, /3 SP bị Hub loại.*sold-recently ×3/);
-  assert.match(prep.summary.text, /KHÔNG hoàn tác được\. Gõ 45 để xác nhận/);
+  assert.match(prep.summary.text, /KHÔNG hoàn tác được\. Bấm "Xác nhận" để xoá 45 SP/);
+  assert.doesNotMatch(prep.summary.text, /[Gg]õ /);                                  // không còn bắt gõ số
   assert.equal(state.posts.length, 0);
 
-  const wrong = await confirm(prep, "44");
+  const wrong = await call({ type: "SELLER_DELLIVE_CONFIRM", planId: "p999-x" });   // xác nhận gắn với ĐÚNG kế hoạch đang hiện: planId lạ → từ chối
   assert.equal(wrong.ok, false);
-  assert.equal(wrong.typedMismatch, true);
+  assert.equal(wrong.stalePlan, true);
   assert.equal(state.posts.length, 0);
   assert.equal(state.results.length, 0);
 
@@ -212,7 +217,7 @@ test("luồng đầy đủ: Hub có yêu cầu → prepare (kế hoạch) → g�
   assert.ok(state.posts.every((p) => p.search.startsWith("?version=3.1.0&SPC_CDS=cds-abc&SPC_CDS_VER=2")));
   assert.ok(state.posts.every((p) => Object.keys(p.body).join() === "product_id_list"));
   eq(state.posts.flatMap((p) => p.body.product_id_list), ids(45));
-  assert.deepEqual(plain(state.lockKinds), ["deleteLive", "deleteLive"]);          // khoá chung giữa các tab, nhãn riêng (lần gõ sai cũng giữ khoá rồi nhả)
+  assert.deepEqual(plain(state.lockKinds), ["deleteLive"]);                        // khoá chung giữa các tab, nhãn riêng (lần từ chối planId lạ chưa giữ khoá)
 
   // Kết quả báo Hub: đúng id, đúng shop / yêu cầu.
   assert.equal(state.results.length, 1);
@@ -414,7 +419,7 @@ test("Dừng giữa chừng: lô đang gửi chạy xong, không gửi lô sau; 
     const r = await call({ type });
     assert.equal(r.ok, false, type);
   }
-  assert.equal((await call({ type: "SELLER_DELLIVE_CONFIRM", typed: "45", planId: prep.summary.planId })).ok, false);
+  assert.equal((await call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId })).ok, false);
   const stop = await call({ type: "SELLER_DELLIVE_STOP" });
   assert.equal(stop.ok, true);
   release();
@@ -455,7 +460,7 @@ test("kế hoạch quá hạn 3 phút / planId lạ → từ chối, không POST
   const { state, prepare, confirm, call } = standard(10, { clock });
   const prep = await prepare();
   const hubBefore = state.hubCalls;
-  const stale = await call({ type: "SELLER_DELLIVE_CONFIRM", typed: "10", planId: "p999-x" });
+  const stale = await call({ type: "SELLER_DELLIVE_CONFIRM", planId: "p999-x" });
   assert.equal(stale.stalePlan, true);
   clock.now += 3 * 60 * 1000 + 1;
   const late = await confirm(prep, "10");
@@ -491,7 +496,7 @@ test("cầu nối chưa nạp (chưa F5 sau khi cập nhật extension) → khô
   assert.equal(state.results.length, 0);
 });
 
-test("nút nổi: khối 'Xoá SP theo yêu cầu app' chỉ hiện khi Hub có yêu cầu; Xem & xoá → panel; gõ sai giữ nguyên; gõ đúng xoá + panel ẩn", async () => {
+test("nút nổi: khối 'Xoá SP theo yêu cầu app' chỉ hiện khi Hub có yêu cầu; Xoá các SP đã chọn → panel tóm tắt; Xác nhận xoá + panel ẩn (không có ô gõ số)", async () => {
   const { state, el } = standard(12);
   await settle();
   assert.equal(el(".lblock").hidden, false);
@@ -502,12 +507,8 @@ test("nút nổi: khối 'Xoá SP theo yêu cầu app' chỉ hiện khi Hub có 
   assert.equal(el(".lpanel").hidden, false);
   assert.match(el(".lsum").textContent, /sẽ xoá 12 SP đang bán/);
   assert.equal(el(".lreq").hidden, true);                                         // đã có kế hoạch → dòng yêu cầu ẩn
-  el(".ltyped").value = "11";
-  await el(".lgo").click();
-  assert.equal(state.posts.length, 0);
-  assert.equal(el(".lpanel").hidden, false);
-  el(".ltyped").value = "12";
-  await el(".lgo").click();
+  assert.equal(state.posts.length, 0);                                            // mới hiện tóm tắt: chưa xoá gì
+  await el(".lgo").click();                                                       // bấm Xác nhận (không gõ gì)
   assert.equal(state.posts.length, 1);
   assert.equal(el(".lpanel").hidden, true);
   await settle();
@@ -601,13 +602,13 @@ test("2b (content): tóm tắt / nút nổi ghi rõ chế độ — manual: 'Xo�
   assert.match(prep.summary.text, /^Xoá THỦ CÔNG theo yêu cầu app \(không kiểm số bán\)\./);
   assert.match(prep.summary.text, /Hub KHÔNG kiểm số liệu bán — SP đang bán chạy cũng sẽ bị xoá/);
   assert.match(prep.summary.text, /sẽ xoá 12 SP đang bán/);
-  assert.match(prep.summary.text, /Gõ 12 để xác nhận/);                             // chốt gõ số giữ nguyên
+  assert.match(prep.summary.text, /Bấm "Xác nhận" để xoá 12 SP/);                   // chế độ thủ công cũng chỉ bấm Xác nhận (số đã gõ ở Product Man)
   await manual.el(".lview").click();
   assert.match(manual.el(".lsum").textContent, /Xoá THỦ CÔNG theo yêu cầu app \(không kiểm số bán\)/);
-  const prep2 = await manual.prepare();                                             // bấm "Xem & xoá" ở nút nổi đã đọc lại kế hoạch mới (planId mới)
-  const wrong = await manual.confirm(prep2, "11");
-  assert.equal(wrong.typedMismatch, true);
-  const done = await manual.confirm(prep2, "12");
+  const prep2 = await manual.prepare();                                             // bấm "Xoá các SP đã chọn" ở nút nổi đã đọc lại kế hoạch mới (planId mới)
+  const stale = await manual.confirm(prep);                                         // kế hoạch cũ (planId cũ) bị từ chối
+  assert.equal(stale.stalePlan, true);
+  const done = await manual.confirm(prep2);
   assert.equal(done.ok, true, done.text);
   assert.deepEqual(plain(manual.state.results[0].deletedItemIds), items);
 
@@ -629,7 +630,7 @@ test("2b (content): tóm tắt / nút nổi ghi rõ chế độ — manual: 'Xo�
   assert.equal(bad.state.posts.length, 0);
   const st = await bad.call({ type: "SELLER_DELLIVE_STATUS" });
   assert.equal(st.request.state, "error");
-  assert.equal(bad.el(".lreq").hidden, true);                                       // không có nút "Xem & xoá" cho yêu cầu không hiểu
+  assert.equal(bad.el(".lreq").hidden, true);                                       // không có nút "Xoá các SP đã chọn" cho yêu cầu không hiểu
 });
 
 test("2b (content): Hub đổi chế độ yêu cầu giữa hai lô → dừng, báo lý do, báo Hub phần đã xoá thật", async () => {
@@ -702,11 +703,11 @@ test("2c: xoá SP theo yêu cầu app THÀNH CÔNG (verified:true, đã báo Hub
   const { state, call, prepare, confirm } = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], mode: "manual" } });
   const prep = await prepare();
   assert.equal(state.reloads, 0);                                                   // chỉ chuẩn bị
-  const wrong = await confirm(prep, "11");
-  assert.equal(wrong.reloading, undefined);                                         // gõ sai
+  const wrong = await call({ type: "SELLER_DELLIVE_CONFIRM", planId: "p999-x" });
+  assert.equal(wrong.reloading, undefined);                                         // kế hoạch lạ: bị từ chối, không tải lại
   assert.equal(state.reloads, 0);
   const from = state.events.length;
-  const r = await call({ type: "SELLER_DELLIVE_CONFIRM", typed: "12", planId: prep.summary.planId });
+  const r = await call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId });
   assert.equal(r.ok, true, r.text);
   assert.equal(r.reloading, true);
   assert.deepEqual(order(state, from), ["lock-release", "response", "storage-set", "reload"]);
@@ -824,7 +825,7 @@ test("2c: nút nổi 'Xác nhận lại lần xoá trước' xong cũng tải l�
   assert.equal(old.state.session.has(NOTE_KEY), false);
 });
 
-test("2c: bố trí nút nổi (dock giữa đáy) — khối 'Yêu cầu từ app' + panel + ô kết quả xếp chồng PHÍA TRÊN, hàng nút Đồng bộ → Bản nháp → Video → (vạch) → Xoá ở ĐÁY; khối yêu cầu ẩn khi không có việc", async () => {
+test("2c: bố trí nút nổi (dock giữa đỉnh trang) — hàng nút Đồng bộ → Bản nháp → Video → (vạch) → Xoá ở ĐỈNH, khối 'Yêu cầu từ app' + panel + ô kết quả xếp chồng PHÍA DƯỚI; khối yêu cầu ẩn khi không có việc", async () => {
   const src = readSrc(fileURLToPath(new URL("../content.js", import.meta.url)));
   const htmlAt = src.indexOf('<div class="dock">');
   const htmlEnd = src.indexOf('button = root.querySelector(".sync");');
@@ -840,27 +841,24 @@ test("2c: bố trí nút nổi (dock giữa đáy) — khối 'Yêu cầu từ a
   const vbtn = at('class="vid vbtn"');
   const vsep = at('class="vsep"');
   const del = at('class="danger del"');
-  assert.ok(lblock < reqTitle && reqTitle < note && note < bar, "khối yêu cầu + ô kết quả phải nằm TRÊN hàng nút");
+  assert.ok(bar < lblock && lblock < reqTitle && reqTitle < note, "khối yêu cầu + ô kết quả phải nằm DƯỚI hàng nút");
   assert.ok(bar < sync && sync < pub && pub < vbtn && vbtn < vsep && vsep < del, "sai thứ tự hàng nút");
   for (const cls of ["lview", "lreconf", "lwarn", "lpanel", "lstop"]) {
     const i = html.indexOf(cls);
-    assert.ok(i > lblock && i < bar, `${cls} phải nằm trong khối Yêu cầu từ app, phía trên hàng nút`);
+    assert.ok(i > lblock && i > bar, `${cls} phải nằm trong khối Yêu cầu từ app, phía dưới hàng nút`);
   }
   const idle = setup({ live: ids(3), hub: { requestId: 5, shopId: 7, items: ids(3), excluded: [], none: true } });
   await settle();
   assert.equal(idle.el(".lblock").hidden, true);                                    // không có việc → ẩn cả khối
 });
 
-test("2c nút nổi: 'Xoá SP' theo yêu cầu app (.lgo) thành công → nhả khoá → lưu → tải lại; gõ sai số / unverified / Dừng / chưa báo được Hub / Huỷ → không", async () => {
+test("2c nút nổi: 'Xoá SP' theo yêu cầu app (.lgo) thành công → nhả khoá → lưu → tải lại; unverified / Dừng / chưa báo được Hub / Huỷ → không", async () => {
   const items = ids(12);
   const ok = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], mode: "manual" } });
   await settle();
-  await ok.el(".lview").click();                                                    // Xem & xoá → panel gõ số
-  ok.el(".ltyped").value = "11";                                                    // gõ sai trước
-  await ok.el(".lgo").click();
+  await ok.el(".lview").click();                                                    // Xoá các SP đã chọn → panel tóm tắt (chưa xoá gì)
   assert.equal(ok.state.reloads, 0);
   assert.equal(ok.state.posts.length, 0);
-  ok.el(".ltyped").value = "12";
   const from = ok.state.events.length;
   await ok.el(".lgo").click();
   assert.deepEqual(order(ok.state, from), ["lock-release", "storage-set", "reload"]);   // không có popup → không có response
@@ -876,7 +874,6 @@ test("2c nút nổi: 'Xoá SP' theo yêu cầu app (.lgo) thành công → nhả
   for (const [name, t] of bad) {
     await settle();
     await t.el(".lview").click();
-    t.el(".ltyped").value = "45";
     await t.el(".lgo").click();
     assert.equal(t.state.reloads, 0, name);
     assert.equal(t.state.session.has(NOTE_KEY), false, name);
@@ -887,7 +884,6 @@ test("2c nút nổi: 'Xoá SP' theo yêu cầu app (.lgo) thành công → nhả
   const s = mk({ gates: { post: gate } });
   await settle();
   await s.el(".lview").click();
-  s.el(".ltyped").value = "45";
   const running = s.el(".lgo").click();
   await settle();
   await s.el(".lstop").click();
@@ -1013,7 +1009,7 @@ test("N2: sau khi ĐÃ gọi tải lại, mọi thao tác (chạy / chuẩn bị
   assert.equal(t.state.reloads, 1);
   const refused = [
     ["SELLER_SYNC_RUN", {}], ["SELLER_DELETE_PREPARE", {}], ["SELLER_PUBLISH_PREPARE", {}], ["SELLER_DELLIVE_PREPARE", {}],
-    ["SELLER_DELETE_CONFIRM", { typed: "1", planId: "p1-x" }], ["SELLER_PUBLISH_CONFIRM", { planId: "p1-x" }], ["SELLER_DELLIVE_CONFIRM", { typed: "12", planId: prep.summary.planId }], ["SELLER_DELLIVE_RECONFIRM", {}],
+    ["SELLER_DELETE_CONFIRM", { typed: "1", planId: "p1-x" }], ["SELLER_PUBLISH_CONFIRM", { planId: "p1-x" }], ["SELLER_DELLIVE_CONFIRM", { planId: prep.summary.planId }], ["SELLER_DELLIVE_RECONFIRM", {}],
   ];
   const lockMark = (t.state.lockKinds ?? []).length;
   const sentMark = t.state.sent.length;
@@ -1059,4 +1055,102 @@ test("N4: 'Xác nhận lại' kết luận dứt khoát (verified:true) nhưng c
   assert.equal(t.state.reloads, 0);
   assert.equal(t.state.session.has(NOTE_KEY), false);
   assert.match(t.el(".note").textContent, /đã xoá 22, còn 3 trên Shopee/);
+});
+
+// ───────── Vòng sửa sau phản biện (09/12/2026): xác nhận MỘT CHẠM chỉ khi Product Man đã gõ số (confirmedCount ≥ số SP sẽ xoá); không thì gõ lại số ─────────
+
+test("một chạm CHỈ khi confirmedCount là số nguyên dương VÀ ≥ số SP sẽ xoá; thiếu / 0 / nhỏ hơn → kế hoạch đòi gõ số, nêu lý do", async () => {
+  const items = ids(12);
+  const mk = (confirmedCount, extra = {}) => setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], confirmedCount }, ...extra });
+  // đủ: bằng / lớn hơn
+  for (const c of [12, 20]) {
+    const t = mk(c);
+    const prep = await t.prepare();
+    eq([prep.ok, prep.summary.oneClick, prep.summary.confirmedCount], [true, true, c]);
+    assert.doesNotMatch(prep.summary.text, /[Gg]õ /);
+  }
+  // live ít hơn Hub: số SP SẼ xoá (10) ≤ confirmedCount (11) → vẫn một chạm
+  const fewer = setup({ live: items.slice(0, 10), hub: { requestId: 5, shopId: 7, items, excluded: [], confirmedCount: 11 } });
+  const pf = await fewer.prepare();
+  eq([pf.summary.count, pf.summary.oneClick], [10, true]);
+  // thiếu (Hub cũ / client khác) và 0
+  for (const c of [null, 0]) {
+    const t = mk(c);
+    const prep = await t.prepare();
+    eq([prep.ok, prep.summary.oneClick], [true, false]);
+    assert.match(prep.summary.text, /Yêu cầu chưa được gõ xác nhận số lượng ở Product Man/);
+    assert.match(prep.summary.text, /Gõ 12 rồi bấm "Xác nhận"/);
+  }
+  // nhỏ hơn
+  const small = mk(8);
+  const ps = await small.prepare();
+  eq([ps.summary.oneClick, ps.summary.confirmedCount], [false, 8]);
+  assert.match(ps.summary.text, /số SP sẽ xoá \(12\) lớn hơn số đã xác nhận ở Product Man \(8\)/);
+});
+
+test("kế hoạch KHÔNG một chạm: bấm Xác nhận không kèm số / gõ sai → từ chối ngay (typedMismatch), không khoá, không POST, kế hoạch còn nguyên; gõ đúng thì xoá", async () => {
+  const items = ids(12);
+  const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], confirmedCount: null }, reloadable: false });
+  const prep = await t.prepare();
+  assert.equal(prep.summary.oneClick, false);
+  for (const typed of [undefined, "", "11", "13", "12abc", " 1 2 "]) {
+    const r = await t.call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId, typed });
+    assert.equal(r.ok, false, String(typed));
+    assert.equal(r.typedMismatch, true, String(typed));
+    assert.match(r.error, /gõ đúng số SP sẽ xoá \(12\)/);
+  }
+  assert.equal(t.state.posts.length, 0);
+  assert.equal(t.state.lockKinds, undefined);                                      // chưa giữ khoá — từ chối trước mọi thao tác
+  assert.equal((await t.call({ type: "SELLER_DELLIVE_STATUS" })).pending.planId, prep.summary.planId);   // kế hoạch còn nguyên để gõ lại
+  const ok = await t.call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId, typed: "12" });
+  assert.equal(ok.ok, true, ok.text);
+  assert.equal(t.state.posts.length, 1);
+});
+
+test("kế hoạch một chạm: số gõ gửi kèm (đúng hay sai) bị bỏ qua — xoá theo số SP của kế hoạch; popup / dock không cần ô gõ", async () => {
+  const items = ids(12);
+  const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, reloadable: false });
+  const prep = await t.prepare();
+  assert.equal(prep.summary.oneClick, true);
+  const ok = await t.call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId, typed: "999" });
+  assert.equal(ok.ok, true, ok.text);
+  eq(t.state.posts.flatMap((p) => p.body.product_id_list), items);
+});
+
+test("dock: kế hoạch không một chạm hiện ô gõ số (.ltyped), gõ sai giữ panel + không xoá; gõ đúng xoá; kế hoạch một chạm ẩn ô gõ", async () => {
+  const items = ids(12);
+  const typedPlan = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [], confirmedCount: 5 }, reloadable: false });
+  await settle();
+  await typedPlan.el(".lview").click();
+  assert.equal(typedPlan.el(".ltyped").hidden, false);
+  assert.match(typedPlan.el(".lsum").textContent, /lớn hơn số đã xác nhận ở Product Man \(5\)/);
+  typedPlan.el(".ltyped").value = "11";
+  await typedPlan.el(".lgo").click();
+  assert.equal(typedPlan.state.posts.length, 0);
+  assert.equal(typedPlan.el(".lpanel").hidden, false);                               // gõ sai: panel còn
+  assert.equal(typedPlan.el(".ltyped").value, "11");                                 // và ô gõ giữ nguyên để sửa
+  typedPlan.el(".ltyped").value = "12";
+  await typedPlan.el(".lgo").click();
+  assert.equal(typedPlan.state.posts.length, 1);
+  assert.equal(typedPlan.el(".lpanel").hidden, true);
+
+  const one = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, reloadable: false });
+  await settle();
+  await one.el(".lview").click();
+  assert.equal(one.el(".ltyped").hidden, true);
+});
+
+test("engine kiểm lại trước lô 1: kế hoạch một chạm mà Hub (hỏi lại) giờ ghi confirmedCount nhỏ hơn số SP / mất → không xoá, không POST, không báo Hub", async () => {
+  const items = ids(25);
+  for (const drop of [10, null, 0]) {
+    const t = setup({ live: items, hub: { requestId: 5, shopId: 7, items, excluded: [] }, reloadable: false });
+    const prep = await t.prepare();
+    assert.equal(prep.summary.oneClick, true);
+    t.state.hub.confirmedCount = drop;                                               // panel đang hiện đường một chạm thì yêu cầu bị đổi số ở Hub
+    const r = await t.confirm(prep);
+    assert.equal(r.ok, false, String(drop));
+    assert.match(r.text, /không còn đủ điều kiện xác nhận một chạm/);
+    assert.equal(t.state.posts.length, 0);
+    assert.equal(t.state.results.length, 0);
+  }
 });

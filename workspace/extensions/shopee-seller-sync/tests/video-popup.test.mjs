@@ -182,3 +182,23 @@ test("Chép: 'Chép danh sách bỏ qua' lấy SELLER_VIDEO_LABELS {which:'skipp
     assert.equal(none.clip.length, 0);
   } finally { none.restore(); }
 });
+
+test("ô 'Tự chạy tiếp các đợt sau đến hết': mặc định TICK ở panel xác nhận; Xác nhận gửi autoContinue theo ô (tick → true, bỏ tick → false); kế hoạch mới tick lại; kế hoạch 0 SP ẩn ô", async () => {
+  const p = await loadPopup((type) => (type === "SELLER_VIDEO_PREPARE" ? { ok: true, empty: false, summary: PLAN } : type === "SELLER_VIDEO_CONFIRM" ? { ok: true, text: "Đã bắt đầu" } : IDLE));
+  try {
+    await p.click("vidBtn");
+    assert.equal(p.el("vidAuto").checked, true);
+    assert.equal(p.el("vidAutoRow").hidden, false);
+    await p.click("vidGo");
+    assert.equal(p.sent.filter((m) => m.type === "SELLER_VIDEO_CONFIRM").at(-1).autoContinue, true);
+    await p.click("vidBtn");
+    p.el("vidAuto").checked = false;
+    await p.click("vidGo");
+    assert.equal(p.sent.filter((m) => m.type === "SELLER_VIDEO_CONFIRM").at(-1).autoContinue, false);
+  } finally { p.restore(); }
+  const empty = await loadPopup((type) => (type === "SELLER_VIDEO_PREPARE" ? { ok: true, empty: true, summary: { ...PLAN, planId: "p2", count: 0 } } : IDLE));
+  try {
+    await empty.click("vidBtn");
+    assert.equal(empty.el("vidAutoRow").hidden, true);
+  } finally { empty.restore(); }
+});

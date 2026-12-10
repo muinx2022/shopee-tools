@@ -30,6 +30,12 @@ public static class MassUploadMapper
     public const string ColLength = "ps_length";
     public const string ColWidth = "ps_width";
     public const string ColHeight = "ps_height";
+    /// <summary>Kênh vận chuyển Nhanh (5001) và Hàng Cồng Kềnh (5004). Vtinho 2026-12-04: để trống → bản nháp không có kênh
+    /// vận chuyển (validation_flag thiếu bit 8), nút "Hiển thị" bị mờ. Chỉ ghi khi bản mẫu của shop CÓ cột (mỗi shop một bộ kênh).</summary>
+    public const string ColChannelNhanh = "channel_id.5001";
+    public const string ColChannelCongKenh = "channel_id.5004";
+    /// <summary>Giá trị bật kênh. Shopee từ chối "Mở" (channelToggleStr[Mở]) — phải là "Bật".</summary>
+    public const string ChannelOnValue = "Bật";
 
     /// <summary>Lý do bỏ SP khi bật <c>dropOutOfStock</c> mà SP hết hàng (mọi model <c>has_stock=false</c>, hoặc sau mọi bước lọc
     /// không còn dòng nào còn hàng). Không chứa chữ "ảnh" để lượt xuất xếp vào nhóm SP bỏ vì lý do khác.</summary>
@@ -184,6 +190,9 @@ public static class MassUploadMapper
             [ColWidth] = MassUploadCell.Of(defaults.WidthCm),
             [ColHeight] = MassUploadCell.Of(defaults.HeightCm),
         };
+        // Bản mẫu thiếu cột kênh (shop không có 5004...) → bỏ qua im lặng, không để TemplateWriter ném "mã cột không có trong file mẫu".
+        foreach (var channelCol in new[] { ColChannelNhanh, ColChannelCongKenh })
+            if (schema.TryGetColumn(channelCol, out _)) common[channelCol] = MassUploadCell.Of(ChannelOnValue);
         for (var i = 1; i < imageUrls.Count; i++) common[ColImagePrefix + i] = MassUploadCell.Of(imageUrls[i]);
         foreach (var (code, value) in attributeCells) common[code] = MassUploadCell.Of(value);
 
@@ -224,8 +233,6 @@ public static class MassUploadMapper
             throw new ArgumentException($"Tồn kho mỗi phân loại phải trong 0–999.999 (đang {d.StockPerVariation})", nameof(d));
         if (d.LengthCm < 0 || d.WidthCm < 0 || d.HeightCm < 0)
             throw new ArgumentException($"Kích thước không được âm ({d.LengthCm}×{d.WidthCm}×{d.HeightCm} cm)", nameof(d));
-        if (d.ProductsPerFile < 1)
-            throw new ArgumentException($"Số SP mỗi file phải ≥ 1 (đang {d.ProductsPerFile})", nameof(d));
     }
 
     // ── Mô tả ──────────────────────────────────────────────────────────────────────────────────────────────────────────

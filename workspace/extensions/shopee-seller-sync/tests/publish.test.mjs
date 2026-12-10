@@ -1,951 +1,700 @@
-// Hiển thị (đăng) tất cả bản nháp — phần thuần trong sync-core.js, với Seller Centre GIẢ có trạng thái (POST đăng thật sự đưa SP khỏi bản nháp, trừ `stubborn` /
-// `failIds`). Gồm: lọc validation_flag bit 16, chia lô, body đúng {unpublished_ids, unlisted:false}, chặn URL lạ (cả API xoá), đếm theo data.result[].code và gộp
-// lỗi, response sai dạng, nút Dừng, đọc lại xác nhận, shop đổi, kế hoạch bị tráo. Cùng khuôn với delete.test.mjs.
+// "Hiển thị bản nháp" bằng GIAO DIỆN Seller Centre (không còn gọi API publish_product — Shopee trả 429):
+//  (A) phần thuần trong sync-core.js trên DOM giả (draft-fake.mjs): tick "Chọn tất cả" → bấm Hiển thị; nút mờ → tick riêng từng dòng; không dòng nào hiển thị được → trang sau / kết thúc kèm lý do của Shopee;
+//      hộp thoại xác nhận / báo kết quả; không tiến triển 2 vòng → dừng; Dừng; chạy tiếp sau khi trang tải lại (trạng thái sessionStorage); KHÔNG BAO GIỜ bấm Xóa / Ẩn.
+//  (B) content.js THẬT trong vm (khoá chung lock.js thật, sessionStorage / location giả): xác nhận kèm planId, chuyển trang, chạy tiếp sau tải lại, Dừng, khoá tab khác, trạng thái hết hạn, đồng bộ Hub cuối lượt.
 // Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { createLockManager, memoryStore } from "../lock.js";
 import { readSrc } from "./read-src.mjs";
+import { makeClock, makeDraftPage, Reloaded } from "./draft-fake.mjs";
 
-const SRC = readSrc(fileURLToPath(new URL("../sync-core.js", import.meta.url)));
-const loadCore = () => {
-  const ctx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console });
-  vm.runInContext(SRC, ctx);
-  return ctx.__shopeeSellerSyncCore;
-};
-const core = loadCore();
-const plain = (v) => JSON.parse(JSON.stringify(v));
+const read = (f) => readSrc(fileURLToPath(new URL(`../${f}`, import.meta.url)));
+const CORE_SRC = read("sync-core.js");
+const CONTENT_SRC = read("content.js");
+const ORIGIN = "https://banhang.shopee.vn";
+const DRAFT_URL = `${ORIGIN}/portal/product/list/unpublished/draft`;
 const range = (n, from = 1) => Array.from({ length: n }, (_, i) => from + i);
-const ok = (data) => ({ code: 0, message: "succ", data });
-const PUBLISH_PATH = "/api/tool/mass_product/publish_product/";
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const realST = globalThis.setTimeout;
+const tick = () => new Promise((r) => realST(r, 0));
+const until = async (fn, what, ms = 8000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (await fn()) return; await new Promise((r) => realST(r, 5)); }
+  throw new Error(`hết giờ chờ: ${what}`);
+};
 
-const draftRow = (id, flagOf) => {
-  const row = { id, name: `Bản nháp ${id}`, parent_sku: `D${id}`, cover_image: `c${id}` };
-  const f = flagOf(id);
-  if (f !== undefined) row.validation_flag = f;
-  return row;
+const coreCtx = vm.createContext({ URL, Date, Math, JSON, Number, String, Array, Object, Set, Map, Error, Promise, encodeURIComponent, console });
+vm.runInContext(CORE_SRC, coreCtx);
+const core = coreCtx.__shopeeSellerSyncCore;
+
+// ══ (A) phần thuần ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+/** Dựng deps cho runPublishUi trên trang giả. `saved` = các bản trạng thái đã lưu (JSON) — như sessionStorage. */
+const mkDeps = (page, clock, { aborted = () => false, saved = [] } = {}) => ({
+  ui: core.makeDraftListUi({ document: page.document }),
+  sleep: async (ms) => { if (page.reloadRequested) throw new Reloaded("trang tải lại"); await clock.sleep(ms); },
+  now: clock.now, random: () => 0.5, aborted, save: (run) => { saved.push(JSON.stringify(run)); }, log: () => {}, progress: () => {},
+});
+const newRun = (clock) => core.newPublishRun(clock.now(), "5");
+const setupA = (opts) => {
+  const clock = makeClock();
+  const page = makeDraftPage({ core, clock, ...opts });
+  const saved = [];
+  return { clock, page, saved, deps: (extra) => mkDeps(page, clock, { saved, ...extra }), run: newRun(clock) };
+};
+
+test("tick 'Chọn tất cả' rồi bấm Hiển thị ở thanh dưới khi nút không mờ; lặp tới hết (45 SP / 20 mỗi trang); nghỉ 5–10 giây giữa vòng; không bao giờ bấm Xóa / Ẩn", async () => {
+  const { page, deps, run, saved } = setupA({ ids: range(45, 1000) });
+  const end = await core.runPublishUi(deps(), run);
+  assert.deepEqual(plain([end.ok, end.stopped, end.reason]), [true, false, "đã hết bản nháp"]);
+  assert.deepEqual(page.publishClicks.map((c) => c.length), [20, 20, 5]);
+  assert.deepEqual(page.publishClicks[0], range(20, 1000));                      // đúng các dòng của trang đầu
+  assert.equal(page.headerClicks >= 3, true);                                      // bấm nhãn "Chọn tất cả" của đầu bảng
+  assert.equal(page.rowClicks, 0);                                                 // không cần tick riêng từng dòng
+  assert.deepEqual(plain([run.round, run.clicks, run.removed, run.noProgress]), [3, 3, 45, 0]);
+  assert.deepEqual(page.dangerClicks, []);                                         // KHÔNG bấm Xóa / Ẩn
+  for (let i = 1; i < page.clickTimes.length; i++) {
+    const gap = page.clickTimes[i] - page.clickTimes[i - 1];
+    assert.ok(gap >= 5000, `nghỉ giữa vòng ${i} chỉ ${gap} ms`);                  // ≥ 5 giây (LIMITS.publishDelayMinMs) — kể cả thời gian chờ làm mới
+  }
+  const sleeps = page.document ? true : false;
+  assert.equal(sleeps, true);
+  assert.equal(JSON.parse(saved.at(-1)).active, true);                             // trạng thái luôn được lưu (xoá là việc của content.js)
+  const text = core.buildPublishUiSummary(run, end, { total: 0, rows: 0 }, run.startedAt + 90_000);
+  assert.match(text, /^✓ Xong: đã hết bản nháp\.\n3 vòng, 3 lần bấm Hiển thị, 45 SP đã rời bản nháp · 90 giây\.\nBản nháp: 45 → 0\.$/);
+});
+
+test("bản nháp trống ngay từ đầu → xong, không bấm gì", async () => {
+  const { page, deps, run } = setupA({ ids: [] });
+  const end = await core.runPublishUi(deps(), run);
+  assert.deepEqual(plain([end.ok, end.reason]), [true, "đã hết bản nháp"]);
+  assert.equal(page.headerClicks, 0);
+  assert.equal(run.clicks, 0);
+});
+
+test("thanh dưới mờ (có SP chưa đủ điều kiện) → bỏ tick hết, chỉ tick các dòng có nút Hiển thị riêng không mờ rồi bấm; còn lại không dòng nào hiển thị được và hết trang → dừng kèm lý do Shopee", async () => {
+  const { page, deps, run } = setupA({ ids: range(20, 1), publishable: (id) => id % 2 === 0 });
+  const end = await core.runPublishUi(deps(), run);
+  assert.deepEqual(page.publishClicks, [[2, 4, 6, 8, 10, 12, 14, 16, 18, 20]]);   // chỉ các dòng hiển thị được; hai nút Xóa / Ẩn không bị đụng
+  assert.equal(page.rowClicks, 10);
+  assert.equal(page.headerClicks >= 3, true);                                      // tick tất cả → bỏ tick hết → (vòng 2) lại tick tất cả → bỏ tick
+  assert.equal(end.ok, true);                                                      // đã hiển thị được 10 SP rồi mới hết đường
+  assert.match(end.reason, /^Shopee không cho hiển thị: Sản phẩm chưa đủ điều kiện hiển thị$/);
+  assert.equal(run.removed, 10);
+  assert.deepEqual(page.all, [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]);
+  assert.deepEqual(page.dangerClicks, []);
+  assert.match(core.buildPublishUiSummary(run, end, { total: 10, rows: 10 }), /^✓ Xong: Shopee không cho hiển thị: Sản phẩm chưa đủ điều kiện hiển thị\./);
+});
+
+test("trang này không có SP nào hiển thị được → bấm trang sau (SPA), tick + bấm ở trang đó; lý do 'quá số tối đa' của Shopee được ghi lại khi hết đường", async () => {
+  const { page, deps, run } = setupA({ ids: range(10, 1), pageSize: 5, publishable: (id) => id > 5 });
+  const end = await core.runPublishUi(deps(), run);
+  assert.deepEqual(page.publishClicks[0], [6, 7, 8, 9, 10]);                       // bấm ở TRANG 2
+  assert.equal(page.nextClicks >= 1, true);
+  assert.equal(run.removed, 5);
+  assert.deepEqual(page.all, [1, 2, 3, 4, 5]);
+  assert.match(end.reason, /^Shopee không cho hiển thị: /);
+  assert.deepEqual(page.dangerClicks, []);
+
+  const b = setupA({ ids: range(8, 1), maxSelect: 0 });                            // chọn quá số tối đa (0): nút mờ dù mọi SP đủ điều kiện → ngay dòng đầu đã mờ → dừng nêu đúng chữ Shopee
+  const e2 = await core.runPublishUi(b.deps(), b.run);
+  assert.equal(e2.ok, false);
+  assert.equal(e2.reason, "Shopee không cho hiển thị: Bạn đã chọn quá số sản phẩm tối đa được hiển thị");
+  assert.equal(b.page.publishClicks.length, 0);
+});
+
+test("hộp thoại xác nhận sau khi bấm Hiển thị: ghi chữ, bấm ĐÚNG nút primary 'Xác nhận' một lần (không bấm Hủy); hộp chỉ báo kết quả → đóng bằng nút primary 'OK'", async () => {
+  const a = setupA({ ids: range(15, 1), modal: "confirm" });
+  const ea = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(ea.ok, true);
+  assert.deepEqual(a.page.modalClicks, ["Xác nhận"]);
+  assert.equal(a.page.currentModal, null);
+  assert.equal(a.page.all.length, 0);
+  assert.ok(a.run.log.some((l) => l.includes("Hộp thoại: Bạn có chắc muốn hiển thị")));
+  assert.ok(a.run.log.some((l) => l.includes('Bấm "Xác nhận"')));
+  assert.deepEqual(a.page.dangerClicks, []);
+
+  const b = setupA({ ids: range(15, 1), modal: "info" });
+  const eb = await core.runPublishUi(b.deps(), b.run);
+  assert.equal(eb.ok, true);
+  assert.deepEqual(b.page.modalClicks, ["OK"]);
+  assert.ok(b.run.log.some((l) => l.includes("Hộp thoại: Đã gửi yêu cầu hiển thị sản phẩm")));
+  assert.deepEqual(b.page.dangerClicks, []);
+});
+
+test("hộp thoại có chữ 'xóa' → dừng, KHÔNG bấm gì trong hộp; pickModalButton không bao giờ chọn Xóa / Ẩn / Hủy", async () => {
+  const a = setupA({ ids: range(5, 1), modal: "danger" });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, false);
+  assert.match(e.reason, /hộp thoại có chữ "xoá" — dừng/);
+  assert.deepEqual(a.page.modalClicks, []);
+  assert.deepEqual(a.page.dangerClicks, []);
+  const m = (buttons, text = "Bạn muốn tiếp tục?", close = null) => ({ text, buttons: buttons.map(([t, p, d = false]) => ({ el: { t }, text: t, primary: p, disabled: d })), close });
+  for (const [name, mm] of [
+    ["Xóa primary", m([["Xóa", true], ["Hủy", false]])], ["Ẩn primary", m([["Ẩn", true]])], ["chỉ Hủy", m([["Hủy", false]])], ["Xác nhận bị mờ", m([["Xác nhận", true, true]])], ["Huỷ bỏ", m([["Huỷ bỏ", true]])],
+  ]) assert.equal(core.pickModalButton(mm).btn, null, name);
+  assert.equal(core.pickModalButton(m([["Hủy", false], ["Xác nhận", true]])).btn.text, "Xác nhận");
+  assert.equal(core.pickModalButton(m([["Hiển thị", true]])).btn.text, "Hiển thị");
+  assert.equal(core.pickModalButton(m([["Hủy", false]], "x", { tag: "close" })).btn.text, "×");              // chỉ có nút đóng (×)
+  assert.equal(core.pickModalButton(m([["Xác nhận", true]], "Xóa 3 sản phẩm?")).danger, true);
+});
+
+test("2 vòng liền không SP nào rời danh sách → dừng, kèm chữ hộp thoại / tooltip đã bắt được; vòng đầu không tính là lỗi", async () => {
+  const a = setupA({ ids: range(6, 1), stuck: new Set(range(6, 1)), modal: "info", infoText: "Có 6 sản phẩm đang được xử lý" });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, false);
+  assert.match(e.reason, /^2 vòng liền không SP nào rời danh sách bản nháp — Shopee báo: Có 6 sản phẩm đang được xử lý( OK)?$/);
+  assert.equal(a.page.publishClicks.length, 2);                                    // bấm 2 lần rồi dừng ở lần kiểm thứ hai
+  assert.equal(a.run.removed, 0);
+  assert.match(core.buildPublishUiSummary(a.run, e, { total: 6, rows: 6 }), /^✗ Dừng: 2 vòng liền/);
+
+  const b = setupA({ ids: range(6, 1), mode: "none" });                            // Shopee không làm mới danh sách (hết 60 giây) cũng là không tiến triển
+  const eb = await core.runPublishUi(b.deps(), b.run);
+  assert.equal(eb.ok, false);
+  assert.match(eb.reason, /2 vòng liền không SP nào rời danh sách/);
+  assert.ok(b.run.log.some((l) => l.includes("Chưa thấy danh sách làm mới sau 60 giây")));
+});
+
+test("Dừng giữa chừng: cờ aborted sau lần bấm đầu → kết thúc 'đã dừng' (stopped), không bấm thêm; stopRequested có sẵn trong trạng thái → không bấm gì", async () => {
+  const a = setupA({ ids: range(45, 1000) });
+  const e = await core.runPublishUi(a.deps({ aborted: () => a.page.publishClicks.length >= 1 }), a.run);
+  assert.deepEqual(plain([e.ok, e.stopped]), [true, true]);
+  assert.equal(a.page.publishClicks.length, 1);
+  assert.match(core.buildPublishUiSummary(a.run, e, null), /^Đã dừng: đã dừng theo yêu cầu\./);
+
+  const b = setupA({ ids: range(45, 1000) });
+  b.run.stopRequested = true;
+  const eb = await core.runPublishUi(b.deps(), b.run);
+  assert.equal(eb.stopped, true);
+  assert.equal(b.page.headerClicks, 0);
+});
+
+test("trang TẢI LẠI hẳn sau mỗi lần bấm: mã cũ chết, trạng thái đã lưu (lastIds trước khi bấm) đưa bản chạy tiếp qua đủ các vòng; cộng dồn vòng / lần bấm / SP", async () => {
+  const { clock, page, saved, run: run0 } = setupA({ ids: range(45, 1000), mode: "reload" });
+  let run = run0;
+  let reloads = 0;
+  let end = null;
+  for (let guard = 0; guard < 10 && end === null; guard++) {
+    try {
+      end = await core.runPublishUi(mkDeps(page, clock, { saved }), run);
+    } catch (e) {
+      if (!(e instanceof Reloaded)) throw e;
+      reloads++;
+      const mid = JSON.parse(saved.at(-1));
+      assert.equal(mid.lastIds.length > 0, true);                                  // đã lưu id vừa bấm TRƯỚC khi trang chết
+      page.reloadRequested = false;                                                // trang mới tải xong
+      run = core.parsePublishRun(saved.at(-1), clock.now());                       // đọc lại từ "sessionStorage"
+      assert.ok(run);
+    }
+  }
+  assert.equal(reloads, 3);
+  assert.deepEqual(plain([end.ok, end.reason]), [true, "đã hết bản nháp"]);
+  assert.deepEqual(plain([run.round, run.clicks, run.removed, run.noProgress]), [3, 3, 45, 0]);
+  assert.deepEqual(page.publishClicks.map((c) => c.length), [20, 20, 5]);
+  assert.deepEqual(page.dangerClicks, []);
+});
+
+test("parsePublishRun: chỉ nhận trạng thái đúng dạng, đang hoạt động, không quá 30 phút không hoạt động; rác / sai dạng / hết hạn → null", () => {
+  const now = 1_800_000_000_000;
+  const run = core.newPublishRun(now, "5");
+  const ok = core.parsePublishRun(JSON.stringify(run), now + 60_000);
+  assert.deepEqual(plain([ok.active, ok.startedAt, ok.shopId, ok.lastIds, ok.noProgress]), [true, now, "5", [], 0]);
+  assert.equal(core.parsePublishRun(JSON.stringify(run), now + 29 * 60_000) !== null, true);
+  assert.equal(core.parsePublishRun(JSON.stringify(run), now + 31 * 60_000), null);                              // quá 30 phút
+  assert.equal(core.parsePublishRun(JSON.stringify({ ...run, updatedAt: now + 25 * 60_000 }), now + 50 * 60_000) !== null, true);   // tính từ lần CẬP NHẬT cuối
+  for (const bad of [null, undefined, "", "rác", "[]", "{}", JSON.stringify({ ...run, active: false }), JSON.stringify({ ...run, v: 2 }), JSON.stringify({ ...run, lastIds: "x" }), JSON.stringify({ ...run, round: "1" })]) {
+    assert.equal(core.parsePublishRun(bad, now), null, String(bad));
+  }
+  assert.deepEqual(plain(core.parsePublishRun(JSON.stringify({ ...run, lastIds: [5, "x", -1, 7] }), now).lastIds), [5, 7]);
+});
+
+test("isDraftListUrl: đúng origin + đường dẫn trang Bản nháp (bỏ query / hash / dấu /); trang khác → false", () => {
+  for (const u of [DRAFT_URL, `${DRAFT_URL}/`, `${DRAFT_URL}?x=1#h`]) assert.equal(core.isDraftListUrl(u), true, u);
+  for (const u of [`${ORIGIN}/portal/product/list/all`, `${ORIGIN}/portal/product/list/unpublished/draft/x`, "https://evil.example.com/portal/product/list/unpublished/draft", "http://banhang.shopee.vn/portal/product/list/unpublished/draft", "", undefined, "rác"]) {
+    assert.equal(core.isDraftListUrl(u), false, String(u));
+  }
+});
+
+test("makeDraftListUi: nút Hiển thị của thanh dưới chỉ nhận đúng chữ + primary; đọc id từ name của ô tick; lý do ở popover; đếm 'N Sản Phẩm'", () => {
+  const { page } = setupA({ ids: range(3, 70), publishable: (id) => id !== 71 });
+  const ui = core.makeDraftListUi({ document: page.document });
+  assert.deepEqual(plain(ui.rows().map((r) => [r.id, r.action.enabled, r.action.reason])), [[70, true, null], [71, false, "Sản phẩm chưa đủ điều kiện hiển thị"], [72, true, null]]);
+  assert.equal(ui.footer().shown, false);
+  assert.equal(ui.footer().button, null);
+  assert.equal(ui.clickFooterPublish(), false);                                    // chưa tick: không có thanh dưới → không bấm gì
+  assert.equal(ui.clickHeader(), true);
+  const f = ui.footer();
+  assert.deepEqual(plain([f.shown, f.selected, f.button.enabled, f.button.reason]), [true, 3, false, "Sản phẩm chưa đủ điều kiện hiển thị"]);
+  assert.equal(ui.clickFooterPublish(), false);                                    // nút mờ → không bấm
+  assert.deepEqual(plain(ui.draftCount()), { total: 3, rows: 3 });
+  assert.deepEqual(page.dangerClicks, []);
+});
+
+test("ba hộp thoại Shopee gắn sẵn nhưng ẩn (cao 0, mask display:none) KHÔNG phải hộp đang mở: ui.modal() null, lượt chạy không ghi 'Hộp thoại' / 'không có nút an toàn', không bấm Đóng ẩn", async () => {
+  const a = setupA({ ids: range(15, 1), hiddenModals: true });
+  assert.equal(a.deps().ui.modal(), null);
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, true);
+  assert.ok(!a.run.log.some((l) => l.includes("Hộp thoại") || l.includes("không có nút an toàn")), a.run.log.join(" | "));
+  assert.deepEqual(a.page.hiddenClicks, []);
+  assert.deepEqual(a.page.modalClicks, []);
+});
+
+test("hộp thoại thật (có hộp + nút 'Xác nhận' có diện tích) đứng cạnh các hộp ẩn → chọn đúng hộp thật, bấm nút của nó; 'Đóng' của hộp ẩn không bao giờ bị bấm", async () => {
+  const a = setupA({ ids: range(15, 1), modal: "confirm", hiddenModals: true });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, true);
+  assert.deepEqual(a.page.modalClicks, ["Xác nhận"]);
+  assert.deepEqual(a.page.hiddenClicks, []);
+  assert.ok(a.run.log.some((l) => l.includes("Hộp thoại: Bạn có chắc muốn hiển thị")));
+  assert.ok(!a.run.log.some((l) => l.includes("Thông tin góp ý") || l.includes("Gửi thành công")));
+});
+
+test("còn ít chỗ hiển thị (quota 10 / 20 dòng): chọn dần đúng 10 dòng đầu hiển thị được, bấm; vòng sau hết chỗ → dừng kèm lý do + tóm tắt nêu 10 SP; dòng có nút riêng mờ không bao giờ bị tick; không bấm Xóa/Ẩn", async () => {
+  const a = setupA({ ids: range(25, 1), quota: 10, publishable: (id) => id % 3 !== 0 });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks, [[1, 2, 4, 5, 7, 8, 10, 11, 13, 14]]);       // đúng 10 dòng đầu hiển thị được, bỏ qua 3, 6, 9, 12
+  assert.equal(a.page.rowClicks >= 11, true);                                            // 10 giữ + 1 thử rồi bỏ tick
+  assert.equal(e.ok, true);
+  assert.match(e.reason, /^Shopee không cho hiển thị: /);
+  assert.equal(a.run.removed, 10);
+  assert.ok(a.run.log.some((l) => l.includes("Chọn dần: giữ 10/")));
+  assert.deepEqual(a.page.dangerClicks, []);
+  assert.match(core.buildPublishUiSummary(a.run, e, { total: 15, rows: 15 }), /Đã hiển thị 10 SP trước khi Shopee chặn/);
+});
+
+test("chọn dần không bao giờ tick dòng có nút riêng mờ (kể cả khi xen kẽ)", async () => {
+  const a = setupA({ ids: range(12, 1), quota: 5, publishable: (id) => id % 2 === 1 });
+  const everChecked = new Set();
+  const mkDeps2 = a.deps();
+  const sleep0 = mkDeps2.sleep;
+  mkDeps2.sleep = async (ms) => { for (const id of a.page.checked) everChecked.add(id); await sleep0(ms); };
+  await core.runPublishUi(mkDeps2, a.run);
+  assert.deepEqual(a.page.publishClicks, [[1, 3, 5, 7, 9]]);
+  assert.equal([...everChecked].some((id) => id % 2 === 0), false);
+});
+
+test("quota 0 mà dòng vẫn bấm được: tick thử dòng đầu rồi bỏ, không bấm Hiển thị, dừng kèm lý do; quota 0 và mọi nút dòng mờ → cũng dừng kèm lý do", async () => {
+  const a = setupA({ ids: range(6, 1), maxSelect: 0 });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, false);
+  assert.match(e.reason, /^Shopee không cho hiển thị: Bạn đã chọn quá số sản phẩm tối đa được hiển thị$/);
+  assert.equal(a.page.publishClicks.length, 0);
+  assert.equal(a.page.checked.size, 0);
+  const b = setupA({ ids: range(6, 1), quota: 0 });
+  const e2 = await core.runPublishUi(b.deps(), b.run);
+  assert.equal(e2.ok, false);
+  assert.match(e2.reason, /^Shopee không cho hiển thị: /);
+  assert.equal(b.page.publishClicks.length, 0);
+  assert.equal(b.page.rowClicks, 0);
+  assert.deepEqual(b.page.dangerClicks, []);
+});
+
+test("quota >= cỡ trang: vẫn đường 'Chọn tất cả' như cũ (không tick riêng)", async () => {
+  const a = setupA({ ids: range(20, 1), quota: 20 });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, true);
+  assert.deepEqual(a.page.publishClicks.map((c) => c.length), [20]);
+  assert.equal(a.page.rowClicks, 0);
+});
+
+test("Shopee báo số tối đa trong tooltip (69 / 100 dòng): tick đúng 69 dòng đầu một lượt, bấm; không dò từng dòng", async () => {
+  const a = setupA({ ids: range(100, 1), pageSize: 100, quota: 69, tipN: 69 });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(a.page.publishClicks.length, 1);
+  assert.deepEqual(a.page.publishClicks[0], range(69, 1));
+  assert.equal(a.page.rowClicks, 69);
+  assert.ok(a.run.log.some((l) => l.includes("Chọn 69 dòng theo giới hạn Shopee báo (tối đa 69)")));
+  assert.equal(e.ok, true);
+  assert.match(e.reason, /^Shopee không cho hiển thị: /);
+  assert.equal(a.run.removed, 69);
+  assert.match(core.buildPublishUiSummary(a.run, e, { total: 31, rows: 31 }), /Đã hiển thị 69 SP trước khi Shopee chặn/);
+  const z = setupA({ ids: range(10, 1), tipN: 0, maxSelect: 0 });
+  const ez = await core.runPublishUi(z.deps(), z.run);
+  assert.equal(ez.ok, false);
+  assert.equal(z.page.publishClicks.length, 0);
+});
+
+test("số trong tooltip lớn hơn số thật (báo 69, thật 60) → bỏ tick từ dưới lên tới khi nút sáng: còn đúng 60 dòng đầu", async () => {
+  const a = setupA({ ids: range(100, 1), pageSize: 100, quota: 60, tipN: 69 });
+  await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks[0], range(60, 1));
+  assert.deepEqual(a.page.dangerClicks, []);
+});
+
+test("tooltip KHÔNG có số → chọn dần từng dòng (như cũ), vẫn đúng quota", async () => {
+  const a = setupA({ ids: range(30, 1), quota: 7 });
+  await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks[0], range(7, 1));
+  assert.ok(a.run.log.some((l) => l.includes("Chọn dần: giữ 7/")));
+});
+
+test("nút thanh dưới cập nhật CHẬM (đọc trạng thái cũ): sau chọn dần vẫn bỏ tick từ dưới lên tới khi hợp lệ, không bấm số dòng quá quota", async () => {
+  const a = setupA({ ids: range(30, 1), quota: 5, footerLagMs: 1000 });
+  await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks[0], range(5, 1));
+  const b = setupA({ ids: range(100, 1), pageSize: 100, quota: 60, tipN: 69, footerLagMs: 1000 });
+  await core.runPublishUi(b.deps(), b.run);
+  assert.deepEqual(b.page.publishClicks[0], range(60, 1));
+});
+
+test("draftCount: đọc 'N Sản Phẩm' (phần tử lá, bỏ dấu chấm nghìn), không dính nút 'Thêm 1 sản phẩm mới'", () => {
+  const leaf = (t, children = []) => ({ textContent: t, children });
+  const doc = (els, body) => ({ querySelectorAll: (sel) => (sel === "*" ? els : []), body: { textContent: body } });
+  const withLeaf = core.makeDraftListUi({ document: doc([leaf("Thêm 1 sản phẩm mới"), leaf("2.527 Sản Phẩm")], "Thêm 1 sản phẩm mới 2.527 Sản Phẩm") });
+  assert.equal(withLeaf.draftCount().total, 2527);
+  const bodyOnly = core.makeDraftListUi({ document: doc([], "Thêm 1 sản phẩm mới Bản nháp 647 Sản Phẩm") });
+  assert.equal(bodyOnly.draftCount().total, 647);
+  const page = makeDraftPage({ core, clock: makeClock(), ids: range(5, 1), extraBodyText: "Thêm 1 sản phẩm mới " });
+  assert.equal(core.makeDraftListUi({ document: page.document }).draftCount().total, 5);
+});
+
+// ══ (B) content.js THẬT ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+const mkDom = () => {
+  const els = new Map();
+  const mk = () => {
+    const handlers = {};
+    return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { handlers[t] = f; }, click: () => handlers.click?.(), focus() {}, appendChild() {} };
+  };
+  const root = { innerHTML: "", querySelector: (sel) => { if (!els.has(sel)) els.set(sel, mk()); return els.get(sel); } };
+  return { el: (sel) => root.querySelector(sel), host: { ...mk(), attachShadow: () => root } };
 };
 
 /**
- * Seller Centre giả CÓ TRẠNG THÁI. drafts: mảng id. flagOf(id) → validation_flag (undefined = không có khoá). failIds: Map id → user_message (Shopee từ chối,
- * code 1, SP còn trong bản nháp). stubborn: Set id báo code 0 nhưng vẫn còn trong bản nháp. behaviour(n, body, state): ghi đè phản hồi POST thứ n.
+ * Nạp sync-core.js + content.js THẬT vào một "trang" mới (= một lần tải trang). `page` / `clock` / `session` / `lock` DÙNG CHUNG giữa các lần nạp để mô phỏng tải lại.
+ * Trang cũ "chết" khi test gọi kill(): mọi hẹn giờ của nó không chạy nữa.
  */
-const world = ({ drafts = [], live = [], shopIds = [7], pageCap = 48, behaviour = null, stubborn = new Set(), failIds = new Map(), flagOf = () => 31, draftPage = null } = {}) => {
-  const state = { drafts: [...drafts], live: [...live], gets: [], posts: [], shopInfoCalls: 0, flags: new Map() };
-  const flagFor = (id) => (state.flags.has(id) ? state.flags.get(id) : flagOf(id));
-  const fetchJson = async (url) => {
+const loadTab = ({ page, clock, session = new Map(), lock = createLockManager(memoryStore()), tabId = 1, href = DRAFT_URL, shopId = 7, limit429 = 0, shopQuota } = {}) => {
+  const st = { dead: false, sent: [], posts: [], gets: [], assigned: [], reloads: 0, intervals: [], logs: [], listener: null, lockEvents: [], pushes: 0, cookiesCalls: 0 };
+  const dom = mkDom();
+  const respond = (json, status = 200) => ({ status, ok: status === 200, json: async () => json });
+  const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
-    state.gets.push(u.pathname);
-    if (u.pathname === "/api/selleraccount/shop_info/") {
-      const id = shopIds[Math.min(state.shopInfoCalls++, shopIds.length - 1)];
-      return ok({ shop_id: id, name: "ngxuanmui" });
+    if (init.method === "POST") { st.posts.push(u.pathname); return respond({ code: 0 }); }
+    st.gets.push(u.pathname);
+    if (u.pathname.endsWith("/get_product_count_limit") && shopQuota) {
+      if (shopQuota === "429") return respond({}, 429);
+      return respond({ code: 0, data: { current_published: shopQuota.used, publish_limit: shopQuota.limit } });
     }
+    if (st.cookiesCalls >= 5 && st.cookiesCalls <= limit429 + 4 &&   // 4 cookiesCalls đầu = khởi động + prepare (hạn mức) + xác nhận (shopId) + đọc hạn mức lúc bắt đầu; các lần sau = các lượt đồng bộ
+      /(get_draft_product_list|search_product_list)$/.test(u.pathname)) return respond({}, 429);   // Shopee giới hạn tần suất trong ${limit429} lượt đồng bộ đầu
+    if (u.pathname === "/api/selleraccount/shop_info/") return respond({ code: 0, data: { shop_id: shopId, name: `shop${shopId}` } });
     if (u.pathname.endsWith("/get_draft_product_list")) {
-      const n = Number(u.searchParams.get("page_number"));
-      const size = Math.min(Number(u.searchParams.get("page_size")), pageCap);
-      let rows = state.drafts.slice((n - 1) * size, n * size).map((id) => draftRow(id, flagFor));
-      if (draftPage) rows = draftPage(n, rows, state);
-      return ok({ products: rows, page_info: { total: state.drafts.length, page_number: n } });
+      const n = Number(u.searchParams.get("page_number")); const size = Math.min(Number(u.searchParams.get("page_size")), 48);
+      return respond({ code: 0, data: { products: page.all.slice((n - 1) * size, n * size).map((id) => ({ id, name: `N${id}`, parent_sku: `D${id}`, validation_flag: 31 })), page_info: { total: page.all.length } } });
     }
-    if (u.pathname.endsWith("/search_product_list")) {
-      return ok({ products: state.live.map((id) => ({ id, name: `SP live ${id}`, parent_sku: `L${id}` })), page_info: { cursor: "", total: state.live.length } });
-    }
+    if (u.pathname.endsWith("/search_product_list")) return respond({ code: 0, data: { products: [], page_info: { cursor: "", total: 0 } } });
     throw new Error("URL lạ " + url);
   };
-  const postJson = async (url, body) => {
-    state.posts.push({ url, body: plain(body) });
-    const n = state.posts.length;
-    const custom = behaviour?.(n, body, state);
-    if (custom) return custom;
-    const result = [];
-    for (const id of body.unpublished_ids) {
-      if (failIds.has(id)) { result.push({ unpublished_id: id, code: 1, message: "fail", user_message: failIds.get(id), transify_key: "" }); continue; }
-      if (!stubborn.has(id)) { const i = state.drafts.indexOf(id); if (i >= 0) { state.drafts.splice(i, 1); state.live.push(id); } }
-      result.push({ unpublished_id: id, product_id: id + 40_000_000_000, code: 0, message: "success", user_message: "success", transify_key: "" });
-    }
-    return { status: 200, json: { code: 0, message: "success", user_message: "success", data: { result } } };
-  };
-  return { state, fetchJson, postJson };
-};
-
-const mkDeps = (w, extra = {}) => {
-  const waits = [];
-  return { waits, deps: { fetchJson: w.fetchJson, postJson: w.postJson, cds: "cds-abc", sleep: async (ms) => { waits.push(ms); }, random: () => 0.99, log: () => {}, ...extra } };
-};
-const sentIds = (w) => w.state.posts.flatMap((p) => p.body.unpublished_ids);
-const mixed = (id) => (id % 3 === 0 ? 15 : 31);
-const tick = () => new Promise((r) => setTimeout(r, 0));
-const BRIDGE_SRC = readSrc(fileURLToPath(new URL("../page-bridge.js", import.meta.url)));
-
-/** Cửa sổ giả cho cầu nối: addEventListener / removeEventListener / postMessage (ghi vào `out`, gọi onPost) / deliver(ev) = phát một sự kiện "message". */
-const makeFakeWin = ({ onPost } = {}) => {
-  const ls = new Set();
-  const win = {
-    location: { origin: "https://banhang.shopee.vn" }, out: [],
-    addEventListener: (t, f) => { if (t === "message") ls.add(f); },
-    removeEventListener: (t, f) => { if (t === "message") ls.delete(f); },
-    postMessage: (data, origin) => { win.out.push(data); onPost?.(data, origin); },
-    deliver: (ev) => { for (const f of [...ls]) f(ev); },
-    listenerCount: () => ls.size,
-  };
-  return win;
-};
-
-// ── Hàm thuần ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-test("publishableFlag: chỉ validation_flag có bit 16 bật (15 → bỏ, 31 → đăng, 0 → bỏ); thiếu / không phải số → không đăng", () => {
-  for (const f of [16, 17, 31, 48, 63, 80, 4294967296 + 16]) assert.equal(core.publishableFlag(f), true, String(f));
-  for (const f of [0, 1, 15, 32, 47, 64, 15 + 32, -16, NaN, Infinity, null, undefined, "16", "31", {}, [16], true]) assert.equal(core.publishableFlag(f), false, String(f));
-});
-
-test("makeBridgePostJson (hiển thị): chỉ nhận ĐÚNG URL publish_product (cùng origin); API xoá và URL lạ bị chặn TRƯỚC khi gửi tin; ngược lại makePostJson (xoá) chặn API publish", async () => {
-  const sent = [];
-  const win = makeFakeWin({ onPost: (m) => sent.push(m) });
-  const post = core.makeBridgePostJson({ win, setTimer: setTimeout, clearTimer: clearTimeout, timeoutMs: 1000 });
-  const good = `https://banhang.shopee.vn${PUBLISH_PATH}?SPC_CDS=x&SPC_CDS_VER=2`;
-  const pending = post(good, { unpublished_ids: [1], unlisted: false });
-  await tick();
-  assert.equal(sent.length, 1);
-  assert.deepEqual(plain([sent[0].tag, sent[0].kind, sent[0].url, sent[0].body]), [core.BRIDGE_TAG, "req", good, { unpublished_ids: [1], unlisted: false }]);
-  assert.equal(typeof sent[0].id, "string");
-  win.deliver({ source: win, origin: win.location.origin, data: { tag: core.BRIDGE_TAG, kind: "res", id: sent[0].id, status: 200, text: '{"code":0}' } });
-  assert.deepEqual(plain(await pending), { status: 200, json: { code: 0 } });
-  assert.equal(win.listenerCount(), 0);                                           // xong là gỡ listener
-  const calls = [];
-  const fetchImpl = async (url, init) => { calls.push({ url, init }); return { status: 200, json: async () => ({ code: 0 }) }; };
-  for (const bad of [
-    "https://banhang.shopee.vn/api/tool/mass_product/delete_product/?SPC_CDS=x",                    // API XOÁ: tuyệt đối không
-    "https://evil.example.com/api/tool/mass_product/publish_product/", "http://banhang.shopee.vn/api/tool/mass_product/publish_product/",
-    "https://banhang.shopee.vn/api/v3/mpsku/list/v2/get_draft_product_list", "https://banhang.shopee.vn.evil.com/api/tool/mass_product/publish_product/",
-    "https://banhang.shopee.vn/api/tool/mass_product/publish_product/../x", "https://banhang.shopee.vn/api/tool/mass_product/publish_product", "không phải url",
-  ]) {
-    await assert.rejects(() => post(bad, { unpublished_ids: [1] }), Error, bad);
-  }
-  assert.equal(sent.length, 1);                                                   // các URL xấu không gửi tin cho trang
-  assert.equal(win.listenerCount(), 0);
-  const del = core.makePostJson(fetchImpl);
-  await assert.rejects(() => del(good, { unpublished_ids: [1] }), /URL ngoài API xoá bản nháp/);
-  assert.equal(calls.length, 0);
-});
-
-test("cầu nối (phía content): chỉ nhận trả lời ĐÚNG id, từ chính cửa sổ, cùng origin, đúng tag/kind; tin lạ bị bỏ qua; có timeout; lỗi mạng của trang → ném; body không phải JSON → json null", async () => {
-  const url = `https://banhang.shopee.vn${PUBLISH_PATH}?SPC_CDS=x&SPC_CDS_VER=2`;
-  const sent = [];
-  const win = makeFakeWin({ onPost: (m) => sent.push(m) });
-  const mk = (timeoutMs = 1000) => core.makeBridgePostJson({ win, setTimer: setTimeout, clearTimer: clearTimeout, timeoutMs });
-  const res = (id, extra = {}) => ({ tag: core.BRIDGE_TAG, kind: "res", id, status: 200, text: '{"ok":1}', ...extra });
-  const other = { postMessage() {} };
-
-  // tin lạ không làm xong lời gọi; chỉ tin đúng mới xong
-  let settled = false;
-  const p = mk()(url, { unpublished_ids: [1], unlisted: false }).then((v) => { settled = true; return v; });
-  await tick();
-  const id = sent[0].id;
-  for (const ev of [
-    { source: other, origin: win.location.origin, data: res(id) },                                    // không phải cửa sổ này (iframe / cửa sổ khác)
-    { source: win, origin: "https://evil.example.com", data: res(id) },                              // khác origin
-    { source: win, origin: win.location.origin, data: res(id + "x") },                                // id khác
-    { source: win, origin: win.location.origin, data: res("") },
-    { source: win, origin: win.location.origin, data: { ...res(id), tag: "khac" } },                  // tag lạ
-    { source: win, origin: win.location.origin, data: { ...res(id), kind: "req" } },                  // kind lạ (chính tin yêu cầu)
-    { source: win, origin: win.location.origin, data: "chuỗi" }, { source: win, origin: win.location.origin, data: null },
-    { source: win, origin: win.location.origin, data: [res(id)] },
-  ]) win.deliver(ev);
-  await tick();
-  assert.equal(settled, false);
-  win.deliver({ source: win, origin: win.location.origin, data: res(id) });
-  assert.deepEqual(plain(await p), { status: 200, json: { ok: 1 } });
-  win.deliver({ source: win, origin: win.location.origin, data: res(id, { status: 500, text: "không phải json" }) });   // đã xong rồi: bỏ qua
-
-  // hai yêu cầu song song: mỗi lời gọi chỉ nhận đúng trả lời của mình
-  const a = mk()(url, { unpublished_ids: [1], unlisted: false });
-  const b = mk()(url, { unpublished_ids: [2], unlisted: false });
-  await tick();
-  const [ia, ib] = [sent[1].id, sent[2].id];
-  assert.notEqual(ia, ib);
-  win.deliver({ source: win, origin: win.location.origin, data: res(ib, { text: '{"who":"b"}' }) });
-  win.deliver({ source: win, origin: win.location.origin, data: res(ia, { text: '{"who":"a"}' }) });
-  assert.deepEqual(plain([(await a).json, (await b).json]), [{ who: "a" }, { who: "b" }]);
-
-  // trang báo lỗi / body không phải JSON / hết hạn
-  const e = mk()(url, { unpublished_ids: [3], unlisted: false });
-  await tick();
-  win.deliver({ source: win, origin: win.location.origin, data: { tag: core.BRIDGE_TAG, kind: "res", id: sent[3].id, error: "Failed to fetch" } });
-  await assert.rejects(() => e, /Failed to fetch/);
-  const t = mk()(url, { unpublished_ids: [4], unlisted: false });
-  await tick();
-  win.deliver({ source: win, origin: win.location.origin, data: res(sent[4].id, { text: "<html>" }) });
-  assert.deepEqual(plain(await t), { status: 200, json: null });
-  await assert.rejects(() => mk(20)(url, { unpublished_ids: [5], unlisted: false }), /trang không trả lời sau 0 giây — thử F5 tab Seller Centre/);
-  assert.equal(win.listenerCount(), 0);                                           // mọi lời gọi (kể cả hết hạn) đều gỡ listener
-});
-
-test("page-bridge.js (main world): chỉ POST ĐÚNG URL publish_product bằng window.fetch của trang (credentials include, Content-Type JSON); từ chối URL lạ / body lạ / tin từ nguồn khác; lỗi fetch → trả error", async () => {
-  const fetched = [];
-  const win = makeFakeWin({});
-  const pageCtx = vm.createContext({ URL, JSON, Promise, Error, Object, String, Array, AbortController, setTimeout, clearTimeout });
-  pageCtx.window = pageCtx;
-  pageCtx.location = win.location;
-  pageCtx.addEventListener = win.addEventListener;
-  pageCtx.postMessage = (data) => { win.out.push(data); };
-  pageCtx.fetch = async (u, init) => { fetched.push({ u, init }); return { status: 200, text: async () => '{"code":0}' }; };
-  vm.runInContext(BRIDGE_SRC, pageCtx);
-  const pageWin = vm.runInContext("window", pageCtx);                              // global của context (khác đối tượng sandbox)
-  const good = `https://banhang.shopee.vn${PUBLISH_PATH}?SPC_CDS=x&SPC_CDS_VER=2`;
-  const req = (extra = {}) => ({ tag: core.BRIDGE_TAG, kind: "req", id: "r1", url: good, body: { unpublished_ids: [1], unlisted: false }, ...extra });
-  const send = async (data, src = pageWin, origin = win.location.origin) => { win.deliver({ source: src, origin, data }); await tick(); await tick(); };
-
-  await send(req());
-  assert.equal(fetched.length, 1);
-  assert.equal(fetched[0].u, good);
-  assert.equal(fetched[0].init.method, "POST");
-  assert.equal(fetched[0].init.credentials, "include");
-  assert.equal(fetched[0].init.headers["Content-Type"], "application/json;charset=UTF-8");
-  assert.equal(fetched[0].init.body, '{"unpublished_ids":[1],"unlisted":false}');
-  assert.deepEqual(plain(win.out.splice(0)), [{ tag: core.BRIDGE_TAG, kind: "res", id: "r1", status: 200, text: '{"code":0}' }]);
-
-  for (const bad of [
-    "https://banhang.shopee.vn/api/tool/mass_product/delete_product/?SPC_CDS=x", "https://evil.example.com" + PUBLISH_PATH, "http://banhang.shopee.vn" + PUBLISH_PATH,
-    "https://banhang.shopee.vn.evil.com" + PUBLISH_PATH, "https://banhang.shopee.vn/api/v3/mpsku/list/v2/get_draft_product_list", "không phải url", 12, null,
-  ]) {
-    await send(req({ id: "r2", url: bad }));
-    const out = win.out.splice(0);
-    assert.equal(out.length, 1, String(bad));
-    assert.equal(out[0].id, "r2");
-    assert.match(out[0].error, /URL/, String(bad));
-  }
-  for (const body of [null, "chuỗi", [1], undefined]) {
-    await send(req({ id: "r3", body }));
-    assert.match(win.out.splice(0)[0].error, /body không hợp lệ/);
-  }
-  assert.equal(fetched.length, 1);                                                // URL / body xấu không gọi fetch
-  // tin không đúng nguồn / origin / tag / kind / id: im lặng bỏ qua (không fetch, không trả lời)
-  await send(req(), { postMessage() {} });
-  await send(req(), pageWin, "https://evil.example.com");
-  await send({ ...req(), tag: "khac" });
-  await send({ ...req(), kind: "res" });
-  await send(req({ id: "" }));
-  await send(req({ id: 5 }));
-  await send("chuỗi"); await send(null);
-  assert.equal(fetched.length, 1);
-  assert.deepEqual(win.out, []);
-  pageCtx.fetch = async () => { throw new Error("Failed to fetch"); };
-  await send(req({ id: "r4" }));
-  assert.deepEqual(plain(win.out.splice(0)), [{ tag: core.BRIDGE_TAG, kind: "res", id: "r4", error: "Failed to fetch" }]);
-});
-
-test("publishOutcome: code 0 = thành công, khác 0 = lỗi theo SP (gộp theo user_message); HTTP / không phải JSON / thiếu data.result / code ngoài khác 0 KHÔNG kèm result = lỗi cả lô; id thiếu trong response = lỗi", () => {
-  const o = (status, json, ids = [1, 2, 3]) => plain(core.publishOutcome(status, json, ids));
-  const item = (id, code, user_message = "success") => ({ unpublished_id: id, product_id: id + 1, code, message: "m", user_message, transify_key: "" });
-  const good = o(200, { code: 0, data: { result: [item(1, 0), item(2, 0), item(3, 0)] } });
-  assert.deepEqual([good.ok, good.okIds, good.failed], [true, [1, 2, 3], []]);
-  const mixedR = o(200, { code: 0, data: { result: [item(1, 0), item(2, 5, "Thiếu ảnh"), item(3, 5, "Thiếu ảnh")] } });
-  assert.deepEqual([mixedR.ok, mixedR.okIds, mixedR.failedIds], [true, [1], [2, 3]]);
-  assert.deepEqual(mixedR.failed[0], { id: 2, code: 5, message: "Thiếu ảnh" });
-  const fallback = o(200, { data: { result: [{ unpublished_id: 1, code: 7, message: "lỗi thô", user_message: "" }, { unpublished_id: 2, code: 7 }, item(3, 0)] } });   // không có code ngoài: vẫn nhận
-  assert.deepEqual(fallback.failed.map((f) => f.message), ["lỗi thô", "code=7"]);
-  const missing = o(200, { code: 0, data: { result: [item(1, 0), item(99, 0)] } });                // id 2, 3 không có; id 99 ngoài lô bị bỏ qua
-  assert.deepEqual([missing.okIds, missing.failedIds], [[1], [2, 3]]);
-  assert.match(missing.failed[0].message, /response không có kết quả cho SP này/);
-  assert.equal(o(200, { code: 0, data: { result: [item(1, "0")] } }, [1]).failedIds[0], 1);          // chỉ số 0 mới là thành công
-  for (const [name, status, json] of [
-    ["HTTP 500", 500, { code: 0, data: { result: [] } }], ["không phải JSON", 200, null], ["chuỗi", 200, "ok"], ["code ngoài khác 0", 200, { code: 4, message: "busy", data: { result: [] } }],
-    ["thiếu data", 200, { code: 0, message: "success" }], ["data rỗng", 200, { code: 0, data: {} }], ["result không phải mảng", 200, { code: 0, data: { result: {} } }],
-  ]) {
-    const r = o(status, json);
-    assert.equal(r.ok, false, name);
-    assert.deepEqual([r.okIds, r.failed], [[], []], name);
-  }
-  assert.match(o(200, { code: 0, data: {} }).reason, /response sai dạng: thiếu data\.result/);
-  assert.match(o(200, { code: 4, message: "busy" }).reason, /code=4 \(busy\)/);
-});
-
-test("groupErrors: gộp theo thông báo, nhiều nhất trước", () => {
-  const g = plain(core.groupErrors([{ message: "a" }, { message: "b" }, { message: "b" }, { message: "b" }, { message: "a" }, { message: "c" }]));
-  assert.deepEqual(g, [{ message: "b", count: 3 }, { message: "a", count: 2 }, { message: "c", count: 1 }]);
-});
-
-// ── Bước 1: đọc hết bản nháp, lọc bit 16 ───────────────────────────────────────────────────────────────────────────────
-
-test("prepare: đọc HẾT các trang bản nháp (130 SP = 3 trang), chia đăng được (bit 16) / bỏ qua; đọc cả live để loại id trùng, không POST; kế hoạch có planId, shop, nhãn SKU của nhóm bỏ qua", async () => {
-  const w = world({ drafts: range(130, 1000), flagOf: mixed, live: range(5, 900000) });
-  const { deps } = mkDeps(w);
-  const r = await core.preparePublishDrafts(deps);
-  assert.equal(r.ok, true, r.error);
-  assert.equal(r.empty, false);
-  const skippedIds = range(130, 1000).filter((id) => id % 3 === 0);
-  assert.deepEqual(plain(r.plan.items.map((i) => i.id)), range(130, 1000).filter((id) => id % 3 !== 0));
-  assert.deepEqual(plain(r.plan.skipped.map((i) => i.id)), skippedIds);
-  assert.deepEqual(plain(r.plan.skippedLabels.slice(0, 3)), ["D1002", "D1005", "D1008"]);
-  assert.equal(r.plan.shopId, 7);
-  assert.equal(r.plan.shopName, "ngxuanmui");
-  assert.match(r.plan.planId, /^p\d+-/);
-  assert.equal(w.state.gets.filter((p) => p.endsWith("/get_draft_product_list")).length, 3);
-  assert.equal(w.state.gets.filter((p) => p.endsWith("/search_product_list")).length, 1);         // đọc live để loại bản nháp trùng id SP đang bán (như xoá)
-  assert.deepEqual(plain(r.plan.excludedLive), []);
-  assert.equal(w.state.posts.length, 0);
-});
-
-test("prepare: ví dụ của Shopee — flag 15 bị bỏ, 31 đăng được, 0 bị bỏ; flag có bit khác (47 = 32+15) vẫn bỏ, 48 (32+16) đăng được", async () => {
-  const flags = new Map([[1, 15], [2, 31], [3, 0], [4, 47], [5, 48], [6, 16]]);
-  const w = world({ drafts: [1, 2, 3, 4, 5, 6], flagOf: (id) => flags.get(id) });
-  const r = await core.preparePublishDrafts(mkDeps(w).deps);
-  assert.deepEqual(plain(r.plan.items.map((i) => i.id)), [2, 5, 6]);
-  assert.deepEqual(plain(r.plan.skipped.map((i) => [i.id, i.flag])), [[1, 15], [3, 0], [4, 47]]);
-});
-
-test("prepare: dòng KHÔNG có validation_flag không đăng được (bỏ qua, đếm noFlag, ghi log) — không đoán; SP không có SKU thì nhãn là tên", async () => {
-  const lines = [];
-  const w = world({
-    drafts: [1, 2, 3], flagOf: (id) => (id === 1 ? undefined : 31),
-    draftPage: (n, rows) => rows.map((r) => (r.id === 1 ? { ...r, parent_sku: "" } : r)),
-  });
-  const r = await core.preparePublishDrafts(mkDeps(w, { log: (l) => lines.push(l) }).deps);
-  assert.deepEqual(plain(r.plan.items.map((i) => i.id)), [2, 3]);
-  assert.deepEqual(plain([r.plan.noFlag, r.plan.skippedLabels]), [1, ["Bản nháp 1"]]);
-  assert.ok(lines.some((l) => l.includes("đăng được (bit 16) 2, bỏ qua 1") && l.includes("1 dòng không có validation_flag")));
-  assert.ok(lines.some((l) => l.includes("chưa đủ điều kiện (đủ danh sách): Bản nháp 1")));
-});
-
-test("prepare: không SP nào đăng được → empty (kế hoạch vẫn có danh sách bỏ qua); không có bản nháp → empty; thiếu cookie / đọc thiếu → lỗi, không có kế hoạch", async () => {
-  const none = await core.preparePublishDrafts(mkDeps(world({ drafts: range(20, 1000), flagOf: () => 15 })).deps);
-  assert.deepEqual([none.ok, none.empty, none.plan.items.length, none.plan.skipped.length], [true, true, 0, 20]);
-  const zero = await core.preparePublishDrafts(mkDeps(world({ drafts: [] })).deps);
-  assert.deepEqual([zero.ok, zero.empty], [true, true]);
-  const noCds = await core.preparePublishDrafts({ ...mkDeps(world({ drafts: [1] })).deps, cds: "" });
-  assert.equal(noCds.ok, false);
-  assert.match(noCds.error, /SPC_CDS/);
-  const w = world({ drafts: range(130, 1000), draftPage: (n, rows, st) => (n === 2 ? st.drafts.slice(0, 48).map((id) => draftRow(id, () => 31)) : rows) });
-  const short = await core.preparePublishDrafts(mkDeps(w).deps);
-  assert.equal(short.ok, false);
-  assert.match(short.error, /chỉ đọc được \d+\/130 SP khác nhau/);
-  assert.equal(short.plan, undefined);
-  assert.equal(w.state.posts.length, 0);
-});
-
-// ── Bước 2: đăng ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-test("đăng 45 bản nháp thành 3 lô 20/20/5, nghỉ 1–2 giây giữa các lô, body {unpublished_ids, unlisted:false} tới URL publish_product, đọc lại xác nhận: đã hiển thị 45, còn 0", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps, waits } = mkDeps(w);
-  const progress = [];
-  const lines = [];
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts({ ...deps, progress: (p) => progress.push(p.text), log: (l) => lines.push(l) }, plan);
-
-  assert.equal(r.ok, true, r.error);
-  assert.deepEqual(plain(w.state.posts.map((p) => p.body.unpublished_ids.length)), [20, 20, 5]);
-  assert.ok(w.state.posts.every((p) => p.url.startsWith(`https://banhang.shopee.vn${PUBLISH_PATH}?SPC_CDS=cds-abc&SPC_CDS_VER=2`)));
-  assert.ok(w.state.posts.every((p) => JSON.stringify(Object.keys(p.body)) === '["unpublished_ids","unlisted"]' && p.body.unlisted === false));
-  assert.deepEqual(plain([r.sentBatches, r.sentIds, r.totalBatches, r.published, r.okCount, r.requested, r.remainingTotal, r.remainingIds]), [3, 45, 3, 45, 45, 45, 0, []]);
-  assert.deepEqual(plain([r.sentAny, r.stopped, r.failedItems, r.errorGroups]), [true, false, [], []]);
-  assert.deepEqual(waits.slice(0, 2), [1990, 1990]);
-  assert.ok(waits.every((ms) => ms >= 1000 && ms <= 2000));
-  assert.ok(progress.some((t) => t.startsWith("Đang hiển thị lô 1/3 (20 bản nháp)")) && progress.some((t) => t.includes("lô 3/3")));
-  assert.ok(progress.filter((t) => t.startsWith("Đang hiển thị")).every((t) => t.includes("Đừng đóng hay F5")));
-  assert.ok(lines.some((l) => l.startsWith("publish_product lô 1 response (HTTP 200): {")));
-  assert.equal(lines.filter((l) => l.startsWith("publish_product lô")).length, 1);
-});
-
-test("CHỈ gửi id đủ điều kiện: 130 bản nháp, 1/3 bit 16 tắt → mọi id gửi đều có bit 16, đúng 87 id, 5 lô; id bị bỏ qua không bao giờ vào POST; live chỉ được ĐỌC (prepare + đọc lại), không bao giờ gửi", async () => {
-  const w = world({ drafts: range(130, 1000), flagOf: mixed, live: range(10, 900000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(r.ok, true, r.error);                                              // còn 43 bản nháp bị bỏ qua nhưng KHÔNG thuộc id đã gửi → vẫn ok
-  const sent = sentIds(w);
-  assert.equal(sent.length, 87);
-  assert.ok(sent.every((id) => id % 3 !== 0 && id >= 1000 && id < 1130));
-  assert.deepEqual(plain(w.state.posts.map((p) => p.body.unpublished_ids.length)), [20, 20, 20, 20, 7]);
-  assert.equal(w.state.gets.filter((p) => p.endsWith("/search_product_list")).length, 2);
-  assert.equal(sent.some((id) => id >= 900000), false);
-  assert.equal(r.remainingTotal, 43);
-});
-
-test("lỗi theo từng SP (code != 0) KHÔNG dừng lượt: các lô sau vẫn gửi; gộp theo user_message ('12 SP: …'); số đã hiển thị lấy từ lần đọc lại", async () => {
-  const failIds = new Map([...range(12, 1000).map((id) => [id, "Thiếu thuộc tính bắt buộc"]), [1030, "Ảnh không hợp lệ"]]);
-  const w = world({ drafts: range(45, 1000), failIds });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(w.state.posts.length, 3);                                           // không dừng
-  assert.equal(r.ok, false);
-  assert.deepEqual(plain([r.sentBatches, r.okCount, r.published, r.remainingTotal, r.failedItems.length]), [3, 32, 32, 13, 13]);
-  assert.deepEqual(plain(r.errorGroups), [{ message: "Thiếu thuộc tính bắt buộc", count: 12 }, { message: "Ảnh không hợp lệ", count: 1 }]);
-  assert.deepEqual(plain(r.failedIds.slice(0, 3)), [1000, 1001, 1002]);
-  assert.equal(r.failedBatch, null);                                               // không phải lỗi lô
-  assert.equal(r.remainingIds.length, 13);
-  assert.match(r.error, /đã gửi hiển thị 45 bản nháp nhưng đọc lại còn 13 id: 1000, 1001/);
-});
-
-test("response sai dạng (thiếu data.result) ở lô 2 → coi là lỗi lô: dừng, KHÔNG gửi lô 3, vẫn đọc lại; số thật = lần đọc lại", async () => {
-  const w = world({ drafts: range(45, 1000), behaviour: (n) => (n === 2 ? { status: 200, json: { code: 0, message: "success", data: {} } } : null) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(w.state.posts.length, 2);
-  assert.equal(r.ok, false);
-  assert.deepEqual(plain([r.sentBatches, r.sentAny, r.failedBatch, r.published, r.remainingTotal]), [1, true, 2, 20, 25]);   // lô 2 không có result nên không gom
-  assert.match(r.error, /Dừng do lỗi lô 2\/3 \(response sai dạng: thiếu data\.result/);
-  assert.match(r.error, /thực tế đã hiển thị 20, còn 25 bản nháp/);
-  assert.match(r.error, /id đã gửi hiển thị mà còn: 1020, 1021/);
-  assert.match(r.error, /không gửi các lô sau/);
-});
-
-test("lỗi cả lô các kiểu đều dừng: HTTP 500, code ngoài khác 0, không phải JSON, lỗi mạng; POST đã đi nên vẫn đọc lại", async () => {
-  const cases = {
-    "HTTP 500": () => ({ status: 500, json: { code: 0, data: { result: [] } } }),
-    "code ngoài khác 0": () => ({ status: 200, json: { code: 7, message: "busy" } }),
-    "không phải JSON": () => ({ status: 200, json: null }),
-  };
-  for (const [name, mk] of Object.entries(cases)) {
-    const w = world({ drafts: range(45, 1000), behaviour: (n) => (n === 1 ? mk() : null) });
-    const { deps } = mkDeps(w);
-    const plan = (await core.preparePublishDrafts(deps)).plan;
-    const r = await core.publishDrafts(deps, plan);
-    assert.equal(r.ok, false, name);
-    assert.equal(w.state.posts.length, 1, name);
-    assert.equal(r.sentBatches, 0, name);
-    assert.equal(r.sentAny, true, name);
-    assert.match(r.error, /Dừng do lỗi lô 1\/3 .*thực tế đã hiển thị 0, còn 45 bản nháp/, name);
-  }
-  const w = world({ drafts: range(45, 1000) });
-  const deps = mkDeps({ ...w, postJson: async () => { throw new Error("Failed to fetch"); } }).deps;
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(r.ok, false);
-  assert.match(r.error, /lỗi mạng: Failed to fetch — chưa rõ lô này đã hiển thị chưa/);
-  assert.equal(r.sentAny, true);
-});
-
-test("đọc lại sau khi đăng: response báo code 0 mà SP vẫn còn trong bản nháp → ok false, liệt kê id còn (không tính là đã hiển thị)", async () => {
-  const w = world({ drafts: range(25, 1000), stubborn: new Set([1003, 1024]) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(r.ok, false);
-  assert.deepEqual(plain([r.okCount, r.published, r.remainingTotal, r.remainingIds, r.failedItems]), [25, 23, 2, [1003, 1024], []]);
-  assert.match(r.error, /đọc lại còn 2 id: 1003, 1024/);
-});
-
-test("đọc lại sau khi đăng cũng phải duyệt HẾT các trang: 130 bản nháp, 60 id cuối không lên → đọc lại thấy đủ 60 (2 trang)", async () => {
-  const w = world({ drafts: range(130, 1000), stubborn: new Set(range(60, 1070)) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.deepEqual(plain([r.ok, r.published, r.remainingTotal, r.remainingIds.length]), [false, 70, 60, 60]);
-  assert.deepEqual(plain(r.remainingIds), range(60, 1070));
-});
-
-test("kế hoạch dùng lại: giữa prepare và xác nhận một bản nháp mất bit 16 / biến mất khỏi bản nháp → KHÔNG gửi; báo kế hoạch 45 → chỉ gửi 42", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  w.state.flags.set(1005, 15);                                                     // Shopee tắt bit 16 (vd SP bị sửa thành thiếu thuộc tính)
-  w.state.drafts.splice(w.state.drafts.indexOf(1010), 1);                          // user đăng tay / xoá tay
-  w.state.drafts.splice(w.state.drafts.indexOf(1020), 1);
-  const lines = [];
-  const r = await core.publishDrafts({ ...deps, log: (l) => lines.push(l) }, plan);
-  assert.equal(sentIds(w).length, 42);
-  assert.ok(!sentIds(w).some((id) => [1005, 1010, 1020].includes(id)));
-  assert.deepEqual(plain(r.shrunk), { planned: 45, toSend: 42, notInDrafts: 2, nowLive: 0, notEligible: 1 });
-  assert.ok(lines.some((l) => l.includes("kế hoạch 45 → chỉ gửi 42")));
-  assert.equal(r.ok, true, r.error);                                               // 1005 còn trong bản nháp nhưng không thuộc id đã gửi
-  assert.equal(r.remainingTotal, 1);
-});
-
-test("toàn bộ kế hoạch biến mất khỏi bản nháp → không gửi gì, ok, requested 0", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  w.state.drafts.length = 0;
-  const r = await core.publishDrafts(deps, plan);
-  assert.deepEqual(plain([r.ok, r.requested, r.sentAny, r.published, r.shrunk.toSend]), [true, 0, false, 0, 0]);
-  assert.equal(w.state.posts.length, 0);
-});
-
-test("shop đổi trước khi đăng (shop_info ngay trước khi đăng khác lúc đọc) → huỷ, không gửi gì; đổi GIỮA LƯỢT → dừng ngay, không gửi lô nữa, không đồng bộ (skipSync)", async () => {
-  const w = world({ drafts: range(45, 1000), shopIds: [7, 999] });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(r.ok, false);
-  assert.equal(r.sentAny, false);
-  assert.match(r.error, /shop đã đổi \(lúc đọc 7, bây giờ 999\) — huỷ, không hiển thị gì/);
-  assert.equal(w.state.posts.length, 0);
-
-  const w2 = world({ drafts: range(45, 1000), shopIds: [7, 7, 7, 7, 999] });          // prepare, đọc lại, kiểm trước lô 1, 2, lô 3 = 999
-  const d2 = mkDeps(w2).deps;
-  const plan2 = (await core.preparePublishDrafts(d2)).plan;
-  const r2 = await core.publishDrafts(d2, plan2);
-  assert.equal(w2.state.posts.length, 2);
-  assert.deepEqual(plain([r2.ok, r2.shopChanged, r2.skipSync, r2.sentAny, r2.postsIssued]), [false, true, true, true, 2]);
-  assert.match(r2.error, /shop đã đổi giữa lượt — dừng \(lúc đọc 7, bây giờ 999\); đã gửi 2 POST cho shop 7/);
-});
-
-test("kế hoạch sai / bị tráo → không gửi gì: không có kế hoạch, kế hoạch rỗng, id không phải số nguyên dương (kể cả id kiểu chuỗi), thiếu cookie", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const cases = [
-    [undefined, /chưa có kế hoạch hiển thị/], [{ ...plan, items: [] }, /không có bản nháp nào đủ điều kiện để hiển thị/],
-    [{ ...plan, items: [...plan.items, { id: "900001", name: "x" }] }, /id hiển thị không hợp lệ/], [{ ...plan, items: [{ id: 1.5 }] }, /id hiển thị không hợp lệ/],
-    [{ ...plan, shopId: "7" }, /chưa có kế hoạch hiển thị/],
-  ];
-  for (const [p, re] of cases) {
-    const r = await core.publishDrafts(deps, p);
-    assert.equal(r.ok, false);
-    assert.match(r.error, re);
-    assert.equal(r.sentAny, false);
-  }
-  const noCds = await core.publishDrafts({ ...deps, cds: "" }, plan);
-  assert.match(noCds.error, /SPC_CDS — không hiển thị/);
-  assert.equal(w.state.posts.length, 0);
-});
-
-test("callback tiến độ ném lỗi (giao diện hỏng) không làm hỏng lượt hiển thị", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w, { progress: () => { throw new Error("UI"); } });
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(r.ok, true, r.error);
-  assert.equal(r.published, 45);
-});
-
-// ── Nút Dừng ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-test("dừng ngay SAU khi lô 2 gửi xong (7 lô) → chỉ 2 lô; vẫn đọc lại xác nhận; 'đã hiển thị 40, còn 90'", async () => {
-  const w = world({ drafts: range(130, 1000) });
-  const session = core.createPublishSession();
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const post = async (url, body) => { const r = await w.postJson(url, body); if (w.state.posts.length === 2) session.stop(); return r; };
-  const gets0 = w.state.gets.length;
-  const r = await session.run({ ...deps, postJson: post }, plan);
-  assert.equal(w.state.posts.length, 2);
-  assert.deepEqual(plain([r.ok, r.stopped, r.sentBatches, r.sentIds, r.totalBatches, r.published, r.remainingTotal, r.sentAny]), [true, true, 2, 40, 7, 40, 90, true]);
-  assert.ok(w.state.gets.slice(gets0).some((p) => p.endsWith("/get_draft_product_list")));
-  assert.equal(session.running, false);
-  assert.equal(session.progress, null);
-});
-
-test("dừng khi lô 3 đang gửi dở → lô 3 vẫn chạy xong (không cắt ngang request), từ lô 4 không gửi gì", async () => {
-  const w = world({ drafts: range(130, 1000) });
-  const session = core.createPublishSession();
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const mid = async (url, body) => { if (w.state.posts.length === 2) session.stop(); return w.postJson(url, body); };
-  const r = await session.run({ ...deps, postJson: mid }, plan);
-  assert.equal(w.state.posts.length, 3);
-  assert.deepEqual(plain([r.stopped, r.sentBatches, r.published, r.remainingTotal]), [true, 3, 60, 70]);
-});
-
-test("dừng ĐÚNG LÚC đang nghỉ giữa hai lô → thoát nghỉ ngay (nghỉ không bao giờ kết thúc cũng không treo), không gửi thêm lô nào", async () => {
-  const w = world({ drafts: range(130, 1000) });
-  const session = core.createPublishSession();
-  let armed = false;
-  let blocked = 0;
-  const sleep = () => {
-    if (armed && blocked++ === 0) { setTimeout(() => session.stop(), 0); return new Promise(() => {}); }
-    return Promise.resolve();
-  };
-  const { deps } = mkDeps(w, { sleep, postJson: async (url, body) => { armed = true; return w.postJson(url, body); } });
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await Promise.race([
-    session.run(deps, plan),
-    new Promise((_, rej) => setTimeout(() => rej(new Error("TREO: Dừng không đánh thức được lần nghỉ")), 2000)),
-  ]);
-  assert.equal(w.state.posts.length, 1);
-  assert.deepEqual(plain([r.stopped, r.sentBatches, r.published, r.remainingTotal]), [true, 1, 20, 110]);
-});
-
-test("Dừng bấm ngay sau begin() (trước mọi await): không gửi, không đọc gì thêm; bấm Dừng khi rảnh không làm gì và không 'nhớ' sang lượt sau; phiên chỉ chạy một lượt một lúc", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const session = core.createPublishSession();
-  assert.equal(session.stop(), false);
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const handle = session.begin();
-  assert.equal(session.running, true);
-  assert.equal(session.begin(), null);
-  assert.equal(session.stop(), true);
-  const getsBefore = w.state.gets.length;
-  const r = await handle.run(deps, plan);
-  assert.deepEqual(plain([r.ok, r.stopped, r.sentAny, r.published]), [true, true, false, 0]);
-  assert.equal(w.state.posts.length, 0);
-  assert.equal(w.state.gets.length, getsBefore);
-  assert.equal(session.running, false);
-
-  const ok2 = await session.run(deps, plan);
-  assert.equal(ok2.ok, true, ok2.error);
-  assert.equal(ok2.stopped, false);
-
-  let release;
-  const gate = new Promise((res) => { release = res; });
-  const w2 = world({ drafts: range(45, 1000) });
-  const d2 = mkDeps(w2, { postJson: async (url, body) => { await gate; return w2.postJson(url, body); } }).deps;
-  const plan2 = (await core.preparePublishDrafts(d2)).plan;
-  const first = session.run(d2, plan2);
-  await new Promise((res) => setTimeout(res, 10));
-  assert.match(session.progress.text, /Đang hiển thị lô 1\/3/);
-  const second = await session.run(d2, plan2);
-  assert.equal(second.ok, false);
-  assert.match(second.error, /đang có lượt hiển thị chạy/);
-  assert.equal(session.stop(), true);
-  release();
-  assert.equal((await first).stopped, true);
-});
-
-test("luồng xoá không bị ảnh hưởng: phiên xoá báo 'lượt xoá', xoá vẫn gửi {unpublished_ids} (không có unlisted) tới delete_product", async () => {
-  const w = world({ drafts: range(25, 1000) });
-  const { deps } = mkDeps(w, { postJson: async (url, body) => { w.state.posts.push({ url, body: plain(body) }); for (const id of body.unpublished_ids) w.state.drafts.splice(w.state.drafts.indexOf(id), 1); return { status: 200, json: { code: 0 } }; } });
-  const session = core.createDeleteSession();
-  const plan = (await core.prepareDeleteDrafts(deps)).plan;
-  const r = await session.run(deps, plan, "25");
-  assert.equal(r.ok, true, r.error);
-  assert.ok(w.state.posts.every((p) => p.url.includes("/api/tool/mass_product/delete_product/") && JSON.stringify(Object.keys(p.body)) === '["unpublished_ids"]'));
-});
-
-// ── Vòng 2: trùng id live, câu báo mâu thuẫn, khoá `error` ─────────────────────────────────────────────────────────────────
-
-test("bản nháp TRÙNG id SP đang hoạt động bị loại khỏi kế hoạch hiển thị (như xoá): nháp 1..5, live có 3 → chỉ gửi [1,2,4,5]; báo excludedLive; bản nháp 3 còn nguyên", async () => {
-  const w = world({ drafts: [1, 2, 3, 4, 5], live: [3, 900000] });
-  const lines = [];
-  const { deps } = mkDeps(w, { log: (l) => lines.push(l) });
-  const prep = await core.preparePublishDrafts(deps);
-  assert.deepEqual(plain([prep.ok, prep.empty, prep.plan.items.map((i) => i.id), prep.plan.excludedLive, prep.plan.skipped.length]), [true, false, [1, 2, 4, 5], [3], 0]);
-  assert.ok(lines.some((l) => l.includes("loại 1 id trùng live") && l.includes("đăng được (bit 16) 4")));
-  assert.ok(lines.some((l) => l.includes("trùng SP đang hoạt động (loại khỏi kế hoạch): 3")));
-  const r = await core.publishDrafts(deps, prep.plan);
-  assert.equal(r.ok, true, r.error);
-  assert.deepEqual(plain(sentIds(w)), [1, 2, 4, 5]);
-  assert.deepEqual(plain(w.state.drafts), [3]);
-  assert.equal(w.state.gets.filter((p) => p.endsWith("/search_product_list")).length, 2);        // prepare + đọc lại trước lô đầu
-});
-
-test("trùng id live thắng bit 16: nháp vừa trùng live vừa bit 16 tắt chỉ tính là 'trùng' (không lọt vào nhóm chưa đủ điều kiện); toàn bộ trùng → empty", async () => {
-  const w = world({ drafts: [1, 2, 3], live: [1, 2], flagOf: (id) => (id === 1 ? 15 : 31) });
-  const r = await core.preparePublishDrafts(mkDeps(w).deps);
-  assert.deepEqual(plain([r.plan.items.map((i) => i.id), r.plan.excludedLive, r.plan.skipped.length]), [[3], [1, 2], 0]);
-  const all = await core.preparePublishDrafts(mkDeps(world({ drafts: [1, 2], live: [1, 2] })).deps);
-  assert.deepEqual(plain([all.ok, all.empty, all.plan.excludedLive]), [true, true, [1, 2]]);
-});
-
-test("SP vừa lên live giữa prepare và xác nhận (còn lọt trong danh sách bản nháp do trễ) → đọc lại trước lô đầu loại, KHÔNG gửi; shrunk.nowLive", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  w.state.live.push(1005, 1006);
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(sentIds(w).length, 43);
-  assert.ok(!sentIds(w).includes(1005) && !sentIds(w).includes(1006));
-  assert.deepEqual(plain(r.shrunk), { planned: 45, toSend: 43, notInDrafts: 0, nowLive: 2, notEligible: 0 });
-  assert.equal(r.ok, true, r.error);
-});
-
-test("response thiếu kết quả cho một id mà đọc lại thấy id đã rời bản nháp → KHÔNG báo lỗi (hết '✓ 3/3 (1 lỗi …)'); còn trong bản nháp thì giữ lỗi; lỗi code != 0 của Shopee giữ nguyên dù SP vẫn rời nháp", async () => {
-  const removeAll = (body, st) => { for (const id of body.unpublished_ids) { const i = st.drafts.indexOf(id); if (i >= 0) st.drafts.splice(i, 1); } };
-  const result = (ids, patch = {}) => ids.map((id) => (id in patch ? patch[id] : { unpublished_id: id, product_id: id + 1, code: 0, message: "success", user_message: "success" }));
-  const run = async (behaviour, ids = [1001, 1002, 1003]) => {
-    const w = world({ drafts: ids, behaviour });
-    const { deps } = mkDeps(w);
-    const plan = (await core.preparePublishDrafts(deps)).plan;
-    return core.publishDrafts(deps, plan);
-  };
-  // 1) thiếu kết quả của 1003 nhưng 1003 đã rời nháp (Shopee thực ra đã đăng)
-  const left = await run((n, body, st) => { removeAll(body, st); return { status: 200, json: { code: 0, data: { result: result([1001, 1002]) } } }; });
-  assert.deepEqual(plain([left.ok, left.published, left.requested, left.remainingTotal, left.failedItems, left.errorGroups, left.failedIds]), [true, 3, 3, 0, [], [], []]);
-  // 2) thiếu kết quả của 1003 và 1003 vẫn trong bản nháp → lỗi thật, giữ
-  const stay = await run((n, body, st) => { removeAll({ unpublished_ids: [1001, 1002] }, st); return { status: 200, json: { code: 0, data: { result: result([1001, 1002]) } } }; });
-  assert.deepEqual(plain([stay.ok, stay.published, stay.remainingIds, stay.failedItems.map((f) => f.id), stay.errorGroups]), [false, 2, [1003], [1003], [{ message: "response không có kết quả cho SP này", count: 1 }]]);
-  // 3) Shopee báo code != 0 cho 1003 nhưng SP vẫn rời bản nháp → giữ nguyên báo lỗi (không đoán)
-  const bad = { unpublished_id: 1003, code: 7, message: "x", user_message: "Lỗi lạ" };
-  const odd = await run((n, body, st) => { removeAll(body, st); return { status: 200, json: { code: 0, data: { result: result([1001, 1002, 1003], { 1003: bad }) } } }; });
-  assert.deepEqual(plain([odd.published, odd.failedItems.map((f) => f.id), odd.errorGroups, odd.failedIds]), [3, [1003], [{ message: "Lỗi lạ", count: 1 }], [1003]]);
-});
-
-test("publishOutcome xét khoá `error` cấp ngoài như deleteOutcome: {error:1, data:{result:[]}} là lỗi cả lô; error 0 / null / vắng thì bình thường", () => {
-  const o = (json, ids = [1]) => plain(core.publishOutcome(200, json, ids));
-  const r = o({ error: 1, data: { result: [] } });
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /^error=1$/);
-  for (const e of [0, null, undefined, ""]) assert.equal(o({ code: 0, error: e, data: { result: [{ unpublished_id: 1, code: 0 }] } }).ok, true, String(e));
-  assert.equal(o({ code: 0, error: 3, data: {} }).ok, false);                                  // error ngoài khác 0, không có result → lỗi lô
-  assert.match(o({ error: 90309999, message: "Không có quyền" }).reason, /error=90309999 \(Không có quyền\)/);
-});
-
-// ── Vòng 3: 'all failed', 429 / 403, cầu nối ───────────────────────────────────────────────────────────────────────────────
-
-const DUP_MSG = "This product duplicates another in your shop. Please modify it or remove the duplicate.";
-const allFailed = (body, msg = DUP_MSG) => ({
-  status: 200,
-  json: {
-    code: 1000100006, message: "all failed", user_message: "all failed", transify_key: "ps_basicservice_error_10006",
-    data: { result: body.unpublished_ids.map((id) => ({ unpublished_id: id, code: 1000100256, message: msg, user_message: msg })) },
-  },
-});
-
-test("publishOutcome: code ngoài khác 0 (1000100006 'all failed') MÀ có data.result → vẫn dùng kết quả từng SP (lỗi theo SP, ok:true); thất bại một phần cũng vậy; không có result / result rỗng thì mới là lỗi lô", () => {
-  const o = (json, ids) => plain(core.publishOutcome(200, json, ids));
-  const raw = { code: 1000100006, message: "all failed", user_message: "all failed", data: { result: [{ unpublished_id: 1119253239, code: 1000100256, message: DUP_MSG, user_message: DUP_MSG }] } };
-  const r = o(raw, [1119253239]);
-  assert.deepEqual([r.ok, r.okIds, r.failedIds, r.failed[0].message, r.failed[0].code], [true, [], [1119253239], DUP_MSG, 1000100256]);
-  const part = o({ code: 1000100007, message: "partial failed", data: { result: [{ unpublished_id: 1, code: 0 }, { unpublished_id: 2, code: 9, user_message: "Lỗi X" }] } }, [1, 2]);
-  assert.deepEqual([part.ok, part.okIds, part.failedIds], [true, [1], [2]]);
-  assert.equal(o({ error: 5, data: { result: [{ unpublished_id: 1, code: 0 }] } }, [1]).ok, true);       // error ngoài mà vẫn có kết quả theo SP
-  for (const [name, json, re] of [
-    ["code ngoài, không result", { code: 1000100006, message: "all failed" }, /code=1000100006 \(all failed\)/],
-    ["code ngoài, data rỗng", { code: 4, message: "busy", data: {} }, /code=4/],
-    ["code ngoài, result rỗng", { code: 4, data: { result: [] } }, /code=4/],
-    ["error ngoài, không result", { error: 1 }, /error=1/],
-    ["error ngoài, result rỗng", { error: 1, data: { result: [] } }, /error=1/],
-    ["không có gì", { code: 0, data: {} }, /response sai dạng: thiếu data\.result/],
-  ]) {
-    const b = o(json, [1]);
-    assert.equal(b.ok, false, name);
-    assert.match(b.reason, re, name);
-  }
-});
-
-test("publishOutcome: HTTP 429 → 'Shopee đang giới hạn tần suất (HTTP 429) …'; 403 → 'Shopee chặn lệnh (403) …'; mã khác vẫn 'HTTP n' — đều là lỗi cả lô", () => {
-  for (const json of [null, { code: 0, data: { result: [{ unpublished_id: 1, code: 0 }] } }]) {          // dù body có vẻ thành công
-    assert.equal(core.publishOutcome(429, json, [1]).reason, "Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút rồi chạy lại phần còn lại");
-    assert.equal(core.publishOutcome(403, json, [1]).reason, "Shopee chặn lệnh (403) — thử F5 tab Seller Centre rồi chạy lại");
-    assert.equal(core.publishOutcome(502, json, [1]).reason, "HTTP 502");
-  }
-  assert.equal(core.publishOutcome(429, null, [1]).ok, false);
-});
-
-test("'all failed' (code ngoài + result theo SP) KHÔNG phải lỗi lô: lô đầu không dừng, lỗi gộp 'N SP: …'; nhưng 2 lô LIỀN NHAU đều không SP nào lên và cùng code ngoài → DỪNG SỚM; thất bại một phần: SP tốt vẫn lên", async () => {
-  const w = world({ drafts: range(45, 1000), behaviour: (n, body) => allFailed(body) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(w.state.posts.length, 2);                                           // 3 lô nhưng chỉ gửi 2: lô 3 bị chặn bởi dừng sớm
-  assert.deepEqual(plain([r.ok, r.failedBatch, r.sentBatches, r.okCount, r.published, r.remainingTotal, r.failedItems.length]), [false, 2, 2, 0, 0, 45, 40]);
-  assert.deepEqual(plain(r.errorGroups), [{ message: DUP_MSG, count: 40 }]);
-  assert.match(r.error, /^Dừng sớm: 2 lô liền đều lỗi \(code=1000100006 \(all failed\)\) — kiểm lại các SP rồi chạy lại: thực tế đã hiển thị 0, còn 45 bản nháp/);
-  assert.match(r.error, /không gửi các lô sau/);
-
-  const w2 = world({
-    drafts: range(25, 1000),
-    behaviour: (n, body, st) => {
-      const result = body.unpublished_ids.map((id) => {
-        if (id % 5 === 0) return { unpublished_id: id, code: 1000100256, message: DUP_MSG, user_message: DUP_MSG };
-        st.drafts.splice(st.drafts.indexOf(id), 1);
-        return { unpublished_id: id, code: 0, message: "success", user_message: "success" };
-      });
-      return { status: 200, json: { code: 1000100007, message: "partial failed", data: { result } } };
+  const FakeDate = class extends Date { static now() { return clock.now(); } };
+  const ctx = vm.createContext({
+    URL, Date: FakeDate, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console: { log: (...a) => st.logs.push(a.join(" ")) },
+    // mọi hẹn giờ của content (nghỉ 300 ms / 5–10 giây...) chạy ngay nhưng cộng vào đồng hồ giả; trang đã chết thì không chạy gì.
+    setTimeout: (f, ms) => { realST(() => { if (st.dead || page.reloadRequested) return; clock.advance(ms); f(); }, 0); return 0; }, clearTimeout: () => {},
+    setInterval: (f) => { st.intervals.push(f); return st.intervals.length; }, clearInterval: () => {},
+    fetch: (url, init) => fetchImpl(url, init),
+    navigator: { clipboard: { writeText: async () => {} } },
+    document: { ...page.document, body: { appendChild() {}, get textContent() { return page.document.body.textContent; } }, createElement: () => dom.host },
+    localStorage: { getItem: () => null },
+    sessionStorage: { getItem: (k) => (session.has(k) ? session.get(k) : null), setItem: (k, v) => { session.set(k, String(v)); }, removeItem: (k) => { session.delete(k); } },
+    location: { href, hash: "", assign: (u) => { st.assigned.push(u); }, reload: () => { st.reloads++; } },
+    chrome: {
+      runtime: {
+        sendMessage: async (msg) => {
+          st.sent.push(msg.type);
+          switch (msg.type) {
+            case "SELLER_SYNC_COOKIES": st.cookiesCalls++; return { cds: "cds-abc", shopUserId: "5" };
+            case "SELLER_SYNC_PUSH": st.pushes++; return { kind: "ok", response: { gone: 0, finalized: true } };
+            case "SELLER_LOCK_ACQUIRE": return lock.acquire({ owner: tabId, kind: msg.kind, resume: msg.resume === true });
+            case "SELLER_LOCK_HEARTBEAT": return { ok: await lock.heartbeat(msg.token) };
+            case "SELLER_LOCK_RELEASE": { const r = { ok: await lock.release(msg.token) }; st.lockEvents.push("release"); return r; }
+            default: return { ok: true };
+          }
+        },
+        onMessage: { addListener: (f) => { st.listener = f; } },
+      },
     },
   });
-  const d2 = mkDeps(w2).deps;
-  const r2 = await core.publishDrafts(d2, (await core.preparePublishDrafts(d2)).plan);
-  assert.deepEqual(plain([r2.published, r2.okCount, r2.failedItems.length, r2.remainingTotal, r2.errorGroups]), [20, 20, 5, 5, [{ message: DUP_MSG, count: 5 }]]);
-  assert.equal(w2.state.posts.length, 2);
-});
+  ctx.globalThis = ctx;
+  vm.runInContext(CORE_SRC, ctx);
+  vm.runInContext(CONTENT_SRC, ctx);
+  const call = (msg) => new Promise((resolve) => { st.listener(msg, {}, resolve); });
+  const note = () => dom.el(".note").textContent;
+  return { st, call, note, el: dom.el, session, lock, kill: () => { st.dead = true; } };
+};
 
-test("code ngoài khác 0 KHÔNG có data.result (hoặc error ngoài không result) → lỗi lô: dừng, không gửi lô sau, vẫn đọc lại", async () => {
-  for (const [name, json, re] of [
-    ["code ngoài", { code: 1000100006, message: "all failed" }, /code=1000100006 \(all failed\)/],
-    ["error ngoài", { error: 1, message: "bad" }, /error=1 \(bad\)/],
-    ["error ngoài + result rỗng", { error: 1, data: { result: [] } }, /error=1/],
-  ]) {
-    const w = world({ drafts: range(45, 1000), behaviour: (n) => (n === 2 ? { status: 200, json } : null) });
-    const { deps } = mkDeps(w);
-    const plan = (await core.preparePublishDrafts(deps)).plan;
-    const r = await core.publishDrafts(deps, plan);
-    assert.equal(w.state.posts.length, 2, name);
-    assert.deepEqual(plain([r.ok, r.failedBatch, r.sentBatches]), [false, 2, 1], name);
-    assert.match(r.error, re, name);
-    assert.match(r.error, /^Dừng do lỗi lô 2\/3 /, name);
-  }
-});
+const newWorld = (opts = {}) => {
+  const clock = makeClock();
+  const page = makeDraftPage({ core, clock, ids: range(45, 1000), ...opts });
+  return { clock, page, session: new Map(), lock: createLockManager(memoryStore()) };
+};
+const RUN_KEY = "seller-sync-ui-publish-run";
+const prepareAndConfirm = async (tab) => {
+  const prep = await tab.call({ type: "SELLER_PUBLISH_PREPARE" });
+  assert.equal(prep.ok, true);
+  return { prep, conf: await tab.call({ type: "SELLER_PUBLISH_CONFIRM", planId: prep.summary.planId }) };
+};
 
-test("HTTP 429 / 403 ở POST → dừng ngay, không gửi lô sau, câu báo đúng; 429 khi kiểm shop trước lô / khi đọc lại / khi đọc danh sách ở bước prepare cũng dừng", async () => {
-  const RATE = "Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút rồi chạy lại phần còn lại";
-  for (const [status, text] of [[429, RATE], [403, "Shopee chặn lệnh (403) — thử F5 tab Seller Centre rồi chạy lại"]]) {
-    const w = world({ drafts: range(45, 1000), behaviour: (n) => (n === 2 ? { status, json: null } : null) });
-    const { deps } = mkDeps(w);
-    const plan = (await core.preparePublishDrafts(deps)).plan;
-    const r = await core.publishDrafts(deps, plan);
-    assert.equal(w.state.posts.length, 2, String(status));                         // lô 3 không gửi
+test("content: prepare KHÔNG gọi API nào (không đọc bản nháp) — chỉ hiện chữ xác nhận + planId; confirm cần đúng planId, planId lạ / kế hoạch quá hạn bị từ chối, chưa lấy khoá", async () => {
+  const w = newWorld();
+  const tab = loadTab(w);
+  const prep = await tab.call({ type: "SELLER_PUBLISH_PREPARE" });
+  assert.equal(prep.ok, true);
+  assert.equal(prep.empty, false);
+  assert.match(prep.summary.planId, /^p\d+-/);
+  assert.match(prep.summary.text, /^Sẽ tự tick "Chọn tất cả" rồi bấm "Hiển thị" của Shopee trên trang Bản nháp, lặp lại sau mỗi lần trang tải lại cho tới khi hết bản nháp hiển thị được\. Bấm Xác nhận để bắt đầu\.\n\(không đọc được giới hạn shop — sẽ dựa vào nút Hiển thị của Shopee\)$/);
+  assert.deepEqual(tab.st.gets, ["/api/v3/opt/mpsku/list/get_product_count_limit"]);   // chỉ ĐỌC hạn mức shop (không đọc bản nháp, không API hiển thị)
+  assert.deepEqual(tab.st.posts, []);
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).pending.planId, prep.summary.planId);
+  assert.deepEqual(plain(await tab.call({ type: "SELLER_PUBLISH_LABELS" })), { ok: true, labels: [] });
+  for (const bad of ["p1-x", undefined, "", 5]) {
+    const r = await tab.call({ type: "SELLER_PUBLISH_CONFIRM", planId: bad });
     assert.equal(r.ok, false);
-    assert.equal(r.failedBatch, 2);
-    assert.match(r.error, new RegExp(`^Dừng do lỗi lô 2/3 \\(${text.replace(/[()]/g, "\\$&")}\\)`), String(status));
-    assert.equal(r.sentAny, true);
+    assert.equal(r.stalePlan, true);
   }
-  // 429 ở lần kiểm shop_info trước lô 2 (fetchJson ném đúng câu của content.js)
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w, { fetchJson: async (url) => { if (w.state.posts.length >= 1 && url.includes("shop_info")) throw new Error(RATE); return w.fetchJson(url); } });
-  const plan = (await core.preparePublishDrafts({ ...deps, fetchJson: w.fetchJson })).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(w.state.posts.length, 1);
-  assert.match(r.error, /^Dừng do lỗi lô 2\/3 \(không kiểm được shop trước lô: Shopee đang giới hạn tần suất \(HTTP 429\)/);
-  // 429 khi đọc danh sách ở prepare: không có kế hoạch
-  const p = await core.preparePublishDrafts({ ...deps, fetchJson: async () => { throw new Error(RATE); } });
-  assert.equal(p.ok, false);
-  assert.match(p.error, /Shopee đang giới hạn tần suất \(HTTP 429\)/);
+  assert.equal(tab.st.sent.includes("SELLER_LOCK_ACQUIRE"), false);
+  assert.equal(w.page.headerClicks, 0);                                            // chưa đụng trang
+  assert.equal(w.session.has(RUN_KEY), false);
+  const c = await tab.call({ type: "SELLER_PUBLISH_CANCEL" });
+  assert.deepEqual(plain([c.ok, c.stopping]), [true, false]);
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_CONFIRM", planId: prep.summary.planId })).ok, false);   // đã huỷ: không còn kế hoạch
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STOP" })).ok, false);       // không có lượt nào: Dừng không làm gì
 });
 
-test("dừng sớm: chỉ khi các lô LIỀN NHAU không có SP nào lên VÀ cùng code ngoài khác 0; có SP lên / khác code / code ngoài = 0 thì chạy tiếp; lô cuối không bị coi là 'dừng sớm'; 2.000 bản nháp trùng không bắn 100 POST", async () => {
-  const run = async (n, behaviour) => {
-    const w = world({ drafts: range(n, 1000), behaviour });
-    const { deps } = mkDeps(w);
-    const plan = (await core.preparePublishDrafts(deps)).plan;
-    return { w, r: await core.publishDrafts(deps, plan) };
-  };
-  // lô 2 có SP lên → streak đứt, chạy hết 4 lô
-  const a = await run(80, (n, body, st) => {
-    if (n !== 2) return allFailed(body);
-    for (const id of body.unpublished_ids) st.drafts.splice(st.drafts.indexOf(id), 1);
-    return { status: 200, json: { code: 1000100006, message: "partial", data: { result: body.unpublished_ids.map((id) => ({ unpublished_id: id, code: 0 })) } } };
-  });
-  assert.equal(a.w.state.posts.length, 4);
-  // khác code ngoài giữa hai lô → không tính liền nhau
-  const b = await run(80, (n, body) => { const r = allFailed(body); r.json.code = n % 2 ? 1000100006 : 1000100007; return r; });
-  assert.equal(b.w.state.posts.length, 4);
-  // code ngoài = 0 (lỗi theo SP thuần) → chạy hết
-  const c = await run(80, (n, body) => ({ status: 200, json: { code: 0, data: { result: body.unpublished_ids.map((id) => ({ unpublished_id: id, code: 5, message: "x", user_message: "x" })) } } }));
-  assert.equal(c.w.state.posts.length, 4);
-  assert.equal(c.r.failedBatch, null);
-  // chỉ 2 lô, cả hai lỗi: lô 2 là lô CUỐI → không còn gì để "dừng sớm", chạy bình thường
-  const d = await run(40, (n, body) => allFailed(body));
-  assert.deepEqual(plain([d.w.state.posts.length, d.r.failedBatch, d.r.sentBatches]), [2, null, 2]);
-  // 2.000 bản nháp trùng
-  const e = await run(2000, (n, body) => allFailed(body));
-  assert.equal(e.w.state.posts.length, 2);
-  assert.match(e.r.error, /^Dừng sớm: 2 lô liền đều lỗi/);
+test("content: đang ở trang Bản nháp → Xác nhận chạy NGAY: lấy khoá 'publish', vòng lặp tick + bấm Hiển thị tới hết, xoá trạng thái, đồng bộ Hub, nhả khoá; KHÔNG POST API nào, KHÔNG hẹn tải lại", async () => {
+  const w = newWorld({ mode: "refresh", modal: "confirm" });
+  const tab = loadTab(w);
+  const { conf } = await prepareAndConfirm(tab);
+  assert.deepEqual(plain([conf.ok, conf.started]), [true, true]);
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running, true);
+  assert.equal((await w.lock.status())?.kind, "publish");
+  assert.equal(w.session.has(RUN_KEY), true);                                      // trạng thái lưu ở sessionStorage của tab
+  await until(async () => (await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running === false, "lượt chạy xong");
+  await until(() => /Xong/.test(tab.note()) && tab.st.pushes === 1, "tóm tắt + đồng bộ Hub");
+  assert.deepEqual(w.page.all, []);
+  assert.deepEqual(w.page.publishClicks.map((c) => c.length), [20, 20, 5]);
+  assert.deepEqual(w.page.modalClicks, ["Xác nhận", "Xác nhận", "Xác nhận"]);
+  assert.deepEqual(w.page.dangerClicks, []);
+  assert.match(tab.note(), /^✓ Xong: đã hết bản nháp\.\n3 vòng, 3 lần bấm Hiển thị, 45 SP đã rời bản nháp · \d+ giây\.\nBản nháp: 45 → 0\.\n✓ Đã đồng bộ shop7/);
+  assert.equal(w.session.has(RUN_KEY), false);                                     // xong: xoá trạng thái
+  assert.equal(await w.lock.status(), null);                                       // và nhả khoá
+  assert.equal(tab.st.reloads, 0);                                                 // không hẹn tải lại sau lượt UI
+  assert.deepEqual(tab.st.posts, []);                                              // không POST publish_product (hay gì khác)
+  assert.equal(tab.st.gets.some((p) => p.includes("publish")), false);
+  assert.deepEqual(tab.st.assigned, []);
 });
 
-test("publishOutcome: code ngoài khác 0 mà result có phần tử nhưng KHÔNG khớp id nào của lô (thiếu unpublished_id / id ngoài lô) → lỗi lô, giữ câu của Shopee; khớp một phần → lỗi theo SP, id thiếu kèm câu code ngoài", () => {
-  const o = (json, ids) => plain(core.publishOutcome(200, json, ids));
-  for (const result of [[{ code: 5, message: "x" }], [{ unpublished_id: 99, code: 0 }], [{ unpublished_id: 99, code: 0 }, { code: 3 }, null, "x"]]) {
-    const r = o({ code: 1000100001, message: "system error: please retry later", data: { result } }, [1, 2]);
-    assert.equal(r.ok, false, JSON.stringify(result));
-    assert.equal(r.reason, "code=1000100001 (system error: please retry later)");
+test("content: đang ở trang KHÁC → Xác nhận lưu trạng thái, nhả khoá, chuyển tới trang Bản nháp (location.assign); trang mới (content mới) tự lấy lại khoá và chạy tiếp tới hết", async () => {
+  const w = newWorld({ mode: "refresh" });
+  const tab1 = loadTab({ ...w, href: `${ORIGIN}/portal/product/list/all` });
+  const { conf } = await prepareAndConfirm(tab1);
+  assert.deepEqual(plain([conf.ok, conf.navigating]), [true, true]);
+  assert.deepEqual(tab1.st.assigned, [DRAFT_URL]);
+  assert.equal(await w.lock.status(), null);                                       // nhả khoá trước khi chuyển
+  const saved = JSON.parse(w.session.get(RUN_KEY));
+  assert.deepEqual(plain([saved.active, saved.navigating, saved.clicks]), [true, true, 0]);
+  assert.equal(w.page.headerClicks, 0);                                            // chưa bấm gì ở trang cũ
+  tab1.kill();
+  const tab2 = loadTab({ ...w });                                                  // trang Bản nháp vừa tải xong
+  await until(() => !w.session.has(RUN_KEY) && /Xong/.test(tab2.note()), "chạy tiếp ở trang mới");
+  assert.deepEqual(w.page.publishClicks.map((c) => c.length), [20, 20, 5]);
+  assert.equal(await w.lock.status(), null);
+  assert.equal(tab2.st.pushes, 1);
+});
+
+test("content: trang TẢI LẠI giữa lượt (Shopee reload sau khi bấm Hiển thị): bản content mới đọc sessionStorage, lấy lại khoá (resume) và chạy tiếp; cộng dồn; Dừng ở bản mới kết thúc sạch (xoá trạng thái, nhả khoá)", async () => {
+  const w = newWorld({ mode: "reload" });
+  let tab = loadTab(w);
+  await prepareAndConfirm(tab);
+  let reloads = 0;
+  for (let guard = 0; guard < 6; guard++) {
+    await until(() => w.page.reloadRequested || !w.session.has(RUN_KEY), "bấm Hiển thị / xong");
+    if (!w.page.reloadRequested) break;
+    reloads++;
+    tab.kill();                                                                    // trang chết
+    assert.equal(JSON.parse(w.session.get(RUN_KEY)).lastIds.length > 0, true);
+    assert.equal((await w.lock.status())?.kind, "publish");                       // khoá còn nguyên (token của trang chết)
+    w.page.reloadRequested = false;
+    if (reloads === 2) break;
+    tab = loadTab(w);                                                              // trang mới tải xong
   }
-  const part = o({ code: 1000100007, message: "partial failed", data: { result: [{ unpublished_id: 1, code: 0 }] } }, [1, 2]);
-  assert.deepEqual([part.ok, part.okIds, part.failedIds], [true, [1], [2]]);
-  assert.equal(part.failed[0].message, "response không có kết quả cho SP này — code=1000100007 (partial failed)");
-  assert.equal(part.failed[0].missing, true);
-  assert.equal(part.outerKey, "code:1000100007");
-  // không có code ngoài: entry không khớp vẫn chỉ là "thiếu kết quả" theo SP (như trước)
-  const plainMiss = o({ code: 0, data: { result: [{ unpublished_id: 99, code: 0 }] } }, [1]);
-  assert.deepEqual([plainMiss.ok, plainMiss.failed[0].message, plainMiss.outerKey], [true, "response không có kết quả cho SP này", null]);
+  assert.equal(reloads, 2);
+  // lần tải lại thứ hai: bản mới đang nghỉ giữa vòng thì user bấm Dừng
+  tab = loadTab(w);
+  await until(async () => (await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running === true, "bản mới đang chạy");
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).stopping, false);
+  const stop = await tab.call({ type: "SELLER_PUBLISH_STOP" });
+  assert.equal(stop.ok, true);
+  await until(() => !w.session.has(RUN_KEY) && /Đã dừng/.test(tab.note()), "kết thúc sau Dừng");
+  assert.equal(await w.lock.status(), null);
+  assert.equal(w.page.dangerClicks.length, 0);
+  assert.equal(w.page.publishClicks.length, 2);                                    // bản mới chưa kịp bấm lần nào (Dừng trong lúc nghỉ)
+  assert.match(tab.note(), /^Đã dừng: đã dừng theo yêu cầu\.\n2 vòng, 2 lần bấm Hiển thị, 40 SP đã rời bản nháp/);
 });
 
-test("failedIds NỐI thêm qua các lô: lô 1–2 lỗi từng SP (40 id), lô 3 HTTP 429 → failedIds vẫn đủ 40 (không bị ghi đè bằng [] của lô lỗi)", async () => {
-  const failIds = new Map(range(40, 1000).map((id) => [id, "Thiếu thuộc tính"]));
-  const w = world({ drafts: range(45, 1000), failIds, behaviour: (n) => (n === 3 ? { status: 429, json: null } : null) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const r = await core.publishDrafts(deps, plan);
-  assert.equal(w.state.posts.length, 3);
-  assert.equal(r.failedBatch, 3);
-  assert.equal(r.failedIds.length, 40);
-  assert.deepEqual(plain(r.failedIds), range(40, 1000));
-  assert.equal(r.failedItems.length, 40);
-  assert.match(r.error, /^Dừng do lỗi lô 3\/3 \(Shopee đang giới hạn tần suất/);
+test("content: Dừng qua tin nhắn khi đang chạy → kết thúc 'Đã dừng' sau vòng đang bấm dở, xoá trạng thái, nhả khoá, đồng bộ Hub; nút Dừng hiện / ẩn đúng; Huỷ khi đang chạy = Dừng", async () => {
+  const w = newWorld({ mode: "refresh", refreshMs: 20_000 });
+  const tab = loadTab(w);
+  const { conf } = await prepareAndConfirm(tab);
+  assert.equal(conf.started, true);
+  assert.equal(tab.el(".pstop").hidden, false);                                    // nút "Dừng hiển thị" của nút nổi
+  await until(() => w.page.publishClicks.length >= 1, "bấm lần đầu");
+  assert.equal((await tab.call({ type: "SELLER_DELETE_PREPARE" })).ok, false);     // đang hiển thị: xoá bị từ chối (một cờ busy)
+  assert.equal((await tab.call({ type: "SELLER_SYNC_RUN" })).ok, false);
+  const c = await tab.call({ type: "SELLER_PUBLISH_CANCEL" });
+  assert.deepEqual(plain([c.ok, c.stopping]), [true, true]);
+  assert.match(c.text, /Huỷ đã chuyển thành Dừng hiển thị/);
+  assert.equal(JSON.parse(w.session.get(RUN_KEY)).stopRequested, true);            // lưu cờ: tải lại cũng không chạy tiếp
+  await until(async () => (await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running === false && tab.st.pushes === 1, "dừng xong + đồng bộ");
+  assert.match(tab.note(), /^Đã dừng: đã dừng theo yêu cầu\./);
+  assert.equal(w.page.publishClicks.length, 1);
+  assert.equal(w.session.has(RUN_KEY), false);
+  assert.equal(await w.lock.status(), null);
+  assert.equal(tab.el(".pstop").hidden, true);
 });
 
-test("bắt tay cầu nối (makeBridgePing): pong đúng id / cửa sổ / origin → true; pong sai id / sai nguồn / sai tag bị bỏ qua; không có → false sau timeout; luôn gỡ listener", async () => {
-  const sent = [];
-  const win = makeFakeWin({ onPost: (m) => sent.push(m) });
-  const ping = core.makeBridgePing({ win, setTimer: setTimeout, clearTimer: clearTimeout, timeoutMs: 1000 });
-  const p = ping();
-  await tick();
-  assert.deepEqual(plain([sent[0].tag, sent[0].kind]), [core.BRIDGE_TAG, "ping"]);
-  const id = sent[0].id;
-  const o = win.location.origin;
-  for (const ev of [
-    { source: { postMessage() {} }, origin: o, data: { tag: core.BRIDGE_TAG, kind: "pong", id } }, { source: win, origin: "https://evil.example.com", data: { tag: core.BRIDGE_TAG, kind: "pong", id } },
-    { source: win, origin: o, data: { tag: core.BRIDGE_TAG, kind: "pong", id: id + "x" } }, { source: win, origin: o, data: { tag: "khac", kind: "pong", id } },
-    { source: win, origin: o, data: { tag: core.BRIDGE_TAG, kind: "res", id } }, { source: win, origin: o, data: null },
-  ]) win.deliver(ev);
-  await tick();
-  assert.equal(win.listenerCount(), 1);                                            // vẫn chờ
-  win.deliver({ source: win, origin: o, data: { tag: core.BRIDGE_TAG, kind: "pong", id } });
-  assert.equal(await p, true);
-  assert.equal(win.listenerCount(), 0);
-  const none = core.makeBridgePing({ win, setTimer: setTimeout, clearTimer: clearTimeout, timeoutMs: 20 });
-  assert.equal(await none(), false);
-  assert.equal(win.listenerCount(), 0);
+test("content: tab khác đang giữ khoá → Xác nhận bị từ chối ('hiển thị bản nháp' / tên việc kia), không đụng trang; bản chạy tiếp sau tải lại gặp khoá của tab khác → dừng, xoá trạng thái", async () => {
+  const w = newWorld();
+  const other = await w.lock.acquire({ owner: 2, kind: "delete" });
+  assert.equal(other.ok, true);
+  const tab = loadTab(w);
+  const { conf } = await prepareAndConfirm(tab);
+  assert.equal(conf.ok, false);
+  assert.match(conf.error, /đang chạy ở tab khác \(xoá bản nháp, \d+ giây trước\)/);
+  assert.equal(w.page.headerClicks, 0);
+  assert.equal(w.session.has(RUN_KEY), false);
+  assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running, false);
+
+  // sau tải lại: trạng thái còn, nhưng khoá do TAB KHÁC giữ (owner 2) → không nhận lại (resume chỉ cho chính tab)
+  const run = core.newPublishRun(w.clock.now(), "5");
+  run.clicks = 1; run.round = 1; run.lastIds = [1000];
+  w.session.set(RUN_KEY, JSON.stringify(run));
+  const tab2 = loadTab({ ...w, tabId: 1 });
+  await until(() => !w.session.has(RUN_KEY) && /Dừng hiển thị/.test(tab2.note()), "dừng vì khoá tab khác");
+  assert.match(tab2.note(), /✗ Dừng hiển thị: đang chạy ở tab khác \(xoá bản nháp/);
+  assert.equal(w.page.headerClicks, 0);
+  assert.equal((await w.lock.status())?.owner, 2);                                 // khoá của tab kia còn nguyên
 });
 
-test("publishDrafts: bắt tay thất bại (bridgePing → false) → 'Cầu nối trong trang chưa nạp — F5 …', KHÔNG POST, KHÔNG đọc gì, không tính là đã gửi (sentAny false, postsIssued 0, không đọc lại); bắt tay OK thì chạy bình thường", async () => {
-  const w = world({ drafts: range(45, 1000) });
-  const { deps } = mkDeps(w);
-  const plan = (await core.preparePublishDrafts(deps)).plan;
-  const gets0 = w.state.gets.length;
-  const r = await core.publishDrafts({ ...deps, bridgePing: async () => false }, plan);
-  assert.deepEqual(plain([r.ok, r.sentAny, r.postsIssued, r.stopped, r.error]), [false, false, 0, null, "Cầu nối trong trang chưa nạp — F5 tab Seller Centre rồi chạy lại"]);
-  assert.equal(w.state.posts.length, 0);
-  assert.equal(w.state.gets.length, gets0);
-  const ok2 = await core.publishDrafts({ ...deps, bridgePing: async () => true }, plan);
-  assert.equal(ok2.ok, true, ok2.error);
-  assert.equal(w.state.posts.length, 3);
+test("content: trạng thái cũ hơn 30 phút / sai dạng / tab không ở trang Bản nháp → bỏ, KHÔNG lấy khoá, KHÔNG đụng trang; trạng thái đã yêu cầu dừng → không chạy tiếp", async () => {
+  const w = newWorld();
+  const base = core.newPublishRun(w.clock.now(), "5");
+  const cases = [
+    ["quá 30 phút", { raw: JSON.stringify({ ...base, updatedAt: w.clock.now() - 31 * 60_000 }), href: DRAFT_URL }],
+    ["sai dạng", { raw: "rác", href: DRAFT_URL }],
+    ["không ở trang Bản nháp", { raw: JSON.stringify(base), href: `${ORIGIN}/portal/product/list/all` }],
+    ["đã yêu cầu dừng", { raw: JSON.stringify({ ...base, stopRequested: true }), href: DRAFT_URL }],
+  ];
+  for (const [name, c] of cases) {
+    const s = new Map([[RUN_KEY, c.raw]]);
+    const tab = loadTab({ ...w, session: s, href: c.href });
+    await tick(); await tick();
+    assert.equal(s.has(RUN_KEY), false, name);
+    assert.equal(tab.st.sent.includes("SELLER_LOCK_ACQUIRE"), false, name);
+    assert.equal(w.page.headerClicks, 0, name);
+    assert.equal((await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running, false, name);
+  }
 });
 
-test("page-bridge.js: bắt tay ping → pong (cùng id); ping sai nguồn / sai tag không được trả lời", async () => {
-  const win = makeFakeWin({});
-  const pageCtx = vm.createContext({ URL, JSON, Promise, Error, Object, String, Array, AbortController, setTimeout, clearTimeout });
-  pageCtx.window = pageCtx; pageCtx.location = win.location; pageCtx.addEventListener = win.addEventListener; pageCtx.postMessage = (d) => { win.out.push(d); };
-  pageCtx.fetch = async () => { throw new Error("không được gọi"); };
-  vm.runInContext(BRIDGE_SRC, pageCtx);
-  const pageWin = vm.runInContext("window", pageCtx);
-  win.deliver({ source: pageWin, origin: win.location.origin, data: { tag: core.BRIDGE_TAG, kind: "ping", id: "p1" } });
-  await tick();
-  assert.deepEqual(plain(win.out.splice(0)), [{ tag: core.BRIDGE_TAG, kind: "pong", id: "p1" }]);
-  win.deliver({ source: { postMessage() {} }, origin: win.location.origin, data: { tag: core.BRIDGE_TAG, kind: "ping", id: "p2" } });
-  win.deliver({ source: pageWin, origin: win.location.origin, data: { tag: "khac", kind: "ping", id: "p3" } });
-  await tick();
-  assert.deepEqual(win.out, []);
+test("content: mất khoá chung giữa chừng (heartbeat bị từ chối) → lượt hiển thị tự DỪNG", async () => {
+  const w = newWorld({ mode: "refresh", refreshMs: 30_000 });
+  const tab = loadTab(w);
+  await prepareAndConfirm(tab);
+  await until(() => w.page.publishClicks.length >= 1, "bấm lần đầu");
+  await w.lock.releaseOwner(1);                                                    // khoá bị thay / hết hạn
+  for (const f of tab.st.intervals) await f();                                                     // tới nhịp heartbeat: bị từ chối → Dừng
+  await until(async () => (await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running === false, "tự dừng");
+  assert.ok(tab.st.logs.some((l) => l.includes("mất khoá chung")));
+  assert.equal(w.page.publishClicks.length, 1);
+  assert.equal(w.session.has(RUN_KEY), false);
 });
 
-test("page-bridge.js: fetch tự huỷ sau 60 giây (setTimeout abort) và luôn clearTimeout khi xong; bỏ setTimeout abort thì test đỏ", async () => {
-  const win = makeFakeWin({});
-  const timers = [];
-  const cleared = [];
-  let signalSeen = null;
-  const pageCtx = vm.createContext({
-    URL, JSON, Promise, Error, Object, String, Array, AbortController,
-    setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout: (h) => cleared.push(h),
-  });
-  pageCtx.window = pageCtx; pageCtx.location = win.location; pageCtx.addEventListener = win.addEventListener; pageCtx.postMessage = (d) => { win.out.push(d); };
-  let mode = "hang";
-  pageCtx.fetch = (u, init) => {
-    signalSeen = init.signal;
-    if (mode === "ok") return Promise.resolve({ status: 200, text: async () => "{}" });
-    return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("The operation was aborted"))));    // fetch treo tới khi bị huỷ
-  };
-  vm.runInContext(BRIDGE_SRC, pageCtx);
-  const pageWin = vm.runInContext("window", pageCtx);
-  const good = `https://banhang.shopee.vn${PUBLISH_PATH}?SPC_CDS=x&SPC_CDS_VER=2`;
-  const req = (id) => ({ tag: core.BRIDGE_TAG, kind: "req", id, url: good, body: { unpublished_ids: [1], unlisted: false } });
-
-  win.deliver({ source: pageWin, origin: win.location.origin, data: req("t1") });
-  await tick();
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 60000);                                               // đúng 60 giây
-  assert.equal(signalSeen.aborted, false);
-  assert.deepEqual(win.out, []);                                                   // chưa trả lời: fetch còn treo
-  timers[0].f();                                                                   // hết 60 giây
-  await tick(); await tick();
-  assert.equal(signalSeen.aborted, true);
-  assert.deepEqual(plain(win.out.splice(0)), [{ tag: core.BRIDGE_TAG, kind: "res", id: "t1", error: "The operation was aborted" }]);
-  assert.deepEqual(cleared, [1]);                                                  // timer đã được clear
-
-  mode = "ok";
-  win.deliver({ source: pageWin, origin: win.location.origin, data: req("t2") });
-  await tick(); await tick();
-  assert.equal(win.out.splice(0)[0].status, 200);
-  assert.deepEqual(cleared, [1, 2]);                                               // thành công cũng clear
+test("content: nguồn không còn đường API hiển thị — không publish_product, không makeBridgePostJson mặc định cho hiển thị; không hẹn tải lại cho op 'publish'", () => {
+  assert.equal(CONTENT_SRC.includes("publish_product"), false);
+  assert.equal(CORE_SRC.includes('publishDraft'), false);
+  assert.equal(/publishPostJson|createPublishSession|preparePublishDrafts|publishOutcome/.test(CONTENT_SRC + CORE_SRC), false);
+  assert.equal(/withReload\([^)]*"publish"/.test(CONTENT_SRC), false);
+  assert.equal(/Xóa|Xoá|"Ẩn"/.test(CORE_SRC.slice(CORE_SRC.indexOf("const DRAFT_UI"), CORE_SRC.indexOf("const MODAL_DANGER")).replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);   // selector / chữ nút Xóa / Ẩn không có trong DRAFT_UI
 });
 
-test("publishOutcome: điều kiện inBatch.has(id): entry của id NGOÀI lô không được tính là kết quả của lô (code ngoài khác 0 + chỉ id ngoài lô → lỗi lô)", () => {
-  const r = plain(core.publishOutcome(200, { code: 7, message: "retry", data: { result: [{ unpublished_id: 555, code: 0 }] } }, [1]));
-  assert.equal(r.ok, false);
-  assert.equal(r.reason, "code=7 (retry)");
+const quotaRun = (clock, left, limit = 1100) => { const r = newRun(clock); r.quota = { limit, used: limit - left, left, at: clock.now() }; r.quotaBase = 0; return r; };
+
+test("hạn mức biết trước: còn trống 69 / trang 100 dòng → tick ĐÚNG 69 dòng đầu ngay, KHÔNG 'Chọn tất cả' ở vòng đầu; vòng sau (ta đếm hết suất) vẫn để giao diện Shopee quyết; tóm tắt có dòng giới hạn", async () => {
+  const clock = makeClock();
+  const page = makeDraftPage({ core, clock, ids: range(100, 1), pageSize: 100, quota: 69 });
+  const run = quotaRun(clock, 69);
+  const saved = [];
+  const e = await core.runPublishUi(mkDeps(page, clock, { saved }), run);
+  assert.deepEqual(page.publishClicks[0], range(69, 1));
+  assert.equal(page.publishClicks.length, 1);
+  assert.equal(page.rowClicks, 69);
+  assert.ok(run.log.some((l) => l.includes("Còn trống ~69 suất (giới hạn 1100) → chọn 69 dòng")));
+  assert.ok(page.headerClicks >= 1);                                               // vòng sau: ta đếm 0 nhưng vẫn thử select-all để Shopee quyết (hết suất)
+  assert.equal(e.ok, true);
+  assert.match(e.reason, /^Shopee không cho hiển thị/);
+  const text = core.buildPublishUiSummary(run, e, { total: 31, rows: 31 });
+  assert.match(text, /Giới hạn shop 1100; lúc bắt đầu đã dùng 1031, còn trống 69; đã hiển thị 69\./);
+  assert.match(text, /Đã hiển thị 69 SP trước khi Shopee chặn/);
+  assert.equal(JSON.parse(saved.at(-1)).quota.left, 69);                           // sống qua tải lại trang (sessionStorage)
+  assert.equal(core.parsePublishRun(JSON.stringify(run), run.updatedAt).quota.limit, 1100);
+});
+
+test("ta đếm thiếu suất (nói còn 0) nhưng Shopee UI vẫn cho 5 → vẫn hiển thị 5 qua đường giao diện (không dừng mù)", async () => {
+  const clock = makeClock();
+  const page = makeDraftPage({ core, clock, ids: range(20, 1), quota: 5 });
+  const run = quotaRun(clock, 0, 100);
+  await core.runPublishUi(mkDeps(page, clock), run);
+  assert.deepEqual(page.publishClicks[0], range(5, 1));
+  assert.ok(page.headerClicks >= 1);
+});
+
+test("content: prepare đọc hạn mức shop — còn trống → chữ 'Giới hạn shop…'; hết suất → empty, không có kế hoạch; 429 / không đọc được → vẫn cho xác nhận, chạy bằng giao diện", async () => {
+  const w = newWorld({ ids: range(100, 1), pageSize: 100, quota: 69 });
+  const tab = loadTab({ ...w, shopQuota: { limit: 1100, used: 1031 } });
+  const prep = await tab.call({ type: "SELLER_PUBLISH_PREPARE" });
+  assert.equal(prep.empty, false);
+  assert.match(prep.summary.text, /\nGiới hạn shop: 1100 SP, đang dùng 1031, còn trống 69 → lượt này hiển thị tối đa 69 SP\.$/);
+  const conf = await tab.call({ type: "SELLER_PUBLISH_CONFIRM", planId: prep.summary.planId });
+  assert.equal(conf.ok, true);
+  await until(async () => (await tab.call({ type: "SELLER_PUBLISH_STATUS" })).running === false && /Xong|Dừng/.test(tab.note()), "lượt xong");
+  assert.deepEqual(w.page.publishClicks[0], range(69, 1));
+  assert.match(tab.note(), /Giới hạn shop 1100; lúc bắt đầu đã dùng 1031, còn trống 69; đã hiển thị 69\./);
+
+  const z = loadTab({ ...newWorld({ ids: range(10, 1) }), shopQuota: { limit: 1100, used: 1100 } });
+  const pz = await z.call({ type: "SELLER_PUBLISH_PREPARE" });
+  assert.deepEqual(plain([pz.ok, pz.empty]), [true, true]);
+  assert.match(pz.text, /^Shop đã hết suất \(1100\/1100\) — không hiển thị được thêm SP nào/);
+  assert.equal((await z.call({ type: "SELLER_PUBLISH_STATUS" })).pending, null);
+
+  for (const shopQuota of ["429", undefined]) {                                    // 429 / lỗi đọc: không biết, không chết
+    const w2 = newWorld({ ids: range(12, 1), quota: 7 });
+    const t2 = loadTab({ ...w2, shopQuota });
+    const p2 = await t2.call({ type: "SELLER_PUBLISH_PREPARE" });
+    assert.equal(p2.empty, false);
+    assert.match(p2.summary.text, /không đọc được giới hạn shop/);
+    await t2.call({ type: "SELLER_PUBLISH_CONFIRM", planId: p2.summary.planId });
+    await until(async () => (await t2.call({ type: "SELLER_PUBLISH_STATUS" })).running === false && /Xong|Dừng/.test(t2.note()), "lượt xong (UI)");
+    assert.deepEqual(w2.page.publishClicks[0], range(7, 1));                       // đường giao diện chọn dần
+  }
+});
+
+test("content: đồng bộ Hub cuối lượt gặp 429 → chờ 90 giây rồi đồng bộ lại (tối đa 2 lần); 429 một lần rồi OK → đồng bộ được; 429 mãi → báo chưa đồng bộ", async () => {
+  const w = newWorld({ mode: "refresh", ids: range(5, 1) });
+  const tab = loadTab({ ...w, limit429: 1 });
+  await prepareAndConfirm(tab);
+  await until(() => /Đã đồng bộ shop7/.test(tab.note()) && tab.st.pushes === 1, "đồng bộ lại sau 429");
+  assert.equal(tab.st.cookiesCalls - 4, 2);                                        // 1 lượt bị 429 + 1 lượt thử lại
+  assert.equal(/Chưa đồng bộ lên Hub/.test(tab.note()), false);
+  const w2 = newWorld({ mode: "refresh", ids: range(5, 1) });
+  const tab2 = loadTab({ ...w2, limit429: 99 });
+  await prepareAndConfirm(tab2);
+  await until(() => /Chưa đồng bộ lên Hub/.test(tab2.note()), "bỏ cuộc sau 2 lần thử lại");
+  assert.equal(tab2.st.cookiesCalls - 4, 3);                                      // lượt đầu + 2 lần thử lại
+  assert.match(tab2.note(), /vài phút nữa bấm 'Đồng bộ SP'/);
+  assert.equal(await w2.lock.status(), null);
 });

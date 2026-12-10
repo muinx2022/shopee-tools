@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createLockManager, memoryStore, LOCK_TTL_MS, HEARTBEAT_MS } from "../lock.js";
-import { createVideoRunner, RUN_KEY, REPORT_KEY, STALL_MS, NAV_WATCH_MS, SYNC_WATCH_MS, WORK_WATCH_MS, WORK_CAP_MS, STOP_GRACE_MS } from "../video-run.js";
+import { createVideoRunner, ALARM_NAME, RUN_KEY, REPORT_KEY, STALL_MS, NAV_WATCH_MS, SYNC_WATCH_MS, WORK_WATCH_MS, WORK_CAP_MS, STOP_GRACE_MS } from "../video-run.js";
 
 const core = globalThis.__shopeeSellerSyncCore;
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
@@ -34,7 +34,9 @@ const mkEnv = ({ fileResult = null, random = () => 0, quota = Infinity, failKey 
   const setTimer = (fn, ms) => { const h = { fn, due: clock.t + ms, done: false }; timers.push(h); return h; };
   const clearTimer = (h) => { if (h) h.done = true; };
   const app = { file: async (shopId, itemId) => { appCalls.push([shopId, itemId]); return fileResult ? fileResult(shopId, itemId) : { ok: true, bytes: new Uint8Array(10).fill(7) }; } };
-  const make = () => createVideoRunner({ store, lock, app, navigate: async (tabId, url) => { navs.push([tabId, url]); }, now: () => clock.t, random, setTimer, clearTimer });
+  const alarmCalls = [];                                                              // báo thức giả: nhớ ["set", tên, giờ] / ["clear", tên]
+  const alarms = { set: async (name, when) => { alarmCalls.push(["set", name, when]); }, clear: async (name) => { alarmCalls.push(["clear", name]); } };
+  const make = (known = null) => createVideoRunner({ store, lock, app, known, navigate: async (tabId, url) => { navs.push([tabId, url]); }, now: () => clock.t, random, setTimer, clearTimer, alarms });
   /** Chạy thời gian ảo: bắn các hẹn giờ đến hạn theo thứ tự, cho các việc bất đồng bộ chạy xong sau mỗi lần. */
   const advance = async (ms) => {
     const end = clock.t + ms;
@@ -49,7 +51,7 @@ const mkEnv = ({ fileResult = null, random = () => 0, quota = Infinity, failKey 
     clock.t = end;
     await settle();
   };
-  return { clock, kv, store, lock, navs, timers, appCalls, make, advance, app };
+  return { clock, kv, store, lock, navs, timers, appCalls, make, advance, app, alarmCalls };
 };
 
 const job = (i, kind = "live", bytes = 10) => ({ productId: 1000 + i, sku: `B${i}`, kind, name: `n${i}`, itemIdGoc: 5000 + i, bytes, durationSec: 12 });
@@ -113,7 +115,7 @@ test("content chỉ được giao việc khi background xác nhận: sai tab / U
   assert.deepEqual(await fresh.hello({ tabId: 1, url: urlOf(jobs[0]) }), { action: "none" });   // không có lượt nào → không giao việc
 });
 
-test("VÒNG ĐỜI ĐỦ: 3 SP (đang bán, bản nháp, đang bán) → mỗi SP nghỉ 3–6 giây rồi mới sang trang kế → hết hàng đợi: về /portal/product/list/all → content đồng bộ Hub → báo cáo 'Đã gắn 3, lỗi 0, bỏ qua 1' → nhả khoá; báo cáo còn sau khi chuyển trang", async () => {
+test("VÒNG ĐỜI ĐỦ: 3 SP (đang bán, bản nháp, đang bán) → mỗi SP nghỉ 10–20 giây rồi mới sang trang kế → hết hàng đợi: về /portal/product/list/all → content đồng bộ Hub → báo cáo 'Đã gắn 3, lỗi 0, bỏ qua 1' → nhả khoá; báo cáo còn sau khi chuyển trang", async () => {
   const env = mkEnv({ random: () => 0.5 });
   const jobs = [job(1, "live"), job(2, "draft"), job(3, "live")];
   const runner = await begin(env, jobs);
@@ -122,12 +124,12 @@ test("VÒNG ĐỜI ĐỦ: 3 SP (đang bán, bản nháp, đang bán) → mỗi S
   const mid = await runner.status();
   assert.equal(mid.phase, "pausing");
   assert.equal(env.navs.length, 1);                                                   // chưa sang SP kế trong lúc nghỉ
-  await env.advance(2999);
+  await env.advance(14_999);
   assert.equal(env.navs.length, 1);
-  await env.advance(1500 + 400);                                                      // nghỉ = 3000 + floor(0.5 × 3001) = 4500 ms
+  await env.advance(1 + 400);                                                         // nghỉ = 10000 + floor(0.5 × 10001) = 15000 ms
   assert.deepEqual(env.navs.at(-1), [1, "https://banhang.shopee.vn/portal/product/unpublished/1002"]);
   await doJob(runner, 1, jobs);
-  await env.advance(6400);
+  await env.advance(20_400);
   assert.deepEqual(env.navs.at(-1), [1, "https://banhang.shopee.vn/portal/product/1003"]);
   const last = await doJob(runner, 2, jobs);
   assert.equal(last.finished, true);
@@ -198,7 +200,7 @@ test("3 SP LỖI LIÊN TIẾP thì tự dừng 'nghi giao diện Shopee đổi';
   for (let i = 0; i < 3; i++) {
     const r = await doJob(runner, i, jobs, { status: "failed", reason: `lỗi ${i}`, save: false });
     assert.equal(r.finished, i === 2);
-    if (i < 2) await env.advance(6400);
+    if (i < 2) await env.advance(30_400);
   }
   const st = await runner.status();
   assert.equal(st.active, false);
@@ -215,7 +217,7 @@ test("3 SP LỖI LIÊN TIẾP thì tự dừng 'nghi giao diện Shopee đổi';
   for (let i = 0; i < 6; i++) {
     const r = await doJob(r2, i, jobs, { status: seq[i], reason: "x", save: false });
     assert.equal(r.finished, i === 5, `i=${i}`);
-    await env2.advance(6400);
+    await env2.advance(30_400);
   }
   // lỗi, lỗi, skipped, lỗi → skipped không xoá bộ đếm → dừng ở SP thứ 4
   const env3 = mkEnv();
@@ -224,7 +226,7 @@ test("3 SP LỖI LIÊN TIẾP thì tự dừng 'nghi giao diện Shopee đổi';
   for (let i = 0; i < 4; i++) {
     const r = await doJob(r3, i, jobs, { status: seq3[i], reason: "x", save: false });
     assert.equal(r.finished, i === 3, `skipped i=${i}`);
-    await env3.advance(6400);
+    await env3.advance(30_400);
   }
   assert.match((await r3.status()).report.text, /3 SP lỗi liên tiếp/);
 });
@@ -234,7 +236,7 @@ test("shop đổi giữa lượt → dừng ngay (không sang SP kế), KHÔNG �
   const jobs = [job(1), job(2), job(3)];
   const runner = await begin(env, jobs);
   await doJob(runner, 0, jobs);                                                        // đã gắn 1 (có thể đồng bộ) rồi mới đổi shop
-  await env.advance(6400);
+  await env.advance(30_400);
   const r = await doJob(runner, 1, jobs, { status: "failed", reason: "shop đã đổi giữa lượt (kế hoạch 7, bây giờ 8)", shopChanged: true, save: false });
   assert.equal(r.finished, true);
   await env.advance(1000);
@@ -292,7 +294,7 @@ test("chuyển bytes theo mẩu ≤ 1 MB: fileInfo / fileChunk ghép lại đún
   assert.deepEqual(env.appCalls, [[7, 5001]]);                                          // một lần tải cho cả info + 3 mẩu + các lần hỏi lại
   // SP kế: tải lại file của SP đó (bộ nhớ đệm không giữ file cũ)
   await runner.result({ tabId: 1, index: 0, status: "attached" });
-  await env.advance(6400);
+  await env.advance(30_400);
   await runner.hello({ tabId: 1, url: urlOf(jobs[1]) });
   await runner.fileInfo({ tabId: 1, index: 1 });
   assert.deepEqual(env.appCalls, [[7, 5001], [7, 5002]]);
@@ -329,7 +331,7 @@ test("SERVICE WORKER BỊ TẮT rồi dậy (runner mới, CÙNG store + khoá):
   env.timers.length = 0;                                                               // lại chết đúng lúc đang nghỉ giữa hai SP
   const c = env.make();
   await c.resume();
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.deepEqual(env.navs.at(-1), [1, "https://banhang.shopee.vn/portal/product/unpublished/1002"]);
   assert.equal((await c.status()).phase, "navigating");
   const w = await c.hello({ tabId: 1, url: urlOf(jobs[1]) });
@@ -340,7 +342,7 @@ test("SERVICE WORKER BỊ TẮT rồi dậy (runner mới, CÙNG store + khoá):
   const d = env.make();
   await d.resume();
   await d.result({ tabId: 1, index: 1, status: "attached" });
-  await env.advance(6400);
+  await env.advance(30_400);
   env.timers.length = 0;
   const e = env.make();
   await e.resume();
@@ -423,14 +425,14 @@ test("canh trang: tab không tới trang sửa trong 60 giây → SP đó lỗi 
   await env.advance(NAV_WATCH_MS);
   let st = await runner.status();
   assert.deepEqual([st.failed, st.phase], [1, "pausing"]);
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.deepEqual(env.navs.at(-1), [1, "https://banhang.shopee.vn/portal/product/1002"]);
   await runner.hello({ tabId: 1, url: urlOf(jobs[1]) });                                    // lần này trang tới được: watchdog cũ không được phá
   await env.advance(NAV_WATCH_MS + 1000);
   st = await runner.status();
   assert.deepEqual([st.phase, st.index, st.failed], ["working", 1, 1]);
   await runner.result({ tabId: 1, index: 1, status: "attached", clicked: true });
-  await env.advance(6400);
+  await env.advance(30_400);
   await runner.hello({ tabId: 1, url: urlOf(jobs[2]) });
   await runner.result({ tabId: 1, index: 2, status: "skipped", reason: "đã có video" });
   assert.equal((await runner.status()).phase, "returning");
@@ -478,9 +480,9 @@ test("danh sách chép: 'errors' / 'skipped' dựng được cả khi đang ch�
   const live = await runner.labels({ which: "errors" });
   assert.deepEqual([live.ok, live.lines], [true, ["B1\tkhông thấy nút"]]);
   assert.deepEqual((await runner.labels({ which: "skipped" })).lines, ["S1\tkhông có SKU"]);
-  await env.advance(6400);
+  await env.advance(30_400);
   await doJob(runner, 1, jobs, { status: "failed", reason: "b", save: false });
-  await env.advance(6400);
+  await env.advance(30_400);
   await doJob(runner, 2, jobs, { status: "failed", reason: "c", save: false });
   assert.equal((await runner.status()).active, false);
   assert.deepEqual((await runner.labels({ which: "errors" })).lines, ["B1\tkhông thấy nút", "B2\tb", "B3\tc"]);
@@ -529,13 +531,13 @@ test("working: HELLO từ ĐÚNG tab nhưng URL không phải SP đang làm (dan
   assert.deepEqual([st.failed, st.phase, st.index], [1, "pausing", 0]);
   assert.match((await runner.labels({ which: "errors" })).lines[0], /^B1\ttrang bị chuyển đi giữa chừng \(đang ở \/portal\/product\/list\/all\)$/);
   assert.deepEqual(await runner.result({ tabId: 1, index: 0, status: "attached" }), { ok: true, ignored: true });   // tin muộn của content cũ bị bỏ qua
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.deepEqual(env.navs.at(-1), [1, urlOf(jobs[1])]);                                                  // đi tiếp sang SP kế
   await runner.hello({ tabId: 1, url: urlOf(jobs[1]) });
   assert.deepEqual(await runner.hello({ tabId: 1, url: urlOf(jobs[2]) }), { action: "none", active: true });   // SP khác (không phải SP đang làm)
   assert.equal((await runner.status()).failed, 2);
   // saving: URL nào cũng 'verify' (lưu xong Shopee tự chuyển trang)
-  await env.advance(6400);
+  await env.advance(30_400);
   await runner.hello({ tabId: 1, url: urlOf(jobs[2]) });
   await runner.phase({ tabId: 1, index: 2, phase: "saving", savedProductId: 4652 });
   const v = await runner.hello({ tabId: 1, url: LIST });
@@ -621,15 +623,15 @@ test("'chưa xác minh' (bản nháp đã bấm Hiển thị, chưa kiểm đư�
   for (let i = 0; i < 5; i++) {                                                                              // 5 bản nháp liên tiếp chưa xác minh: lượt vẫn chạy tiếp
     const r = await doJob(runner, i, jobsD, { status: "unverified", reason: "đã bấm Hiển thị, chưa xác minh được video", clicked: true });
     assert.equal(r.finished, false, `i=${i}`);
-    await env.advance(6400);
+    await env.advance(30_400);
   }
   const st = await runner.status();
   assert.deepEqual([st.active, st.failed, st.unverified], [true, 0, 5]);                                      // KHÔNG được ghi là lỗi
   assert.match(st.text, /lỗi 0, bỏ qua 1, chưa xác minh 5/);
   assert.equal((await doJob(runner, 5, jobsD, { status: "failed", reason: "x", save: false })).finished, false);
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.equal((await doJob(runner, 6, jobsD, { status: "unverified", reason: "y", clicked: true })).finished, false);   // xen giữa không xoá bộ đếm lỗi
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.equal((await doJob(runner, 7, jobsD, { status: "failed", reason: "z", save: false })).finished, true);          // SP cuối: hết hàng đợi (chỉ 2 lỗi thật)
   const fin = await runner.status();
   assert.equal(fin.active, true);                                                                            // đã bấm Hiển thị → còn bước đồng bộ cuối
@@ -652,7 +654,7 @@ test("'chưa xác minh' (bản nháp đã bấm Hiển thị, chưa kiểm đư�
   for (let i = 0; i < seq.length; i++) {
     const r = await doJob(r2, i, jobs2, { status: seq[i], reason: "r", save: false });
     assert.equal(r.finished, i === 3, `i=${i}`);
-    await env2.advance(6400);
+    await env2.advance(30_400);
   }
   assert.match((await r2.status()).report.text, /Dừng: 3 SP lỗi liên tiếp/);
 
@@ -663,7 +665,7 @@ test("'chưa xác minh' (bản nháp đã bấm Hiển thị, chưa kiểm đư�
   for (let i = 0; i < 3; i++) {
     const r = await doJob(r3, i, jobs3, { status: "unverified", reason: "r", save: false });
     assert.equal(r.finished, i === 2, `live i=${i}`);
-    await env3.advance(6400);
+    await env3.advance(30_400);
   }
   assert.match((await r3.status()).report.text, /lỗi 3/);
 });
@@ -753,13 +755,13 @@ test("TRẦN CỨNG mỗi SP (12 phút kể từ lúc vào working): trang vẫn
   assert.match(errs[0], /^B1\tquá thời gian một SP \(12 phút kể từ lúc bắt đầu làm\)$/);
   assert.equal((await runner.beat({ tabId: 1, index: 0 })).ok, false);                                    // tiếp tục ok:false
   assert.deepEqual(await runner.result({ tabId: 1, index: 0, status: "attached" }), { ok: true, ignored: true });   // kết quả muộn của bước cũ bị bỏ qua
-  await env.advance(6400);
+  await env.advance(30_400);
   assert.deepEqual(env.navs.at(-1), [1, urlOf(jobs[1])]);                                                  // đi tiếp SP kế
   // trần tính LẠI cho SP kế (từ lúc nó vào working); 3 SP liên tiếp chạm trần → tự dừng
   for (const idx of [1, 2]) {
     await runner.hello({ tabId: 1, url: urlOf(jobs[idx]) });
     for (let i = 0; i < 74; i++) { await env.advance(HEARTBEAT_MS); await runner.beat({ tabId: 1, index: idx }); }
-    await env.advance(6400);
+    await env.advance(30_400);
   }
   const fin = await runner.status();
   assert.equal(fin.active, false);
@@ -914,4 +916,462 @@ test("trần 12 phút tính từ lúc SP VÀO working (HELLO nhận việc), kh�
   assert.equal((await runner.status()).phase, "working");
   await env.advance(HEARTBEAT_MS * 2);
   assert.equal((await runner.beat({ tabId: 1, index: 0 })).ok, false);                                     // 730 giây kể từ working: hết trần
+});
+
+test("SP báo 'attached' → id được nhớ theo shop (known.add); 'failed' / 'skipped' thì không", async () => {
+  const env = mkEnv();
+  const added = [];
+  const jobs = [job(1), job(2), job(3)];
+  const runner = env.make({ add: async (shopId, ids) => { added.push([shopId, ids]); } });
+  assert.equal((await runner.start({ tabId: 1, plan: planOf(jobs) })).ok, true);
+  await env.advance(400);
+  await doJob(runner, 0, jobs, { status: "attached" });
+  await env.advance(30_400);
+  await doJob(runner, 1, jobs, { status: "failed", reason: "x" });
+  await env.advance(30_400);
+  await doJob(runner, 2, jobs, { status: "skipped", reason: "y" });
+  assert.deepEqual(added, [[7, [1001]]]);
+});
+
+// ── nghỉ ngẫu nhiên 10–20 giây giữa hai SP ──
+test("nghỉ giữa hai SP ngẫu nhiên trong [10000, 20000] ms sau 'attached' / 'failed' / 'unverified'; SP 'skipped' không nghỉ (0)", async () => {
+  const pauseOf = async (random, kind, status, reason = null) => {
+    const env = mkEnv({ random });
+    const jobs = [job(1, kind), job(2, kind)];
+    const runner = await begin(env, jobs);
+    const t0 = env.clock.t;
+    await doJob(runner, 0, jobs, { status, reason });
+    const run = env.kv.get(RUN_KEY);
+    return { phase: run.phase, delay: run.nextAt - t0, env };
+  };
+  for (const [kind, status, reason] of [["live", "attached"], ["live", "failed", "x"], ["draft", "unverified", "y"]]) {
+    for (const [rnd, want] of [[() => 0, 10_000], [() => 0.5, 15_000], [() => 0.999999999, 20_000]]) {
+      const p = await pauseOf(rnd, kind, status, reason);
+      assert.equal(p.phase, "pausing", status);
+      assert.equal(p.delay, want, `${status} ${want}`);
+      assert.ok(p.delay >= core.VIDEO.pauseMinMs && p.delay <= core.VIDEO.pauseMaxMs);
+    }
+  }
+  assert.deepEqual([core.VIDEO.pauseMinMs, core.VIDEO.pauseMaxMs], [10_000, 20_000]);
+  const sk = await pauseOf(() => 0.5, "live", "skipped", "đã có video");
+  assert.equal(sk.delay, 0);
+});
+
+test("đang nghỉ: dòng tiến độ bắt đầu 'Đang tạm nghỉ giữa các SP (còn N giây) — SP kế: k/tổng', đếm lùi, và biến mất khi SP kế bắt đầu", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const jobs = [job(1), job(2), job(3)];
+  const runner = await begin(env, jobs);
+  await doJob(runner, 0, jobs);
+  let st = await runner.status();
+  assert.equal(st.phase, "pausing");
+  assert.ok(st.text.startsWith("Đang tạm nghỉ giữa các SP (còn 10 giây) — SP kế: 2/3"), st.text);
+  assert.match(st.text, /đã gắn 1, lỗi 0/);
+  await env.advance(4_000);
+  st = await runner.status();
+  assert.ok(st.text.startsWith("Đang tạm nghỉ giữa các SP (còn 6 giây) — SP kế: 2/3"), st.text);
+  await env.advance(6_400);
+  st = await runner.status();
+  assert.equal(st.phase, "navigating");
+  assert.equal(st.text.includes("Đang tạm nghỉ"), false, st.text);
+});
+
+test("báo thức dự phòng: vào nghỉ thì đặt chrome.alarms ở max(giờ sang SP kế, +30 giây); tới giờ (hoặc dừng) thì xoá; báo thức lỗi không làm hỏng lượt", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const jobs = [job(1), job(2)];
+  const runner = await begin(env, jobs);
+  const t0 = env.clock.t;
+  await doJob(runner, 0, jobs);
+  const sets = env.alarmCalls.filter((c) => c[0] === "set");
+  assert.deepEqual(sets.at(-1), ["set", ALARM_NAME, t0 + 30_000]);                       // nghỉ 10 giây nhưng báo thức không sớm hơn 30 giây
+  await env.advance(20_400);                                                              // timer (đường chính) chạy trước → sang SP kế, báo thức bị xoá
+  assert.deepEqual(env.navs.at(-1), [1, urlOf(jobs[1])]);
+  assert.deepEqual(env.alarmCalls.at(-1), ["clear", ALARM_NAME]);
+  // alarms.set ném lỗi → vẫn nghỉ + sang SP kế bình thường
+  const env2 = mkEnv({ random: () => 0 });
+  const mk = createVideoRunner({ store: env2.store, lock: env2.lock, app: env2.app, navigate: async (tabId, url) => { env2.navs.push([tabId, url]); }, now: () => env2.clock.t, random: () => 0,
+    setTimer: (fn, ms) => { const h = { fn, due: env2.clock.t + ms, done: false }; env2.timers.push(h); return h; }, clearTimer: (h) => { if (h) h.done = true; },
+    alarms: { set: async () => { throw new Error("boom"); }, clear: () => { throw new Error("boom2"); } } });
+  await mk.start({ tabId: 1, plan: planOf(jobs) });
+  await env2.advance(400);
+  await doJob(mk, 0, jobs);
+  await env2.advance(20_400);
+  assert.deepEqual(env2.navs.at(-1), [1, urlOf(jobs[1])]);
+});
+
+test("service worker bị tắt LÚC ĐANG NGHỈ (mất timer): runner mới resume() hẹn lại đúng phần còn lại rồi sang SP kế; nghỉ dài nhất (20 giây) không bị coi là 'lượt im' (ngưỡng 3 phút)", async () => {
+  const env = mkEnv({ random: () => 0.999999999 });                                      // nghỉ 20 000 ms
+  const jobs = [job(1), job(2)];
+  const runner = await begin(env, jobs);
+  await doJob(runner, 0, jobs);
+  await env.advance(12_000);
+  env.timers.length = 0;                                                                  // service worker chết: mọi hẹn giờ mất
+  const woke = env.make();                                                                // dậy lại (do báo thức / tin nhắn) — cùng store + khoá
+  const navsBefore = env.navs.length;
+  await woke.resume();
+  assert.equal((await woke.status()).phase, "pausing");                                   // chưa tới giờ: vẫn nghỉ
+  await env.advance(7_999);
+  assert.equal(env.navs.length, navsBefore);
+  await env.advance(1 + 400);                                                             // còn lại 20000 − 12000 = 8000 ms
+  assert.deepEqual(env.navs.at(-1), [1, urlOf(jobs[1])]);
+  // dậy trễ HƠN giờ sang SP kế (báo thức tới muộn vài giây): sang SP kế ngay
+  const env2 = mkEnv({ random: () => 0.999999999 });
+  const r2 = await begin(env2, jobs);
+  await doJob(r2, 0, jobs);
+  env2.timers.length = 0;
+  env2.clock.t += 35_000;
+  const late = env2.make();
+  assert.equal((await late.status()).active, true);                                       // 35 giây không có tin từ trang: KHÔNG bị ngắt (STALL_MS)
+  assert.equal((await late.status()).phase, "pausing");
+  await late.resume();
+  await env2.advance(400);
+  assert.deepEqual(env2.navs.at(-1), [1, urlOf(jobs[1])]);
+  assert.ok(STALL_MS >= 3 * core.VIDEO.pauseMaxMs);
+});
+
+// ───────────────────────── Tự chạy tiếp các đợt (autoContinue) ─────────────────────────
+const SYNC_OK = { ok: true, text: "✓ sync" };
+/** Bắt đầu lượt TỰ CHẠY (user tick ô) với `jobs`; remaining = số SP chưa kiểm mà kế hoạch báo. */
+const beginChain = async (env, jobs, { remaining = 5, autoContinue = true, tab = 1, random } = {}) => {
+  const runner = env.make();
+  const r = await runner.start({ tabId: tab, plan: { ...planOf(jobs), remaining }, autoContinue });
+  assert.equal(r.ok, true, r.error);
+  await env.advance(400);
+  return runner;
+};
+/** Làm hết các SP của đợt hiện tại (trạng thái cho từng SP), về danh sách, đồng bộ Hub. Trả kết quả của synced(). */
+const finishBatch = async (env, runner, jobs, statuses = null) => {
+  for (let i = 0; i < jobs.length; i++) {
+    const st = statuses?.[i] ?? "attached";
+    await doJob(runner, i, jobs, { status: st, reason: st === "failed" ? `lỗi ${i}` : null, save: st === "attached" });
+    if (i < jobs.length - 1) await env.advance(20_400);
+  }
+  await env.advance(400);
+  const h = await runner.hello({ tabId: 1, url: LIST });
+  if (h.action !== "sync") return { skippedSync: true, hello: h };
+  return runner.synced({ tabId: 1, ...SYNC_OK });
+};
+const planNext = (jobs, { remaining = 0, skipped = [], shopId = 7 } = {}) => ({ shopId, shopName: "shop7", items: jobs, skipped, remaining });
+
+test("CHUỖI: đợt xong + remaining > 0 → nghỉ 60–120 giây ('Đang tạm nghỉ trước đợt kế (còn N giây) — đợt 2'), giữ khoá, đặt báo thức; hết nghỉ → planning; content báo kế hoạch → đợt 2 chạy KHÔNG cần xác nhận; hết (remaining 0) → báo cáo TỔNG 'Đợt 1–2'", async () => {
+  const env = mkEnv({ random: () => 0.5 });
+  const b1 = [job(1), job(2)];
+  const runner = await beginChain(env, b1, { remaining: 3 });
+  const done1 = await finishBatch(env, runner, b1);
+  assert.deepEqual([done1.ok, done1.report, done1.continuing], [true, null, true]);       // chưa có báo cáo cuối: lượt còn tiếp
+  const st = await runner.status();
+  assert.deepEqual([st.active, st.phase], [true, "batchPause"]);
+  assert.match(st.text, /^Đang tạm nghỉ trước đợt kế \(còn 90 giây\) — đợt 2; đã gắn 2, lỗi 0, bỏ qua 1/);   // 60000 + floor(0.5 × 60001) = 90000 ms
+  assert.equal((await env.lock.status()).kind, "attachVideo");                           // vẫn giữ khoá giữa hai đợt
+  assert.ok(env.alarmCalls.some((c) => c[0] === "set" && c[1] === ALARM_NAME));           // báo thức dự phòng đánh thức service worker
+  await env.advance(30_000);
+  assert.match((await runner.status()).text, /còn 60 giây\) — đợt 2/);                   // đếm lùi
+  await env.advance(59_999);
+  assert.equal((await runner.status()).phase, "batchPause");
+  await env.advance(1);
+  const pl = await runner.status();
+  assert.equal(pl.phase, "planning");
+  assert.deepEqual([pl.chain.batch, pl.chain.shopId, pl.chain.excludeIds.sort()], [1, 7, ["live:1001", "live:1002"]]);
+  assert.match(pl.text, /Đang đọc SP và lập kế hoạch đợt 2/);
+  const b2 = [job(3), job(4)];
+  const nb = await runner.nextBatch({ tabId: 1, plan: planNext(b2, { remaining: 0 }) });
+  assert.deepEqual([nb.ok, nb.total, nb.batch], [true, 2, 2]);
+  await env.advance(400);
+  assert.deepEqual(env.navs.at(-1), [1, urlOf(b2[0])]);                                  // sang SP đầu của đợt 2 ngay, không có panel xác nhận
+  assert.match((await runner.status()).text, /^Gắn video \(đợt 2\): SP 1\/2 — B3/);
+  const done2 = await finishBatch(env, runner, b2);
+  assert.equal(done2.ok, true);
+  const lines = done2.report.text.split("\n");
+  assert.equal(lines[0], "✓ Đợt 1–2: đã gắn 4, lỗi 0, bỏ qua 1");                          // tổng cộng dồn
+  assert.match(done2.report.text, /Đã chạy hết: không còn SP nào chưa kiểm\./);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("CHUỖI: ô KHÔNG tick (autoContinue false / thiếu) → chỉ MỘT đợt như trước dù remaining > 0: synced → báo cáo + nhả khoá, không nghỉ, không planning", async () => {
+  for (const autoContinue of [false, undefined]) {
+    const env = mkEnv();
+    const jobs = [job(1)];
+    const runner = env.make();
+    assert.equal((await runner.start({ tabId: 1, plan: { ...planOf(jobs), remaining: 9 }, ...(autoContinue === undefined ? {} : { autoContinue }) })).ok, true);
+    await env.advance(400);
+    const done = await finishBatch(env, runner, jobs);
+    assert.equal(done.report.text.split("\n")[0], "✓ Đã gắn 1, lỗi 0, bỏ qua 1");
+    assert.equal((await runner.status()).active, false);
+    assert.equal(await env.lock.status(), null);
+    assert.equal((await runner.nextBatch({ tabId: 1, plan: planNext([job(2)]) })).ok, false);   // không có chuỗi → bỏ qua
+    assert.equal((await runner.status()).chain, undefined);
+  }
+});
+
+test("CHUỖI dừng khi kế hoạch đợt kế KHÔNG còn SP: kết thúc bình thường (không ✗), báo cáo tổng + lý do, nhả khoá; đợt kế vẫn gộp danh sách bỏ qua", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const b1 = [job(1)];
+  const runner = await beginChain(env, b1, { remaining: 2 });
+  await finishBatch(env, runner, b1);
+  await env.advance(60_000);
+  assert.equal((await runner.status()).phase, "planning");
+  const end = await runner.nextBatch({ tabId: 1, plan: planNext([], { remaining: 0, skipped: [{ productId: 77, sku: "S77", name: "", kind: "live", reason: "đã có video" }] }) });
+  assert.deepEqual([end.ok, end.ended], [true, true]);
+  const rep = (await runner.status()).report;
+  assert.equal(rep.text.split("\n")[0], "✓ Đã gắn 1, lỗi 0, bỏ qua 2");                   // 1 SP bỏ qua của đợt 1 + 1 của kế hoạch cuối (một đợt thực tế → không có tiền tố 'Đợt')
+  assert.match(rep.text, /Đã chạy hết: lần lập kế hoạch cuối không còn SP nào cần gắn video\./);
+  assert.doesNotMatch(rep.text, /Dừng:/);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("CHUỖI dừng khi đợt gắn 0 mà có SP lỗi (toàn bộ lỗi): không chạy tiếp dù còn remaining — cả khi không cần đồng bộ (không gắn được gì) lẫn khi đã có SP clicked", async () => {
+  const env = mkEnv();
+  const b1 = [job(1), job(2)];
+  const runner = await beginChain(env, b1, { remaining: 50 });
+  const r = await finishBatch(env, runner, b1, ["failed", "failed"]);
+  assert.equal(r.skippedSync, true);                                                     // gắn 0, chưa bấm lưu: không cần đồng bộ → lượt đóng ngay
+  const st = await runner.status();
+  assert.equal(st.active, false);
+  assert.match(st.report.text, /^✗ Đã gắn 0, lỗi 2, bỏ qua 1/);
+  assert.match(st.report.text, /Dừng: đợt 1 không gắn được SP nào và có 2 SP lỗi — dừng, không chạy tiếp các đợt sau/);
+  assert.equal(await env.lock.status(), null);
+  await env.advance(300_000);
+  assert.equal(env.navs.filter((n) => n[1] === LIST).length >= 1, true);
+  assert.equal((await runner.status()).active, false);                                   // không có đợt 2 nào
+  // đợt đầu có attached thì KHÔNG phải 'toàn bộ lỗi' → vẫn chạy tiếp
+  const env2 = mkEnv();
+  const runner2 = await beginChain(env2, b1, { remaining: 50 });
+  const r2 = await finishBatch(env2, runner2, b1, ["attached", "failed"]);
+  assert.equal(r2.continuing, true);
+  assert.equal((await runner2.status()).phase, "batchPause");
+});
+
+test("CHUỖI: SP đã làm ở đợt trước (lỗi / bỏ qua / chưa xác minh / gắn được) nằm trong excludeIds của lần lập kế hoạch kế — SP lỗi vĩnh viễn không bị lập lại; cộng dồn qua nhiều đợt; bấm tay lượt mới không có danh sách này", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const b1 = [job(1), job(2), job(3, "draft")];
+  const runner = await beginChain(env, b1, { remaining: 9 });
+  // SP 1 lỗi, SP 2 attached, SP 3 (bản nháp) chưa xác minh
+  await doJob(runner, 0, b1, { status: "failed", reason: "hỏng", save: false });
+  await env.advance(20_400);
+  await doJob(runner, 1, b1);
+  await env.advance(20_400);
+  await doJob(runner, 2, b1, { status: "unverified", reason: "chưa kiểm được" });
+  await env.advance(400);
+  await runner.hello({ tabId: 1, url: LIST });
+  assert.equal((await runner.synced({ tabId: 1, ...SYNC_OK })).continuing, true);
+  await env.advance(60_000);
+  const p1 = await runner.status();
+  assert.deepEqual(p1.chain.excludeIds.sort(), ["draft:1003", "live:1001", "live:1002"]);
+  const b2 = [job(4), job(5)];
+  await runner.nextBatch({ tabId: 1, plan: planNext(b2, { remaining: 4 }) });
+  await env.advance(400);
+  await finishBatch(env, runner, b2, ["failed", "attached"]);
+  await env.advance(60_000);
+  const p2 = await runner.status();
+  assert.deepEqual([p2.phase, p2.chain.batch], ["planning", 2]);
+  assert.deepEqual(p2.chain.excludeIds.sort(), ["draft:1003", "live:1001", "live:1002", "live:1004", "live:1005"]);   // cộng dồn đợt 1 + đợt 2
+  assert.deepEqual((await runner.labels({ which: "errors" })).lines.sort(), ["B1\thỏng", "B4\tlỗi 0"]);           // 'Chép lỗi' = lỗi của MỌI đợt
+  // lượt tay mới (không chuỗi) không mang danh sách loại trừ
+  await runner.stop();
+  const fresh = await beginChain(env, [job(1)], { remaining: 1, autoContinue: false });
+  assert.equal((await fresh.status()).chain, null);
+});
+
+test("CHUỖI trần 30 đợt: đủ VIDEO.maxBatches đợt thì dừng dù còn remaining; báo cáo 'Đợt 1–30' + lý do trần; không đợt 31", async () => {
+  assert.equal(core.VIDEO.maxBatches, 30);
+  const env = mkEnv({ random: () => 0 });
+  let jobs = [job(1)];
+  const runner = await beginChain(env, jobs, { remaining: 1 });
+  let last;
+  for (let b = 1; b <= 30; b++) {
+    last = await finishBatch(env, runner, jobs);
+    if (b === 30) break;
+    assert.equal(last.continuing, true, `đợt ${b}`);
+    await env.advance(60_000);
+    assert.equal((await runner.status()).phase, "planning", `đợt ${b}`);
+    jobs = [job(b + 1)];
+    assert.equal((await runner.nextBatch({ tabId: 1, plan: planNext(jobs, { remaining: 1 }) })).ok, true);
+    await env.advance(400);
+  }
+  assert.equal(last.report.text.split("\n")[0], "✗ Đợt 1–30: đã gắn 30, lỗi 0, bỏ qua 1");
+  assert.match(last.report.text, /Dừng: đã chạy 30 đợt \(trần 30 đợt\)/);
+  assert.equal((await runner.status()).active, false);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("CHUỖI: Dừng lúc NGHỈ giữa hai đợt → dừng ngay (không planning, không đợt kế), báo cáo tổng + 'đã dừng theo yêu cầu', nhả khoá, hẹn giờ / báo thức bị xoá; nextBatch muộn bị bỏ qua", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const b1 = [job(1)];
+  const runner = await beginChain(env, b1, { remaining: 4 });
+  await finishBatch(env, runner, b1);
+  assert.equal((await runner.status()).phase, "batchPause");
+  env.alarmCalls.length = 0;
+  const s = await runner.stop();
+  assert.deepEqual([s.ok, s.text], [true, "Đã dừng."]);
+  const st = await runner.status();
+  assert.equal(st.active, false);
+  assert.match(st.report.text, /✗ Đã gắn 1, lỗi 0, bỏ qua 1\nDừng: đã dừng theo yêu cầu/);
+  assert.equal(await env.lock.status(), null);
+  assert.ok(env.alarmCalls.some((c) => c[0] === "clear"));
+  const navsBefore = env.navs.length;
+  await env.advance(300_000);
+  assert.equal(env.navs.length, navsBefore);                                             // hết giờ nghỉ cũng không làm gì
+  assert.deepEqual(await runner.nextBatch({ tabId: 1, plan: planNext([job(2)]) }), { ok: false, ignored: true });
+  assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, false);
+});
+
+test("CHUỖI: Dừng lúc đang LẬP KẾ HOẠCH đợt kế → dừng ngay; BEAT {chain} sau đó trả ok:false (content huỷ việc đọc); kế hoạch báo muộn bị bỏ qua", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const b1 = [job(1)];
+  const runner = await beginChain(env, b1, { remaining: 4 });
+  await finishBatch(env, runner, b1);
+  await env.advance(60_000);
+  assert.equal((await runner.status()).phase, "planning");
+  assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, true);                 // đang lập kế hoạch: BEAT ok
+  assert.equal((await runner.beat({ tabId: 2, chain: true })).ok, false);                // tab khác
+  assert.equal((await runner.stop()).ok, true);
+  assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, false);
+  assert.deepEqual(await runner.nextBatch({ tabId: 1, plan: planNext([job(2)]) }), { ok: false, ignored: true });
+  const rep = (await runner.status()).report;
+  assert.match(rep.text, /Dừng: đã dừng theo yêu cầu/);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("CHUỖI: bấm Dừng lúc đợt vừa xong đang đồng bộ Hub (returning / syncing) → đồng bộ nốt rồi KHÔNG chạy đợt kế; Dừng giữa đợt (đang làm SP) cũng không bao giờ chạy tiếp", async () => {
+  const env = mkEnv();
+  const b1 = [job(1)];
+  const runner = await beginChain(env, b1, { remaining: 4 });
+  await doJob(runner, 0, b1);
+  assert.equal((await runner.status()).phase, "returning");
+  const s = await runner.stop();
+  assert.match(s.text, /xong sẽ không chạy đợt kế/);
+  await env.advance(400);
+  await runner.hello({ tabId: 1, url: LIST });
+  const done = await runner.synced({ tabId: 1, ...SYNC_OK });
+  assert.equal(done.continuing, undefined);
+  assert.match(done.report.text, /Dừng: đã dừng theo yêu cầu/);
+  // Dừng khi đang làm SP của đợt 1 (nhiều SP)
+  const env2 = mkEnv();
+  const jobs = [job(1), job(2)];
+  const r2 = await beginChain(env2, jobs, { remaining: 4 });
+  await r2.hello({ tabId: 1, url: urlOf(jobs[0]) });
+  await r2.stop();
+  await r2.result({ tabId: 1, index: 0, status: "attached", clicked: true });
+  await env2.advance(400);
+  await r2.hello({ tabId: 1, url: LIST });
+  const fin = await r2.synced({ tabId: 1, ...SYNC_OK });
+  assert.equal(fin.continuing, undefined);
+  assert.equal((await r2.status()).active, false);
+});
+
+test("CHUỖI dừng khi đợt kết thúc bất thường (3 SP lỗi liên tiếp / shop đổi / mất khoá / tab đóng): không nghỉ, không đợt kế, báo cáo tổng + lý do", async () => {
+  // shop đổi giữa đợt
+  const env = mkEnv();
+  const jobs = [job(1), job(2)];
+  const runner = await beginChain(env, jobs, { remaining: 4 });
+  await doJob(runner, 0, jobs, { status: "failed", reason: "shop đổi", shopChanged: true });
+  const st = await runner.status();
+  assert.equal(st.active, false);
+  assert.match(st.report.text, /Dừng: shop đã đổi giữa lượt/);
+  // 3 lỗi liên tiếp
+  const env2 = mkEnv();
+  const js = [job(1), job(2), job(3), job(4)];
+  const r2 = await beginChain(env2, js, { remaining: 4 });
+  for (let i = 0; i < 3; i++) { await doJob(r2, i, js, { status: "failed", reason: "x", save: false }); await env2.advance(20_400); }
+  assert.equal((await r2.status()).active, false);
+  assert.match((await r2.status()).report.text, /3 SP lỗi liên tiếp/);
+  // tab đóng giữa lượt khi đang nghỉ giữa hai đợt
+  const env3 = mkEnv({ random: () => 0 });
+  const r3 = await beginChain(env3, [job(1)], { remaining: 3 });
+  await finishBatch(env3, r3, [job(1)]);
+  await r3.tabClosed(1);
+  const s3 = await r3.status();
+  assert.equal(s3.active, false);
+  assert.match(s3.report.text, /tab Seller Centre đã bị đóng/);
+  assert.equal(await env3.lock.status(), null);
+});
+
+test("CHUỖI: kế hoạch đợt kế lỗi (app không trả lời / 429 hết lượt…) → dừng kèm lý do; shop trong tab khác shop của chuỗi → dừng, không gắn gì; kế hoạch sai dạng → dừng", async () => {
+  const mk = async () => {
+    const env = mkEnv({ random: () => 0 });
+    const runner = await beginChain(env, [job(1)], { remaining: 3 });
+    await finishBatch(env, runner, [job(1)]);
+    await env.advance(60_000);
+    assert.equal((await runner.status()).phase, "planning");
+    return { env, runner };
+  };
+  const a = await mk();
+  assert.equal((await a.runner.nextBatch({ tabId: 1, error: "Chưa mở app Shopee Upload / sai cổng" })).ended, true);
+  assert.match((await a.runner.status()).report.text, /Dừng: không lập được kế hoạch đợt 2: Chưa mở app Shopee Upload \/ sai cổng/);
+  assert.equal(await a.env.lock.status(), null);
+  const b = await mk();
+  await b.runner.nextBatch({ tabId: 1, plan: planNext([job(2)], { shopId: 8 }) });
+  const rb = (await b.runner.status()).report.text;
+  assert.match(rb, /Dừng: shop trong tab \(shop_id 8\) khác shop của lượt \(shop_id 7\)/);
+  assert.equal(b.env.navs.some((n) => n[1] === urlOf(job(2))), false);                    // không động vào SP của shop khác
+  const c = await mk();
+  await c.runner.nextBatch({ tabId: 1, plan: { shopId: 7, items: [{ productId: 1 }], skipped: [] } });
+  assert.match((await c.runner.status()).report.text, /Dừng: kế hoạch đợt 2: kế hoạch có SP sai dạng/);
+  const d = await mk();
+  assert.deepEqual(await d.runner.nextBatch({ tabId: 9, plan: planNext([job(2)]) }), { ok: false, ignored: true });   // tab khác: bỏ qua
+  assert.equal((await d.runner.status()).phase, "planning");
+});
+
+test("CHUỖI sống sót khi SERVICE WORKER TẮT lúc nghỉ giữa hai đợt (mất timer): runner mới resume() hẹn lại đúng phần còn lại → planning; tắt lúc planning thì vẫn nhận kế hoạch; báo cáo cộng dồn còn nguyên", async () => {
+  const env = mkEnv({ random: () => 0.999999999 });                                       // nghỉ 120 000 ms
+  const b1 = [job(1)];
+  const runner = await beginChain(env, b1, { remaining: 3 });
+  await finishBatch(env, runner, b1);
+  await env.advance(50_000);
+  env.timers.length = 0;                                                                   // service worker chết: mọi hẹn giờ mất
+  const woke = env.make();
+  await woke.resume();
+  const mid = await woke.status();
+  assert.equal(mid.phase, "batchPause");
+  assert.match(mid.text, /Đang tạm nghỉ trước đợt kế \(còn 70 giây\) — đợt 2/);
+  await env.advance(69_999);
+  assert.equal((await woke.status()).phase, "batchPause");
+  await env.advance(1);
+  assert.equal((await woke.status()).phase, "planning");
+  env.timers.length = 0;                                                                   // chết lần nữa giữa lúc content đang lập kế hoạch
+  const woke2 = env.make();
+  await woke2.resume();
+  assert.equal((await woke2.status()).phase, "planning");
+  assert.equal((await woke2.beat({ tabId: 1, chain: true })).ok, true);
+  const b2 = [job(2)];
+  assert.equal((await woke2.nextBatch({ tabId: 1, plan: planNext(b2, { remaining: 0 }) })).ok, true);
+  await env.advance(400);
+  const done = await finishBatch(env, woke2, b2);
+  assert.equal(done.report.text.split("\n")[0], "✓ Đợt 1–2: đã gắn 2, lỗi 0, bỏ qua 1");
+  // dậy trễ hơn giờ hết nghỉ (báo thức tới muộn): sang planning ngay
+  const env2 = mkEnv({ random: () => 0 });
+  const r2 = await beginChain(env2, b1, { remaining: 3 });
+  await finishBatch(env2, r2, b1);
+  env2.timers.length = 0;
+  env2.clock.t += 100_000;
+  const late = env2.make();
+  assert.equal((await late.status()).phase, "batchPause");
+  await late.resume();
+  await env2.advance(10);
+  assert.equal((await late.status()).phase, "planning");
+});
+
+test("CHUỖI: trang danh sách chết giữa hai đợt (không BEAT {chain} quá 3 phút) → 'chuỗi tự chạy bị ngắt', nhả khoá; BEAT đều thì sống qua cả nghỉ lẫn lập kế hoạch dài", async () => {
+  const env = mkEnv({ random: () => 0.999999999 });
+  const runner = await beginChain(env, [job(1)], { remaining: 3 });
+  await finishBatch(env, runner, [job(1)]);
+  // BEAT 10 giây một lần suốt 120 giây nghỉ + 5 phút lập kế hoạch: không bị ngắt, khoá vẫn của lượt
+  for (let t = 0; t < 120 + 300; t += 10) { await env.advance(10_000); assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, true, `t=${t}`); }
+  assert.equal((await runner.status()).phase, "planning");
+  assert.equal((await env.lock.status()).kind, "attachVideo");
+  // ngừng BEAT: quá 3 phút → ngắt
+  await env.advance(STALL_MS + 5000);
+  const st = await runner.status();
+  assert.equal(st.active, false);
+  assert.match(st.report.text, /bị ngắt/);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("CHUỖI: BEAT {chain:true} chỉ nhận khi đang batchPause / planning đúng tab; ngoài ra ok:false", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const runner = await beginChain(env, [job(1)], { remaining: 3 });
+  assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, false);                // đang navigating
+  await finishBatch(env, runner, [job(1)]);
+  assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, true);                 // batchPause
+  assert.equal((await runner.beat({ tabId: 2, chain: true })).ok, false);
+  assert.equal((await env.make().beat({ tabId: 1, chain: true })).ok, true);              // runner khác (service worker mới) cùng store: vẫn nhận
 });

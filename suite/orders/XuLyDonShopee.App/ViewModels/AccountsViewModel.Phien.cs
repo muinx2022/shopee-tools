@@ -2636,6 +2636,7 @@ public partial class AccountsViewModel
     /// </summary>
     private Task DungMotTaiKhoanAsync(long accountId)
     {
+        HuyQuanLySp(accountId);   // Quản lý SP của tài khoản này (kể cả lúc còn chờ lượt xem cũ thoát — chưa có cửa sổ nào để đóng)
         // (0) Ghi tài khoản này vào tập "người dùng đã bảo dừng" — LUÔN LUÔN, bất kể lát cắt đang chạy thuộc ai
         //     (NẶNG-A, 04/09/2026). `TraHoSo` của lượt mượn đang bay (của chính nó hay của tài khoản khác) sẽ
         //     nhờ tập này mà KHÔNG mở lại đúng tài khoản này, nhưng VẪN mở lại các tài khoản khác cùng bị tạm dừng.
@@ -2897,6 +2898,7 @@ public partial class AccountsViewModel
     private void StopSelected()
     {
         var ids = Accounts.Where(r => r.IsSelected).Select(r => r.Id).ToList();
+        foreach (var idQl in ids) { HuyQuanLySp(idQl); }
         // Ghi ĐÚNG các tài khoản được tick vào tập "người dùng đã bảo dừng"; `TraHoSo` tự lọc theo từng tài
         // khoản (NẶNG-A, 04/09/2026). Tick một tài khoản chẳng liên quan tới lượt mượn thì vô hại: nó không nằm
         // trong `_dsTkDaDung` nên không ai đọc tới. Bản cờ-đơn trước đây: tick B (đang mượn) chặn luôn lượt chạy
@@ -2934,6 +2936,7 @@ public partial class AccountsViewModel
     [RelayCommand]
     private async Task StopAllAsync()
     {
+        HuyQuanLySp();
         // Chủ động dừng HẲN ⇒ không chạy lại check đơn (người dùng chốt 18/08/2026). Đặt TRƯỚC lượt đóng cửa sổ
         // vì chính lượt đó là chỗ TraHoSo chạy. "Tất cả" = mọi tài khoản đang bị tạm dừng bởi lượt mượn.
         _dsTkNguoiDungDungTay.UnionWith(_dsTkDaDung);
@@ -3034,6 +3037,7 @@ public partial class AccountsViewModel
     [RelayCommand]
     private void Stop()
     {
+        if (_editingId is long idQl) { HuyQuanLySp(idQl); }
         var wasBridge = _bridgeRunning;
 
         // Y1: "Dừng" là người dùng bảo dừng tài khoản đang xem ⇒ ghi vào tập "đã bảo dừng" TRƯỚC `TraHoSo` (nó là tài khoản mà một lượt chuyển giao / lượt mượn có thể đang chờ chạy lại)

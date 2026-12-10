@@ -166,19 +166,17 @@ public class MassUploadMapperTests
     }
 
     [Theory]
-    [InlineData(0, 100, 10, 10, 10, 1)]         // cân nặng 0
-    [InlineData(200, -1, 10, 10, 10, 1)]        // tồn kho âm
-    [InlineData(200, 1_000_000, 10, 10, 10, 1)] // tồn kho > 999.999
-    [InlineData(200, 100, -1, 10, 10, 1)]       // dài âm
-    [InlineData(200, 100, 10, -1, 10, 1)]       // rộng âm
-    [InlineData(200, 100, 10, 10, -1, 1)]       // cao âm
-    [InlineData(200, 100, 10, 10, 10, 0)]       // SP/file 0
-    public void Defaults_ngoai_khoang_la_loi_cau_hinh(int weight, int stock, int length, int width, int height, int perFile)
+    [InlineData(0, 100, 10, 10, 10)]         // cân nặng 0
+    [InlineData(200, -1, 10, 10, 10)]        // tồn kho âm
+    [InlineData(200, 1_000_000, 10, 10, 10)] // tồn kho > 999.999
+    [InlineData(200, 100, -1, 10, 10)]       // dài âm
+    [InlineData(200, 100, 10, -1, 10)]       // rộng âm
+    [InlineData(200, 100, 10, 10, -1)]       // cao âm
+    public void Defaults_ngoai_khoang_la_loi_cau_hinh(int weight, int stock, int length, int width, int height)
     {
         var d = Defaults with
         {
             WeightGrams = weight, StockPerVariation = stock, LengthCm = length, WidthCm = width, HeightCm = height,
-            ProductsPerFile = perFile,
         };
         Assert.Throws<ArgumentException>(() => MassUploadMapper.Map(OneTier([10_000]), d, AdvancedSchema, Resolve));
     }
@@ -186,7 +184,7 @@ public class MassUploadMapperTests
     [Fact]
     public void Defaults_bien_hop_le()
     {
-        var d = Defaults with { WeightGrams = 1, StockPerVariation = 999_999, LengthCm = 0, WidthCm = 0, HeightCm = 0, ProductsPerFile = 1 };
+        var d = Defaults with { WeightGrams = 1, StockPerVariation = 999_999, LengthCm = 0, WidthCm = 0, HeightCm = 0 };
         Assert.IsType<MassUploadProduct>(MassUploadMapper.Map(OneTier([10_000]), d, AdvancedSchema, Resolve));
     }
 
@@ -418,6 +416,47 @@ public class MassUploadMapperTests
             Assert.False(r.ContainsKey("ps_brand")); // để trống → Shopee tự điền No brand
         });
         Assert.Equal(100009, p.TopCategoryId);
+    }
+
+    [Fact]
+    public void Kenh_van_chuyen_Nhanh_va_Cong_Kenh_ghi_Bat_tren_moi_dong_kenh_khac_de_trong()
+    {
+        var p = MapOk(Fixture("pdp-2tang-8model.json"), AdvancedSchema);
+        Assert.Equal("Bật", MassUploadMapper.ChannelOnValue);
+        Assert.All(p.Rows, r =>
+        {
+            Assert.Equal("Bật", Cell(r, "channel_id.5001"));
+            Assert.Equal("Bật", Cell(r, "channel_id.5004"));
+            foreach (var other in new[] { "channel_id.5000", "channel_id.5012", "channel_id.50039", "channel_id.50052", "channel_id.50053" })
+                Assert.False(r.ContainsKey(other), other);
+        });
+    }
+
+    [Fact]
+    public void Ban_mau_thieu_cot_kenh_5004_thi_bo_qua_im_lang_va_van_ghi_duoc()
+    {
+        var dir = NewTempDir();
+        var tpl = ShiftColumnsTemplate(dir, 32, null); // bỏ channel_id.5004
+        var schema = TemplateSchema.Load(tpl);
+        var p = MapOk(Fixture("pdp-2tang-8model.json"), schema);
+        Assert.All(p.Rows, r =>
+        {
+            Assert.Equal("Bật", Cell(r, "channel_id.5001"));
+            Assert.False(r.ContainsKey("channel_id.5004"));
+        });
+        Assert.DoesNotContain(p.Warnings, w => w.Contains("channel"));
+        Assert.Single(MassUploadTemplateWriter.WriteFiles(tpl, schema, [p], dir, "kenh"));
+    }
+
+    [Fact]
+    public void Ban_mau_co_so_cung_co_cot_kenh_nen_ghi_Bat()
+    {
+        var p = MapOk(Fixture("pdp-1tang-70model-4capdm.json"), BasicSchema);
+        Assert.All(p.Rows, r =>
+        {
+            Assert.Equal("Bật", Cell(r, "channel_id.5001"));
+            Assert.Equal("Bật", Cell(r, "channel_id.5004"));
+        });
     }
 
     // ── Ngành / thuộc tính (bản mẫu nâng cao 100009 thật) ─────────────────────────────────────────────────────────────

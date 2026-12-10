@@ -27,7 +27,7 @@ namespace Shopee.Upload;
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject
 {
-    private const int MaxLogLines = 800;
+    internal const int MaxLogLines = 800;
 
     private readonly SellerAccountStore _store;
     private readonly Action<Action> _ui;
@@ -469,7 +469,7 @@ public sealed partial class MainViewModel : ObservableObject
         }
 
         var summary = PasswordImport.Summary(fileName, sheet, plan, result);
-        foreach (var line in summary.Split(Environment.NewLine)) Log($"{title}: {line}");
+        Log(summary.Split(Environment.NewLine).Select(line => $"{title}: {line}"));
         _prompts.ShowSummary(title, Redact(summary));
     }
 
@@ -544,7 +544,7 @@ public sealed partial class MainViewModel : ObservableObject
         var blocking = BlockingErrors(f, data, _store.Validate(data).Errors);
         if (blocking.Count > 0)
         {
-            foreach (var e in blocking) Log("Lỗi: " + e);
+            Log(blocking.Select(e => "Lỗi: " + e));
             BrowserStatus = Redact($"Không mở Brave — tài khoản đang có lỗi: {blocking[0]}");
             return;
         }
@@ -777,10 +777,20 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>Che mọi key Kiot / mật khẩu proxy ĐANG có trên form khỏi một chuỗi sắp hiện ra màn hoặc log.</summary>
     public string Redact(string text) => SecretText.Redact(text, SellerFormMapper.Secrets(Settings, Accounts));
     /// <summary>Thêm một dòng log (luồng UI). Che mọi key/mật khẩu đang có trên form.</summary>
-    public void Log(string message)
+    public void Log(string message) => Log([message]);
+
+    /// <summary>Thêm NHIỀU dòng log một lượt: che + gắn giờ + cắt về <see cref="MaxLogLines"/> một lần, rồi đặt <see cref="LogText"/> ĐÚNG MỘT LẦN
+    /// (mỗi lần đặt là dựng lại cả ô log + cuộn xuống cuối — gọi từng dòng với hàng nghìn dòng sẽ treo UI).</summary>
+    public void Log(IEnumerable<string> messages)
     {
-        var text = Redact(message);
-        _logLines.Add($"{DateTime.Now:HH:mm:ss}  {text}");
+        var stamp = $"{DateTime.Now:HH:mm:ss}";
+        var added = false;
+        foreach (var message in messages)
+        {
+            _logLines.Add($"{stamp}  {Redact(message)}");
+            added = true;
+        }
+        if (!added) return;
         if (_logLines.Count > MaxLogLines) _logLines.RemoveRange(0, _logLines.Count - MaxLogLines);
         LogText = string.Join(Environment.NewLine, _logLines);
     }

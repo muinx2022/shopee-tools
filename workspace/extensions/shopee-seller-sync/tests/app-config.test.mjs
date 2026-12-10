@@ -21,14 +21,15 @@ test("tên file khớp hằng phía C# (ProductManExtension.TenFileCauHinh) — 
 });
 
 test("parseAppConfig: hợp lệ → hub chuẩn hoá (url, token cắt khoảng trắng, source cố định); JSON hỏng / không phải object → null; thiếu / sai hub thì hub = null nhưng công tắc vẫn đọc được", () => {
-  assert.deepEqual(parseAppConfig(JSON.stringify({ url: "https://api.example.com/x?y=1", token: "  t  " })), { hub: { url: "https://api.example.com", token: "t", source: "orders-app" }, quietAuto: false });
+  assert.deepEqual(parseAppConfig(JSON.stringify({ url: "https://api.example.com/x?y=1", token: "  t  " })), { hub: { url: "https://api.example.com", token: "t", source: "orders-app" }, quietAuto: false, deleteCheck: false });
   assert.equal(parseAppConfig("{ không phải json"), null);
   assert.equal(parseAppConfig(""), null);
   assert.equal(parseAppConfig("null"), null);
   assert.equal(parseAppConfig("[]"), null);
   assert.equal(parseAppConfig("42"), null);
   // app chưa nối Hub vẫn ghi file để bật im lặng: hub = null, quietAuto đọc được
-  assert.deepEqual(parseAppConfig(JSON.stringify({ source: "orders-app", quietAuto: true })), { hub: null, quietAuto: true });
+  assert.deepEqual(parseAppConfig(JSON.stringify({ source: "orders-app", quietAuto: true })), { hub: null, quietAuto: true, deleteCheck: false });
+  assert.deepEqual(parseAppConfig(JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true })), { hub: null, quietAuto: true, deleteCheck: true });
   assert.equal(parseAppConfig(JSON.stringify({ url: "https://api.example.com" })).hub, null);                              // thiếu token
   assert.equal(parseAppConfig(JSON.stringify({ url: "https://api.example.com", token: "   " })).hub, null);                // token rỗng
   assert.equal(parseAppConfig(JSON.stringify({ token: "t" })).hub, null);                                                  // thiếu url
@@ -40,6 +41,17 @@ test("quietAuto chỉ bật khi đúng boolean true (chuỗi 'true' / 1 / 'yes' 
   for (const v of [true]) assert.equal(parseAppConfig(JSON.stringify({ quietAuto: v })).quietAuto, true);
   for (const v of ["true", 1, "yes", null, false, [], {}]) assert.equal(parseAppConfig(JSON.stringify({ quietAuto: v })).quietAuto, false, JSON.stringify(v));
   assert.equal(parseAppConfig("{}").quietAuto, false);
+});
+
+test("deleteCheck (cờ của cửa sổ xem): chỉ bật khi đúng boolean true VÀ đang im lặng; không có / sai kiểu → false", async () => {
+  for (const v of ["true", 1, "yes", null, false, [], {}]) assert.equal(parseAppConfig(JSON.stringify({ quietAuto: true, deleteCheck: v })).deleteCheck, false, JSON.stringify(v));
+  assert.equal(parseAppConfig("{}").deleteCheck, false);
+  const mk = (file) => createAppConfig({ readStored: async () => undefined, readAppFile: async () => file });
+  assert.equal(await mk(JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true })).isDeleteCheck(), true);
+  assert.equal(await mk(JSON.stringify({ source: "orders-app", quietAuto: true })).isDeleteCheck(), false);               // làn thường của check đơn: không cờ → im lặng hoàn toàn
+  assert.equal(await mk(JSON.stringify({ source: "orders-app", deleteCheck: true })).isDeleteCheck(), false);             // cờ mà không im lặng: vô nghĩa
+  assert.equal(await mk(null).isDeleteCheck(), false);
+  assert.equal(await mk("{ hỏng").isDeleteCheck(), false);
 });
 
 test("pickHubSettings: storage đủ url + token THẮNG cấu hình app; không thì app; không cả hai → như trước", () => {

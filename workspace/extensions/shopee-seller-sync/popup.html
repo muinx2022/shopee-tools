@@ -44,6 +44,7 @@
     #vidBtn, #vidGo, #vidStopBtn { background: #4338ca; color: #fff; width: 100%; }
     #vidGo { width: auto; } #vidStopBtn, #vidErrBtn, #vidUnvBtn { margin-top: 8px; }
     #vidBtn:disabled, #vidGo:disabled, #vidStopBtn:disabled { opacity: .6; cursor: default; }
+    #vidAutoRow { display: block; margin-bottom: 6px; cursor: pointer; } #vidAutoRow[hidden] { display: none; }
     #vidPanel { margin-top: 8px; } #vidSummary { white-space: pre-line; margin-bottom: 6px; }
     /* 4. Vùng nguy hiểm (dưới cùng, viền đỏ) */
     .danger-zone { margin-top: 22px; padding: 10px; border: 1px solid #fca5a5; background: #fef2f2; border-radius: 8px; }
@@ -67,15 +68,15 @@
       <div class="rz-title">Yêu cầu từ app</div>
       <div id="dlReq"></div>
       <div id="dlWarn" hidden></div>
-      <button id="dlView" type="button" hidden>Xem &amp; xoá</button>
+      <button id="dlView" type="button" hidden title="Đọc danh sách SP đang bán rồi hiện tóm tắt để bạn bấm Xác nhận (chưa xoá gì)">Xoá các SP đã chọn</button>
       <div id="dlUnc" hidden>
         <div id="dlUncText"></div>
         <button id="dlReconf" type="button">Xác nhận lại lần xoá trước</button>
       </div>
       <div id="dlPanel" hidden>
         <div id="dlSummary"></div>
-        <input id="dlTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng">
-        <button id="dlGo" type="button">Xoá SP</button>
+        <input id="dlTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng" hidden>
+        <button id="dlGo" type="button">Xác nhận</button>
         <button id="dlCancel" type="button" class="grey">Huỷ</button>
       </div>
       <button id="dlStop" type="button" hidden>Dừng xoá SP</button>
@@ -84,7 +85,7 @@
     <!-- 3. Bản nháp -->
     <div class="pub-zone">
       <div class="pz-title">Bản nháp</div>
-      <button id="pubBtn" type="button">Hiển thị tất cả bản nháp</button>
+      <button id="pubBtn" type="button">Hiển thị bản nháp</button>
       <div id="pubPanel" hidden>
         <div id="pubSummary"></div>
         <button id="pubGo" type="button">Xác nhận</button>
@@ -97,9 +98,10 @@
     <!-- 3b. Video -->
     <div class="vid-zone">
       <div class="vz-title">Video</div>
-      <button id="vidBtn" type="button">Gắn video cho SP có video</button>
+      <button id="vidBtn" type="button">Gắn video cho SP</button>
       <div id="vidPanel" hidden>
         <div id="vidSummary"></div>
+        <label id="vidAutoRow"><input id="vidAuto" type="checkbox" checked> Tự chạy tiếp các đợt sau đến hết</label>
         <button id="vidGo" type="button">Xác nhận</button>
         <button id="vidCopy" type="button" class="grey" hidden>Chép danh sách bỏ qua</button>
         <button id="vidCancel" type="button" class="grey">Huỷ</button>
@@ -112,7 +114,7 @@
     <!-- 4. Vùng nguy hiểm -->
     <div class="danger-zone">
       <div class="dz-title">Vùng nguy hiểm</div>
-      <button id="delBtn" type="button">Xoá tất cả bản nháp</button>
+      <button id="delBtn" type="button">Xoá bản nháp</button>
       <div id="delPanel" hidden>
         <div id="delSummary"></div>
         <input id="delTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng">

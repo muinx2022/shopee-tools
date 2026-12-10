@@ -1,5 +1,5 @@
 // Lưới an toàn cho thư mục extension Seller Sync: mọi file .js parse được đúng loại, manifest trỏ tới file có thật, quyền host tối thiểu,
-// không có token / URL Hub viết cứng, API GHI chỉ có hai: xoá bản nháp (GĐ14) và hiển thị bản nháp, chỉ POST qua makePostTo (makePostJson / makePublishPostJson).
+// không có token / URL Hub viết cứng, API GHI chỉ có hai: xoá bản nháp (GĐ14) và xoá SP đang bán; hiển thị bản nháp KHÔNG gọi API (lái giao diện). Chỉ POST qua makePostTo.
 // Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import { readSrc } from "./read-src.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const files = (exts) => fs.readdirSync(ROOT).filter((f) => exts.includes(path.extname(f))).map((f) => path.join(ROOT, f));
-const CLASSIC = new Set(["sync-core.js", "content.js", "page-bridge.js"]);
+const CLASSIC = new Set(["sync-core.js", "app-drive.js", "content.js", "page-bridge.js"]);
 
 test("mọi file .js parse được (content script: vm.Script; còn lại: module qua node --check stdin)", () => {
   const js = files([".js"]);
@@ -38,7 +38,7 @@ test("manifest: MV3, file trỏ tới có thật, content script chỉ trên ban
   for (const f of [m.background.service_worker, m.action.default_popup, m.options_ui.page]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
   const cs = m.content_scripts;
   assert.equal(cs.length, 2);
-  assert.deepEqual(cs[0].js, ["sync-core.js", "content.js"]);
+  assert.deepEqual(cs[0].js, ["sync-core.js", "app-drive.js", "content.js"]);
   assert.deepEqual(cs[0].matches, ["https://banhang.shopee.vn/*"]);
   assert.equal(cs[0].world, "ISOLATED");
   // Cầu nối main world: khai tĩnh trong manifest (không bị CSP của trang chặn như thẻ <script src>, không cần web_accessible_resources / scripting), chỉ banhang.shopee.vn.
@@ -62,20 +62,21 @@ test("quyền: Seller Centre + Hub (+ localhost), cookies để đọc SPC_CDS /
   assert.equal(JSON.stringify(m).includes("<all_urls>"), false);
 });
 
-test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xoá bản nháp + hiển thị bản nháp + xoá SP đang bán (POST chỉ ở MỘT chỗ trong sync-core: makePostTo; hai API sau đi qua cầu nối)", () => {
+test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xoá bản nháp + xoá SP đang bán (POST chỉ ở MỘT chỗ trong sync-core: makePostTo; API sau đi qua cầu nối); không có publish_product", () => {
   const hits = [];
   for (const f of files([".js", ".html"])) {
     const src = readSrc(f);
     if (f.endsWith(".js") && /schedra/i.test(src)) hits.push(`${f}: URL Hub viết cứng`);
-    for (const m of src.matchAll(/(?:token|apiToken|X-Api-Token)["']?\s*[:=]\s*["']([^"']+)["']/gi)) hits.push(`${f}: ${m[0]}`);
+    for (const m of src.matchAll(/\b(?:token|apiToken|X-Api-Token)["']?\s*[:=]\s*["']([^"']+)["']/gi)) hits.push(`${f}: ${m[0]}`);
   }
   assert.deepEqual(hits, []);
   const core = readSrc(path.join(ROOT, "sync-core.js"));
   const apis = [...core.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(apis, [
     "/api/selleraccount/shop_info/", "/api/v3/opt/mpsku/list/v2/search_product_list", "/api/v3/mpsku/list/v2/get_draft_product_list",
-    "/api/tool/mass_product/delete_product/", "/api/tool/mass_product/publish_product/", "/api/v3/product/delete_product/",
+    "/api/tool/mass_product/delete_product/", "/api/v3/product/delete_product/",
     "/api/v3/product/get_product_info",                                                  // GĐ11b: ĐỌC (GET) parent_sku + video_list của một SP
+    "/api/v3/opt/mpsku/list/get_product_count_limit",                                    // ĐỌC (GET) hạn mức đăng bán của shop (suất còn trống cho lượt hiển thị)
   ]);
   // Chỉ MỘT chỗ POST (makePostTo, dùng cho cả hai API ghi) trong sync-core; không có PUT / DELETE / PATCH ở bất kỳ file nào.
   assert.equal([...core.matchAll(/method:\s*"POST"/g)].length, 1);
@@ -85,17 +86,20 @@ test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xo�
   for (const f of files([".js"])) assert.equal(/method:\s*"(PUT|DELETE|PATCH)"/.test(readSrc(f)), false, f);
 });
 
-test("page-bridge.js: hằng ORIGIN / PATH / PATH_DELETE_LIVE / TAG khớp sync-core.js; chỉ MỘT chỗ POST, chỉ tới API hiển thị bản nháp + xoá SP đang bán (KHÔNG có API xoá bản nháp); không dùng chrome.* / không có URL lạ", () => {
+test("page-bridge.js: hằng ORIGIN / PATH / PATH_DELETE_LIVE / TAG khớp sync-core.js; chỉ MỘT chỗ POST, chỉ tới API xoá SP đang bán (KHÔNG có API xoá bản nháp, KHÔNG có hiển thị bản nháp); không dùng chrome.* / không có URL lạ", () => {
   const bridge = readSrc(path.join(ROOT, "page-bridge.js"));
   const core = readSrc(path.join(ROOT, "sync-core.js"));
+  const content0 = readSrc(path.join(ROOT, "content.js"));
   const pick = (src, name) => src.match(new RegExp(`const ${name} = "([^"]+)"`))?.[1];
   assert.equal(pick(bridge, "ORIGIN"), pick(core, "ORIGIN"));
   assert.equal(pick(bridge, "TAG"), pick(core, "BRIDGE_TAG"));
-  assert.equal(pick(bridge, "PATH"), core.match(/publishDraft: "([^"]+)"/)[1]);
+  assert.equal(pick(bridge, "PATH"), undefined);                                  // KHÔNG còn API hiển thị bản nháp: hiển thị lái giao diện
+  assert.equal(bridge.includes("publish_product"), false);
+  assert.equal(content0.includes("publish_product"), false);
   assert.equal([...bridge.matchAll(/method:\s*"POST"/g)].length, 1);
   assert.equal(pick(bridge, "PATH_DELETE_LIVE"), core.match(/deleteLive: "([^"]+)"/)[1]);
   // đường dẫn API trong cầu nối: hai đường GHI (hiển thị bản nháp + xoá SP đang bán; không có đường xoá bản nháp) + tiền tố chỉ NGHE của GĐ11b (WATCH_PREFIX, không gửi gì tới đó).
-  assert.deepEqual([...bridge.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]), [pick(bridge, "PATH"), pick(bridge, "PATH_DELETE_LIVE")]);
+  assert.deepEqual([...bridge.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]), [pick(bridge, "PATH_DELETE_LIVE")]);
   assert.equal(pick(bridge, "WATCH_PREFIX"), "/api/");
   assert.equal(pick(bridge, "WATCH_PREFIX"), pick(core, "VIDEO_WATCH_PREFIX"));                                    // cùng tiền tố nghe với sync-core (parseBridgeEvent)
   const skipList = (src, name) => src.match(new RegExp(`const ${name} = (?:Object\\.freeze\\()?\\[([^\\]]*)\\]`))?.[1].match(/"[^"]+"/g).join(",");
@@ -141,7 +145,7 @@ test("đợt 2c — bố trí popup.html: Đồng bộ → Cài đặt Hub nhỏ
   const pub = idx('class="pub-zone"');
   const danger = idx('class="danger-zone"');
   assert.ok(sync < opt && opt < result && result < last && last < req && req < pub && pub < danger, "sai thứ tự khối");
-  // khối yêu cầu nằm hẳn trong #reqZone (ở giữa Đồng bộ và Bản nháp); Xoá tất cả bản nháp nằm trong vùng nguy hiểm, dưới cùng
+  // khối yêu cầu nằm hẳn trong #reqZone (ở giữa Đồng bộ và Bản nháp); Xoá bản nháp nằm trong vùng nguy hiểm, dưới cùng
   for (const id of ["dlView", "dlReconf", "dlPanel", "dlStop", "dlWarn", "dlReq"]) assert.ok(idx(`id="${id}"`) > req && idx(`id="${id}"`) < pub, id);
   for (const id of ["delBtn", "delPanel", "stopBtn"]) assert.ok(idx(`id="${id}"`) > danger, id);
   for (const id of ["pubBtn", "pubPanel", "pubStopBtn"]) assert.ok(idx(`id="${id}"`) > pub && idx(`id="${id}"`) < danger, id);
@@ -196,4 +200,17 @@ test("đợt 2c — MỌI nút nổi chạy thao tác đều đi qua floatAction
   // ngoài mount, floatAction / afterAction chỉ có ở các chỗ dự kiến; thao tác confirm* không được gọi thẳng ở đâu khác ngoài listener (respond) và floatAction
   const stray = content.split("\n").filter((l) => /(?<!core\.)\b(confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive)\(/.test(l) && !/const (confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive) =/.test(l) && !/floatAction\(|respond\(/.test(l) && !/^\s*(\/\/|\*|\/\*\*)/.test(l));
   assert.deepEqual(stray, []);
+});
+
+test("popup (09/12/2026): xoá SP theo yêu cầu app — nút 'Xoá các SP đã chọn' → panel tóm tắt có nút 'Xác nhận' + 'Huỷ'; ô gõ số dlTyped ẩn sẵn (chỉ hiện khi thiếu confirmedCount); xác nhận gửi planId + số gõ (nếu có)", () => {
+  const html = readSrc(path.join(ROOT, "popup.html"));
+  assert.match(html, /<button id="dlView"[^>]*>Xoá các SP đã chọn<\/button>/);
+  assert.match(html, /<button id="dlGo" type="button">Xác nhận<\/button>/);
+  assert.match(html, /<input id="dlTyped"[^>]*\bhidden\b/);
+  assert.doesNotMatch(html, /Xem &amp; xoá/);
+  const js = readSrc(path.join(ROOT, "popup.js"));
+  assert.match(js, /\{ type: "SELLER_DELLIVE_CONFIRM", planId: dlPlanId, typed: \$\("dlTyped"\)\.value \}/);
+  assert.match(js, /\$\("dlTyped"\)\.hidden = s\.oneClick === true/);
+  // xoá BẢN NHÁP vẫn gõ số (không đổi)
+  assert.match(html, /id="delTyped"/);
 });

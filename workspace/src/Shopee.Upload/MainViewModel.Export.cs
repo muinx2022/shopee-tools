@@ -283,7 +283,7 @@ public sealed partial class MainViewModel
         foreach (var e in account.Defaults.Validate()) parseErrors.Add($"{f.DisplayName}: {e}");
         if (parseErrors.Count > 0)
         {
-            foreach (var e in parseErrors) Log("Lỗi: " + e);
+            Log(parseErrors.Select(e => "Lỗi: " + e));
             ExportStatus = $"Không xuất — {parseErrors[0]}";
             return;
         }
@@ -343,6 +343,7 @@ public sealed partial class MainViewModel
         var run = new object();
         _exportRun = run;
         var progress = new Progress<ExportProgress>(p => { if (ReferenceEquals(_exportRun, run)) OnExportProgress(p); });
+        var ledgerWarnings = new List<string>();   // file cũ không xoá được khi user chọn "Xuất lại" (hiện kèm kết quả)
         try
         {
             MassUploadExportResult result;
@@ -401,6 +402,13 @@ public sealed partial class MainViewModel
                     Log($"Xác nhận xuất ({batchId}): {notReady.Message}");
                     attempt = attempt with { AllowUnsyncedShopee = true };
                 }
+                catch (LedgerBlockedException ledger) when (!attempt.ReplaceLedgerBatches)
+                {
+                    // v7: SP chỉ bị sổ SKU đã xuất chặn — chưa làm gì. Có = gỡ sổ + xoá file cũ của các lượt đó rồi xuất lại; Không = xuất như cũ
+                    // (bỏ các SP đó). Cả hai đều chạy lại với ReplaceLedgerBatches = true nên không hỏi lần nữa.
+                    await ResolveLedgerBlockedAsync(ledger, attempt, ledgerWarnings, batchId);
+                    attempt = attempt with { ReplaceLedgerBatches = true };
+                }
                 catch (ShopeeDuplicateCheckException dup) when (!attempt.SkipShopeeCheckOnHubError)
                 {
                     // GĐ10: Hub lỗi khi chống trùng — chưa làm gì. Mặc định DỪNG (hộp hỏi chọn sẵn "Không"); không bao giờ âm thầm bỏ bước này.
@@ -419,6 +427,8 @@ public sealed partial class MainViewModel
             _exportRun = null;
             ExportPercent = 100;
             ShowResult(f, result);
+            if (ledgerWarnings.Count > 0)
+                ExportStatus += " CẢNH BÁO: " + string.Join(" ", ledgerWarnings);
             if (result.Files.Count > 0)
             {
                 LastExportFolder = request.OutputDirectory;
@@ -499,8 +509,106 @@ public sealed partial class MainViewModel
         ExportStepText = "Xong";
         var lines = DescribeResult(r);
         ExportResultText = string.Join(Environment.NewLine, lines);
-        Log(summary);
-        foreach (var line in lines) Log("  " + line);
+        Log(LogLinesOfResult(summary, lines));
+    }
+
+    /// <summary>Câu hỏi "Xuất lại SP của lượt cũ?" (v7): mỗi lượt cũ một khối (thời gian, shop, số SP bị chặn, số file, cảnh báo chưa đồng bộ nếu
+    /// <paramref name="previews"/> có) + lời giải thích Có / Không. <paramref name="previews"/> thiếu lượt nào (null / không có) thì bỏ phần Hub của lượt đó.</summary>
+    internal static string BuildLedgerBlockedMessage(IReadOnlyList<LedgerBlockedBatch> batches, IReadOnlyDictionary<string, UnblockPreview?> previews)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(CultureInfo.InvariantCulture, $"Có SP trong dải dòng đã xuất ở {batches.Count} lượt cũ (chưa thấy trên Shopee):").AppendLine().AppendLine();
+        foreach (var b in batches)
+        {
+            var when = b.CreatedAt is { } at ? at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture) : "không rõ giờ";
+            var shop = string.IsNullOrWhiteSpace(b.ShopLabel) ? "không rõ shop" : b.ShopLabel;
+            sb.Append(CultureInfo.InvariantCulture,
+                $"• Lượt {when} — {shop} ({b.BatchId}): chặn {b.BlockedItems} SP; lượt có {b.LedgerSkus} SKU trong sổ, {b.Files} file.").AppendLine();
+            if (previews.TryGetValue(b.BatchId, out var pv) && pv is not null)
+            {
+                if (pv.HubError is { } he) sb.Append(CultureInfo.InvariantCulture, $"   Không hỏi được Hub ({he}) — chưa biết SKU nào đã thấy trên Shopee.").AppendLine();
+                else sb.Append(CultureInfo.InvariantCulture, $"   {pv.SeenOnShopee}/{pv.Total} SKU của lượt đã thấy trên Shopee (vẫn bị chặn theo Hub).").AppendLine();
+                if (pv.NotSyncedSinceExport)
+                    sb.AppendLine("   !!! CHƯA ĐỒNG BỘ SAU KHI XUẤT LƯỢT NÀY (hoặc chưa gắn / chưa đồng bộ shop) — nếu đã đẩy MỘT PHẦN file thì SP đã đẩy sẽ bị xuất lại (đăng trùng).");
+            }
+        }
+        sb.AppendLine();
+        sb.AppendLine("Có = coi các lượt đó là KHÔNG đẩy lên Shopee: gỡ SKU khỏi sổ, xoá file Excel cũ của lượt (nếu app còn biết đường dẫn) rồi xuất lại. " +
+                      "Nếu đã đẩy file nào của lượt đó lên Shopee thì sẽ ĐĂNG TRÙNG — chọn Không.");
+        sb.Append("Không = xuất như cũ (bỏ các SP đó).");
+        return sb.ToString();
+    }
+
+    /// <summary>(v7) Xử lý <see cref="LedgerBlockedException"/>: hỏi (mặc định Không); Có → gỡ sổ SKU của từng lượt + xoá các file xlsx đã ghi danh của lượt
+    /// (CHỈ đúng đường dẫn đã ghi, tồn tại, đuôi .xlsx; không quét thư mục). File không xoá được → log + <paramref name="warnings"/>, chạy tiếp.</summary>
+    private async Task ResolveLedgerBlockedAsync(LedgerBlockedException ledger, MassUploadExportRequest attempt, List<string> warnings, string batchId)
+    {
+        var previews = new Dictionary<string, UnblockPreview?>(StringComparer.Ordinal);
+        var keys = (attempt.ShopKeysOfShopeeShop ?? []).Append(attempt.ShopKey).Distinct(StringComparer.Ordinal).ToList();
+        foreach (var b in ledger.Batches)
+        {
+            try { previews[b.BatchId] = await _export.PreviewUnblockBatchAsync(b.BatchId, attempt.ShopeeShopId, keys); }
+            catch (Exception ex)
+            {
+                previews[b.BatchId] = null;
+                Log($"Không xem trước được việc gỡ sổ của lượt {b.BatchId}: {ex.Message}");
+            }
+        }
+        if (!Prompts.Confirm("Xuất lại SP của lượt cũ?", BuildLedgerBlockedMessage(ledger.Batches, previews)))
+        {
+            Log($"Xuất {batchId}: giữ sổ SKU của {ledger.Batches.Count} lượt cũ, bỏ {ledger.Batches.Sum(b => b.BlockedItems)} SP đã xuất.");
+            return;
+        }
+        var lines = new List<string>();
+        foreach (var b in ledger.Batches)
+        {
+            try
+            {
+                var removed = await _export.DeleteBatchExportedSkusAsync(b.BatchId);
+                lines.Add($"Xuất lại: lượt {b.BatchId} không đẩy lên Shopee — gỡ {removed} SKU khỏi sổ SKU đã xuất.");
+                var files = await _export.ListBatchFilesAsync(b.BatchId);
+                if (files.Count == 0)
+                {
+                    lines.Add($"Lượt {b.BatchId} chưa ghi danh sách file — xoá tay file cũ nếu còn" + (b.OutputDir is { Length: > 0 } dir ? $" (thư mục {dir})." : "."));
+                    continue;
+                }
+                foreach (var path in files)
+                {
+                    if (!path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) { lines.Add($"Bỏ qua (không phải .xlsx): {path}"); continue; }
+                    if (!File.Exists(path)) { lines.Add($"File cũ không còn: {path}"); continue; }
+                    try
+                    {
+                        File.Delete(path);
+                        lines.Add($"Đã xoá file cũ: {path}");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        lines.Add($"Không xoá được file cũ {path}: {ex.Message} — xoá tay.");
+                        warnings.Add($"Không xoá được file cũ {path} ({ex.Message}) — xoá tay kẻo đẩy trùng.");
+                    }
+                }
+                await _export.ForgetBatchFilesAsync(b.BatchId);
+            }
+            catch (Exception ex)
+            {
+                lines.Add($"Không gỡ được lượt {b.BatchId} khỏi sổ: {ex.Message}");
+                warnings.Add($"Không gỡ được lượt {b.BatchId} khỏi sổ ({ex.Message}) — SP của lượt đó vẫn bị bỏ.");
+            }
+        }
+        Log(lines);
+    }
+
+    /// <summary>Số dòng chi tiết tối đa đưa vào ô log (ô kết quả xuất vẫn có đủ). Hàng nghìn dòng "Đã có trên Shopee" làm treo UI.</summary>
+    internal const int MaxResultLogLines = 200;
+
+    /// <summary>Dòng tóm tắt + tối đa <see cref="MaxResultLogLines"/> dòng chi tiết, dư thì thêm một dòng "… còn N dòng nữa".</summary>
+    internal static List<string> LogLinesOfResult(string summary, IReadOnlyList<string> lines)
+    {
+        var res = new List<string>(Math.Min(lines.Count, MaxResultLogLines) + 2) { summary };
+        for (var i = 0; i < lines.Count && i < MaxResultLogLines; i++) res.Add("  " + lines[i]);
+        if (lines.Count > MaxResultLogLines)
+            res.Add($"  … còn {lines.Count - MaxResultLogLines} dòng nữa — xem đầy đủ ở ô kết quả xuất.");
+        return res;
     }
 
     /// <summary>Câu hạn của lượt: có ảnh đi kho tạm → "đẩy lên Shopee trước …"; mọi ảnh SP là link Hub → "không hạn" + hạn riêng của

@@ -1012,7 +1012,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
 
         // Sổ SKU đã xuất vẫn chặn dù đã xác nhận.
         _clock.Advance(TimeSpan.FromMinutes(1));
-        var r2 = await Run(req with { BatchId = "lot-2", AllowUnsyncedShopee = true });
+        var r2 = await Run(req with { BatchId = "lot-2", AllowUnsyncedShopee = true, ReplaceLedgerBatches = true });
         Assert.Empty(r2.Files);
         Assert.Equal([a], r2.AlreadyOnShopee!.Select(n => n.ItemId));
     }
@@ -1044,7 +1044,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         ShopeeHasAt(T0.AddHours(-23));
         Assert.Equal(1, (await Run(Request(Advanced) with { ShopeeShopId = TplShop })).ExportedItems);
         ShopeeHasAt(T0.AddHours(-24));                                                   // đúng 24 giờ: chưa "quá"
-        var r = await Run(Request(Advanced) with { BatchId = "lot-2", ShopeeShopId = TplShop });   // không ném ShopeeShopNotReadyException
+        var r = await Run(Request(Advanced) with { BatchId = "lot-2", ShopeeShopId = TplShop, ReplaceLedgerBatches = true });   // không ném ShopeeShopNotReadyException
         Assert.Empty(r.Files);                                                                  // SKU lượt 1 nằm trong sổ → chặn
     }
 
@@ -1062,7 +1062,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         // Lượt sau: SKU đã ở trong sổ → "đã có", dù Hub chưa thấy.
         _clock.Advance(TimeSpan.FromMinutes(1));
         var b = AddSource(VongMotaAnh);
-        var r2 = await Run(Request(Advanced) with { BatchId = "lot-2" });
+        var r2 = await Run(Request(Advanced) with { BatchId = "lot-2", ReplaceLedgerBatches = true });
         Assert.Equal([SkuOf(b)], Skus(Assert.Single(r2.Files)));
         var dup = Assert.Single(r2.AlreadyOnShopee!);
         Assert.Equal(a, dup.ItemId);
@@ -1085,7 +1085,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         // Ca đăng trùng của phản biện: xuất A, ĐỒNG BỘ (Hub chưa thấy vì chưa đẩy), rồi mới đẩy A → xuất lại vẫn phải bị chặn.
         _clock.Advance(TimeSpan.FromMinutes(1));
         ShopeeHasAt(T0.AddHours(1));                                  // lần đồng bộ cuối SAU lượt xuất
-        var r2 = await Run(Request(Advanced) with { BatchId = "lot-2", ShopeeShopId = TplShop });
+        var r2 = await Run(Request(Advanced) with { BatchId = "lot-2", ShopeeShopId = TplShop, ReplaceLedgerBatches = true });
         Assert.Empty(r2.Files);
         Assert.Contains("đã xuất ở lượt lot-1", Assert.Single(r2.AlreadyOnShopee!).Text);
 
@@ -1181,6 +1181,116 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         Assert.Equal(0, await _store.CountExportedSkusOfBatchAsync("lot-1"));
     }
 
+    // ── Xuất lại SP của lượt cũ (v7) ───────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task XuatLai_SpChiBiSoChan_NemLedgerBlocked_ChuaTaoLuot_ChuaGhiFile_GomMoiLuotKhop()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        ShopeeHasAt(T0.AddDays(-1));
+        // lot-1 (thật): a + b, có file; lot-0 (cũ, không có dòng export_batch): a (một SKU nằm ở 2 lượt).
+        await Run(Request(Advanced) with { ShopeeShopId = TplShop });
+        await _store.RecordExportedSkusAsync("seller-1", null, "lot-0", [(SkuOf(a), a)], T0.AddDays(-2));
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        ShopeeHasAt(T0);                                                                  // đồng bộ còn mới (không dừng vì "đồng bộ cũ")
+        var batchesBefore = (await _store.ListBatchesAsync()).Count;
+        var filesBefore = Directory.GetFiles(OutDir, "*.xlsx").Length;
+        var fetchBefore = _fetchCalls;
+
+        var ex = await Assert.ThrowsAsync<LedgerBlockedException>(() => Run(Request(Advanced) with { BatchId = "lot-2", ShopeeShopId = TplShop }));
+
+        Assert.Equal(["lot-1", "lot-0"], ex.Batches.Select(x => x.BatchId));            // mới nhất trước; lot-0 không có dòng export_batch → xuống cuối
+        var one = ex.Batches[0];
+        Assert.Equal((2, 2, "Shop Một", 1, T0, OutDir), (one.BlockedItems, one.LedgerSkus, one.ShopLabel, one.Files, one.CreatedAt, one.OutputDir));
+        var zero = ex.Batches[1];
+        Assert.Equal((1, 1, "", 0, (DateTimeOffset?)null, (string?)null), (zero.BlockedItems, zero.LedgerSkus, zero.ShopLabel, zero.Files, zero.CreatedAt, zero.OutputDir));
+        Assert.Equal(batchesBefore, (await _store.ListBatchesAsync()).Count);           // không tạo lượt
+        Assert.Equal(filesBefore, Directory.GetFiles(OutDir, "*.xlsx").Length);          // không ghi file
+        Assert.False(Directory.Exists(MassUploadExporter.StagingDirectory(OutDir, "lot-2")));
+        Assert.Equal(fetchBefore, _fetchCalls);                                           // chưa lấy dữ liệu Hub cho lượt 2
+    }
+
+    [Fact]
+    public async Task XuatLai_CoCoReplace_KhongNem_SpTrongSoVanBoNhuCu()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        ShopeeHasAt(T0.AddDays(-1));
+        await _store.RecordExportedSkusAsync("seller-1", null, "lot-0", [(SkuOf(a), a)], T0.AddDays(-2));
+
+        var r = await Run(Request(Advanced) with { ShopeeShopId = TplShop, ReplaceLedgerBatches = true });
+
+        Assert.Equal([SkuOf(b)], Skus(Assert.Single(r.Files)));
+        Assert.Equal(a, Assert.Single(r.AlreadyOnShopee!).ItemId);
+    }
+
+    [Fact]
+    public async Task XuatLai_SpThayTrenHub_KhongTinhVaoLuotCu_ChiSpChiBiSoChanMoiNem()
+    {
+        var a = AddSource(Vong2Tang);
+        var b = AddSource(VongMotaAnh);
+        // a có trên Hub VÀ trong sổ → Hub chặn (không hỏi); chưa có b trong sổ → không ném.
+        ShopeeHasAt(T0.AddDays(-1), (SkuOf(a), 9, "live"));
+        await _store.RecordExportedSkusAsync("seller-1", null, "lot-0", [(SkuOf(a), a)], T0.AddDays(-2));
+        var r = await Run(Request(Advanced) with { ShopeeShopId = TplShop });
+        Assert.Equal([SkuOf(b)], Skus(Assert.Single(r.Files)));
+        Assert.Contains("đã có trên Shopee", Assert.Single(r.AlreadyOnShopee!).Text);
+
+        // b nằm trong sổ ở lot-9 thì ném, và chỉ nêu lot-9 (lot-0 chỉ chặn a, mà a do Hub chặn).
+        await _store.RecordExportedSkusAsync("seller-1", null, "lot-9", [(SkuOf(b), b)], T0.AddDays(-1));
+        var ex = await Assert.ThrowsAsync<LedgerBlockedException>(() => Run(Request(Advanced) with { BatchId = "lot-3", ShopeeShopId = TplShop }));
+        Assert.Equal(1, ex.Batches.Single(x => x.BatchId == "lot-9").BlockedItems);
+        Assert.DoesNotContain(ex.Batches, x => x.BatchId == "lot-0");
+    }
+
+    [Fact]
+    public async Task XuatLai_XuatCaSpDaCo_KhongNem()
+    {
+        var a = AddSource(Vong2Tang);
+        ShopeeHasAt(T0.AddDays(-1));
+        await _store.RecordExportedSkusAsync("seller-1", null, "lot-0", [(SkuOf(a), a)], T0.AddDays(-2));
+
+        var r = await Run(Request(Advanced) with { ShopeeShopId = TplShop, ExportExistingOnShopee = true });
+
+        Assert.Equal(1, r.ExportedItems);
+    }
+
+    [Fact]
+    public async Task XuatLai_LuotXong_GhiDanhSachFile_DungDuongDanDaChuyenRa()
+    {
+        AddSource(Vong2Tang);
+        AddSource(AoKhongBienThe);
+        ShopeeHasAt(T0);
+
+        var r = await Run(Request(Advanced, Basic) with { ShopeeShopId = TplShop });
+
+        Assert.Equal(2, r.Files.Count);
+        Assert.Equal(r.Files.Order(StringComparer.Ordinal), await _store.ListExportFilesOfBatchAsync("lot-1"));
+        Assert.All(r.Files, f => Assert.True(File.Exists(f)));
+    }
+
+    [Fact]
+    public async Task XuatLai_LuotLoiSauKhiChuyenFile_FileVaDanhSachDeuBiXoa()
+    {
+        AddSource(Vong2Tang);
+        ShopeeHasAt(T0);
+        await _store.ListBatchesAsync();
+        using (var con = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+               { DataSource = Path.Combine(_dir, "upload.db"), Pooling = false }.ToString()))
+        {
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "CREATE TRIGGER chot_hong BEFORE UPDATE ON export_batch WHEN NEW.state = 'done' BEGIN SELECT RAISE(ABORT, 'chot hong'); END;";
+            cmd.ExecuteNonQuery();
+        }
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Run(Request(Advanced) with { ShopeeShopId = TplShop }));
+
+        Assert.Empty(Directory.GetFiles(OutDir, "*.xlsx"));
+        Assert.Empty(await _store.ListExportFilesOfBatchAsync("lot-1"));
+    }
+
     // ── Xem trước việc gỡ sổ của lượt ─────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -1242,7 +1352,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         // Sổ ghi shop_id Shopee (tài khoản nào cũng được).
         await _store.RecordExportedSkusAsync("tk-thu-ba", TplShop, "cu-2", [(" N0027 ", 2)], T0.AddDays(-1));
 
-        var r = await Run(Request(Advanced, Basic) with { ShopeeShopId = TplShop, ShopKeysOfShopeeShop = ["tk-khac"] });
+        var r = await Run(Request(Advanced, Basic) with { ShopeeShopId = TplShop, ShopKeysOfShopeeShop = ["tk-khac"], ReplaceLedgerBatches = true });
 
         Assert.Empty(r.Files);
         Assert.Equal([a, b, c], r.AlreadyOnShopee!.Select(n => n.ItemId).Order());

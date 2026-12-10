@@ -4,7 +4,7 @@
 import { pushSnapshot, testHub, getDeletePending, getDeleteCurrent, getDeleteUnconfirmed, reportDeleteResult, claimDeleteRequest, createResultQueue, PENDING_RESULTS_KEY } from "./hub-client.js";
 import { createLockManager, memoryStore, HEARTBEAT_MS } from "./lock.js";
 import { postVideoPlan, fetchVideoFile, APP_SETTINGS_KEY } from "./video-client.js";
-import { createVideoRunner } from "./video-run.js";
+import { createVideoRunner, ALARM_NAME as VIDEO_ALARM } from "./video-run.js";
 import { createAppConfig, APP_CONFIG_FILE, appConfigPermissionPattern, missingHostPermissionReason } from "./app-config.js";
 
 const SETTINGS_KEY = "hubSettings";
@@ -32,8 +32,16 @@ const videoRunner = createVideoRunner({
   store: sessionKv, lock,
   app: { file: async (shopId, itemId) => fetchVideoFile(await hubSettings(), await appSettings(), shopId, itemId) },
   navigate: (tabId, url) => chrome.tabs.update(tabId, { url }),
+  // SP gắn video xong → nhớ id theo shop ở chrome.storage.local (cùng khoá videoKnown:<shopId> mà content.js đọc khi lập kế hoạch).
+  known: globalThis.__shopeeSellerSyncCore.makeVideoKnown({
+    get: async (k) => (await chrome.storage.local.get(k))[k],
+    set: async (k, v) => chrome.storage.local.set({ [k]: v }),
+  }),
+  // Báo thức đánh thức service worker khi nghỉ 10–20 giây giữa hai SP (timer mất nếu service worker bị tắt giữa chừng) — xem ALARM_NAME ở video-run.js.
+  alarms: chrome.alarms ? { set: (name, when) => chrome.alarms.create(name, { when }), clear: (name) => chrome.alarms.clear(name) } : null,
   log: (line) => console.log("[seller-sync]", line),
 });
+chrome.alarms?.onAlarm.addListener((a) => { if (a?.name === VIDEO_ALARM) videoRunner.resume().catch(() => {}); });
 chrome.tabs.onRemoved.addListener((tabId) => { videoRunner.tabClosed(tabId).catch(() => {}); });
 // Service worker vừa dậy: đọc tiếp lượt đang dở (hoặc kết thúc "bị ngắt" nếu đã im quá lâu). Nhịp 10 giây gia hạn khoá khi service worker còn sống (khi nó ngủ, nhịp do tin của content script).
 videoRunner.resume().catch(() => {});
@@ -145,7 +153,8 @@ const handle = async (msg, sender) => {
     }
     case "SELLER_LOCK_ACQUIRE": {
       if (!sender?.tab?.url?.startsWith(SELLER_URL)) return { ok: false, error: "không phải trang Seller Centre" };
-      return lock.acquire({ owner: sender.tab.id, kind: String(msg.kind || "") });
+      const r = await lock.acquire({ owner: sender.tab.id, kind: String(msg.kind || "") });
+      return r.ok ? r : { ...r, holder: { ...r.holder, sameTab: r.holder.owner === sender.tab.id } };    // sameTab: chỉ xảy ra với lượt gắn video của chính tab này
     }
     case "SELLER_LOCK_HEARTBEAT": return { ok: await lock.heartbeat(String(msg.token || "")) };
     case "SELLER_LOCK_RELEASE": return { ok: await lock.release(String(msg.token || "")) };
@@ -158,7 +167,11 @@ const handle = async (msg, sender) => {
     }
     case "SELLER_VIDEO_START":
       if (!fromSeller(sender)) return { ok: false, error: "Không phải trang Seller Centre." };
-      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan });
+      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan, autoContinue: msg.autoContinue === true });
+    case "SELLER_VIDEO_NEXT_PLAN":
+      // Lượt tự chạy: kế hoạch đợt kế do content (trang danh sách) lập sau khi nghỉ giữa hai đợt; background tự chạy đợt kế hoặc kết thúc (không có bước xác nhận).
+      if (!fromSeller(sender)) return { ok: false };
+      return videoRunner.nextBatch({ tabId: sender.tab.id, plan: msg.plan, error: msg.error });
     case "SELLER_VIDEO_HELLO":
       if (!fromSeller(sender)) return { action: "none" };
       return videoRunner.hello({ tabId: sender.tab.id, url: sender.tab.url });
@@ -167,7 +180,7 @@ const handle = async (msg, sender) => {
       return videoRunner.phase({ tabId: sender.tab.id, index: msg.index, phase: msg.phase, savedProductId: msg.savedProductId });
     case "SELLER_VIDEO_BEAT":
       if (!fromSeller(sender)) return { ok: false };
-      return videoRunner.beat({ tabId: sender.tab.id, index: msg.index, sync: msg.sync });
+      return videoRunner.beat({ tabId: sender.tab.id, index: msg.index, sync: msg.sync, chain: msg.chain });
     case "SELLER_VIDEO_RESULT":
       if (!fromSeller(sender)) return { ok: false };
       return videoRunner.result({ tabId: sender.tab.id, index: msg.index, status: msg.status, reason: msg.reason, shopChanged: msg.shopChanged, clicked: msg.clicked });
@@ -193,9 +206,11 @@ const handle = async (msg, sender) => {
     case "SELLER_APP_MODE":
       {
         const quiet = await appConfig.isQuiet();
+        const deleteCheck = await appConfig.isDeleteCheck();           // chỉ cửa sổ xem: được tự hỏi Hub yêu cầu xoá khi vào shop (xem content.js autoDeleteCheckAllowed)
         let queued = null;                                           // queued: kết quả xoá chưa báo được Hub còn trong hàng đợi (storage cục bộ). Đếm lỗi KHÔNG được làm hỏng câu trả lời chế độ.
         try { queued = await resultQueue.count(); } catch (_) { /* giữ null */ }
-        return { quiet, queued };
+        const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;   // khoá "Quản lý SP" (app Suite điều khiển qua window.postMessage) — CHỈ cửa sổ xem của app có; nơi khác null
+        return { quiet, queued, deleteCheck, appDriveKey };
       }
     // Popup / trang Cài đặt: cấu hình Hub đang dùng có phải do app cấp không (không có token).
     case "HUB_INFO":

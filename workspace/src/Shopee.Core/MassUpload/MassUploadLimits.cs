@@ -37,8 +37,12 @@ public sealed record MassUploadLimits
     /// <summary>Số giá trị tối đa của một thuộc tính nhiều giá trị (ngăn bằng <c>;</c> không cách).</summary>
     public int MaxAttributeValues { get; init; } = 5;
 
-    /// <summary>Số dòng dữ liệu tối đa mỗi file (validation của bản mẫu áp tới dòng 1007 → 1000 dòng từ dòng 7).</summary>
-    public int MaxDataRowsPerFile { get; init; } = 1000;
+    /// <summary>
+    /// Trần dòng AN TOÀN mỗi file, không phải giới hạn quyết định: giới hạn quyết định là <see cref="MaxFileBytes"/> (3 MB — thứ duy nhất Shopee
+    /// ghi), file được đóng gần đầy 3 MB. Bản mẫu chỉ có validation tới dòng 1007 (tức 1000 dòng từ dòng 7); file &gt; 1007 dòng đang được THỬ trên
+    /// Shopee (2026-12-04). Nếu Shopee từ chối file hoặc bỏ các dòng sau dòng 1007 thì hạ về 1000.
+    /// </summary>
+    public int MaxDataRowsPerFile { get; init; } = 20_000;
 
     /// <summary>Kích cỡ file nén tối đa Shopee nhận ("≤ 3.0 MB"); lấy 3.000.000 byte cho chắc.</summary>
     public long MaxFileBytes { get; init; } = 3_000_000;

@@ -1,0 +1,76 @@
+<Window x:Class="XuLyDonShopee.App.Views.QuanLySpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="clr-namespace:XuLyDonShopee.App.Controls"
+        Width="820" Height="560" MinWidth="620" MinHeight="400"
+        ShowInTaskbar="True" WindowStyle="SingleBorderWindow"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        FontFamily="{DynamicResource UiFont}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        Title="{Binding TieuDe}">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <!-- Như KmDialog: merge tài nguyên module (h1, primary, btnLabel, proxy, kiểu c:PathIcon). Nền + font của shell tra bằng DynamicResource để dựng được khi chưa có shell (test). -->
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/XuLyDonShopee.App;component/Styles/ModuleResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <DockPanel Margin="20">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <TextBlock Text="Quản lý SP" Style="{StaticResource h1}" />
+            <TextBlock x:Name="MoTaText" Text="{Binding MoTa}" FontSize="12" Margin="0,4,0,0"
+                       TextWrapping="Wrap" Foreground="{StaticResource TextMuted}" />
+            <TextBlock Text="Bấm một việc: app đóng cửa sổ xem cũ, mở lại list shop rồi chạy lần lượt từng shop (vào shop → chạy → về list shop → shop kế). Check đơn vẫn chạy bình thường."
+                       FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" Foreground="{StaticResource TextMuted}" />
+        </StackPanel>
+
+        <!-- Hàng nút việc + Dừng -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+            <Button x:Name="DongBoButton" Command="{Binding DongBoCommand}" Style="{StaticResource primary}"
+                    ToolTip="Đọc SP đang bán của từng shop rồi đẩy lên Hub">
+                <StackPanel Orientation="Horizontal">
+                    <c:PathIcon Data="{DynamicResource IconSync}" />
+                    <TextBlock Text="Đồng bộ SP" Style="{StaticResource btnLabel}" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="SyncVideoButton" Margin="8,0,0,0" Command="{Binding SyncVideoCommand}" Style="{StaticResource primary}"
+                    ToolTip="Gắn video vào SP của từng shop (chuỗi đợt chạy tới hết)">
+                <StackPanel Orientation="Horizontal">
+                    <c:PathIcon Data="{DynamicResource IconPlay}" />
+                    <TextBlock Text="Sync video" Style="{StaticResource btnLabel}" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="DungButton" Margin="8,0,0,0" Command="{Binding DungCommand}"
+                    ToolTip="Dừng lượt đang chạy và đóng cửa sổ xem">
+                <StackPanel Orientation="Horizontal">
+                    <c:PathIcon Data="{DynamicResource IconStop}" />
+                    <TextBlock Text="Dừng" Style="{StaticResource btnLabel}" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
+        <TextBlock x:Name="GhiChuVideoText" DockPanel.Dock="Top" Text="{Binding GhiChuVideoText}" FontSize="12" Margin="0,0,0,10"
+                   TextWrapping="Wrap" Foreground="{StaticResource TextMuted}" />
+
+        <TextBlock x:Name="TrangThaiText" DockPanel.Dock="Top" Text="{Binding TrangThai}" TextWrapping="Wrap" Margin="0,0,0,10"
+                   FontSize="13" Foreground="{StaticResource TextInk}" />
+
+        <DataGrid x:Name="KetQuaGrid" Style="{StaticResource proxy}"
+                  ItemsSource="{Binding KetQua}"
+                  IsReadOnly="True"
+                  AutoGenerateColumns="False"
+                  CanUserResizeColumns="True"
+                  CanUserSortColumns="False">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Shop" Binding="{Binding Shop}" Width="1.2*" MinWidth="120" />
+                <DataGridTextColumn Header="Việc" Binding="{Binding Viec}" Width="110" />
+                <DataGridTextColumn Header="Kết quả" Binding="{Binding KetQua}" Width="2.6*" MinWidth="220" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

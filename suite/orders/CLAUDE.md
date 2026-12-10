@@ -59,4 +59,12 @@ App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nó
   của bản chép Product Man (`ProductManExtension.DungNoiDungCauHinh`) để extension được TỰ hỏi Hub khi vào shop dù đang im lặng; làn Chính không bao giờ có cờ đó. "Mở shop để xoá" vẫn dùng intent `xoa-sp`
   + lệnh `openProductList` (`flow-product-list.js`) chỉ để điều hướng.
 
+  **Quản lý SP** (từ 10/12/2026, ribbon Shopee → Sản phẩm → `AccountsViewModel.QuanLySp.cs`, form `QuanLySpWindow` KHÔNG modal): bấm "Đồng bộ SP" / "Sync video" ⇒ `DongCuaSoHoSoXem()` + chờ lượt xem cũ thoát (`ChoLuotXemThoatAsync`) →
+  `MoTrenHoSoXemAsync` → `OrdersBridgeSession.ChayQuanLySpMoiShopAsync` (partial `QuanLySp`): mỗi shop `openShopDetail` → lệnh extension `sellerApp {token=shopId, viec:"sync"|"video", khoa}` → chờ gói `sellerAppKetQua`
+  (chặng `ArmSellerApp` + `AwaitSellerAppAsync`: hạn IM LẶNG làm mới bởi gói `sellerAppTienDo` — đồng bộ 10', video 15' — cộng trần tổng 45' / 24h mỗi shop; `ChoChang.SellerApp*`) → về picker → nghỉ 10–20s. Dừng cả lượt khi captcha /
+  `loai` login · no-app (chưa mở app Shopee Upload) · rate-limit hoặc không về được picker; lỗi khác ⇒ ghi shop lỗi, sang shop kế; huỷ ⇒ `sellerAppStop`. Extension Đơn hàng (`flow-seller-app.js`) KHÔNG làm việc SP: nó tiêm
+  một hàm ISOLATED vào tab shop, hàm bắn `window.postMessage({__ssApp, id, khoa, cmd})` và chờ `{__ssAppReply}` do content script Product Man (`app-drive.js`) trả. **Khoá `appDriveKey`** (32 hex, `OrdersBridgeSession.SinhKhoaDieuKhien`,
+  MỖI lượt mở) được ghi vào `app-config.json` của bản chép Product Man CHỈ ở làn Xem (cùng `deleteCheck`; `ProductManExtension.DungNoiDungCauHinh`, `OrdersBridgeLauncher.ChuanBiExtension`) và gửi kèm lệnh `sellerApp`; thiếu / sai
+  khoá thì Product Man im lặng — làn Chính không bao giờ có khoá. Extension Đơn hàng KHÔNG BAO GIỜ gửi `error` cho lệnh này (gói `error` fault chặng đang chờ): mọi kết cục là MỘT gói `sellerAppKetQua`.
+
 Mỗi bước là một "chặng": `Arm…()` tạo TCS mới NGAY TRƯỚC `SendAsync`, rồi `AwaitAsync` chính TCS đó. Mỗi làn một phiên/lần chạy.

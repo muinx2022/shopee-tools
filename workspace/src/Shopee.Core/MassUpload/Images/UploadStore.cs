@@ -100,8 +100,10 @@ public sealed class UploadStore
     /// <para>v4 (GĐ9): <c>export_batch.size_chart_expires_at</c>, <c>hub_images</c>, <c>cdn_images</c>.</para>
     /// <para>v5 (GĐ9 vòng 2): <c>export_batch.hub_sources_deleted_at</c>.</para>
     /// <para>v6 (GĐ10): bảng <c>exported_sku</c> — sổ SKU đã xuất theo shop (SKU trong sổ LUÔN bị chặn xuất lại, gỡ bằng "Lượt này không đẩy lên Shopee"). Chỉ thêm
-    /// bảng.</para></summary>
-    public const int SchemaVersion = 6;
+    /// bảng.</para>
+    /// <para>v7: bảng <c>export_file</c> — đường dẫn từng file Excel mà lượt xuất đã chuyển ra thư mục ra, để "Xuất lại" xoá được file cũ của
+    /// lượt. Chỉ thêm bảng; lượt cũ (trước v7) không có dòng nào.</para></summary>
+    public const int SchemaVersion = 7;
 
     /// <summary>Ảnh <c>verified</c> còn hạn ít hơn chừng này thì resolver coi như chưa sẵn sàng (đưa về <c>pending</c>).</summary>
     public static readonly TimeSpan DefaultMinRemaining = TimeSpan.FromDays(1);
@@ -626,6 +628,59 @@ public sealed class UploadStore
         }, ct), ct);
     }
 
+    /// <summary>(v7) Ghi đường dẫn các file Excel của lượt <paramref name="batchId"/> (đường dẫn ĐẦY ĐỦ như đã chuyển ra thư mục ra). Gọi lại cùng
+    /// đường dẫn thì bỏ qua. Trả số dòng mới.</summary>
+    public Task<int> RecordExportFilesAsync(string batchId, IEnumerable<string> paths, CancellationToken ct = default)
+    {
+        RequireKey(batchId, nameof(batchId));
+        var list = paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return Task.Run(() => WithWriteRetry(con =>
+        {
+            using var tx = con.BeginTransaction();
+            using var cmd = con.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT OR IGNORE INTO export_file (batch_id, path) VALUES ($batch, $path);";
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            var path = cmd.Parameters.Add("$path", SqliteType.Text);
+            var n = 0;
+            foreach (var p in list)
+            {
+                path.Value = p;
+                n += cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return n;
+        }, ct), ct);
+    }
+
+    /// <summary>(v7) Đường dẫn các file Excel đã ghi danh của lượt (rỗng = lượt cũ chưa ghi danh, hoặc đã xoá danh sách).</summary>
+    public Task<IReadOnlyList<string>> ListExportFilesOfBatchAsync(string batchId, CancellationToken ct = default) =>
+        Task.Run<IReadOnlyList<string>>(() =>
+        {
+            EnsureInitialized();
+            using var con = Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "SELECT path FROM export_file WHERE batch_id = $batch ORDER BY path;";
+            cmd.Parameters.AddWithValue("$batch", batchId ?? "");
+            var list = new List<string>();
+            using var rd = cmd.ExecuteReader();
+            while (rd.Read()) list.Add(rd.GetString(0));
+            return list;
+        }, ct);
+
+    /// <summary>(v7) Xoá danh sách file của lượt (sau khi đã xoá file, hoặc khi lượt lỗi và file đã bị dọn). Trả số dòng đã xoá.</summary>
+    public Task<int> DeleteExportFilesOfBatchAsync(string batchId, CancellationToken ct = default)
+    {
+        RequireKey(batchId, nameof(batchId));
+        return Task.Run(() => WithWriteRetry(con =>
+        {
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = "DELETE FROM export_file WHERE batch_id = $batch;";
+            cmd.Parameters.AddWithValue("$batch", batchId);
+            return cmd.ExecuteNonQuery();
+        }, ct), ct);
+    }
+
     /// <summary>shop_id của file mẫu lượt XONG gần nhất của shop (để cảnh báo khi đổi sang mẫu của shop khác); null = chưa có.</summary>
     public Task<string?> GetLastTemplateShopIdAsync(string shopKey, CancellationToken ct = default) => Task.Run(() =>
     {
@@ -811,6 +866,24 @@ public sealed class UploadStore
             JOIN image_ref r ON r.shop_key = bi.shop_key AND r.source_key = bi.source_key
             WHERE b.state = 'done';
             PRAGMA user_version = 6;
+            """;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>v6 → v7: danh sách file Excel đã xuất của từng lượt (<c>export_file</c>).</summary>
+    private static void MigrateToV7(SqliteConnection con)
+    {
+        using var tx = con.BeginTransaction();
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS export_file (
+                batch_id TEXT NOT NULL,
+                path     TEXT NOT NULL,
+                PRIMARY KEY (batch_id, path)
+            );
+            PRAGMA user_version = 7;
             """;
         cmd.ExecuteNonQuery();
         tx.Commit();
@@ -1228,6 +1301,7 @@ public sealed class UploadStore
                 if (version < 4) MigrateToV4(con);
                 if (version < 5) MigrateToV5(con);
                 if (version < 6) MigrateToV6(con);
+                if (version < 7) MigrateToV7(con);
                 EnsureExportedSkuColumns(con);
                 return 0;
             }, CancellationToken.None, gate: false);

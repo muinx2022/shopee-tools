@@ -1,11 +1,11 @@
 /**
- * Shopee Seller Sync — content script trên banhang.shopee.vn: nút nổi "Đồng bộ SP" + "Xoá tất cả bản nháp" và nhận lệnh từ popup.
+ * Shopee Seller Sync — content script trên banhang.shopee.vn: nút nổi "Đồng bộ SP" + "Xoá bản nháp" và nhận lệnh từ popup.
  * Đồng bộ CHỈ ĐỌC (fetch GET cùng origin, cookie của trang). Xoá bản nháp (GĐ14) là thao tác GHI duy nhất: POST tới ĐÚNG API xoá bản nháp qua
  * core.makePostJson, sau khi đọc hết bản nháp + live, user gõ đúng số lượng cho ĐÚNG kế hoạch (planId); trạng thái xoá (đang chạy, tiến độ, nút
- * Dừng) nằm Ở ĐÂY — đóng / mở popup không mất. Hiển thị tất cả bản nháp (publish_product) đi cùng khuôn nhưng không bắt gõ số (không mất dữ liệu): đọc hết
- * bản nháp → chia đăng được (validation_flag bit 16) / bỏ qua → user bấm Xác nhận (kèm planId) → đăng theo lô. Một cờ `busy` chung trong tab + một khoá chung
+ * Dừng) nằm Ở ĐÂY — đóng / mở popup không mất. Hiển thị bản nháp KHÔNG gọi API nữa (Shopee trả 429): extension lái giao diện trang Bản nháp (tick "Chọn tất cả" → bấm "Hiển thị" của Shopee → lặp lại sau mỗi lần trang tải lại,
+ * trạng thái nằm ở sessionStorage của tab) — user bấm Xác nhận (kèm planId) rồi vòng lặp tự chạy. Một cờ `busy` chung trong tab + một khoá chung
  * giữa các tab (background): đang đồng bộ / xoá / hiển thị thì không chạy việc khác, kể cả ở tab khác.
- * GĐ15 đợt 2 — "Xoá SP theo yêu cầu app": hỏi Hub yêu cầu xoá đang chờ của ĐÚNG shop của tab, đọc hết SP đang hoạt động, user gõ số SP sẽ xoá, xoá theo lô qua cầu nối
+ * GĐ15 đợt 2 — "Xoá SP theo yêu cầu app": hỏi Hub yêu cầu xoá đang chờ của ĐÚNG shop của tab, đọc hết SP đang hoạt động, hiện tóm tắt; user bấm "Xoá các SP đã chọn" rồi "Xác nhận" (KHÔNG gõ lại số — đã gõ ở Product Man; từ 09/12/2026 check đơn không còn tự xoá, việc xoá chỉ làm ở đây, trong cửa sổ xem), xoá theo lô qua cầu nối
  * (id chỉ từ yêu cầu của Hub, hỏi lại Hub + đọc lại live ngay trước lô 1), đọc lại live xác nhận, BÁO KẾT QUẢ LÊN HUB TRƯỚC rồi mới đồng bộ lại.
  * GĐ11b — "Gắn video": ở đây chỉ (1) lập kế hoạch (đọc SP + hỏi app Shopee Upload qua background), (2) làm MỘT SP khi background giao việc ở trang sửa SP, (3) đồng bộ Hub cuối lượt.
  * Cả lượt (nhiều lần chuyển trang, khoá chung, hàng đợi, dừng) do BACKGROUND giữ (video-run.js) — content script chết mỗi lần chuyển trang nên không giữ được gì.
@@ -16,6 +16,18 @@
   const core = globalThis.__shopeeSellerSyncCore;
   if (!core) return;
 
+  /** Trang chọn shop ("list shop", /portal/shop) = CHƯA mở shop nào: Seller Centre giữ "shop hiện tại" ở server (dính), thao tác ở đây sẽ tác động lên shop mở lần cuối ⇒ KHÔNG an toàn. Hàm thuần (bản sao y hệt trong popup.js — test khoá hai bản khớp nhau).
+   * true = đang ở trang chọn shop. Có `cnsc_shop_id=<số>` trong URL ⇒ đã mở shop. Trang khác của banhang.shopee.vn ⇒ coi là trong shop (tài khoản đăng nhập thẳng 1 shop không có trang chọn). */
+  const dangOTrangChonShop = (url) => {
+    let u;
+    try { u = new URL(String(url)); } catch (_) { return false; }
+    if (u.hostname !== "banhang.shopee.vn") return false;
+    if (/^\d+$/.test(u.searchParams.get("cnsc_shop_id") ?? "")) return false;
+    return /^\/portal\/shop\/?$/.test(u.pathname);
+  };
+  const NO_SHOP_HINT = "Chọn một shop trong danh sách để thao tác.";
+  /** URL hiện tại của tab (bản giả trong test có thể chỉ có origin + pathname). */
+  const currentUrl = () => { const l = globalThis.location; return l?.href ?? (l?.origin && l?.pathname ? l.origin + l.pathname : ""); };
   let busy = false;
   let lastText = "";
   /** Kế hoạch đã hiện cho user, đang chờ xác nhận (xoá: gõ số; hiển thị: bấm Xác nhận): { kind: "delete" | "publish" | "deleteLive", plan, at }. Chỉ MỘT kế hoạch
@@ -26,10 +38,19 @@
   /** Mỗi lần prepare / huỷ (của từng việc) tăng lên: prepare đang đọc dở mà bị huỷ thì bỏ kết quả. */
   const prepareTokens = { delete: 0, publish: 0, deleteLive: 0, video: 0 };
   const deleteSession = core.createDeleteSession();
-  const publishSession = core.createPublishSession();
+  /** Lượt hiển thị bản nháp bằng giao diện (đang chạy trong tab này): running / stopping / progress (chữ gần nhất) / run (trạng thái, lưu sessionStorage). stop() chỉ có tác dụng khi đang chạy. */
+  const uiPublish = {
+    running: false, stopping: false, progress: null, run: null,
+    stop() {
+      if (!this.running) return false;
+      this.stopping = true;
+      if (this.run) { this.run.stopRequested = true; try { globalThis.sessionStorage?.setItem(core.PUBLISH_RUN_KEY, JSON.stringify(this.run)); } catch (_) { /* bỏ qua */ } }
+      return true;
+    },
+  };
   const deleteLiveSession = core.createDeleteLiveSession();
   /** Đang có lượt GHI nào chạy (xoá bản nháp / hiển thị / xoá SP đang bán) — chỉ một lượt một lúc. */
-  const anyWriteRunning = () => deleteSession.running || publishSession.running || deleteLiveSession.running;
+  const anyWriteRunning = () => deleteSession.running || uiPublish.running || deleteLiveSession.running;
   const BUSY_MSG = "đang đồng bộ / đang xoá / đang hiển thị — chờ xong";
   const LOCK_LABELS = { sync: "đồng bộ", delete: "xoá bản nháp", publish: "hiển thị bản nháp", deleteLive: "xoá SP đang bán", reconfirm: "xác nhận lại lần xoá SP", attachVideo: "gắn video" };
 
@@ -71,11 +92,10 @@
     return h;
   };
   const postJson = core.makePostJson((url, init) => fetch(url, init), pageHeaders);
-  // Hiển thị bản nháp POST qua cầu nối sang main world của trang (page-bridge.js): header chống bot Af-Ac-Enc-Sz-Token chỉ có ở window.fetch của TRANG.
+  // Xoá SP đang bán POST qua cầu nối sang main world của trang (page-bridge.js): header chống bot Af-Ac-Enc-Sz-Token chỉ có ở window.fetch của TRANG.
   const bridgeTimers = { win: globalThis, setTimer: (f, ms) => setTimeout(f, ms), clearTimer: (h) => clearTimeout(h) };
-  const publishPostJson = core.makeBridgePostJson(bridgeTimers);
   const bridgePing = core.makeBridgePing(bridgeTimers);                  // bắt tay trước lô 1: page-bridge.js đã nạp chưa
-  // Xoá SP đang bán cũng đi qua cầu nối (cùng lý do: header chống bot của trang), nhưng một hàm riêng chỉ gửi được ĐÚNG path xoá.
+  // Hàm POST qua cầu nối chỉ gửi được ĐÚNG path xoá SP đang bán.
   // Kèm header phụ của trang (sc-fe-session / sc-fe-ver) — cầu nối tự thêm caller-source / locale và chỉ cho qua đúng 4 header này.
   const deleteLivePostJson = core.makeBridgePostJson({ ...bridgeTimers, path: core.API.deleteLive, extraHeaders: pageHeaders });
 
@@ -149,15 +169,20 @@
   const logTo = (lines) => (line) => { lines.push(line); console.log("[seller-sync]", line); render(line); };
 
   /** Khoá chung giữa các tab (background): đang có tab khác đồng bộ / xoá / hiển thị thì từ chối. Có heartbeat; mất khoá (hết hạn) giữa chừng thì Dừng. */
-  const acquireLock = async (kind) => {
+  /** Câu báo khi khoá đang do người khác giữ. sameTab (chỉ lượt gắn video của CHÍNH tab này) → "tab này đang …". */
+  const heldMsg = (h) => {
+    const what = `${LOCK_LABELS[h.kind] ?? "đồng bộ"}, ${Math.round((h.ageMs ?? 0) / 1000)} giây trước`;
+    return h.sameTab ? `tab này đang ${LOCK_LABELS[h.kind] ?? "chạy việc khác"} (${Math.round((h.ageMs ?? 0) / 1000)} giây trước) — chờ xong hoặc bấm Dừng` : `đang chạy ở tab khác (${what}) — chờ tab đó xong`;
+  };
+  const acquireLock = async (kind, { resume = false } = {}) => {
     let r;
-    try { r = await send({ type: "SELLER_LOCK_ACQUIRE", kind }); } catch (e) { r = { ok: false, error: e?.message || String(e) }; }
+    try { r = await send({ type: "SELLER_LOCK_ACQUIRE", kind, ...(resume ? { resume: true } : {}) }); } catch (e) { r = { ok: false, error: e?.message || String(e) }; }
     if (!r?.ok) {
       const h = r?.holder;
       if (h) {
         return {
           ok: false,
-          error: `đang chạy ở tab khác (${LOCK_LABELS[h.kind] ?? "đồng bộ"}, ${Math.round((h.ageMs ?? 0) / 1000)} giây trước) — chờ tab đó xong`,
+          error: heldMsg(h),
         };
       }
       // Background trả { ok:false, error } (nhánh catch ở trên) hoặc { kind:"bad", reason } (background.js); r null/undefined = không có trả lời.
@@ -169,7 +194,7 @@
     }
     const timer = setInterval(() => {
       send({ type: "SELLER_LOCK_HEARTBEAT", token: r.token }).then((x) => {
-        if (!x?.ok) { console.log("[seller-sync] mất khoá chung giữa các tab — dừng xoá / hiển thị nếu đang chạy"); deleteSession.stop(); publishSession.stop(); deleteLiveSession.stop(); }
+        if (!x?.ok) { console.log("[seller-sync] mất khoá chung giữa các tab — dừng xoá / hiển thị nếu đang chạy"); deleteSession.stop(); uiPublish.stop(); deleteLiveSession.stop(); }
       }).catch(() => {});
     }, HEARTBEAT_MS);
     return { ok: true, release: async () => { clearInterval(timer); await send({ type: "SELLER_LOCK_RELEASE", token: r.token }).catch(() => {}); } };
@@ -222,7 +247,7 @@
     }
   };
 
-  // ── Xoá tất cả bản nháp (GĐ14) ──
+  // ── Xoá bản nháp (GĐ14) ──
 
   const summaryOf = (plan) => ({
     planId: plan.planId, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, preview: plan.preview, unreadable: plan.unreadable,
@@ -285,7 +310,7 @@
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     if (livePending()?.kind !== "delete") {                      // chưa có / quá hạn (livePending dọn) / đang giữ kế hoạch hiển thị
-      return refuse({ error: "kế hoạch xoá đã quá hạn (3 phút) hoặc chưa có — bấm \"Xoá tất cả bản nháp\" để đọc lại danh sách" });
+      return refuse({ error: "kế hoạch xoá đã quá hạn (3 phút) hoặc chưa có — bấm \"Xoá bản nháp\" để đọc lại danh sách" });
     }
     if (typeof planId !== "string" || planId !== pending.plan.planId) {
       return refuse({
@@ -370,67 +395,48 @@
     };
   };
 
-  // ── Hiển thị tất cả bản nháp (đăng hàng loạt) — cùng khuôn với xoá, không bắt gõ số ──
+  // ── Hiển thị bản nháp — LÁI GIAO DIỆN Seller Centre (KHÔNG gọi API hiển thị: dù nghỉ 5–10 giây Shopee vẫn trả HTTP 429) ──
+  // Ở trang Bản nháp: tick "Chọn tất cả" → bấm nút "Hiển thị" của Shopee → Shopee tải lại / làm mới danh sách → lặp lại tới khi hết. Phần thuần (bộ chuyển DOM, một vòng, vòng lặp)
+  // nằm trong sync-core.js; ở đây chỉ nối dây: sessionStorage (trạng thái sống qua lần tải lại trang), khoá chung giữa các tab, hiển thị, đồng bộ Hub cuối lượt.
 
-  const publishSummaryOf = (plan) => {
-    const s = {
-      planId: plan.planId, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, skippedCount: plan.skipped.length,
-      skippedPreview: plan.skippedLabels.slice(0, core.LIMITS.previewNames),
-      noFlag: plan.noFlag, excludedLive: plan.excludedLive.length, unreadable: plan.unreadable,
-    };
-    return { ...s, text: publishText(s) };
+  const PUBLISH_PREPARE_TEXT = "Sẽ tự tick \"Chọn tất cả\" rồi bấm \"Hiển thị\" của Shopee trên trang Bản nháp, lặp lại sau mỗi lần trang tải lại cho tới khi hết bản nháp hiển thị được. Bấm Xác nhận để bắt đầu.";
+  let publishPlanSeq = 0;
+  const newPublishPlanId = () => `p${++publishPlanSeq}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+  const publishSummaryOf = (plan) => ({ planId: plan.planId, text: `${PUBLISH_PREPARE_TEXT}
+${core.publishQuotaText(plan.quota ?? null)}`, count: null, skippedCount: 0, skippedPreview: [], shopName: null, shopId: null });
+
+  /** Trạng thái lượt hiển thị trong sessionStorage của TAB (sống qua tải lại trang). Trả null nếu không có / quá 30 phút không hoạt động / sai dạng. */
+  const readPublishRun = () => {
+    try { return core.parsePublishRun(globalThis.sessionStorage?.getItem(core.PUBLISH_RUN_KEY) ?? null, Date.now()); } catch (_) { return null; }
   };
-  const skippedLine = (s) => `SKU bỏ qua: ${s.skippedPreview.join(", ")}${s.skippedCount > s.skippedPreview.length ? ` và ${s.skippedCount - s.skippedPreview.length} SP khác` : ""}`;
-  /** Nội dung hộp xác nhận (popup và nút nổi dùng chung một chuỗi). */
-  const publishText = (s) => [
-    `Sẽ hiển thị ${s.count} SP của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount} SP chưa đủ điều kiện (link Hiển thị mờ).`,
-    ...(s.skippedCount > 0 ? [skippedLine(s)] : []),
-    ...(s.noFlag > 0 ? [`${s.noFlag} dòng không có validation_flag — coi là chưa đủ điều kiện`] : []),
-    ...(s.excludedLive > 0 ? [`Bỏ qua ${s.excludedLive} bản nháp trùng id SP đang bán`] : []),
-    ...(s.unreadable > 0 ? [`${s.unreadable} dòng không đọc được id — sẽ KHÔNG bị đăng`] : []),
-    "Bấm Xác nhận để hiển thị.",
-  ].join("\n");
+  const writePublishRun = (run) => { try { globalThis.sessionStorage?.setItem(core.PUBLISH_RUN_KEY, JSON.stringify(run)); } catch (_) { /* không lưu được: lượt vẫn chạy, chỉ mất khả năng chạy tiếp sau tải lại */ } };
+  const clearPublishRun = () => { try { globalThis.sessionStorage?.removeItem(core.PUBLISH_RUN_KEY); } catch (_) { /* bỏ qua */ } };
 
-  /** Bước 1: đọc hết bản nháp (đủ chốt "đọc đủ"), chia đăng được / bỏ qua, giữ kế hoạch chờ bấm Xác nhận. Chưa đăng gì. */
+  /** Bước 1: chỉ hiện hộp xác nhận — KHÔNG đọc gì qua API, KHÔNG đụng trang. Giữ kế hoạch chờ bấm Xác nhận (planId như cũ). */
   const preparePublish = async () => {
     if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy || anyWriteRunning()) { render(`✗ ${BUSY_MSG}`); return { ok: false, error: BUSY_MSG }; }
-    busy = true;
-    pending = null;
-    const token = ++prepareTokens.publish;
-    render("Đang đọc toàn bộ bản nháp (mọi trang)…");
-    const lines = [];
-    try {
-      const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
-      const r = await core.preparePublishDrafts({ fetchJson, cds: cookies?.cds, sleep, log: logTo(lines) });
-      if (token !== prepareTokens.publish) { render("Đã huỷ — không hiển thị gì."); return { ok: false, error: "đã huỷ trong lúc đọc", cancelled: true }; }
-      if (!r.ok) { render(`✗ Không đọc được bản nháp: ${r.error}`); return { ok: false, error: r.error }; }
-      const summary = publishSummaryOf(r.plan);
-      if (r.empty) {
-        const text = `Shop ${r.plan.shopName ?? ""} (shop_id ${r.plan.shopId}) không có bản nháp nào đủ điều kiện để hiển thị` +
-          (summary.skippedCount > 0 ? `; ${summary.skippedCount} SP bị bỏ qua (link Hiển thị mờ). ${skippedLine(summary)}` : ".") +
-          (summary.excludedLive > 0 ? ` Bỏ qua ${summary.excludedLive} bản nháp trùng id SP đang bán.` : "");
-        render(text);
-        return { ok: true, empty: true, text };
-      }
-      pending = { kind: "publish", plan: r.plan, at: Date.now() };
-      render(`Sẵn sàng hiển thị ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount} — bấm Xác nhận.`);
-      return { ok: true, empty: false, summary };
-    } catch (e) {
-      const error = e?.message || String(e);
-      render(`✗ Lỗi: ${error}`);
-      return { ok: false, error };
-    } finally {
-      busy = false;
-      render();
+    prepareTokens.publish++;
+    // Đọc giới hạn shop MỘT lần (chỉ đọc): hết suất → không cho xác nhận; không đọc được → vẫn cho (dựa vào nút Hiển thị của Shopee).
+    let quota = null;
+    try { const c = await send({ type: "SELLER_SYNC_COOKIES" }); quota = await core.readPublishQuota(fetchJson, c?.cds); } catch (_) { quota = null; }
+    if (quota?.ok && quota.left <= 0) {
+      const text = core.publishQuotaText(quota);
+      render(text);
+      return { ok: true, empty: true, text };
     }
+    const plan = { planId: newPublishPlanId(), quota };
+    pending = { kind: "publish", plan, at: Date.now() };
+    const summary = publishSummaryOf(plan);
+    render(summary.text);
+    return { ok: true, empty: false, summary };
   };
 
-  /** Huỷ. Đang hiển thị (kể cả vừa bấm Xác nhận, chưa kịp gửi lô nào) → chuyển thành Dừng, KHÔNG báo "không hiển thị gì" khi vẫn đang đăng. */
+  /** Huỷ. Đang hiển thị (kể cả vừa bấm Xác nhận) → chuyển thành Dừng: không báo "không hiển thị gì" khi đã bắt đầu. */
   const cancelPublish = () => {
-    if (publishSession.running) {
-      publishSession.stop();
-      const text = "Đang hiển thị — Huỷ đã chuyển thành Dừng hiển thị (lô đang gửi dở sẽ chạy xong, từ lô sau không gửi gì).";
+    if (uiPublish.running) {
+      uiPublish.stop();
+      const text = "Đang hiển thị — Huỷ đã chuyển thành Dừng hiển thị (vòng đang bấm dở sẽ chạy xong, không bấm thêm).";
       render(text);
       return { ok: true, stopping: true, text };
     }
@@ -440,100 +446,182 @@
     return { ok: true, stopping: false, text: "Đã huỷ — không hiển thị gì." };
   };
 
-  /** Câu kết quả cuối của một lượt hiển thị (kèm gộp lỗi theo SP: "12 SP: …"). */
-  const publishResultText = (r, plan) => {
-    const failed = r.failedItems ?? [];
-    const tail = failed.length > 0 ? ` (${failed.length} lỗi: ${r.errorGroups.map((g) => `${g.count} SP: ${g.message}`).join("; ")})` : "";
-    const failedSet = new Set(failed.map((f) => f.id));
-    const unconfirmed = (r.remainingIds ?? []).filter((id) => !failedSet.has(id));
-    const still = unconfirmed.length > 0 ? `\n${unconfirmed.length} SP response báo thành công nhưng vẫn còn trong bản nháp: ${core.idList(unconfirmed)}` : "";
-    if (failed.length > 0) console.log("[seller-sync] SP hiển thị lỗi (đủ danh sách):", failed.map((f) => `${f.id}: ${f.message}`).join(" | "));
-    if (unconfirmed.length > 0) console.log("[seller-sync] id đã gửi hiển thị mà vẫn còn trong bản nháp (đủ danh sách):", unconfirmed.join(", "));
-    let text;
-    if (r.shopChanged || (!r.ok && !r.sentAny && !r.stopped)) text = `✗ ${r.error}`;
-    else if (r.stopped && !r.sentAny && r.remainingTotal === null) text = "Đã dừng: chưa gửi lô nào — không hiển thị gì.";
-    else if (r.remainingTotal === null) text = `✗ ${r.error}${tail ? `\n${tail.trim()}` : ""}`;                  // đã gửi POST nhưng không đọc lại được
-    else if (r.stopped) text = `Đã dừng: đã hiển thị ${r.published}/${r.requested} SP, còn ${r.remainingTotal} bản nháp (gửi ${r.sentBatches}/${r.totalBatches} lô)${tail}.${still}`;
-    else if (r.failedBatch) text = `✗ ${r.error}${tail ? `\n${tail.trim()}` : ""}`;
-    else if (r.ok && r.requested === 0) text = "Không còn bản nháp nào trong kế hoạch đủ điều kiện để hiển thị (đã mất khỏi bản nháp hoặc không còn đủ điều kiện).";
-    else text = `${r.ok ? "✓" : "✗"} Đã hiển thị ${r.published}/${r.requested} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}); còn ${r.remainingTotal} bản nháp${tail}.${still}`;
-    if (r.shrunk) {
-      text += `\nKế hoạch ${r.shrunk.planned} → chỉ gửi ${r.shrunk.toSend} (không còn trong bản nháp: ${r.shrunk.notInDrafts}, trùng SP đang bán: ${r.shrunk.nowLive}, không còn đủ điều kiện: ${r.shrunk.notEligible}).`;
-    }
-    return text;
+  /**
+   * Chạy lượt hiển thị `run` trên trang Bản nháp này (đã giữ khoá `lock` loại "publish"): vòng lặp core.runPublishUi → xoá trạng thái → đồng bộ lại Hub (nếu đã bấm lần nào) → nhả khoá → hiện tóm tắt.
+   * KHÔNG hẹn tải lại trang sau lượt này (không có withReload / scheduleReload): chính lượt này đã đi qua nhiều lần tải lại của Shopee. Trả Promise (người gọi không cần await).
+   */
+  const PUBLISH_SYNC_RETRY_MS = 90_000;
+  const PUBLISH_SYNC_RETRIES = 2;
+  const startPublishRun = (run, lock) => {
+    uiPublish.running = true;
+    uiPublish.stopping = uiPublish.stopping || run.stopRequested === true;     // Dừng / Huỷ bấm lúc đang lấy khoá (trước khi có run) vẫn có tác dụng
+    if (uiPublish.stopping) run.stopRequested = true;
+    uiPublish.run = run;
+    busy = true;
+    uiPublish.progress = uiPublish.progress ?? "Đang hiển thị bằng giao diện Seller Centre…";
+    render(uiPublish.progress);
+    return (async () => {
+      const lines = [];
+      const ui = core.makeDraftListUi({ document: globalThis.document });
+      let end;
+      try {
+        end = await core.runPublishUi({
+          ui, sleep, now: () => Date.now(), random: Math.random, aborted: () => uiPublish.stopping, save: writePublishRun,
+          log: (l) => { lines.push(l); console.log("[seller-sync]", l); }, progress: (t) => { uiPublish.progress = t; render(t); },
+        }, run);
+      } catch (e) {
+        end = { ok: false, stopped: false, reason: `lỗi: ${e?.message || e}` };
+      }
+      clearPublishRun();
+      uiPublish.running = false;
+      uiPublish.stopping = false;
+      uiPublish.progress = null;
+      uiPublish.run = null;
+      let after = null;
+      try { after = ui.draftCount(); } catch (_) { after = null; }
+      let text = core.buildPublishUiSummary(run, end, after);
+      try {
+        // Đã bấm Hiển thị ít nhất một lần → đồng bộ lại để Hub / app thấy trạng thái thật (khoá "publish" còn giữ suốt lúc này).
+        if (run.clicks > 0) {
+          render(`${text}\nĐang đồng bộ lại lên Hub…`);
+          // Vừa lái giao diện hàng chục phút rồi đọc cả live_all + bản nháp → hay bị Shopee trả 429: chờ 90 giây rồi đồng bộ lại, tối đa 2 lần (vẫn giữ khoá publish).
+          const isLimited = (x) => String(x?.error ?? x?.message ?? x ?? "").includes(core.RATE_LIMIT_MSG);
+          let last = null;
+          for (let attempt = 0; attempt <= PUBLISH_SYNC_RETRIES; attempt++) {
+            if (attempt > 0) { render(`${text}
+Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000} giây rồi đồng bộ lại…`); await sleep(PUBLISH_SYNC_RETRY_MS); render(`${text}
+Đang đồng bộ lại lên Hub…`); }
+            try { last = { r: await syncOnce(lines) }; } catch (e) { last = { e }; }
+            if (last.r ? last.r.ok || !isLimited(last.r) : !isLimited(last.e)) break;
+          }
+          text += last.r ? "\n" + describe(last.r) : `\n✗ Đồng bộ lại lỗi: ${last.e?.message || last.e}`;
+          if (last.r ? !last.r.ok && isLimited(last.r) : isLimited(last.e)) text += "\nChưa đồng bộ lên Hub — vài phút nữa bấm 'Đồng bộ SP'.";
+        }
+      } finally {
+        await lock?.release?.();
+        busy = false;
+        render(text);
+      }
+      return { ok: Boolean(end.ok), stopped: Boolean(end.stopped), text, log: lines };
+    })();
   };
 
-  /** Bước 2: user bấm Xác nhận cho kế hoạch `planId` (kế hoạch khác / quá hạn bị từ chối). Đăng theo lô (có nút Dừng), đọc lại để xác nhận, rồi tự đồng bộ lên Hub. */
+  /** Bước 2: user bấm Xác nhận cho kế hoạch `planId` (kế hoạch khác / quá hạn bị từ chối). Lấy khoá chung, lưu trạng thái, chuyển tới trang Bản nháp nếu chưa ở đó; rồi chạy vòng lặp (không chờ xong). */
   const confirmPublish = async (planId) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     const cur = livePending();
     if (cur?.kind !== "publish") {
-      return refuse({ error: "kế hoạch hiển thị đã quá hạn (3 phút) hoặc chưa có — bấm \"Hiển thị tất cả bản nháp\" để đọc lại danh sách" });
+      return refuse({ error: "kế hoạch hiển thị đã quá hạn (3 phút) hoặc chưa có — bấm \"Hiển thị bản nháp\" để bắt đầu lại" });
     }
     if (typeof planId !== "string" || planId !== cur.plan.planId) {
-      return refuse({
-        stalePlan: true,
-        error: `kế hoạch đang hiện trên màn hình không phải kế hoạch hiện tại (shop ${cur.plan.shopName ?? ""}, shop_id ${cur.plan.shopId}, ` +
-          `${cur.plan.items.length} SP sẽ hiển thị) — không hiển thị gì; đọc lại danh sách rồi xác nhận`,
-      });
+      return refuse({ stalePlan: true, error: "kế hoạch đang hiện trên màn hình không phải kế hoạch hiện tại — không hiển thị gì; bấm lại \"Hiển thị bản nháp\" rồi xác nhận" });
     }
     busy = true;
-    const handle = publishSession.begin();         // cờ dừng có NGAY (trước mọi await): Huỷ / Dừng bấm ngay sau Xác nhận vẫn có tác dụng
-    render("Đang chuẩn bị hiển thị…");
-    const plan = cur.plan;
-    const lines = [];
+    uiPublish.running = true;                      // cờ có NGAY (trước mọi await): Huỷ / Dừng bấm ngay sau Xác nhận vẫn có tác dụng
+    uiPublish.stopping = false;
+    uiPublish.progress = "Đang chuẩn bị hiển thị…";
+    render(uiPublish.progress);
+    const reset = () => { uiPublish.running = false; uiPublish.stopping = false; uiPublish.progress = null; uiPublish.run = null; busy = false; };
     let lock = null;
     try {
       lock = await acquireLock("publish");
-      if (!lock.ok) { const text = `✗ ${lock.error}`; render(text); return { ok: false, error: lock.error, text }; }
-      const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
-      const r = await handle.run({
-        fetchJson, postJson: publishPostJson, bridgePing, cds: cookies?.cds, sleep, log: logTo(lines), progress: (p) => render(progressText(p)),
-      }, plan);
+      if (!lock.ok) { const text = `✗ ${lock.error}`; reset(); render(text); return { ok: false, error: lock.error, text }; }
       pending = null;
-      let text = publishResultText(r, plan);
-      // Đã gửi POST nào (kể cả lô lỗi) hoặc dừng → đồng bộ lại để Hub / app thấy trạng thái thật. Shop đã đổi thì KHÔNG đồng bộ (dữ liệu shop khác).
-      let syncOk = false;
-      if ((r.sentAny || r.stopped) && !r.skipSync) {
-        render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+      if (uiPublish.stopping) { await lock.release(); reset(); const text = "Đã dừng: chưa bấm gì — không hiển thị gì."; render(text); return { ok: true, stopped: true, text }; }
+      let shopId = null;
+      try { shopId = (await send({ type: "SELLER_SYNC_COOKIES" }))?.shopUserId ?? null; } catch (_) { shopId = null; }
+      const run = core.newPublishRun(Date.now(), shopId);
+      try {                                          // đọc LẠI (mới) giới hạn shop lúc bắt đầu; không đọc được = không biết (null), không phải lỗi
+        const c = await send({ type: "SELLER_SYNC_COOKIES" });
+        const q = await core.readPublishQuota(fetchJson, c?.cds);
+        if (q.ok) { run.quota = { limit: q.limit, used: q.used, left: q.left, at: Date.now() }; run.quotaBase = 0; }
+      } catch (_) { run.quota = null; }
+      if (!core.isDraftListUrl(globalThis.location?.href)) {
+        // Chưa ở trang Bản nháp: lưu trạng thái, nhả khoá (trang sắp chết), chuyển trang — bản chạy tiếp ở trang mới lấy lại khoá rồi vào vòng lặp.
+        run.navigating = true;
+        writePublishRun(run);
+        await lock.release();
+        lock = null;
+        try {
+          globalThis.location.assign(core.DRAFT_LIST_URL);
+        } catch (e) {
+          clearPublishRun();
+          reset();
+          const text = `✗ Không chuyển được tới trang Bản nháp (${e?.message || e}) — mở trang Bản nháp rồi bấm lại.`;
+          render(text);
+          return { ok: false, error: text, text };
+        }
+        reloadingNow = true;
+        reset();
+        const text = "Đang chuyển tới trang Bản nháp — sẽ tự bắt đầu hiển thị khi trang tải xong.";
+        render(text);
+        return { ok: true, navigating: true, text };
       }
-      render(text);
-      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines }, "publish", writeFlags(r, { syncOk }));
+      writePublishRun(run);
+      const l = lock;
+      lock = null;                                 // quyền giữ khoá chuyển cho startPublishRun
+      startPublishRun(run, l).catch(() => {});
+      return { ok: true, started: true, text: "Đã bắt đầu hiển thị bằng giao diện Seller Centre — theo dõi ở bảng nổi; bấm Dừng hiển thị để dừng." };
     } catch (e) {
       pending = null;
+      await lock?.release?.();
+      reset();
       const text = `✗ Lỗi: ${e?.message || e}`;
       render(text);
       return { ok: false, text };
-    } finally {
-      handle?.release();
-      await lock?.release?.();
-      busy = false;
-      render();
     }
   };
 
-  /** Nút "Dừng hiển thị": chỉ có tác dụng khi đang có lượt hiển thị chạy. Lô đang gửi dở chạy xong; từ lô sau không gửi gì. */
+  /** Sau khi trang tải lại / chuyển tới trang Bản nháp: có trạng thái lượt hiển thị còn hiệu lực (≤ 30 phút) và URL đúng trang Bản nháp → lấy lại khoá (cho phép nhận lại khoá của CHÍNH tab này
+   * từ trang trước) và chạy tiếp. Khoá đang do tab khác giữ → dừng với thông báo. Không ở trang Bản nháp / trạng thái hết hạn → bỏ trạng thái. */
+  const resumeUiPublish = async () => {
+    let raw = null;
+    try { raw = globalThis.sessionStorage?.getItem(core.PUBLISH_RUN_KEY) ?? null; } catch (_) { raw = null; }
+    if (raw === null) return;
+    const run = readPublishRun();
+    if (!run) { clearPublishRun(); return; }
+    if (!core.isDraftListUrl(globalThis.location?.href)) { clearPublishRun(); render("Lượt hiển thị bị bỏ: tab không còn ở trang Bản nháp."); return; }
+    if (run.stopRequested) { clearPublishRun(); render("Đã dừng lượt hiển thị (theo yêu cầu trước khi trang tải lại)."); return; }
+    busy = true;
+    uiPublish.running = true;                      // chiếm cờ ngay: không có thao tác nào khác chen vào lúc đang lấy khoá
+    uiPublish.progress = `Đang tiếp tục hiển thị sau khi trang tải lại (vòng ${run.round}, đã bấm ${run.clicks} lần)…`;
+    render(uiPublish.progress);
+    const lock = await acquireLock("publish", { resume: true });
+    if (!lock.ok) {
+      clearPublishRun();
+      uiPublish.running = false; uiPublish.progress = null; busy = false;
+      render(`✗ Dừng hiển thị: ${lock.error}`);
+      return;
+    }
+    run.navigating = false;
+    writePublishRun(run);
+    startPublishRun(run, lock).catch(() => {});
+  };
+
+  /** Nút "Dừng hiển thị": đang chạy → đặt cờ dừng (vòng đang bấm dở chạy xong rồi dừng); chưa chạy mà còn trạng thái chờ chạy tiếp → xoá nó. */
   const stopPublish = () => {
-    const stopped = publishSession.stop();
-    if (stopped) render(progressText(publishSession.progress) || "Đang dừng…");
-    return { ok: stopped, text: stopped ? "Đã nhận lệnh dừng — lô đang gửi dở sẽ chạy xong." : "Không có lượt hiển thị nào đang chạy." };
+    if (uiPublish.stop()) {
+      render(uiPublish.progress ? `Đang dừng… ${uiPublish.progress}` : "Đang dừng…");
+      return { ok: true, text: "Đã nhận lệnh dừng — vòng đang bấm dở chạy xong rồi dừng." };
+    }
+    if (readPublishRun()) { clearPublishRun(); render("Đã bỏ lượt hiển thị đang chờ chạy tiếp."); return { ok: true, text: "Đã bỏ lượt hiển thị đang chờ chạy tiếp." }; }
+    return { ok: false, text: "Không có lượt hiển thị nào đang chạy." };
   };
 
   const publishStatus = () => {
     const p = livePending();
     return {
-      running: publishSession.running, stopping: publishSession.stopping, progress: publishSession.progress ? progressText(publishSession.progress) : null,
+      running: uiPublish.running, stopping: uiPublish.stopping, progress: uiPublish.running ? (uiPublish.progress ?? "Đang hiển thị…") : null,
       pending: p?.kind === "publish" ? publishSummaryOf(p.plan) : null,
     };
   };
 
-  /** Danh sách ĐỦ nhãn (SKU / tên) các SP bị bỏ qua của kế hoạch hiển thị đang chờ — để popup / nút nổi chép vào clipboard. */
+  /** Hiển thị bằng giao diện không có danh sách SKU bị bỏ qua (Shopee tự bỏ qua SP chưa đủ điều kiện): luôn trả danh sách rỗng — nút "Chép SKU bỏ qua" ẩn. */
   const publishSkippedLabels = () => {
     const p = livePending();
-    return p?.kind === "publish" ? { ok: true, labels: p.plan.skippedLabels } : { ok: false, labels: [], error: "không có kế hoạch hiển thị nào đang chờ" };
+    return p?.kind === "publish" ? { ok: true, labels: [] } : { ok: false, labels: [], error: "không có kế hoạch hiển thị nào đang chờ" };
   };
 
   // ── Xoá SP đang bán theo yêu cầu của app (GĐ15 đợt 2) — cùng khuôn với xoá bản nháp (gõ số), nhưng id chỉ đến từ yêu cầu `pending` của Hub ──
@@ -576,12 +664,16 @@
     ...(s.notLive > 0 ? [`${s.notLive} SP không còn đang bán — bỏ qua`] : []),
     ...(s.excludedCount > 0 ? [`${s.excludedCount} SP bị Hub loại (${s.mode === "manual" ? "không còn trên Hub / đã mất / không còn đang bán" : "đã có đơn mới / không còn đủ điều kiện"}): ${reasonsText(s.excludedReasons)}`] : []),
     ...(s.preview.length > 0 ? [`SKU sẽ xoá: ${s.preview.join(", ")}${s.count > s.preview.length ? ` và ${s.count - s.preview.length} SP khác` : ""}`] : []),
-    `Xoá trên Shopee KHÔNG hoàn tác được. Gõ ${s.count} để xác nhận:`,
+    // Một chạm chỉ khi Product Man đã gõ số xác nhận ≥ số SP sẽ xoá (xem core.oneClickCheck); không thì panel đòi gõ lại số — đây là chốt thay cho ô gõ số cũ.
+    ...(s.oneClick
+      ? [`Xoá trên Shopee KHÔNG hoàn tác được. Bấm "Xác nhận" để xoá ${s.count} SP trên.`]
+      : [`${s.oneClickWhy ?? "Yêu cầu chưa được xác nhận số lượng"} — cần gõ lại số SP.`, `Xoá trên Shopee KHÔNG hoàn tác được. Gõ ${s.count} rồi bấm "Xác nhận" để xoá ${s.count} SP trên.`]),
   ].join("\n");
   const delLiveSummaryOf = (plan) => {
     const s = {
       planId: plan.planId, requestId: plan.requestId, mode: plan.mode, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, requested: plan.requested,
       notLive: plan.notLive, excludedCount: plan.excludedCount, excludedReasons: plan.excludedReasons, preview: plan.preview, days: plan.days,
+      oneClick: plan.oneClick === true, oneClickWhy: plan.oneClickWhy ?? null, confirmedCount: plan.confirmedCount ?? null,
     };
     return { ...s, text: delLiveText(s) };
   };
@@ -593,30 +685,70 @@
     try { r = await send({ type: "SELLER_APP_MODE" }); } catch (_) { return null; }
     if (!r || typeof r !== "object" || typeof r.quiet !== "boolean") return null;   // CHỈ khuôn thành công { quiet: boolean } mới xác định được; {kind:"bad"} / {ok:true} / thiếu trường… ⇒ null
     if (r.quiet === true && typeof r.queued === "number" && r.queued > 0) lastQueued = r.queued;   // cảnh báo hàng đợi hiện ngay cả khi im lặng chưa kiểm Hub
+    deleteCheckNow = r.quiet === true && r.deleteCheck === true;   // cờ riêng cho cửa sổ xem — xem autoDeleteCheckAllowed
+    appDriveKeyNow = r.quiet === true && r.deleteCheck === true && typeof r.appDriveKey === "string" && r.appDriveKey !== "" ? r.appDriveKey : null;   // khoá "Quản lý SP" — chỉ cửa sổ xem của app (xem app-drive.js)
     return r.quiet === true;
   };
   let quietNow;                                           // undefined = chưa có câu trả lời
+  /** `deleteCheck: true` trong app-config.json (app check đơn CHỈ ghi cho cửa sổ xem — "Mở list shop" / "Mở shop"): ở chế độ im lặng vẫn được TỰ hỏi Hub "shop này có yêu cầu xoá đang chờ không" khi vào một shop
+   * (xem autoDeleteCheckAllowed). Không có cờ (mọi nơi khác của check đơn) ⇒ im lặng hoàn toàn như cũ. */
+  let deleteCheckNow = false;
+  /** Khoá để app Suite điều khiển trang này qua window.postMessage ("Quản lý SP", app-drive.js): chỉ có ở cửa sổ xem của app; null = không nhận lệnh nào. */
+  let appDriveKeyNow = null;
   const quietReady = loadQuiet().then((q) => { quietNow = q; try { render(); } catch (_) { /* nút nổi chưa dựng */ } return q; });
+
+  /** Khoá "shop" của URL cho giới hạn tự hỏi: `cnsc_shop_id` nếu có, không thì "?" (trang trong shop nhưng URL không mang id — tài khoản đăng nhập thẳng một shop). Trang chọn shop → "picker". */
+  const shopKeyOfUrl = (url) => {
+    if (dangOTrangChonShop(url)) return "picker";
+    try { const v = new URL(String(url)).searchParams.get("cnsc_shop_id"); return /^\d+$/.test(v ?? "") ? v : "?"; } catch (_) { return "?"; }
+  };
+  /** Mỗi shop tự hỏi Hub tối đa một lần trong chừng này (đổi shop thì hỏi ngay; quay lại shop cũ trong khoảng này thì không). */
+  const AUTO_CHECK_GAP_MS = 60_000;
+  const lastAutoCheck = new Map();
+  /** Kết quả hỏi Hub gần nhất theo khoá shop (request / none / error): quay lại shop cũ trong AUTO_CHECK_GAP_MS thì KHÔNG hỏi lại — phải hiện lại kết quả này chứ không xoá về "unknown" (nút "Xoá các SP đã chọn" sẽ biến mất oan). */
+  const lastAutoResult = new Map();
+  /** Có "đến hạn" hỏi lại shop `key` không (chỉ NHÌN, không tiêu slot — khác autoDeleteCheckAllowed). */
+  const autoCheckDue = (key) => { const last = lastAutoCheck.get(key); return last === undefined || Date.now() - last >= AUTO_CHECK_GAP_MS; };
+  /** CÓ ĐƯỢC tự hỏi Hub lúc này không (chỉ dùng cho lượt không `manual` ở chế độ im lặng)? Chỉ khi: im lặng + cờ `deleteCheck` (cửa sổ xem) + đang TRONG một shop (không phải trang chọn shop)
+   * + shop này chưa được tự hỏi trong AUTO_CHECK_GAP_MS. Gọi là TIÊU slot (ghi mốc giờ) — chỉ gọi ngay trước khi thật sự hỏi. Việc tự hỏi chỉ là shop_info + MỘT GET Hub; không đọc danh sách SP, không xoá. */
+  const autoDeleteCheckAllowed = () => {
+    if (quietNow !== true || deleteCheckNow !== true) return false;
+    const url = currentUrl();
+    if (dangOTrangChonShop(url)) return false;
+    const key = shopKeyOfUrl(url);
+    const now = Date.now();
+    const last = lastAutoCheck.get(key);
+    if (last !== undefined && now - last < AUTO_CHECK_GAP_MS) return false;
+    lastAutoCheck.set(key, now);
+    return true;
+  };
 
   /** Chỉ HỎI Hub (không đọc live, không xoá): shop của tab có yêu cầu xoá đang chờ không. Gọi khi vào trang / mở popup; không đụng cờ busy.
    * `manual`: do người dùng bấm / nối tiếp thao tác của họ (nút "Kiểm yêu cầu xoá" ở popup, sau khi xoá xong); ở chế độ im lặng chỉ `manual` mới được gọi. */
   const checkDeleteLive = async ({ manual = false } = {}) => {
     if (checking || busy || anyWriteRunning()) return { ok: true, request: delLiveRequest, unconfirmed: delLiveUnconfirmed, queuedResults: lastQueued, skipped: true };
     checking = true;
+    const resultKey = shopKeyOfUrl(currentUrl());   // chốt shop lúc BẮT ĐẦU hỏi — cất kết quả đúng chỗ dù URL đổi giữa chừng
     try {
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });   // tin cục bộ tới background (đọc cookie), chưa ra mạng
       // Chế độ im lặng: lượt TỰ ĐỘNG (không `manual`) dừng ngay đây — chưa gọi Shopee / Hub. Câu trả lời đã có từ lúc nạp trang (hỏi song song); chưa có thì chờ.
-      if (!manual) { if (quietNow === undefined) await quietReady; if (quietNow !== false) return { ok: true, request: delLiveRequest, unconfirmed: delLiveUnconfirmed, queuedResults: lastQueued, skipped: true }; }
+      // Ngoại lệ DUY NHẤT: cửa sổ xem (cờ `deleteCheck`) trong một shop được tự hỏi Hub, tối đa một lần / shop / phút (autoDeleteCheckAllowed).
+      let lite = false;                       // lượt tự hỏi của cửa sổ xem: CHỈ shop_info + một GET `pending` (bỏ qua hỏi `unconfirmed` — nút "Xác nhận lại" vẫn có khi người dùng bấm Kiểm / xoá xong)
+      if (!manual) { if (quietNow === undefined) await quietReady; if (quietNow !== false) lite = true; if (quietNow !== false && !autoDeleteCheckAllowed()) return { ok: true, request: delLiveRequest, unconfirmed: delLiveUnconfirmed, queuedResults: lastQueued, skipped: true }; }
       const r = await core.checkDeleteLiveRequest({ fetchJson, cds: cookies?.cds, getPending });
       if (!r.ok) delLiveRequest = { state: "error", error: r.error };
       else if (r.none) delLiveRequest = { state: "none", shopId: r.shopId, shopName: r.shopName };
       else delLiveRequest = { state: "pending", shopId: r.shopId, shopName: r.shopName, ...r.request };
+      lastAutoResult.set(resultKey, delLiveRequest);
       // Lần xoá trước chưa xác nhận được? Hỏi ĐỘC LẬP với `pending` (S4): pending trả 409 (cảnh báo dữ liệu / đổi ghép shop) hay lỗi thì nút "Xác nhận lại" vẫn phải hiện.
       // Chính hỏi này lỗi thì giữ nguyên trạng thái cũ (không biết) — không tự ẩn nút.
-      const u = await core.checkUnconfirmedRequest({ fetchJson, cds: cookies?.cds, getUnconfirmed });
-      if (u.ok) delLiveUnconfirmed = u.none ? null : u.request;
+      if (!lite) {
+        const u = await core.checkUnconfirmedRequest({ fetchJson, cds: cookies?.cds, getUnconfirmed });
+        if (u.ok) delLiveUnconfirmed = u.none ? null : u.request;
+      }
     } catch (e) {
       delLiveRequest = { state: "error", error: e?.message || String(e) };
+      lastAutoResult.set(resultKey, delLiveRequest);
     } finally {
       checking = false;
       render();
@@ -652,7 +784,7 @@
       }
       pending = { kind: "deleteLive", plan: r.plan, at: Date.now() };
       const summary = delLiveSummaryOf(r.plan);
-      render(`Sẵn sàng xoá ${summary.count} SP đang bán của ${summary.shopName ?? ""} (shop_id ${summary.shopId}) theo yêu cầu app — gõ ${summary.count} để xác nhận.`);
+      render(`Sẵn sàng xoá ${summary.count} SP đang bán của ${summary.shopName ?? ""} (shop_id ${summary.shopId}) theo yêu cầu app — ${summary.oneClick ? 'bấm "Xác nhận" để xoá' : `gõ ${summary.count} rồi bấm "Xác nhận" để xoá (${summary.oneClickWhy})`}.`);
       return { ok: true, empty: false, summary };
     } catch (e) {
       const error = e?.message || String(e);
@@ -728,21 +860,30 @@
     return text;
   };
 
-  /** Bước 2: user đã gõ số cho kế hoạch `planId`. Xoá theo lô (nút Dừng), đọc lại live xác nhận, BÁO HUB, rồi mới đồng bộ lại. */
-  const confirmDeleteLive = async (typed, planId) => {
+  /** Bước 2: user đã bấm "Xác nhận" cho kế hoạch `planId` (đúng kế hoạch đang hiện: shop / chế độ / số SP).
+   * Kế hoạch `oneClick` (Hub có `confirmedCount` ≥ số SP sẽ xoá — số đã gõ ở Product Man): KHÔNG gõ lại số, ta đưa số SP của chính kế hoạch vào làm "số gõ" cho lõi.
+   * Kế hoạch KHÔNG oneClick (Hub thiếu / 0 / nhỏ hơn): bắt buộc `typed` = đúng số SP sẽ xoá, sai → từ chối ngay (typedMismatch), kế hoạch còn nguyên.
+   * Ràng buộc "xác nhận gắn với ĐÚNG kế hoạch" nằm ở `planId` (kế hoạch khác / quá hạn → từ chối).
+   * Xoá theo lô (nút Dừng), đọc lại live xác nhận, BÁO HUB, rồi mới đồng bộ lại. */
+  const confirmDeleteLive = async (planId, typed) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning()) return refuse({ error: BUSY_MSG });
     const cur = livePending();
     if (cur?.kind !== "deleteLive") {
-      return refuse({ error: "kế hoạch xoá SP đang bán đã quá hạn (3 phút) hoặc chưa có — bấm \"Xem & xoá\" để đọc lại yêu cầu từ app" });
+      return refuse({ error: "kế hoạch xoá SP đang bán đã quá hạn (3 phút) hoặc chưa có — bấm \"Xoá các SP đã chọn\" để đọc lại yêu cầu từ app" });
     }
     if (typeof planId !== "string" || planId !== cur.plan.planId) {
       return refuse({
         stalePlan: true,
         error: `kế hoạch đang hiện trên màn hình không phải kế hoạch hiện tại (shop ${cur.plan.shopName ?? ""}, shop_id ${cur.plan.shopId}, ` +
-          `${cur.plan.items.length} SP sẽ xoá) — không xoá gì; đọc lại yêu cầu rồi gõ xác nhận`,
+          `${cur.plan.items.length} SP sẽ xoá) — không xoá gì; đọc lại yêu cầu rồi bấm Xác nhận`,
       });
+    }
+    const oneClick = cur.plan.oneClick === true;
+    // Đường gõ số: kiểm NGAY (trước khi giữ khoá / đánh dấu bận) — gõ sai thì chưa đụng gì, user gõ lại được. Lõi vẫn kiểm lần nữa (phòng thủ nhiều lớp).
+    if (!oneClick && !core.confirmMatches(typed, cur.plan.items.length)) {
+      return refuse({ typedMismatch: true, error: `${cur.plan.oneClickWhy ?? "Yêu cầu chưa được xác nhận số lượng"} — gõ đúng số SP sẽ xoá (${cur.plan.items.length}) để xác nhận; số gõ vào (${JSON.stringify(String(typed ?? ""))}) không khớp — không xoá gì` });
     }
     busy = true;
     const handle = deleteLiveSession.begin();      // cờ dừng có NGAY (trước mọi await): Huỷ / Dừng bấm ngay sau Xoá vẫn có tác dụng
@@ -756,8 +897,8 @@
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
       const r = await handle.run({
         fetchJson, postJson: deleteLivePostJson, bridgePing, getPending, getCurrent, claim: claimRequest, cds: cookies?.cds, sleep, log: logTo(lines), progress: (p) => render(progressText(p)),
-      }, plan, typed);
-      if (r.typedMismatch) {                       // gõ sai: chưa xoá gì, kế hoạch còn nguyên để gõ lại
+      }, plan, oneClick ? String(plan.items.length) : String(typed ?? ""));   // oneClick: "số gõ" = số SP của kế hoạch (lõi vẫn kiểm khớp + kiểm lại confirmedCount ở Hub trước lô 1); không thì đúng chữ user gõ
+      if (r.typedMismatch) {                       // lõi vẫn từ chối (vd kế hoạch hỏng) thì chưa xoá gì, kế hoạch còn nguyên
         render(`✗ ${r.error}`);
         return { ok: false, text: `✗ ${r.error}`, typedMismatch: true };
       }
@@ -867,6 +1008,11 @@
   };
   /** Hỏi app Shopee Upload (qua background): kế hoạch video cho các SP đã đọc. */
   const videoPlan = (shopId, items) => send({ type: "SELLER_VIDEO_PLAN", shopId, items });
+  /** Nhớ id SP đã có video theo shop (chrome.storage.local, khoá videoKnown:<shopId>) — lần lập kế hoạch sau khỏi hỏi Shopee lại. Không có chrome.storage → không nhớ. */
+  const videoKnown = core.makeVideoKnown({
+    get: async (k) => (await globalThis.chrome.storage.local.get(k))[k],
+    set: async (k, v) => globalThis.chrome.storage.local.set({ [k]: v }),
+  });
 
   /** Bước 1: đọc SP đang bán + bản nháp, hỏi app, kiểm get_product_info → kế hoạch chờ Xác nhận. Chưa làm gì trên Shopee. */
   const prepareVideo = async () => {
@@ -881,14 +1027,14 @@
     try {
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
       const r = await core.prepareAttachVideo({
-        fetchJson, cds: cookies?.cds, sleep, log: logTo(lines), videoPlan, progress: (p) => render(p.text), cancelled: () => token !== prepareTokens.video,
+        fetchJson, cds: cookies?.cds, sleep, log: logTo(lines), videoPlan, videoKnown, progress: (p) => render(p.text), cancelled: () => token !== prepareTokens.video,
       });
       if (token !== prepareTokens.video) { render("Đã huỷ — không gắn video."); return { ok: false, error: "đã huỷ trong lúc đọc", cancelled: true }; }
       if (!r.ok) { render(`✗ Không lập được kế hoạch gắn video: ${r.error}`); return { ok: false, error: r.error }; }
       pending = { kind: "video", plan: r.plan, at: Date.now() };       // kể cả kế hoạch rỗng: để còn chép được danh sách bỏ qua
       const summary = core.summarizeVideoPlan(r.plan);
       if (r.plan.skipped.length > 0) console.log("[seller-sync]", "gắn video: bỏ qua (đủ danh sách):", core.videoSkipLines(r.plan.skipped).join(" | "));
-      render(r.empty ? summary.text : `Sẵn sàng gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount} — bấm Xác nhận.`);
+      render(r.empty ? summary.text : `Sẵn sàng gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount}${summary.remaining > 0 ? `; còn ${summary.remaining} SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp` : ""} — bấm Xác nhận.`);
       return { ok: true, empty: r.empty, text: summary.text, summary };
     } catch (e) {
       const error = e?.message || String(e);
@@ -909,12 +1055,12 @@
   };
 
   /** Bước 2: user bấm Xác nhận cho kế hoạch `planId` → giao cho background (khoá chung, hàng đợi, chuyển tab sang trang sửa SP đầu tiên). Trả ngay; tiến độ hỏi qua videoStatus. */
-  const confirmVideo = async (planId) => {
+  const confirmVideo = async (planId, { autoContinue = false } = {}) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning() || videoWorking) return refuse({ error: BUSY_MSG });
     const cur = livePending();
-    if (cur?.kind !== "video") return refuse({ error: "kế hoạch gắn video đã quá hạn (3 phút) hoặc chưa có — bấm \"Gắn video cho SP có video\" để đọc lại" });
+    if (cur?.kind !== "video") return refuse({ error: "kế hoạch gắn video đã quá hạn (3 phút) hoặc chưa có — bấm \"Gắn video cho SP\" để đọc lại" });
     if (typeof planId !== "string" || planId !== cur.plan.planId) {
       return refuse({
         stalePlan: true,
@@ -926,13 +1072,14 @@
     render("Đang bắt đầu lượt gắn video…");
     try {
       const plan = cur.plan;
-      const r = await send({ type: "SELLER_VIDEO_START", plan: { shopId: plan.shopId, shopName: plan.shopName, items: plan.items, skipped: plan.skipped } });
+      // autoContinue: user tick "Tự chạy tiếp các đợt sau đến hết" — lần Xác nhận này cho phép background tự lập kế hoạch + chạy các đợt kế (đúng shop này, đúng tab này), `remaining` cho biết còn SP chưa kiểm không.
+      const r = await send({ type: "SELLER_VIDEO_START", autoContinue: autoContinue === true, plan: { shopId: plan.shopId, shopName: plan.shopName, items: plan.items, skipped: plan.skipped, remaining: Number.isInteger(plan.remaining) && plan.remaining > 0 ? plan.remaining : 0 } });
       if (!r?.ok) {
         const h = r?.holder;
-        return refuse({ error: h ? `đang chạy ở tab khác (${LOCK_LABELS[h.kind] ?? "đồng bộ"}, ${Math.round((h.ageMs ?? 0) / 1000)} giây trước) — chờ tab đó xong` : (r?.error || r?.reason || "background không trả lời") });
+        return refuse({ error: h ? heldMsg(h) : (r?.error || r?.reason || "background không trả lời") });
       }
       pending = null;
-      const text = `Đã bắt đầu gắn video cho ${r.total} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}): tab này sẽ lần lượt chuyển sang trang sửa từng SP. Đừng đóng tab; có thể đóng popup, tiến độ hiện ở nút nổi góc dưới trái.`;
+      const text = `Đã bắt đầu gắn video cho ${r.total} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}): tab này sẽ lần lượt chuyển sang trang sửa từng SP.${autoContinue === true ? " Hết đợt sẽ tự nghỉ rồi chạy tiếp các đợt sau đến hết (bấm Dừng gắn video để ngừng)." : ""} Đừng đóng tab; có thể đóng popup, tiến độ hiện ở nút nổi góc dưới trái.`;
       render(text);
       await refreshVideoState();
       return { ok: true, started: true, text };
@@ -976,11 +1123,59 @@
     videoPoll = setInterval(async () => {
       const was = videoState.active;
       const st = await refreshVideoState();
-      if (st.active) { if (!videoWorking) render(st.text); return; }
+      if (st.active) {
+        // Lượt tự chạy hết nghỉ giữa hai đợt (phase "planning"): trang danh sách này lập kế hoạch đợt kế (KHÔNG có panel xác nhận — user đã cho phép lúc Xác nhận) rồi báo background.
+        if (st.phase === "planning" && st.chain && !videoWorking && !busy) { planNextBatch(st).catch((e) => console.log("[seller-sync]", `gắn video: lỗi lập kế hoạch đợt kế: ${e?.message || e}`)); return; }
+        if (!videoWorking) render(st.text);
+        return;
+      }
       clearInterval(videoPoll);
       videoPoll = null;
       render(was && st.report?.text ? st.report.text : undefined);
     }, 3000);
+  };
+
+  /**
+   * Lượt tự chạy, giữa hai đợt: background báo phase "planning" (st.chain = { batch, shopId, excludeIds }) → lập kế hoạch đợt kế BẰNG ĐÚNG đường đọc của nút "Gắn video cho SP" (đọc SP đang bán + bản nháp, hỏi app,
+   * get_product_info, videoKnown) nhưng loại các SP đã làm ở đợt trước của chuỗi, rồi báo kết quả cho background (nó tự kiểm shop, chạy đợt kế hoặc kết thúc). BEAT {chain:true} mỗi 10 giây: giữ khoá + báo "trang còn sống";
+   * background trả ok:false (đã bấm Dừng / lượt đã kết thúc) → huỷ việc đọc ngay và không báo gì.
+   */
+  const planNextBatch = async (st) => {
+    if (videoWorking || busy || reloadingNow) return;
+    videoWorking = true;
+    busy = true;
+    let lost = false;
+    const ping = () => { send({ type: "SELLER_VIDEO_BEAT", chain: true }).then((r) => { if (r?.ok === false) lost = true; }).catch(() => {}); };
+    ping();
+    const beat = setInterval(ping, HEARTBEAT_MS);
+    const k = (st.chain?.batch ?? 0) + 1;
+    render(`Đợt ${k}: đang đọc SP đang bán + bản nháp để lập kế hoạch (tự chạy, không cần xác nhận)…`);
+    const lines = [];
+    let msg;
+    try {
+      const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
+      const shop = await core.readShopInfo(fetchJsonTimed, cookies?.cds);
+      if (shop.shopId !== st.chain?.shopId) {
+        msg = { plan: { shopId: shop.shopId, shopName: null, items: [], skipped: [], remaining: 0 } };       // background so với shop của chuỗi và kết thúc kèm lý do
+      } else {
+        const r = await core.prepareAttachVideo({
+          fetchJson, cds: cookies?.cds, sleep, log: logTo(lines), videoPlan, videoKnown, excludeIds: Array.isArray(st.chain?.excludeIds) ? st.chain.excludeIds : [],
+          progress: (p) => render(`Đợt ${k}: ${p.text}`), cancelled: () => lost,
+        });
+        if (r.ok) msg = { plan: { shopId: r.plan.shopId, shopName: r.plan.shopName, items: r.plan.items, skipped: r.plan.skipped, remaining: r.plan.remaining } };
+        else if (r.cancelled || lost) msg = null;
+        else msg = { error: r.error };
+      }
+    } catch (e) {
+      msg = lost ? null : { error: e?.message || String(e) };
+    } finally {
+      clearInterval(beat);
+      videoWorking = false;
+      busy = false;
+    }
+    if (msg && !lost) await send({ type: "SELLER_VIDEO_NEXT_PLAN", ...msg }).catch(() => {});
+    await refreshVideoState();
+    render();
   };
 
   /** Làm MỘT SP background vừa giao (d = { index, shopId, job }) trên trang sửa đang mở, rồi báo kết quả. Lớp chặn thứ hai: URL trang này phải đúng trang sửa của SP đó. */
@@ -1098,7 +1293,7 @@
     else if (d.action === "sync") await syncAfterVideo();
   };
 
-  // ── Nút nổi (Shadow DOM, dock giữa đáy trang: panel / thông báo xếp chồng phía trên, hàng nút luôn ở đáy; thu gọn được để bấm phần trang bị che) ──
+  // ── Nút nổi (Shadow DOM, dock giữa đỉnh trang: hàng nút luôn ở trên cùng, panel / thông báo xếp chồng phía dưới nó; thu gọn được để bấm phần trang bị che) ──
   let host;
   let button;
   let note;
@@ -1134,25 +1329,27 @@
   let vPanel;
   let vSummary;
   let vConfirm;
+  let vAuto;
+  let vAutoChk;
   let vCopy;
   let vCancel;
   let vStopBtn;
   let vErrBtn;
   let vUnvBtn;
-  // Bố cục dock (nút nổi giữa đáy): ô nhãn của nút Đồng bộ (đổi chữ KHÔNG xoá icon), ô thông báo + nút ×, vùng xếp chồng, hàng nút, nút thu gọn / mở.
+  // Bố cục dock (nút nổi giữa đỉnh trang): ô nhãn của nút Đồng bộ (đổi chữ KHÔNG xoá icon), ô thông báo + nút ×, vùng xếp chồng, hàng nút, nút thu gọn / mở.
   let syncLbl;
   let noteBox;
   let noteClose;
   let stackBox;
   let btnsBox;
   let foldBtn;
-  let foldDown;
-  let foldUp;
+  let foldIcFold;   // chevron lên (đang mở: bấm để thu gọn lên đỉnh)
+  let foldIcOpen;   // chevron xuống (đang thu gọn: bấm để mở xuống)
   let foldLbl;
   let foldDot;
   /** Người dùng bấm × ở thông báo hiện tại: ẩn cho tới khi `render` mang chữ KHÁC tới. */
   let noteDismissed = false;
-  /** Dock đang thu gọn (chỉ còn nút nhỏ ở đáy giữa). Nhớ trong sessionStorage của tab để qua các lần chuyển trang của lượt gắn video; tự mở khi có panel xác nhận / lượt chạy. */
+  /** Dock đang thu gọn (chỉ còn nút nhỏ ở đỉnh giữa). Nhớ trong sessionStorage của tab để qua các lần chuyển trang của lượt gắn video; tự mở khi có panel xác nhận / lượt chạy. */
   let collapsed = false;
   const FOLD_KEY = "sellerSync.fold";
   const readFold = () => { try { return globalThis.sessionStorage?.getItem(FOLD_KEY) === "1"; } catch (_) { return false; } };
@@ -1176,8 +1373,8 @@
   const mount = () => {
     if (host || !document.body) return;
     host = document.createElement("div");
-    // Dock giữa đáy trang: host rộng hết chiều ngang nhưng KHÔNG nhận chuột (pointer-events:none) — chỉ hàng nút / ô thông báo / panel bên trong nhận, nên thanh Lưu / Hiển thị của Seller Centre phía sau vẫn bấm được ở chỗ không bị che.
-    host.style.cssText = "position:fixed;left:0;right:0;bottom:12px;display:flex;justify-content:center;pointer-events:none;z-index:2147483000;";
+    // Dock giữa đỉnh trang: host rộng hết chiều ngang nhưng KHÔNG nhận chuột (pointer-events:none) — chỉ hàng nút / ô thông báo / panel bên trong nhận, nên thanh Lưu / Hiển thị của Seller Centre phía sau vẫn bấm được ở chỗ không bị che.
+    host.style.cssText = "position:fixed;left:0;right:0;top:12px;display:flex;justify-content:center;pointer-events:none;z-index:2147483000;";
     const root = host.attachShadow({ mode: "closed" });
     root.innerHTML = `<style>
       .dock{font:12px/1.4 "Segoe UI",Arial,sans-serif;color:#2c2724;display:flex;flex-direction:column;align-items:center;gap:6px;max-width:calc(100vw - 24px);pointer-events:none}
@@ -1210,21 +1407,33 @@
       .panel,.lpanel{padding:8px 10px;border:1px solid #fca5a5;background:#fef2f2;border-radius:10px}
       .ppanel{padding:8px 10px;border:1px solid #86efac;background:#f0fdf4;border-radius:10px}
       .vpanel{padding:8px 10px;border:1px solid #a5b4fc;background:#eef2ff;border-radius:10px}
+      .vauto{display:flex;align-items:center;gap:6px;margin:6px 0;cursor:pointer}
+      .vauto input{width:auto;margin:0}
       .sum,.lsum,.psum,.vsum{white-space:pre-line}
       input{width:70px;font:12px "Segoe UI",Arial,sans-serif;padding:3px 5px;margin:4px 6px 0 0}
       [hidden]{display:none!important}
       .title{font-weight:700;margin:0 0 4px}
       .t-req{color:#991b1b}
     </style><div class="dock">
+      <div class="bar">
+        <div class="btns">
+          <button class="sync" type="button" title="Đồng bộ danh sách SP của shop này lên app (chỉ đọc)">${ICONS.sync}<span class="lbl sync-lbl">Đồng bộ SP</span></button>
+          <button class="ok pub" type="button" title="Đọc các bản nháp đăng được rồi hiển thị lên Shopee (có bước xác nhận)">${ICONS.eye}<span class="lbl">Hiển thị bản nháp</span></button>
+          <button class="vid vbtn" type="button" title="Gắn video từ app cho các SP đã có video (có bước xác nhận)">${ICONS.video}<span class="lbl">Gắn video cho SP</span></button>
+          <span class="vsep"></span>
+          <button class="danger del" type="button" title="Xoá bản nháp của shop này — không hoàn tác được, phải gõ số lượng để xác nhận">${ICONS.trash}<span class="lbl">Xoá bản nháp</span></button>
+        </div>
+        <button class="foldbtn" type="button" title="Thu gọn để xem phần trang bị che"><span class="ic ic-fold">${ICONS.up}</span><span class="ic ic-open" hidden>${ICONS.down}</span><span class="foldlbl" hidden>Product Man</span><span class="folddot" hidden></span></button>
+      </div>
       <div class="stack">
         <div class="card lblock" hidden>
           <div class="title t-req">Yêu cầu từ app</div>
-          <div class="lreq" hidden><div class="lreqtxt"></div><button class="danger lview" type="button">Xem &amp; xoá</button></div>
+          <div class="lreq" hidden><div class="lreqtxt"></div><button class="danger lview" type="button" title="Đọc danh sách SP đang bán rồi hiện tóm tắt để bạn bấm Xác nhận (chưa xoá gì)">Xoá các SP đã chọn</button></div>
           <div class="lwarn" hidden></div>
           <div class="lunc" hidden><div class="lunctxt"></div><button class="danger lreconf" type="button">Xác nhận lại lần xoá trước</button></div>
           <div class="lpanel" hidden><div class="lsum"></div>
-            <input class="ltyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số">
-            <button class="danger lgo" type="button">Xoá SP</button> <button class="grey lcancel" type="button">Huỷ</button></div>
+            <input class="ltyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số" hidden>
+            <button class="danger lgo" type="button">Xác nhận</button> <button class="grey lcancel" type="button">Huỷ</button></div>
           <div class="acts"><button class="danger lstop" type="button" hidden>Dừng xoá SP</button></div>
         </div>
         <div class="panel" hidden><div class="sum"></div>
@@ -1235,20 +1444,11 @@
           <button class="ok pgo" type="button">Xác nhận</button> <button class="grey pcopy" type="button" hidden>Chép SKU bỏ qua</button> <button class="grey pcancel" type="button">Huỷ</button></div>
         <div class="acts"><button class="ok pstop" type="button" hidden>Dừng hiển thị</button></div>
         <div class="vpanel" hidden><div class="vsum"></div>
+          <label class="vauto"><input class="vautochk" type="checkbox" checked> Tự chạy tiếp các đợt sau đến hết</label>
           <button class="vid vgo" type="button">Xác nhận</button> <button class="grey vcopy" type="button" hidden>Chép danh sách bỏ qua</button> <button class="grey vcancel" type="button">Huỷ</button></div>
         <div class="acts"><button class="vid vstop" type="button" hidden>Dừng gắn video</button> <button class="grey verr" type="button" hidden>Chép lỗi</button> <button class="grey vunv" type="button" hidden>Chép chưa xác minh</button></div>
         <div class="card notebox" hidden><div class="note"></div>
           <button class="noteclose" type="button" title="Đóng thông báo" aria-label="Đóng thông báo">${ICONS.close}</button></div>
-      </div>
-      <div class="bar">
-        <div class="btns">
-          <button class="sync" type="button" title="Đồng bộ danh sách SP của shop này lên app (chỉ đọc)">${ICONS.sync}<span class="lbl sync-lbl">Đồng bộ SP</span></button>
-          <button class="ok pub" type="button" title="Đọc các bản nháp đăng được rồi hiển thị lên Shopee (có bước xác nhận)">${ICONS.eye}<span class="lbl">Hiển thị tất cả bản nháp</span></button>
-          <button class="vid vbtn" type="button" title="Gắn video từ app cho các SP đã có video (có bước xác nhận)">${ICONS.video}<span class="lbl">Gắn video cho SP có video</span></button>
-          <span class="vsep"></span>
-          <button class="danger del" type="button" title="Xoá tất cả bản nháp của shop này — không hoàn tác được, phải gõ số lượng để xác nhận">${ICONS.trash}<span class="lbl">Xoá tất cả bản nháp</span></button>
-        </div>
-        <button class="foldbtn" type="button" title="Thu gọn để xem phần trang bị che"><span class="ic ic-down">${ICONS.down}</span><span class="ic ic-up" hidden>${ICONS.up}</span><span class="foldlbl" hidden>Product Man</span><span class="folddot" hidden></span></button>
       </div></div>`;
     syncLbl = root.querySelector(".sync-lbl");
     noteBox = root.querySelector(".notebox");
@@ -1256,8 +1456,8 @@
     stackBox = root.querySelector(".stack");
     btnsBox = root.querySelector(".btns");
     foldBtn = root.querySelector(".foldbtn");
-    foldDown = root.querySelector(".ic-down");
-    foldUp = root.querySelector(".ic-up");
+    foldIcFold = root.querySelector(".ic-fold");
+    foldIcOpen = root.querySelector(".ic-open");
     foldLbl = root.querySelector(".foldlbl");
     foldDot = root.querySelector(".folddot");
     collapsed = readFold();
@@ -1295,6 +1495,8 @@
     vPanel = root.querySelector(".vpanel");
     vSummary = root.querySelector(".vsum");
     vConfirm = root.querySelector(".vgo");
+    vAuto = root.querySelector(".vauto");
+    vAutoChk = root.querySelector(".vautochk");
     vCopy = root.querySelector(".vcopy");
     vCancel = root.querySelector(".vcancel");
     vStopBtn = root.querySelector(".vstop");
@@ -1313,7 +1515,7 @@
       if (r.ok && !r.empty) syncPanel(false);
     });
     pubConfirm.addEventListener("click", async () => {
-      if (!pubPanelPlanId) { render("Chưa có kế hoạch hiển thị trên màn hình — bấm \"Hiển thị tất cả bản nháp\" để đọc lại."); return; }
+      if (!pubPanelPlanId) { render("Chưa có kế hoạch hiển thị trên màn hình — bấm \"Hiển thị bản nháp\" để đọc lại."); return; }
       await floatAction(() => confirmPublish(pubPanelPlanId));
       syncPanel(false);
     });
@@ -1330,8 +1532,8 @@
       if (r.ok) syncPanel(false);
     });
     vConfirm.addEventListener("click", async () => {
-      if (!vPanelPlanId) { render("Chưa có kế hoạch gắn video trên màn hình — bấm \"Gắn video cho SP có video\" để đọc lại."); return; }
-      await confirmVideo(vPanelPlanId);
+      if (!vPanelPlanId) { render("Chưa có kế hoạch gắn video trên màn hình — bấm \"Gắn video cho SP\" để đọc lại."); return; }
+      await confirmVideo(vPanelPlanId, { autoContinue: vAutoChk.checked });
       syncPanel(false);
     });
     vCancel.addEventListener("click", () => { cancelVideo(); syncPanel(false); });
@@ -1344,7 +1546,7 @@
       if (r.ok && !r.empty) syncPanel(true);
     });
     delConfirm.addEventListener("click", async () => {
-      if (!panelPlanId) { render("Chưa có kế hoạch xoá trên màn hình — bấm \"Xoá tất cả bản nháp\" để đọc lại."); return; }
+      if (!panelPlanId) { render("Chưa có kế hoạch xoá trên màn hình — bấm \"Xoá bản nháp\" để đọc lại."); return; }
       const r = await floatAction(() => confirmDelete(delInput.value, panelPlanId));
       if (!r.typedMismatch) { delInput.value = ""; syncPanel(false); }
     });
@@ -1355,9 +1557,9 @@
       if (r.ok && !r.empty && !r.none) syncPanel(true);
     });
     lConfirm.addEventListener("click", async () => {
-      if (!lPanelPlanId) { render("Chưa có kế hoạch xoá SP trên màn hình — bấm \"Xem & xoá\" để đọc lại yêu cầu từ app."); return; }
-      const r = await floatAction(() => confirmDeleteLive(lInput.value, lPanelPlanId));
-      if (!r.typedMismatch) { lInput.value = ""; syncPanel(false); }
+      if (!lPanelPlanId) { render("Chưa có kế hoạch xoá SP trên màn hình — bấm \"Xoá các SP đã chọn\" để đọc lại yêu cầu từ app."); return; }
+      const r = await floatAction(() => confirmDeleteLive(lPanelPlanId, lInput.value));
+      if (!r.typedMismatch) { lInput.value = ""; syncPanel(false); }   // gõ sai: giữ panel + ô gõ để gõ lại
     });
     lCancel.addEventListener("click", () => { cancelDeleteLive(); syncPanel(false); });
     lStop.addEventListener("click", () => { stopDeleteLive(); });
@@ -1373,8 +1575,8 @@
     if (collapsed && engaged) { collapsed = false; writeFold(); }
     stackBox.hidden = collapsed;
     btnsBox.hidden = collapsed;
-    foldDown.hidden = collapsed;
-    foldUp.hidden = !collapsed;
+    foldIcFold.hidden = collapsed;
+    foldIcOpen.hidden = !collapsed;
     foldLbl.hidden = !collapsed;
     foldDot.hidden = !(collapsed && (!lReq.hidden || !lWarn.hidden || !lUnc.hidden));   // thu gọn mà app đang có yêu cầu / còn kết quả chưa báo: chấm báo trên nút
     foldBtn.disabled = !collapsed && engaged;
@@ -1401,10 +1603,11 @@
       if (lPanelPlanId !== lp.plan.planId) {
         lPanelPlanId = lp.plan.planId;
         lSummary.textContent = delLiveSummaryOf(lp.plan).text;
+        lInput.hidden = lp.plan.oneClick === true;     // chỉ đòi gõ số khi Product Man chưa xác nhận đủ số lượng
         lInput.value = "";
       }
       lPanel.hidden = false;
-      if (focus) lInput.focus();
+      if (focus) (lInput.hidden ? lCancel : lInput).focus();   // KHÔNG focus nút đỏ "Xác nhận": lỡ nhấn Enter / Space thì chỉ thành Huỷ, không xoá
     }
     // Khối "Xoá SP theo yêu cầu app": chỉ hiện khi Hub CÓ yêu cầu cho shop này, hoặc đang có kế hoạch / lượt xoá, hoặc còn kết quả chưa báo được Hub.
     const requestShown = delLiveRequest.state === "pending" && !lp && !deleteLiveSession.running;
@@ -1437,12 +1640,14 @@
         const vs = videoSummaryOf(vp.plan);
         vSummary.textContent = vs.text;
         vConfirm.hidden = vs.count === 0;
+        vAuto.hidden = vs.count === 0;
+        vAutoChk.checked = true;                                       // mỗi kế hoạch mới: mặc định tự chạy tiếp (user bỏ tick nếu chỉ muốn một đợt)
         vCopy.hidden = vs.skippedCount === 0;
       }
       vPanel.hidden = false;
     }
     const pp = p?.kind === "publish" ? p : null;
-    if (!pp || publishSession.running) { pubPanel.hidden = true; pubPanelPlanId = null; applyFold(); return; }
+    if (!pp || uiPublish.running) { pubPanel.hidden = true; pubPanelPlanId = null; applyFold(); return; }
     if (pubPanelPlanId !== pp.plan.planId) {
       pubPanelPlanId = pp.plan.planId;
       const sum = publishSummaryOf(pp.plan);
@@ -1452,6 +1657,30 @@
     pubPanel.hidden = false;
     applyFold();
   };
+  /** Hỏi lại URL mỗi giây; đổi (SPA, không tải lại trang) thì vẽ lại dock. */
+  const watchUrl = () => {
+    let lastUrl = currentUrl();
+    let lastKey = shopKeyOfUrl(lastUrl);
+    setInterval(() => {
+      const u = currentUrl();
+      if (u === lastUrl) return;
+      lastUrl = u;
+      try { render(); } catch (_) { /* dock chưa dựng */ }
+      // Cửa sổ xem (im lặng + cờ deleteCheck): đi từ trang chọn shop vào một shop, hoặc sang shop KHÁC ⇒ hỏi Hub shop đó có yêu cầu xoá đang chờ không (autoDeleteCheckAllowed giữ giới hạn 1 lần / shop / phút).
+      // Đổi trang TRONG cùng một shop thì không hỏi lại.
+      const key = shopKeyOfUrl(u);
+      if (key === lastKey) return;
+      lastKey = key;
+      // Đổi shop (SPA): kế hoạch xoá còn CHỜ xác nhận là của shop trước — gỡ ngay, kẻo nút "Xác nhận" vẫn hiện trên shop khác. Chỉ khi không có gì đang chạy (đang xoá thì để lượt đó tự lo / user bấm Dừng).
+      if (!busy && !anyWriteRunning() && pending?.kind === "deleteLive") { cancelDeleteLive(); try { syncPanel(false); } catch (_) { /* dock chưa dựng */ } }
+      if (quietNow !== true || deleteCheckNow !== true) return;
+      if (key === "picker") return;
+      // Yêu cầu của shop trước không còn đúng cho shop này. Chỉ xoá về "unknown" khi lượt hỏi THẬT SỰ sẽ chạy (đến hạn); còn bị giới hạn 60 giây (quay lại shop cũ) thì hiện lại kết quả đã cất của shop đó — không thì nút bị ẩn oan.
+      delLiveRequest = autoCheckDue(key) ? { state: "unknown" } : (lastAutoResult.get(key) ?? { state: "unknown" });
+      try { render(); } catch (_) { /* dock chưa dựng */ }
+      checkDeleteLive().then((r) => { if (r?.skipped) setTimeout(() => { checkDeleteLive().catch(() => {}); }, 3000); }).catch(() => {});   // đang bận lượt khác thì thử lại một lần
+    }, 1000);
+  };
   const render = (text) => {
     if (typeof text === "string") {
       if (text !== lastText) noteDismissed = false;   // chữ MỚI thì hiện lại dù đã bấm ×
@@ -1460,22 +1689,23 @@
     if (!host) mount();
     if (!button) return;
     const deleting = deleteSession.running;
-    const publishing = publishSession.running;
-    button.disabled = busy;
+    const publishing = uiPublish.running;
+    const noShop = dangOTrangChonShop(currentUrl());   // trang chọn shop: khoá mọi nút BẮT ĐẦU việc (nút Dừng của lượt đang chạy giữ nguyên)
+    button.disabled = busy || noShop;
     syncLbl.textContent = busy && !deleting && !publishing && !deleteLiveSession.running ? "Đang bận…" : "Đồng bộ SP";   // chỉ đổi ô nhãn: icon trong nút còn nguyên
-    delBtn.disabled = busy;
-    delConfirm.disabled = busy;
-    delCancel.disabled = busy;
-    pubBtn.disabled = busy;
-    pubConfirm.disabled = busy;
-    pubCancel.disabled = busy;
-    lView.disabled = busy;
-    lReconf.disabled = busy;
-    lConfirm.disabled = busy;
-    lCancel.disabled = busy;
-    vBtn.disabled = busy || videoState.active === true;
-    vConfirm.disabled = busy;
-    vCancel.disabled = busy;
+    delBtn.disabled = busy || noShop;
+    delConfirm.disabled = busy || noShop;
+    delCancel.disabled = busy || noShop;
+    pubBtn.disabled = busy || noShop;
+    pubConfirm.disabled = busy || noShop;
+    pubCancel.disabled = busy || noShop;
+    lView.disabled = busy || noShop;
+    lReconf.disabled = busy || noShop;
+    lConfirm.disabled = busy || noShop;
+    lCancel.disabled = busy || noShop;
+    vBtn.disabled = busy || noShop || videoState.active === true;
+    vConfirm.disabled = busy || noShop;
+    vCancel.disabled = busy || noShop;
     vStopBtn.hidden = videoState.active !== true;
     vStopBtn.disabled = videoState.stopping === true;
     vStopBtn.textContent = videoState.stopping === true ? "Đang dừng…" : "Dừng gắn video";
@@ -1485,14 +1715,15 @@
     lStop.disabled = deleteLiveSession.stopping;
     lStop.textContent = deleteLiveSession.stopping ? "Đang dừng…" : "Dừng xoá SP";
     pubStopBtn.hidden = !publishing;
-    pubStopBtn.disabled = publishSession.stopping;
-    pubStopBtn.textContent = publishSession.stopping ? "Đang dừng…" : "Dừng hiển thị";
+    pubStopBtn.disabled = uiPublish.stopping;
+    pubStopBtn.textContent = uiPublish.stopping ? "Đang dừng…" : "Dừng hiển thị";
     syncPanel(false);                              // đang xoá thì ẩn panel xác nhận; kế hoạch đổi thì panel đổi theo
     stopBtn.hidden = !deleting;
     stopBtn.disabled = deleteSession.stopping;
     stopBtn.textContent = deleteSession.stopping ? "Đang dừng…" : "Dừng xoá";
-    note.textContent = lastText;
-    noteBox.hidden = !lastText || noteDismissed;
+    const shown = noShop ? (lastText ? `${NO_SHOP_HINT}\n${lastText}` : NO_SHOP_HINT) : lastText;   // trang chọn shop: gợi ý luôn hiện (× không ẩn được)
+    note.textContent = shown;
+    noteBox.hidden = !shown || (noteDismissed && !noShop);
     applyFold();
   };
 
@@ -1512,13 +1743,13 @@
       case "SELLER_PUBLISH_LABELS": sendResponse(publishSkippedLabels()); return false;
       case "SELLER_DELLIVE_CHECK": checkDeleteLive({ manual: true }).then(sendResponse); return true;
       case "SELLER_DELLIVE_PREPARE": prepareDeleteLive().then(sendResponse); return true;
-      case "SELLER_DELLIVE_CONFIRM": respond(confirmDeleteLive(msg.typed, msg.planId), sendResponse); return true;
+      case "SELLER_DELLIVE_CONFIRM": respond(confirmDeleteLive(msg.planId, msg.typed), sendResponse); return true;
       case "SELLER_DELLIVE_CANCEL": sendResponse(cancelDeleteLive()); return false;
       case "SELLER_DELLIVE_STOP": sendResponse(stopDeleteLive()); return false;
       case "SELLER_DELLIVE_STATUS": sendResponse(deleteLiveStatus()); return false;
       case "SELLER_DELLIVE_RECONFIRM": respond(reconfirmDeleteLive(), sendResponse); return true;
       case "SELLER_VIDEO_PREPARE": prepareVideo().then(sendResponse); return true;
-      case "SELLER_VIDEO_CONFIRM": confirmVideo(msg.planId).then(sendResponse); return true;
+      case "SELLER_VIDEO_CONFIRM": confirmVideo(msg.planId, { autoContinue: msg.autoContinue === true }).then(sendResponse); return true;
       case "SELLER_VIDEO_CANCEL": sendResponse(cancelVideo()); return false;
       case "SELLER_VIDEO_STOP": stopVideo().then(sendResponse); return true;
       case "SELLER_VIDEO_STATUS": videoStatus().then(sendResponse); return true;
@@ -1530,20 +1761,45 @@
   /** Cờ trong URL hash báo "mở để xoá SP theo yêu cầu app" (ghép bởi app check đơn khi Product Man nhờ "Mở shop để xoá"). Hash dạng `#shopee-tools=xoa-sp` hoặc ghép với khoá khác bằng `&`. */
   const DELETE_MARKER = "shopee-tools=xoa-sp";
   const hasDeleteMarker = (hash) => typeof hash === "string" && hash.replace(/^#/, "").split("&").includes(DELETE_MARKER);
-  /** Tự bước 1 của xoá SP theo yêu cầu app (hỏi Hub + đọc hết SP đang hoạt động) rồi mở bảng gõ số lượng. KHÔNG xoá gì. */
+  /** Tự bước 1 của xoá SP theo yêu cầu app (hỏi Hub + đọc hết SP đang hoạt động) rồi mở bảng tóm tắt kèm nút "Xác nhận". KHÔNG xoá gì. */
   const autoOpenDeleteLive = async () => {
     const r = await prepareDeleteLive();
     if (r?.ok && !r.empty && !r.none) syncPanel(true);
     return r;
   };
 
+  // "Quản lý SP": app Suite điều khiển Đồng bộ SP / gắn video qua window.postMessage (cổng + sổ trạng thái ở app-drive.js). Việc thật đi ĐÚNG hàm của nút bấm tay (run / prepareVideo / confirmVideo…).
+  // Không có khoá (mọi Brave ngoài cửa sổ xem của app) ⇒ getKey trả null ⇒ mọi tin bị bỏ im lặng.
+  globalThis.__shopeeSellerAppDrive?.create({
+    win: globalThis,
+    getKey: async () => { await quietReady; return appDriveKeyNow; },
+    storage: {
+      get: (k) => { try { return globalThis.sessionStorage?.getItem(k) ?? null; } catch (_) { return null; } },
+      set: (k, v) => { try { globalThis.sessionStorage?.setItem(k, v); } catch (_) { /* bỏ */ } },
+    },
+    ops: {
+      url: currentUrl,
+      text: () => lastText,
+      run: () => run(),
+      prepareVideo: () => prepareVideo(),
+      livePlanId: () => { const p = livePending(); return p?.kind === "video" ? p.plan.planId : null; },
+      confirmVideo: (planId, o) => confirmVideo(planId, o),
+      cancelVideo: () => cancelVideo(),
+      stopVideo: () => stopVideo(),
+      videoGet: async () => { try { const r = await send({ type: "SELLER_VIDEO_GET" }); return r && typeof r === "object" ? r : null; } catch (_) { return null; } },
+    },
+  });
+
   mount();
   render();
+  // Seller Centre là SPA: URL đổi không tải lại trang ⇒ hỏi lại mỗi giây, đổi thì vẽ lại dock (bật / khoá nút theo trang chọn shop).
+  watchUrl();
   showSavedResult();                               // sau khi tải lại: hiện lại kết quả thao tác trước (≤ 2 phút) rồi xoá — KHÔNG tự chạy thao tác nào
+  resumeUiPublish().catch(() => {});               // đang giữa lượt hiển thị bằng giao diện (user ĐÃ bấm Xác nhận, trạng thái ≤ 30 phút trong sessionStorage của tab) và đang ở trang Bản nháp → chạy tiếp
   videoHello().catch(() => {});                    // vào trang khu SP: background có việc gắn video cho trang này không? (chỉ khi background xác nhận tab + đúng SP đang chờ mới làm gì)
-  checkDeleteLive().catch(() => {});               // vào trang: Hub có yêu cầu xoá SP của shop này không? (chỉ hỏi — hiện nút "Xem & xoá", không đọc / xoá gì). Chế độ im lặng (app check đơn): KHÔNG hỏi — người dùng bấm "Kiểm yêu cầu xoá" ở popup
+  checkDeleteLive().catch(() => {});               // vào trang: Hub có yêu cầu xoá SP của shop này không? (chỉ hỏi — hiện nút "Xoá các SP đã chọn", không đọc / xoá gì). Chế độ im lặng (app check đơn): KHÔNG hỏi — người dùng bấm "Kiểm yêu cầu xoá" ở popup; NGOẠI LỆ cửa sổ xem (cờ deleteCheck): tự hỏi khi đang trong một shop (autoDeleteCheckAllowed) và khi URL SPA chuyển vào shop khác (watchUrl)
   // Cờ "Mở shop để xoá" (Product Man → app check đơn mở shop, rồi chuyển cửa sổ tới danh sách SP đang bán kèm `#shopee-tools=xoa-sp`): CHỈ khi URL có cờ này, kể cả ở chế độ im lặng, extension TỰ đọc yêu cầu xoá + SP đang bán
-  // (chỉ đọc) và mở sẵn bảng xoá để người dùng gõ số lượng. Vẫn KHÔNG tự xoá gì. Không có cờ ⇒ im lặng như cũ.
+  // (chỉ đọc) và mở sẵn bảng xoá (tóm tắt + nút "Xác nhận"). Vẫn KHÔNG tự xoá gì — phải bấm Xác nhận. Không có cờ ⇒ im lặng như cũ.
   if (hasDeleteMarker(location.hash)) autoOpenDeleteLive().catch(() => {});
 
 })();

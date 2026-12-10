@@ -54,6 +54,12 @@ public interface IExportService : IAsyncDisposable
 
     /// <summary>(GĐ10) "Lượt này không đẩy lên Shopee": xoá các SKU của lượt khỏi sổ SKU đã xuất. Trả số dòng.</summary>
     Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default);
+
+    /// <summary>(v7) Đường dẫn các file Excel mà lượt đã ghi danh (rỗng = lượt cũ trước v7, hoặc đã xoá danh sách).</summary>
+    Task<IReadOnlyList<string>> ListBatchFilesAsync(string batchId, CancellationToken ct = default);
+
+    /// <summary>(v7) Xoá danh sách file của lượt (sau khi đã xử lý xoá file). Trả số dòng.</summary>
+    Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -184,6 +190,11 @@ public sealed class ExportService : IExportService
     public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default) =>
         _store.DeleteExportedSkusOfBatchAsync(batchId, ct);
 
+    public Task<IReadOnlyList<string>> ListBatchFilesAsync(string batchId, CancellationToken ct = default) =>
+        _store.ListExportFilesOfBatchAsync(batchId, ct);
+
+    public Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default) => _store.DeleteExportFilesOfBatchAsync(batchId, ct);
+
     public async ValueTask DisposeAsync()
     {
         await _worker.StopAsync().ConfigureAwait(false);
@@ -234,6 +245,11 @@ public sealed class DisabledExportService : IExportService
     public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
 
     public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
+
+    public Task<IReadOnlyList<string>> ListBatchFilesAsync(string batchId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    public Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

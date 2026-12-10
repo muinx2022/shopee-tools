@@ -1,11 +1,34 @@
 // Popup: nút "Đồng bộ SP" cho tab Seller Centre đang mở (gửi lệnh tới content script của tab) + kết quả lần gần nhất.
-// Bố trí (khớp nút nổi trong content.js): 1 Đồng bộ + ô KẾT QUẢ CHUNG ngay dưới → 2 "Yêu cầu từ app" (ẩn khi không có việc) → 3 Bản nháp: Hiển thị (xanh) → 3b Video: Gắn video (chàm) → 4 Vùng nguy hiểm: Xoá tất cả bản nháp (đỏ).
+// Bố trí (khớp nút nổi trong content.js): 1 Đồng bộ + ô KẾT QUẢ CHUNG ngay dưới → 2 "Yêu cầu từ app" (ẩn khi không có việc) → 3 Bản nháp: Hiển thị (xanh) → 3b Video: Gắn video (chàm) → 4 Vùng nguy hiểm: Xoá bản nháp (đỏ).
 // Mọi thao tác ghi kết quả vào MỘT ô duy nhất (#result) — không để chữ kết quả lẫn giữa các nút.
 const $ = (id) => document.getElementById(id);
 
 const setStatus = (text, ok) => {
   $("result").textContent = text;
   $("result").className = ok === undefined ? "" : ok ? "ok" : "bad";
+};
+
+// Trang chọn shop ("list shop", /portal/shop) = CHƯA mở shop nào: Seller Centre giữ "shop hiện tại" ở server (dính) nên thao tác ở đây sẽ tác động lên shop mở lần cuối ⇒ khoá mọi nút BẮT ĐẦU việc (nút Dừng giữ nguyên).
+// Hàm thuần: BẢN SAO y hệt trong content.js (popup là module nên không import chung được với content script) — test khoá hai bản khớp nhau.
+const dangOTrangChonShop = (url) => {
+  let u;
+  try { u = new URL(String(url)); } catch (_) { return false; }
+  if (u.hostname !== "banhang.shopee.vn") return false;
+  if (/^\d+$/.test(u.searchParams.get("cnsc_shop_id") ?? "")) return false;
+  return /^\/portal\/shop\/?$/.test(u.pathname);
+};
+const NO_SHOP_HINT = "Chọn một shop trong danh sách để thao tác.";
+const START_IDS = ["syncBtn", "vidBtn", "delBtn", "pubBtn", "dlView", "dlReconf", "dlCheck", "vidGo", "delGo", "pubGo", "dlGo"];
+let noShop = false;
+/** Đọc URL tab đang mở (lúc mở popup và mỗi giây): ở trang chọn shop thì khoá các nút bắt đầu + hiện gợi ý (các chỗ khác bật lại nút thì lần kế tiếp khoá lại). */
+const applyNoShop = async () => {
+  let tab;
+  try { [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch (_) { return; }
+  noShop = dangOTrangChonShop(tab?.url);
+  if (noShop) {
+    for (const id of START_IDS) $(id).disabled = true;
+    if (!$("result").textContent) setStatus(NO_SHOP_HINT);
+  } else if ($("result").textContent === NO_SHOP_HINT) setStatus("");
 };
 
 // Sau thao tác THÀNH CÔNG trọn vẹn, content script tự tải lại trang Seller Centre (~1,5 giây sau khi trả lời): response có `reloading:true`. Trong một CỬA SỔ NGẮN sau đó
@@ -60,9 +83,12 @@ $("syncBtn").addEventListener("click", async () => {
 
 $("optBtn").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
+applyNoShop();
+setInterval(applyNoShop, 1000);
+
 showLast();
 
-// ── Xoá tất cả bản nháp (GĐ14). Mọi trạng thái (kế hoạch chờ xác nhận, tiến độ, Dừng) nằm ở content script — popup đóng / mở lại vẫn thấy. ──
+// ── Xoá bản nháp (GĐ14). Mọi trạng thái (kế hoạch chờ xác nhận, tiến độ, Dừng) nằm ở content script — popup đóng / mở lại vẫn thấy. ──
 const activeTab = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab?.url?.startsWith("https://banhang.shopee.vn/") ? tab : null;
@@ -91,7 +117,7 @@ let liveRunning = false;
 /** Đang có lượt gắn video (lượt do background giữ, chạy qua nhiều trang — popup chỉ hỏi qua content script của tab đang mở). */
 let videoRunning = false;
 const updateStartButtons = () => {
-  const any = deleteRunning || publishRunning || liveRunning || videoRunning;
+  const any = deleteRunning || publishRunning || liveRunning || videoRunning || noShop;
   $("vidBtn").disabled = any;
   $("delBtn").disabled = any;
   $("pubBtn").disabled = any;
@@ -163,7 +189,7 @@ $("stopBtn").addEventListener("click", async () => {
   refreshDelete();
 });
 
-// ── Hiển thị tất cả bản nháp: cùng khuôn với xoá nhưng không gõ số — chỉ bấm Xác nhận (kèm planId của kế hoạch đang hiện). ──
+// ── Hiển thị bản nháp: cùng khuôn với xoá nhưng không gõ số — chỉ bấm Xác nhận (kèm planId của kế hoạch đang hiện). ──
 const setPub = setStatus;
 
 let pubPlanId = null;
@@ -183,7 +209,7 @@ const refreshPublish = async () => {
   $("pubStopBtn").textContent = st.stopping ? "Đang dừng…" : "Dừng hiển thị";
   publishRunning = Boolean(st.running);
   updateStartButtons();
-  if (st.running) { setPub(st.progress || "Đang hiển thị… Đừng đóng hay F5 tab Seller Centre."); $("pubPanel").hidden = true; }
+  if (st.running) { setPub(st.progress || "Đang hiển thị… (trang Bản nháp sẽ tự tải lại nhiều lần — đừng đóng tab)"); $("pubPanel").hidden = true; }
   else if (st.pending && (pubPlanId !== st.pending.planId || $("pubPanel").hidden)) showPubPlan(st.pending);
   else if (!st.pending && !$("pubPanel").hidden && pubPlanId) { $("pubPanel").hidden = true; pubPlanId = null; }
 };
@@ -192,7 +218,7 @@ refreshPublish();
 
 $("pubBtn").addEventListener("click", async () => {
   $("pubBtn").disabled = true;
-  setPub("Đang đọc toàn bộ bản nháp (mọi trang)…");
+  setPub("Đang chuẩn bị…");
   try {
     const r = await toTab({ type: "SELLER_PUBLISH_PREPARE" });
     if (!r?.ok) setPub(`✗ ${r?.error || "Không đọc được bản nháp."}`, false);
@@ -207,7 +233,7 @@ $("pubBtn").addEventListener("click", async () => {
 
 $("pubGo").addEventListener("click", async () => {
   $("pubGo").disabled = true;
-  setPub("Đang hiển thị… Đừng đóng hay F5 tab Seller Centre.");
+  setPub("Đang bắt đầu hiển thị… (trang Bản nháp sẽ tự tải lại nhiều lần — đừng đóng tab)");
   try {
     const r = await toTab({ type: "SELLER_PUBLISH_CONFIRM", planId: pubPlanId });
     setPub(resultText(r), Boolean(r?.ok));
@@ -251,13 +277,15 @@ let dlPlanId = null;   // planId của kế hoạch đang hiện — xác nhận
 const showDlPlan = (s) => {
   dlPlanId = s.planId;
   $("dlSummary").textContent = s.text;
+  $("dlTyped").hidden = s.oneClick === true;   // chỉ đòi gõ số khi Product Man chưa xác nhận đủ số lượng (content quyết định, popup chỉ hiển thị)
+  $("dlTyped").value = "";
   $("dlPanel").hidden = false;
   $("dlView").hidden = true;
 };
 
 /** Đang ở chế độ im lặng của app check đơn (HUB_INFO) — chỉ đổi câu cảnh báo hàng đợi kết quả xoá. */
 let quietUi = false;
-/** Dòng "App yêu cầu xoá N SP" + nút "Xem & xoá" theo lần hỏi Hub gần nhất của content script. */
+/** Dòng "App yêu cầu xoá N SP" + nút "Xoá các SP đã chọn" theo lần hỏi Hub gần nhất của content script. */
 const showDlRequest = (st) => {
   const q = st.queuedResults > 0;
   $("dlWarn").hidden = !q;
@@ -340,14 +368,14 @@ $("dlView").addEventListener("click", async () => {
   }
 });
 
+// "Xác nhận" (nút đỏ): kế hoạch một chạm thì KHÔNG gõ lại số (đã gõ ở Product Man); không thì gửi kèm số user gõ (content kiểm khớp). Xác nhận gắn với ĐÚNG kế hoạch đang hiện (planId).
 $("dlGo").addEventListener("click", async () => {
-  const typed = $("dlTyped").value;
   $("dlGo").disabled = true;
   setDl("Đang xoá SP… Đừng đóng hay F5 tab Seller Centre.");
   try {
-    const r = await toTab({ type: "SELLER_DELLIVE_CONFIRM", typed, planId: dlPlanId });
+    const r = await toTab({ type: "SELLER_DELLIVE_CONFIRM", planId: dlPlanId, typed: $("dlTyped").value });
     setDl(resultText(r), Boolean(r?.ok));
-    if (!r?.typedMismatch) { $("dlPanel").hidden = true; $("dlTyped").value = ""; dlPlanId = null; }
+    if (!r?.typedMismatch) { $("dlPanel").hidden = true; dlPlanId = null; $("dlTyped").value = ""; }
   } catch (e) {
     if (connLost(e)) setDl(LOST_MSG);
     else setDl(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
@@ -371,7 +399,6 @@ $("dlCancel").addEventListener("click", async () => {
     ok = false;
   }
   $("dlPanel").hidden = true;
-  $("dlTyped").value = "";
   dlPlanId = null;
   setDl(text ?? "Không có phản hồi từ trang — mở lại popup để xem trạng thái.", text === null ? false : ok);
   refreshDeleteLive();
@@ -409,7 +436,9 @@ let wasVideoRunning = false;
 /** Báo cáo lượt cuối chỉ tự hiện nếu còn mới (≤ 30 phút) hoặc vừa chạy xong lúc popup đang mở — không dán báo cáo cũ lên ô kết quả mỗi lần mở popup. */
 const REPORT_FRESH_MS = 30 * 60_000;
 const showVidPlan = (s) => {
+  if (vidPlanId !== s.planId) $("vidAuto").checked = true;       // kế hoạch mới: mặc định tự chạy tiếp các đợt sau (user bỏ tick nếu chỉ muốn một đợt)
   vidPlanId = s.planId;
+  $("vidAutoRow").hidden = s.count === 0;
   $("vidSummary").textContent = s.text;
   $("vidGo").hidden = s.count === 0;
   $("vidCopy").hidden = !(s.skippedCount > 0);
@@ -456,7 +485,7 @@ $("vidBtn").addEventListener("click", async () => {
 $("vidGo").addEventListener("click", async () => {
   $("vidGo").disabled = true;
   try {
-    const r = await toTab({ type: "SELLER_VIDEO_CONFIRM", planId: vidPlanId });
+    const r = await toTab({ type: "SELLER_VIDEO_CONFIRM", planId: vidPlanId, autoContinue: $("vidAuto").checked });
     setVid(r?.text || (r?.error ? `✗ ${r.error}` : "Không có phản hồi."), Boolean(r?.ok));
     if (r?.ok) { $("vidPanel").hidden = true; vidPlanId = null; }
   } catch (e) {

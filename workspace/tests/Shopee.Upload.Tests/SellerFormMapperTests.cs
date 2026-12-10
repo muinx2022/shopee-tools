@@ -39,7 +39,7 @@ public sealed class SellerFormMapperTests : IDisposable
             new SellerAccount
             {
                 Id = "shop-a", Label = "Shop A", Enabled = true,
-                Defaults = new SellerDefaults { StockPerVariation = 55, WeightGrams = 321, LengthCm = 11, WidthCm = 12, HeightCm = 13, ProductsPerFile = 25 },
+                Defaults = new SellerDefaults { StockPerVariation = 55, WeightGrams = 321, LengthCm = 11, WidthCm = 12, HeightCm = 13 },
                 Source = new SellerSource { BigSellerAccount = "bs1", Sheet = "Sheet2", FromRow = 3, ToRow = 99 },
                 DailyProductCap = 77,
             },

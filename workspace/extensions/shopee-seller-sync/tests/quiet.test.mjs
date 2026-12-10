@@ -36,8 +36,10 @@ const realAppConfig = (file, stored) => createAppConfig({
 
 // ───────────────────────────── content.js ─────────────────────────────
 
-const loadContent = ({ appMode, hubPending = null, hash = "" }) => {
-  const state = { sent: [], fetches: [], hubCalls: 0, pushes: 0, listener: null, reloads: 0 };
+const loadContent = ({ appMode, hubPending = null, hash = "", pathname = "/portal/product/list/live/all", search = "" }) => {
+  const state = { sent: [], fetches: [], hubCalls: 0, pushes: 0, listener: null, reloads: 0, ticks: [] };
+  const clock = { t: Date.now() };                       // đồng hồ giả: giới hạn "1 lần / shop / phút" của lượt tự hỏi (cửa sổ xem)
+  class FakeDate extends Date { static now() { return clock.t; } }
   const els = new Map();
   const mk = () => { const h = {}; return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
   const root = { innerHTML: "", querySelector: (sel) => { if (!els.has(sel)) els.set(sel, mk()); return els.get(sel); } };
@@ -52,15 +54,15 @@ const loadContent = ({ appMode, hubPending = null, hash = "" }) => {
     throw new Error("URL lạ " + url);
   };
   const ctx = vm.createContext({
-    URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, AbortController,
+    URL, Date: FakeDate, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, AbortController,
     console: { log() {} },
-    setTimeout: (f, ms) => { if (ms >= 2_500) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: () => {},
-    setInterval: () => 1, clearInterval: () => {},
+    setTimeout: (f, ms) => { if (ms >= 2_500 && !(ms >= 5_000 && ms <= 10_000)) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: () => {},
+    setInterval: (f) => { state.ticks.push(f); return 1; }, clearInterval: () => {},
     fetch: (url) => fetchImpl(url),
     navigator: { clipboard: { writeText: async () => {} } },
     document: { body: host, createElement: () => host },
     localStorage: { getItem: () => null }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    location: { origin: "https://banhang.shopee.vn", pathname: "/portal/product/list/live/all", hash, reload: () => { state.reloads++; } },
+    location: { origin: "https://banhang.shopee.vn", pathname, search, hash, get href() { return this.origin + this.pathname + this.search; }, reload: () => { state.reloads++; } },
     chrome: {
       runtime: {
         sendMessage: async (msg) => {
@@ -88,7 +90,8 @@ const loadContent = ({ appMode, hubPending = null, hash = "" }) => {
   vm.runInContext(CORE, ctx);
   vm.runInContext(CONTENT, ctx);
   const call = (msg) => new Promise((resolve) => { state.listener(msg, {}, resolve); });
-  return { state, call, el: (sel) => root.querySelector(sel) };
+  const goto = (p, s = "") => { ctx.location.pathname = p; ctx.location.search = s; for (const f of state.ticks) f(); };   // SPA đổi URL → các nhịp 1 giây của content.js (watchUrl) chạy
+  return { state, call, goto, clock, el: (sel) => root.querySelector(sel) };
 };
 
 const HUB_NET = (s) => s.sent.filter((t) => /^SELLER_DEL_REQ_/.test(t) || t === "SELLER_SYNC_PUSH");
@@ -169,7 +172,7 @@ test("V2 — im lặng + hàng đợi kết quả xoá còn mục: nút nổi hi
   assert.equal((await n.call({ type: "SELLER_DELLIVE_STATUS" })).queuedResults, 0);
 });
 
-test("im lặng + người dùng bấm: nút 'Kiểm yêu cầu xoá' (SELLER_DELLIVE_CHECK) hỏi Hub NGAY và trả đúng trạng thái; rồi 'Xem & xoá' (PREPARE) chạy bình thường", async () => {
+test("im lặng + người dùng bấm: nút 'Kiểm yêu cầu xoá' (SELLER_DELLIVE_CHECK) hỏi Hub NGAY và trả đúng trạng thái; rồi 'Xoá các SP đã chọn' (PREPARE) chạy bình thường", async () => {
   const c = loadContent({ appMode: async () => ({ quiet: true }), hubPending });
   await settle();
   assert.equal(c.state.hubCalls, 0);
@@ -184,7 +187,7 @@ test("im lặng + người dùng bấm: nút 'Kiểm yêu cầu xoá' (SELLER_DE
   st = await c.call({ type: "SELLER_DELLIVE_STATUS" });
   assert.equal(st.request.state, "pending");
 
-  const prep = await c.call({ type: "SELLER_DELLIVE_PREPARE" });                    // "Xem & xoá"
+  const prep = await c.call({ type: "SELLER_DELLIVE_PREPARE" });                    // "Xoá các SP đã chọn"
   assert.equal(prep.ok, true, prep.error);
   assert.equal(prep.summary.shopId, 7);
 });
@@ -357,12 +360,15 @@ test("nối dây background: SELLER_APP_MODE / HUB_INFO chỉ đọc cấu hình
   assert.match(mode, /appConfig\.isQuiet\(\)/);
   assert.ok(mode.includes("queued = await resultQueue.count()"));                  // V2: số kết quả xoá còn kẹt (storage cục bộ, không ra mạng)
   assert.match(mode, /try \{ queued = await resultQueue\.count\(\); \} catch/);       // đợt 4: đếm lỗi không làm hỏng câu trả lời chế độ (queued = null)
-  assert.ok(mode.includes("return { quiet, queued };"));
+  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey };"));
+  assert.ok(mode.includes("const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;"));   // khoá "Quản lý SP": CHỈ khi im lặng + deleteCheck (cửa sổ xem của app)
+  assert.match(mode, /appConfig\.isDeleteCheck\(\)/);
   const flushAt = bg.indexOf('case "SELLER_DEL_REQ_PENDING"');
   assert.ok(flushAt > 0 && bg.slice(flushAt, flushAt + 900).includes("resultQueue.flush(cfg)"));   // nút Kiểm yêu cầu xoá → PENDING → gửi nốt hàng đợi TRƯỚC khi hỏi Hub
   assert.match(mode, /appConfig\.info\(\)/);
   assert.equal(/fetch\(|testHub|pushSnapshot|getDelete/.test(mode), false);
-  assert.equal(/chrome\.alarms|onUpdated|onInstalled|onStartup|webNavigation/.test(bg), false);          // không có sự kiện nào tự gọi
+  assert.equal(/onUpdated|onInstalled|onStartup|webNavigation/.test(bg), false);          // không có sự kiện nào tự gọi
+  assert.deepEqual([...bg.matchAll(/chrome\.alarms\??\.(\w+)/g)].map((m) => m[1]).sort(), ["clear", "create", "onAlarm"]);   // báo thức duy nhất: đánh thức lượt gắn video khi nghỉ giữa hai SP (không tự mở lượt nào)
   const info = createAppConfig({ readStored: async () => undefined, readAppFile: async () => FILE_QUIET }).info;
   return info().then((i) => { assert.equal(JSON.stringify(i).includes("tok-app"), false); assert.deepEqual(Object.keys(i).sort(), ["quiet", "source", "text", "url"]); });
 });
@@ -371,10 +377,10 @@ test("nguồn content.js: lượt hỏi tự động duy nhất là khối khở
   const src = read("content.js");
   const calls = [...src.matchAll(/checkDeleteLive\(([^)]*)\)/g)].map((m) => m[1].trim());
   // định nghĩa không tính (có dạng `checkDeleteLive = async ({ manual...`) — chỉ còn các lời gọi
-  assert.deepEqual(calls.sort(), ["", "{ manual: true }", "{ manual: true }", "{ manual: true }"]);
+  assert.deepEqual(calls.sort(), ["", "", "", "{ manual: true }", "{ manual: true }", "{ manual: true }"]);   // + hai lời gọi trong watchUrl (cửa sổ xem: vào shop / thử lại một lần) — vẫn qua cổng autoDeleteCheckAllowed
   const start = src.slice(src.lastIndexOf("  mount();\n  render();"));
   assert.match(start, /checkDeleteLive\(\)\.catch/);
-  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch", "autoOpenDeleteLive"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
+  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch", "autoOpenDeleteLive", "resumeUiPublish", "watchUrl"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
   assert.match(src, /send\(\{ type: "SELLER_APP_MODE" \}\)/);
   assert.equal(/app-config|getURL/.test(src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);          // content script không đọc file trong gói extension
   // chỉ MỘT điểm gác trong checkDeleteLive, trước khi gọi Shopee / Hub
@@ -424,4 +430,181 @@ test("có cờ nhưng Hub không có yêu cầu: không bảng xoá, không lỗ
   await settle();
   assert.ok(c.state.sent.includes("SELLER_DEL_REQ_PENDING"));
   assert.ok(!c.state.fetches.some((p) => p.endsWith("/search_product_list")), "không có yêu cầu thì không đọc SP");
+});
+
+// ───────── Cửa sổ xem (09/12/2026): im lặng + cờ `deleteCheck` → tự hỏi Hub "shop này có yêu cầu xoá đang chờ không" khi VÀO shop ─────────
+// Chỉ shop_info + hỏi Hub (pending / unconfirmed); KHÔNG đọc danh sách SP, KHÔNG xoá. Làn khác của check đơn (không cờ) vẫn im lặng hoàn toàn.
+
+const FILE_VIEW = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, url: "https://api.example.com", token: "tok-app" });
+// PHẢI bằng NGUYÊN VĂN những gì C# ghi cho cửa sổ xem (ProductManExtension.DungNoiDungCauHinh(url, token, deleteCheck: true) — test C# khoá cùng literal).
+assert.equal(FILE_VIEW, '{"source":"orders-app","quietAuto":true,"deleteCheck":true,"url":"https://api.example.com","token":"tok-app"}');
+const viewMode = (file = FILE_VIEW) => async () => {
+  const cfg = realAppConfig(file, undefined);
+  return { quiet: await cfg.isQuiet(), deleteCheck: await cfg.isDeleteCheck() };       // đúng khuôn background (SELLER_APP_MODE)
+};
+const SHOP7 = "?cnsc_shop_id=7";
+
+test("cửa sổ xem (im lặng + deleteCheck) mở thẳng trong một shop: tự hỏi Hub 1 lần (shop_info + pending), hiện nút 'Xoá các SP đã chọn', KHÔNG đọc danh sách SP", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending, search: SHOP7 });
+  await settle();
+  assert.deepEqual(c.state.fetches, ["/api/selleraccount/shop_info/"]);                 // chỉ shop_info — không search_product_list / get_draft_product_list
+  assert.ok(c.state.sent.includes("SELLER_DEL_REQ_PENDING"));
+  assert.equal(c.state.sent.includes("SELLER_DEL_REQ_UNCONFIRMED"), false);          // lượt tự hỏi chỉ một GET `pending`
+  assert.equal(c.state.pushes, 0);                                                      // không đồng bộ / không đẩy gì lên Hub
+  assert.equal(c.el(".lreq").hidden, false);
+  assert.equal(c.el(".lblock").hidden, false);
+  assert.match(c.el(".lreqtxt").textContent, /App yêu cầu xoá 1 SP/);
+  const st = await c.call({ type: "SELLER_DELLIVE_STATUS" });
+  assert.equal(st.request.state, "pending");
+  assert.equal(st.running, false);                                                      // chưa xoá gì
+});
+
+test("cửa sổ xem + Hub không có yêu cầu cho shop: hỏi xong, không hiện nút", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending: null, search: SHOP7 });
+  await settle();
+  assert.ok(c.state.hubCalls >= 1);
+  assert.equal(c.el(".lreq").hidden, true);
+  assert.equal((await c.call({ type: "SELLER_DELLIVE_STATUS" })).request.state, "none");
+});
+
+test("cửa sổ xem ở trang CHỌN SHOP (/portal/shop): KHÔNG hỏi gì; SPA đi từ picker vào shop → hỏi đúng lúc đó; đổi trang trong cùng shop không hỏi lại", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending, pathname: "/portal/shop" });
+  await settle();
+  assert.deepEqual(c.state.fetches, []);
+  assert.deepEqual(HUB_NET(c.state), []);
+  c.goto("/portal/shop", "?x=1");                                                       // vẫn picker (đổi query): không hỏi
+  await settle();
+  assert.deepEqual(HUB_NET(c.state), []);
+
+  c.goto("/portal/product/list/live/all", SHOP7);                                       // picker → shop 7
+  await settle();
+  assert.deepEqual(c.state.fetches, ["/api/selleraccount/shop_info/"]);
+  const hubAfterEnter = c.state.hubCalls;
+  assert.ok(hubAfterEnter >= 1);
+  assert.equal(c.el(".lreq").hidden, false);
+
+  c.goto("/portal/sale/order", SHOP7);                                                  // cùng shop 7, trang khác: không hỏi lại
+  await settle();
+  assert.equal(c.state.hubCalls, hubAfterEnter);
+  assert.equal(c.state.fetches.length, 1);
+});
+
+test("cửa sổ xem: sang shop KHÁC thì hỏi ngay; quay lại shop cũ trong vòng 1 phút không hỏi (1 lần / shop / phút), qua 1 phút thì hỏi lại; yêu cầu của shop cũ không dính sang shop mới", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending, search: SHOP7 });
+  await settle();
+  const base = c.state.hubCalls;
+  assert.ok(base >= 1);
+
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");                                                           // về picker: không hỏi
+  await settle();
+  assert.equal(c.state.hubCalls, base);
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");                           // shop 8: hỏi ngay
+  await settle();
+  const afterShop8 = c.state.hubCalls;
+  assert.ok(afterShop8 > base);
+
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", SHOP7);                                       // lại shop 7 sau 10 giây: vừa hỏi < 60 giây → không hỏi
+  await settle();
+  assert.equal(c.state.hubCalls, afterShop8);
+
+  c.clock.t += 61_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", SHOP7);                                       // quá 1 phút → hỏi lại
+  await settle();
+  assert.ok(c.state.hubCalls > afterShop8);
+  assert.equal(c.state.pushes, 0);
+  assert.ok(c.state.fetches.every((p) => p === "/api/selleraccount/shop_info/"), JSON.stringify(c.state.fetches));
+});
+
+test("làn check đơn KHÔNG có cờ deleteCheck (chỉ quietAuto): im lặng hoàn toàn dù đang trong shop và dù SPA đổi shop", async () => {
+  const c = loadContent({ appMode: viewMode(FILE_QUIET), hubPending, search: SHOP7 });
+  await settle();
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");
+  await settle();
+  assert.deepEqual(c.state.fetches, []);
+  assert.deepEqual(HUB_NET(c.state), []);
+  assert.equal(c.state.hubCalls, 0);
+});
+
+test("cờ deleteCheck mà KHÔNG im lặng: vô nghĩa (Brave thường vẫn như cũ: hỏi lúc nạp, không tự hỏi thêm khi SPA đổi shop)", async () => {
+  const c = loadContent({ appMode: async () => ({ quiet: false, deleteCheck: true }), hubPending, search: SHOP7 });
+  await settle();
+  const base = c.state.hubCalls;
+  assert.ok(base >= 1);                                                                 // lượt hỏi lúc nạp như cũ
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");
+  await settle();
+  assert.equal(c.state.hubCalls, base);
+});
+
+test("nguồn content.js: lượt tự hỏi của cửa sổ xem đi qua cổng autoDeleteCheckAllowed (im lặng + deleteCheck + không phải picker + 60 giây / shop) và watchUrl chỉ hỏi khi đổi khoá shop", () => {
+  const src = read("content.js");
+  const gate = src.slice(src.indexOf("const autoDeleteCheckAllowed"), src.indexOf("const checkDeleteLive = async"));
+  assert.match(gate, /quietNow !== true \|\| deleteCheckNow !== true/);
+  assert.match(gate, /dangOTrangChonShop\(url\)/);
+  assert.match(gate, /AUTO_CHECK_GAP_MS/);
+  assert.match(src, /const AUTO_CHECK_GAP_MS = 60_000/);
+  assert.match(src, /if \(key === lastKey\) return;/);                                // đổi trang trong cùng shop không hỏi
+});
+
+// ───────── Vòng sửa sau phản biện (09/12/2026): đổi shop SPA gỡ kế hoạch chờ; quay lại shop cũ trong 60 giây vẫn thấy nút đã cất ─────────
+test("SPA đổi shop: kế hoạch xoá SP CÒN CHỜ xác nhận của shop trước bị gỡ (panel ẩn, STATUS.pending = null) — cả cửa sổ xem lẫn Brave thường; cùng shop đổi trang thì giữ", async () => {
+  for (const [name, mode] of [["cửa sổ xem", viewMode()], ["Brave thường", async () => ({ quiet: false })]]) {
+    const c = loadContent({ appMode: mode, hubPending, search: SHOP7 });
+    await settle();
+    const prep = await c.call({ type: "SELLER_DELLIVE_PREPARE" });
+    assert.equal(prep.ok, true, `${name}: ${prep.error}`);
+    assert.ok((await c.call({ type: "SELLER_DELLIVE_STATUS" })).pending, name);
+    c.goto("/portal/sale/order", SHOP7);                                                // cùng shop 7: kế hoạch còn
+    await settle();
+    assert.ok((await c.call({ type: "SELLER_DELLIVE_STATUS" })).pending, `${name}: cùng shop không được gỡ`);
+    c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");                         // sang shop 8: gỡ
+    await settle();
+    assert.equal((await c.call({ type: "SELLER_DELLIVE_STATUS" })).pending, null, name);
+    assert.equal(c.el(".lpanel").hidden, true, name);
+    const stale = await c.call({ type: "SELLER_DELLIVE_CONFIRM", planId: prep.summary.planId });   // và xác nhận kế hoạch cũ bị từ chối
+    assert.equal(stale.ok, false, name);
+  }
+});
+
+test("cửa sổ xem: quay lại shop cũ trong 60 giây (lượt hỏi bị giới hạn) vẫn hiện nút 'Xoá các SP đã chọn' từ kết quả đã cất; chỉ xoá về 'unknown' khi lượt hỏi thật sự chạy lại", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending, search: SHOP7 });
+  await settle();
+  assert.equal(c.el(".lreq").hidden, false);
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");
+  await settle();
+  const base = c.state.hubCalls;
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", SHOP7);                                       // shop 7 sau 10 giây: KHÔNG hỏi lại…
+  await settle();
+  assert.equal(c.state.hubCalls, base);
+  assert.equal(c.el(".lreq").hidden, false, "…nhưng nút phải còn (hiện kết quả đã cất của shop 7)");
+  assert.equal((await c.call({ type: "SELLER_DELLIVE_STATUS" })).request.state, "pending");
+  // shop chưa từng hỏi (không có gì cất) thì vẫn bắt đầu từ 'unknown' rồi hỏi
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=9");
+  await settle();
+  assert.ok(c.state.hubCalls > base);
+});
+
+test("cửa sổ xem: kết quả 'none' / 'error' của shop cũng được cất — quay lại trong 60 giây thì hiện đúng trạng thái đó (không bật nút oan)", async () => {
+  const c = loadContent({ appMode: viewMode(), hubPending: null, search: SHOP7 });
+  await settle();
+  assert.equal(c.el(".lreq").hidden, true);
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", "?cnsc_shop_id=8");
+  await settle();
+  c.clock.t += 5_000;
+  c.goto("/portal/shop", "");
+  c.goto("/portal/product/list/live/all", SHOP7);
+  await settle();
+  assert.equal((await c.call({ type: "SELLER_DELLIVE_STATUS" })).request.state, "none");
+  assert.equal(c.el(".lreq").hidden, true);
 });

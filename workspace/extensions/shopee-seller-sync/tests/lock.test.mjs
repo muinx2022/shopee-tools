@@ -15,10 +15,10 @@ test("hai acquire đồng thời: chỉ một thắng (tuần tự hoá), ngư�
   assert.deepEqual([b.holder.owner, b.holder.kind], [1, "delete"]);
 });
 
-test("cùng tab nhưng đang có khoá cũng bị từ chối (một khoá toàn cục); nhả đúng token thì lấy lại được", async () => {
+test("tab KHÁC đang có khoá bị từ chối (một khoá toàn cục); nhả đúng token thì lấy lại được", async () => {
   const { lock } = mk();
   const a = await lock.acquire({ owner: 1, kind: "sync" });
-  assert.equal((await lock.acquire({ owner: 1, kind: "delete" })).ok, false);
+  assert.equal((await lock.acquire({ owner: 2, kind: "delete" })).ok, false);
   assert.equal(await lock.release("sai-token"), false);
   assert.equal((await lock.status()).kind, "sync");
   assert.equal(await lock.release(a.token), true);
@@ -62,4 +62,46 @@ test("releaseOwner: đóng tab thì nhả khoá của tab đó, không đụng k
 
 test("nhịp heartbeat nhỏ hơn TTL nhiều lần (tab nền bị giãn timer vẫn kịp)", () => {
   assert.ok(LOCK_TTL_MS >= HEARTBEAT_MS * 6);
+});
+
+test("resume (còn được chấp nhận): tab vừa tải lại nhận lại khoá còn hạn của CHÍNH nó; tab khác vẫn bị từ chối; token cũ mất hiệu lực", async () => {
+  const { lock } = mk();
+  const a = await lock.acquire({ owner: 1, kind: "publish" });
+  assert.equal((await lock.acquire({ owner: 2, kind: "publish", resume: true })).ok, false);          // tab khác
+  const b = await lock.acquire({ owner: 1, kind: "publish", resume: true });
+  assert.equal(b.ok, true);
+  assert.notEqual(b.token, a.token);
+  assert.equal(await lock.heartbeat(a.token), false);                                                  // trang cũ đã chết: token cũ không còn
+  assert.equal(await lock.heartbeat(b.token), true);
+});
+
+test("cùng tab, khoá do content giữ (hiển thị) của trang cũ đã chết → acquire mới (hiển thị hoặc đồng bộ) lấy được; heartbeat / release của token cũ trả false", async () => {
+  for (const kind of ["publish", "sync"]) {
+    const { clock, lock } = mk();
+    const dead = await lock.acquire({ owner: 1, kind: "publish" });
+    clock.t += 90_000;                                                             // trang cũ đã chết ~90 giây, khoá chưa hết hạn
+    const fresh = await lock.acquire({ owner: 1, kind });
+    assert.equal(fresh.ok, true, kind);
+    assert.notEqual(fresh.token, dead.token);
+    assert.equal(await lock.heartbeat(dead.token), false);                         // trang cũ (nếu còn sống) mất khoá → tự dừng
+    assert.equal(await lock.release(dead.token), false);
+    assert.equal(await lock.heartbeat(fresh.token), true);
+    assert.equal((await lock.status()).kind, kind);
+  }
+});
+
+test("cùng tab nhưng khoá là attachVideo (background giữ xuyên các lần chuyển trang) → KHÔNG lấy được; tab khác đang giữ hiển thị → từ chối", async () => {
+  const { lock } = mk();
+  const v = await lock.acquire({ owner: 1, kind: "attachVideo" });
+  for (const kind of ["sync", "publish", "delete"]) {
+    const r = await lock.acquire({ owner: 1, kind });
+    assert.equal(r.ok, false, kind);
+    assert.deepEqual([r.holder.owner, r.holder.kind], [1, "attachVideo"]);
+  }
+  assert.equal(await lock.heartbeat(v.token), true);
+  const { lock: l2 } = mk();
+  await l2.acquire({ owner: 1, kind: "publish" });
+  const o = await l2.acquire({ owner: 2, kind: "publish" });
+  assert.equal(o.ok, false);
+  assert.equal(o.holder.owner, 1);
 });

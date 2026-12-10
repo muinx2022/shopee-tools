@@ -10,7 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const src = (f) => readSrc(path.join(ROOT, f));
 const stripComments = (code) => code.replace(/(^|[\s;{}])\/\/.*$/gm, "$1").replace(/\/\*[\s\S]*?\*\//g, "");   // bỏ chú thích dòng trước (không cắt "http://"), rồi chú thích khối
 
-test("bố trí: popup và nút nổi cùng thứ tự … Bản nháp → Video → Vùng nguy hiểm; popup có khối Video đủ nút; nút nổi có 'Gắn video cho SP có video' + 'Dừng gắn video'", () => {
+test("bố trí: popup và nút nổi cùng thứ tự … Bản nháp → Video → Vùng nguy hiểm; popup có khối Video đủ nút; nút nổi có 'Gắn video cho SP' + 'Dừng gắn video'", () => {
   const html = src("popup.html");
   const body = html.slice(html.indexOf("<body>"));
   const idx = (needle) => { const i = body.indexOf(needle); assert.ok(i >= 0, needle); return i; };
@@ -19,15 +19,15 @@ test("bố trí: popup và nút nổi cùng thứ tự … Bản nháp → Video
   const danger = idx('class="danger-zone"');
   assert.ok(pub < vid && vid < danger, "popup: Video phải nằm sau Bản nháp, trước Vùng nguy hiểm");
   for (const id of ["vidBtn", "vidPanel", "vidSummary", "vidGo", "vidCopy", "vidCancel", "vidStopBtn", "vidErrBtn"]) assert.ok(idx(`id="${id}"`) > vid && idx(`id="${id}"`) < danger, id);
-  assert.match(body, /id="vidBtn"[^>]*>Gắn video cho SP có video</);
+  assert.match(body, /id="vidBtn"[^>]*>Gắn video cho SP</);
   assert.match(body, /id="vidPanel"[^>]*\bhidden\b/);
   assert.match(body, /id="vidStopBtn"[^>]*\bhidden\b/);
   const content = src("content.js");
   const mountHtml = content.slice(content.indexOf("root.innerHTML = `"), content.indexOf("button = root.querySelector"));
   const at = (needle) => { const i = mountHtml.indexOf(needle); assert.ok(i >= 0, needle); return i; };
   assert.ok(at('class="bar"') < at('class="ok pub"') && at('class="ok pub"') < at('class="vid vbtn"') && at('class="vid vbtn"') < at('class="vsep"') && at('class="vsep"') < at('class="danger del"'), "nút nổi: sai thứ tự hàng nút (Bản nháp → Video → Vùng nguy hiểm)");
-  assert.ok(at('class="vpanel"') < at('class="bar"') && at('vstop') < at('class="bar"'), "nút nổi: panel / nút Dừng gắn video phải nằm TRÊN hàng nút");
-  assert.match(mountHtml, />Gắn video cho SP có video</);
+  assert.ok(at('class="vpanel"') > at('class="bar"') && at('vstop') > at('class="bar"'), "nút nổi: panel / nút Dừng gắn video phải nằm DƯỚI hàng nút (dock ở đỉnh trang)");
+  assert.match(mountHtml, />Gắn video cho SP</);
   assert.match(mountHtml, />Dừng gắn video</);
   assert.match(mountHtml, /vpanel" hidden/);
   const js = src("popup.js");
@@ -45,7 +45,7 @@ test("nối dây: tin popup → content / content → background cho video đề
     assert.ok(caseTypes(content).has(t), `content thiếu case ${t}`);
     assert.ok(sentTypes(popupJs).has(t), `popup không gửi ${t}`);
   }
-  for (const t of ["SELLER_VIDEO_PLAN", "SELLER_VIDEO_START", "SELLER_VIDEO_HELLO", "SELLER_VIDEO_PHASE", "SELLER_VIDEO_BEAT", "SELLER_VIDEO_RESULT", "SELLER_VIDEO_SYNCED", "SELLER_VIDEO_STOP", "SELLER_VIDEO_GET", "SELLER_VIDEO_LABELS"]) {
+  for (const t of ["SELLER_VIDEO_PLAN", "SELLER_VIDEO_START", "SELLER_VIDEO_HELLO", "SELLER_VIDEO_PHASE", "SELLER_VIDEO_BEAT", "SELLER_VIDEO_RESULT", "SELLER_VIDEO_SYNCED", "SELLER_VIDEO_STOP", "SELLER_VIDEO_GET", "SELLER_VIDEO_LABELS", "SELLER_VIDEO_NEXT_PLAN"]) {
     assert.ok(sentTypes(content).has(t), `content không gửi ${t}`);
     assert.ok(caseTypes(bgJs).has(t), `background thiếu case ${t}`);
   }
@@ -70,7 +70,7 @@ test("video-client.js: chỉ gọi 127.0.0.1 (cổng từ Cài đặt, mặc đ�
   assert.match(code, /"X-Api-Token": cfg\.token\.trim\(\)/);
   const m = JSON.parse(src("manifest.json"));
   assert.ok(m.host_permissions.includes("http://127.0.0.1/*"));
-  assert.deepEqual(m.permissions, ["storage", "cookies", "tabs"]);                              // không xin thêm quyền (kể cả alarms / scripting)
+  assert.deepEqual(m.permissions, ["storage", "cookies", "tabs", "alarms"]);                      // chỉ thêm alarms (đánh thức service worker khi nghỉ 30–60 giây giữa hai SP); không scripting
   assert.match(m.description, /gắn video/i);
   const opt = src("options.html");
   assert.match(opt, /<label for="appPort">Cổng app Shopee Upload<\/label>/);
@@ -80,17 +80,18 @@ test("video-client.js: chỉ gọi 127.0.0.1 (cổng từ Cài đặt, mặc đ�
   assert.match(optJs, /parsePort\(\$\("appPort"\)\.value\)/);
 });
 
-test("hằng số khớp plan: selector / chữ nút / hạn chờ trong sync-core.js (ô video, hộp Chỉnh sửa Video, Xác nhận, Đang xử lý, Cập nhật / Hiển thị, 45 / 20 / 180 / 60 giây, 3 lỗi liên tiếp, mẩu 1 MB, nghỉ 3–6 giây); background nối video-run + video-client + nhịp khoá + resume", () => {
+test("hằng số khớp plan: selector / chữ nút / hạn chờ trong sync-core.js (ô video, hộp Chỉnh sửa Video, Xác nhận, Đang xử lý, Cập nhật / Hiển thị, 45 / 20 / 180 / 60 giây, 3 lỗi liên tiếp, mẩu 1 MB, nghỉ 20–30 giây); background nối video-run + video-client + nhịp khoá + resume", () => {
   const core = src("sync-core.js");
   assert.ok(core.includes('input: ".video-manager input[type=file][accept=\\"video/mp4\\"]"'));
   assert.ok(core.includes('duration: ".video-manager .video-duration"'));
   for (const frag of ['modalTitle: "Chỉnh sửa Video"', 'modalConfirm: "button.eds-button--primary"', 'confirmText: "Xác nhận"', 'processingText: "Đang xử lý"', 'emptyText: "Thêm video"',
     'live: "Cập nhật", draft: "Hiển thị"', "inputWaitMs: 45_000", "modalWaitMs: 20_000", "processWaitMs: 180_000", "resultWaitMs: 60_000", "maxConsecutiveFails: 3", "chunkBytes: 1024 * 1024",
-    "pauseMinMs: 3000", "pauseMaxMs: 6000", "planBatch: 1000", "maxBytes: 30 * 1024 * 1024"]) assert.ok(core.includes(frag), frag);
+    "pauseMinMs: 10000", "pauseMaxMs: 20000", "planBatch: 1000", "maxBytes: 30 * 1024 * 1024"]) assert.ok(core.includes(frag), frag);
   assert.ok(core.includes("/portal/product/list/all"));
   const bg = src("background.js");
-  assert.match(bg, /import \{ createVideoRunner \} from "\.\/video-run\.js"/);
+  assert.match(bg, /import \{ createVideoRunner, ALARM_NAME as VIDEO_ALARM \} from "\.\/video-run\.js"/);
   assert.match(bg, /createVideoRunner\(\{/);
+  assert.match(bg, /chrome\.alarms\?\.onAlarm\.addListener\(\(a\) => \{ if \(a\?\.name === VIDEO_ALARM\) videoRunner\.resume\(\)/);   // báo thức nghỉ giữa hai SP → đọc tiếp lượt
   assert.match(bg, /videoRunner\.resume\(\)/);                                                   // service worker dậy: đọc tiếp lượt đang dở
   assert.match(bg, /chrome\.storage\?\.session/);                                                // trạng thái lượt ở chrome.storage.session
   assert.match(bg, /setInterval\(\(\) => \{ videoRunner\.heartbeat\(\)/);

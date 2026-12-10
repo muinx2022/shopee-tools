@@ -120,14 +120,8 @@ public sealed class SellerDefaults
     public int WidthCm { get; set; } = 10;
     public int HeightCm { get; set; } = 10;
 
-    /// <summary>Số SP mỗi file (plan GĐ5 "Nhịp chạy": 30).</summary>
-    public int ProductsPerFile { get; set; } = 30;
-
     /// <summary>Trần tồn kho của cột <c>ps_stock</c>.</summary>
     public const int MaxStock = 999_999;
-
-    /// <summary>Trần SP/file của writer (plan GĐ2 bước 3: mặc định tối đa 100).</summary>
-    public const int MaxProductsPerFile = 100;
 
     /// <summary>Lỗi giá trị (rỗng = hợp lệ).</summary>
     public IReadOnlyList<string> Validate()
@@ -136,7 +130,6 @@ public sealed class SellerDefaults
         if (StockPerVariation is < 0 or > MaxStock) errors.Add($"Tồn kho mỗi phân loại phải trong 0–{MaxStock:N0}.");
         if (WeightGrams <= 0) errors.Add("Cân nặng (g) phải > 0.");
         if (LengthCm <= 0 || WidthCm <= 0 || HeightCm <= 0) errors.Add("Dài/rộng/cao (cm) phải > 0.");
-        if (ProductsPerFile is < 1 or > MaxProductsPerFile) errors.Add($"Số SP mỗi file phải trong 1–{MaxProductsPerFile}.");
         return errors;
     }
 
@@ -147,7 +140,7 @@ public sealed class SellerDefaults
         var errors = Validate();
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         if (string.IsNullOrWhiteSpace(sizeChartImageKey)) throw new InvalidOperationException("Chưa có ảnh bảng size.");
-        return new MassUploadDefaults(StockPerVariation, WeightGrams, LengthCm, WidthCm, HeightCm, sizeChartImageKey, ProductsPerFile);
+        return new MassUploadDefaults(StockPerVariation, WeightGrams, LengthCm, WidthCm, HeightCm, sizeChartImageKey);
     }
 
     /// <summary>Thuộc tính JSON lạ — giữ nguyên khi đọc rồi lưu lại.</summary>

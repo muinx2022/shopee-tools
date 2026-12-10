@@ -59,7 +59,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         var products = new[] { "pdp-2tang-8model.json", "pdp-motaanh-brand-voucher.json" }
             .Select(f => MapOk(Fixture(f), schema)).ToList();
 
-        var files = MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "out", 30);
+        var files = MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "out");
         var f = Assert.Single(files);
         Assert.Equal(Path.Combine(_dir, "out-01.xlsx"), f.Path);
         AssertRowsMatch(f.Path, schema, products, f);
@@ -140,7 +140,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         // Ghi: dữ liệu vào đúng chữ cái MỚI theo mã.
         var products = new[] { "pdp-2tang-8model.json", "pdp-motaanh-brand-voucher.json" }
             .Select(f => MapOk(Fixture(f), schema)).ToList();
-        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "shift", 30));
+        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "shift"));
         AssertRowsMatch(f.Path, schema, products, f);
         var sheet = ReadSheet(f.Path, TemplateSchema.MainSheetName);
         Assert.True(schema.TryGetColumn(gender, out var g));
@@ -158,12 +158,13 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
     {
         var products = new[] { Product(1, 2), Product(2, 1), Product(1, 3) };
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "dup", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "dup"));
         Assert.Contains("SP 1 xuất hiện 2 lần", ex.Message);
         Assert.Empty(Directory.GetFiles(_dir));
-        // Cả khi 2 bản trùng sẽ rơi vào 2 file khác nhau (N = 1).
+        // Cả khi 2 bản trùng sẽ rơi vào 2 file khác nhau (trần 3 dòng/file: 2+1 | 3).
         Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "dup", 1));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "dup",
+                MassUploadLimits.Default with { MaxDataRowsPerFile = 3 }));
         Assert.Empty(Directory.GetFiles(_dir));
     }
 
@@ -174,7 +175,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         var existing = Path.Combine(_dir, "ow-01.xlsx");
         File.WriteAllText(existing, "cũ");
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "ow", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "ow"));
         Assert.Contains("ow-01.xlsx", ex.Message);
         Assert.Equal("cũ", File.ReadAllText(existing));
         Assert.Equal([existing], Directory.GetFiles(_dir));
@@ -183,19 +184,19 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         File.Delete(existing);
         File.WriteAllText(Path.Combine(_dir, "ow-07.xlsx"), "cũ");
         Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "ow", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "ow"));
         Assert.Single(Directory.GetFiles(_dir));
 
         // Tên khác dạng (tiền tố khác / không phải số) không chặn.
         File.WriteAllText(Path.Combine(_dir, "ow-x.xlsx"), "");
         File.WriteAllText(Path.Combine(_dir, "owa-01.xlsx"), "");
-        var ok = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "o", 30);
+        var ok = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "o");
         Assert.Equal("o-01.xlsx", Path.GetFileName(Assert.Single(ok).Path));
 
         // Ghi lần 2 cùng tiền tố → từ chối, file lần 1 còn nguyên.
         var before = File.ReadAllBytes(ok[0].Path);
         Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "o", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "o"));
         Assert.Equal(before, File.ReadAllBytes(ok[0].Path));
     }
 
@@ -205,7 +206,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         var tpl = TemplatePath(Gd0Result); // bản mẫu basic GĐ0 đã có 29 dòng dữ liệu
         var schema = TemplateSchema.Load(tpl);
         var products = new[] { MapOk(Fixture("pdp-khong-bien-the.json"), schema) };
-        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "re", 30));
+        var f = Assert.Single(MassUploadTemplateWriter.WriteFiles(tpl, schema, products, _dir, "re"));
         var sheet = ReadSheet(f.Path, TemplateSchema.MainSheetName);
         Assert.Equal([7], sheet.Keys.Where(r => r >= 7));
         Assert.Contains("<dimension ref=\"A1:AL7\"", PartText(f.Path, schema.SheetPart));
@@ -257,10 +258,11 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
     }
 
     [Fact]
-    public void Chia_file_theo_N_SP_mot_SP_khong_bi_tach()
+    public void Chia_file_theo_tran_dong_mot_SP_khong_bi_tach()
     {
         var products = Enumerable.Range(1, 5).Select(i => Product(i, 3)).ToList();
-        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "n", 2);
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "n",
+            MassUploadLimits.Default with { MaxDataRowsPerFile = 7 }); // 2 SP × 3 dòng = 6 ≤ 7, SP thứ 3 = 9 > 7
         Assert.Equal([2, 2, 1], files.Select(f => f.Items.Count));
         Assert.Equal(["n-01.xlsx", "n-02.xlsx", "n-03.xlsx"], files.Select(f => Path.GetFileName(f.Path)));
         Assert.Equal(products.Select(p => p.ItemId), files.SelectMany(f => f.Items).Select(i => i.ItemId));
@@ -268,11 +270,73 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
     }
 
     [Fact]
+    public void Mac_dinh_file_chia_theo_3MB_chu_khong_theo_tran_dong()
+    {
+        // 7000 SP × 1 dòng: trần dòng an toàn (20.000) không còn là thứ cắt; file đóng gần đầy 3 MB, mỗi file đều ≤ 3 MB, đủ SP, đúng thứ tự.
+        Assert.Equal(20_000, MassUploadLimits.Default.MaxDataRowsPerFile);
+        var products = Enumerable.Range(1, 7000).Select(i => Product(i, 1)).ToList();
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "k");
+        Assert.All(files, f => Assert.True(f.SizeBytes <= MassUploadLimits.Default.MaxFileBytes));
+        Assert.Equal(products.Select(p => p.ItemId), files.SelectMany(f => f.Items).Select(i => i.ItemId));
+        Assert.True(files[0].Items.Count > 3000, $"file đầu chỉ {files[0].Items.Count} SP — phải đầy tới 3 MB, không dừng ở 3000 dòng");
+        Assert.All(files.Take(files.Count - 1), f => Assert.True(f.SizeBytes >= 0.7 * MassUploadLimits.Default.MaxFileBytes, $"{f.Path}: {f.SizeBytes}"));
+        Assert.Equal(files.Count, Directory.GetFiles(_dir, "k-*.xlsx").Length);
+        Assert.Empty(Directory.GetFiles(_dir, "*.grow"));
+    }
+
+    [Fact]
+    public void Tran_byte_nho_file_nao_cung_vua_tran_va_day_hon_70_phan_tram()
+    {
+        // Trần 400 KB: bản mẫu nén ~ vài chục KB nên cần nhiều file; mọi file ≤ trần, trừ file cuối đều ≥ 70% trần.
+        var lim = MassUploadLimits.Default with { MaxFileBytes = 400_000 };
+        var rnd = new Random(11);
+        var products = Enumerable.Range(1, 900).Select(i =>
+        {
+            var p = Product(i, 2);
+            return p with
+            {
+                Rows = p.Rows.Select(r => (IReadOnlyDictionary<string, MassUploadCell>)new Dictionary<string, MassUploadCell>(r)
+                {
+                    [MassUploadMapper.ColDescription] = MassUploadCell.Of(
+                        new string(Enumerable.Range(0, 400).Select(_ => (char)rnd.Next(0x100, 0x250)).ToArray())),
+                }).ToList(),
+            };
+        }).ToList();
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "sm", lim);
+        Assert.True(files.Count >= 3, $"chỉ {files.Count} file");
+        Assert.All(files, f =>
+        {
+            Assert.True(f.SizeBytes <= lim.MaxFileBytes, $"{f.Path}: {f.SizeBytes}");
+            Assert.Equal(f.SizeBytes, new FileInfo(f.Path).Length);
+        });
+        Assert.All(files.Take(files.Count - 1), f =>
+            Assert.True(f.SizeBytes >= 0.7 * lim.MaxFileBytes, $"{Path.GetFileName(f.Path)}: {f.SizeBytes} < 70% trần"));
+        Assert.Equal(products.Select(p => p.ItemId), files.SelectMany(f => f.Items).Select(i => i.ItemId));
+        Assert.Equal(files.Count, Directory.GetFiles(_dir, "sm-*.xlsx").Length);
+        Assert.Empty(Directory.GetFiles(_dir, "*.grow"));
+        AssertRowsMatch(files[^1].Path, AdvancedSchema,
+            products.Skip(files.Take(files.Count - 1).Sum(f => f.Items.Count)).ToList(), files[^1]);
+    }
+
+    [Fact]
+    public void File_qua_dong_1007_van_ghi_dung_dong_lien_tuc_va_dimension_theo_dong_cuoi()
+    {
+        // Validation của bản mẫu chỉ tới dòng 1007, nhưng writer vẫn phải ghi liền mạch quá mức đó.
+        var products = Enumerable.Range(1, 1500).Select(i => Product(i, 1)).ToList();
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "q");
+        var f = Assert.Single(files);
+        AssertRowsMatch(f.Path, AdvancedSchema, products, f); // dòng 7..1506 liên tục, không thừa dòng
+        Assert.Equal(1506, f.Items[^1].Rows[^1]);
+        var lastCol = AdvancedSchema.Columns[^1].Letter;
+        Assert.Contains($"<dimension ref=\"A1:{lastCol}1506\"", PartText(f.Path, AdvancedSchema.SheetPart));
+    }
+
+    [Fact]
     public void Chia_file_theo_so_dong()
     {
         var products = Enumerable.Range(1, 4).Select(i => Product(i, 15)).ToList();
         var lim = MassUploadLimits.Default with { MaxDataRowsPerFile = 40 };
-        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "r", 30, lim);
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "r", lim);
         Assert.Equal([2, 2], files.Select(f => f.Items.Count)); // 15 + 15 = 30 ≤ 40, thêm SP thứ 3 = 45 > 40
         Assert.All(files, f => Assert.True(f.Items.Sum(i => i.Rows.Count) <= 40));
     }
@@ -281,7 +345,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
     public void Chia_file_theo_3MB_khi_mo_ta_dai()
     {
         // Mô tả 3000 ký tự ngẫu nhiên (336 ký hiệu ≈ 8,4 bit/ký tự — gần như không nén được), khác nhau ở từng dòng:
-        // 100 SP × 10 dòng = 1000 dòng (vừa trần N và trần dòng) nhưng file nén > 3 MB → phải bớt SP.
+        // 120 SP × 10 dòng = 1200 dòng (xa trần dòng) nhưng file nén > 3 MB → phải bớt SP.
         var rnd = new Random(7);
         var template = Product(0, 10);
         var products = Enumerable.Range(1, 120).Select(i => template with
@@ -293,9 +357,9 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
                     new string(Enumerable.Range(0, 3000).Select(_ => (char)rnd.Next(0x100, 0x250)).ToArray())),
             }).ToList(),
         }).ToList();
-        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "mb", 100);
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, products, _dir, "mb");
         Assert.True(files.Count >= 2);
-        Assert.True(files[0].Items.Count < 100, $"file đầu {files[0].Items.Count} SP — trần 3 MB phải cắt trước trần N/dòng");
+        Assert.True(files[0].Items.Count < 100, $"file đầu {files[0].Items.Count} SP — trần 3 MB phải cắt trước trần dòng");
         Assert.All(files, f =>
         {
             Assert.True(f.SizeBytes <= 3_000_000, $"{f.Path}: {f.SizeBytes}");
@@ -312,7 +376,7 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
     {
         var p = MapOk(Fixture("pdp-1tang-70model-4capdm.json"), BasicSchema); // ngành cấp 1 100637
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [p], _dir, "x", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [p], _dir, "x"));
         Assert.Contains("100637", ex.Message);
         Assert.Empty(Directory.GetFiles(_dir));
     }
@@ -324,13 +388,13 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
         var missing = p with { Rows = p.Rows.Select(r => (IReadOnlyDictionary<string, MassUploadCell>)r
             .Where(kv => kv.Key != MassUploadMapper.ColWeight).ToDictionary(kv => kv.Key, kv => kv.Value)).ToList() };
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [missing], _dir, "x", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [missing], _dir, "x"));
         Assert.Contains("ps_weight", ex.Message);
 
         var unknown = p with { Rows = p.Rows.Select(r => (IReadOnlyDictionary<string, MassUploadCell>)
             new Dictionary<string, MassUploadCell>(r) { ["ps_khong_co"] = MassUploadCell.Of("x") }).ToList() };
         ex = Assert.Throws<InvalidOperationException>(() =>
-            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [unknown], _dir, "x", 30));
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [unknown], _dir, "x"));
         Assert.Contains("ps_khong_co", ex.Message);
     }
 

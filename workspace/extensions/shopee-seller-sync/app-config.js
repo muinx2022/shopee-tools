@@ -1,5 +1,5 @@
 // Cấu hình do APP CHECK ĐƠN cấp (Shopee Suite, module Đơn hàng) khi nó nạp extension này vào Brave của mình.
-// Bản chép của extension trong Brave đó có thêm file `app-config.json`: { source, quietAuto, url?, token? } — người dùng khỏi nhập URL + token ở trang Cài đặt,
+// Bản chép của extension trong Brave đó có thêm file `app-config.json`: { source, quietAuto, deleteCheck?, appDriveKey?, url?, token? } — người dùng khỏi nhập URL + token ở trang Cài đặt,
 // và công tắc `quietAuto` bảo content script KHÔNG tự gọi gì lúc nạp trang (xem chế độ im lặng bên dưới). Cài tay trên Brave thường (không có file) thì mọi thứ y như trước.
 //
 // Thứ tự ưu tiên cấu hình Hub (chốt ở đây, một chỗ): cấu hình NGƯỜI DÙNG TỰ NHẬP (đủ url + token) THẮNG; không có thì dùng cấu hình app cấp; không có cả hai → như cũ (storage hoặc {}).
@@ -19,16 +19,20 @@ export const APP_CONFIG_FILE = "app-config.json";
 /** Giá trị trường `source` của cấu hình do app cấp (cũng đặt vào cấu hình Hub trả ra để biết nguồn). */
 export const APP_CONFIG_SOURCE = "orders-app";
 
+/** Khoá điều khiển cửa sổ xem (`appDriveKey` trong file cấu hình): 16–128 ký tự [0-9a-f], app sinh MỖI lần mở cửa sổ xem. Khác dạng → null (coi như không có). Dùng cho "Quản lý SP" (app-drive.js). */
+export const APP_DRIVE_KEY_RE = /^[0-9a-f]{16,128}$/;
+
 /**
- * Nội dung file → { hub, quietAuto }: `hub` = { url, token, source } đã chuẩn hoá hoặc null (thiếu / URL không hợp lệ — app chưa nối Hub vẫn ghi file để bật im lặng);
- * `quietAuto` chỉ true khi đúng `true` (chuỗi "true" / 1 không tính). JSON hỏng / không phải object → null (coi như không có file).
+ * Nội dung file → { hub, quietAuto, deleteCheck }: `hub` = { url, token, source } đã chuẩn hoá hoặc null (thiếu / URL không hợp lệ — app chưa nối Hub vẫn ghi file để bật im lặng);
+ * `quietAuto` và `deleteCheck` chỉ true khi đúng `true` (chuỗi "true" / 1 không tính). JSON hỏng / không phải object → null (coi như không có file).
  */
 export function parseAppConfig(text) {
   let raw;
   try { raw = JSON.parse(text); } catch (_) { return null; }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const hub = isHubConfigured(raw) ? { url: normalizeHubUrl(raw.url), token: raw.token.trim(), source: APP_CONFIG_SOURCE } : null;
-  return { hub, quietAuto: raw.quietAuto === true };
+  const appDriveKey = typeof raw.appDriveKey === "string" && APP_DRIVE_KEY_RE.test(raw.appDriveKey) ? raw.appDriveKey : null;
+  return { hub, quietAuto: raw.quietAuto === true, deleteCheck: raw.deleteCheck === true, ...(appDriveKey ? { appDriveKey } : {}) };   // khoá CHỈ có mặt khi hợp lệ (kết quả cũ không đổi hình dạng)
 }
 
 /** Chọn cấu hình Hub dùng: storage đủ url + token → nó; không thì phần `hub` của app cấp; không có cả hai → như trước (storage dở dang hoặc {}). */
@@ -55,6 +59,10 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
   })());
   const hubSettings = async () => pickHubSettings(await readStored(), (await loadApp())?.hub ?? null);
   const isQuiet = async () => (await loadApp())?.quietAuto === true;
+  /** Cờ riêng của cửa sổ xem (app chỉ ghi ở đó): được TỰ hỏi Hub "shop này có yêu cầu xoá đang chờ không" dù đang im lặng. Chỉ có nghĩa khi cùng im lặng. */
+  const isDeleteCheck = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true; };
+  /** Khoá để app Suite điều khiển extension qua `window.postMessage` ("Quản lý SP"): CHỈ có khi cùng im lặng + deleteCheck (tức cửa sổ xem của app); mọi nơi khác → null. Không bao giờ ra `info()`. */
+  const appDriveKey = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true ? (a.appDriveKey ?? null) : null; };
   const info = async () => {
     const cfg = await hubSettings();
     const quiet = await isQuiet();
@@ -62,7 +70,7 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
     const out = { source, url: source === "none" ? null : normalizeHubUrl(cfg.url), quiet };
     return { ...out, text: describeHubSource(out) };
   };
-  return { hubSettings, isQuiet, info };
+  return { hubSettings, isQuiet, isDeleteCheck, appDriveKey, info };
 }
 
 /** Chữ hiện ở popup / trang Cài đặt: cấu hình Hub do app cấp (để người dùng khỏi tưởng chưa cấu hình) + chế độ im lặng. Không có gì đáng nói → "" (ẩn). */

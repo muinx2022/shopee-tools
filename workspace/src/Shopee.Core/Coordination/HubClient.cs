@@ -784,6 +784,23 @@ public sealed class HubClient : IDisposable
         return new SellerShopBySkuResponse(first!.Synced, first.LastSyncAt, items);
     }
 
+    /// <summary>Tra SKU → dòng Product Man của MỌI shop (<see cref="HubRoutes.ProductsBySkus"/>): chuẩn hoá (trim, bỏ rỗng, khử trùng không phân biệt hoa thường), chia lô 2000, nối kết quả.
+    /// Một lô lỗi là ném cả lời gọi (không trả thiếu): non-2xx → HttpRequestException; body rỗng → InvalidOperationException. Dùng _http.</summary>
+    public async Task<List<ProductSkuRow>> FindProductsBySkusAsync(IEnumerable<string> skus, CancellationToken ct = default)
+    {
+        var list = skus.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var items = new List<ProductSkuRow>();
+        foreach (var lo in list.Chunk(SellerShopLimits.MaxSkusPerCall))
+        {
+            using var r = await _http.PostAsJsonAsync(HubRoutes.ProductsBySkus, new ProductBySkusRequest([.. lo]), ct);
+            r.EnsureSuccessStatusCode();
+            var body = await r.Content.ReadFromJsonAsync<ProductBySkusResponse>(ct)
+                       ?? throw new InvalidOperationException("Hub trả body rỗng cho products by-skus.");
+            items.AddRange(body.Items ?? []);
+        }
+        return items;
+    }
+
     // ── GĐ15 "Shopee Product Man": ghép shop bán ↔ shop check đơn, "bán gần nhất" của SP ──
 
     /// <summary>Các shop bên app check đơn (bảng <c>shops</c> của Hub; chỉ id / tên / username) để ghép với shop bán

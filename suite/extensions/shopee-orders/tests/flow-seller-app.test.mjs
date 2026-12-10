@@ -1,0 +1,419 @@
+// sellerApp / sellerAppStop (flow-seller-app.js) — "Quản lý SP": app nhờ extension Product Man trong cửa sổ xem chạy Đồng bộ SP / gắn video qua window.postMessage có khoá.
+// Chạy dưới Node với chrome.* giả: `chrome.scripting.executeScript` được thay bằng bản "trang giả" trả lời theo kịch bản (và CHẠY THẬT hàm tiêm `pageGuiLenhSellerApp` ở một test để khoá khuôn tin).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { dungMoiTruong, batGoi, nap, GOC } from "./moi-truong.mjs";
+
+const st = dungMoiTruong();
+const b = await batGoi();
+const sa = await nap("flow-seller-app.js");
+const { ctx } = b.core;
+
+const KHOA = "0123456789abcdef0123456789abcdef";
+const TRANG_SHOP = "https://banhang.shopee.vn/portal/product/list/live/all?cnsc_shop_id=777";
+
+// Rút ngắn mọi hạn để test chạy nhanh.
+Object.assign(sa.HAN_SELLER_APP, { choPingMs: 400, moiPingMs: 30, nhipPingMs: 10, motTinMs: 50, nhipHoiMs: 10, nhipSongMs: 60, imLangToiDaMs: 120 });
+
+function datLai(url = TRANG_SHOP) {
+  st.datLai();
+  b.lay();
+  st.them(5, url);
+  ctx.shopTabId = 5;
+}
+
+/** Lắp "trang giả": mỗi executeScript gọi `kichBan(cmd, khoa, lan)` → câu trả lời (hoặc null = không trả lời / ném). Trả về nhật ký các lệnh đã bắn. */
+function lapTrang(kichBan, { ne = (cmd) => false } = {}) {
+  const log = [];
+  const lan = {};
+  chrome.scripting.executeScript = async ({ target, func, args, world }) => {
+    assert.equal(func, sa.pageGuiLenhSellerApp, "chỉ tiêm đúng MỘT hàm cố định");
+    assert.equal(world, "ISOLATED");
+    const [khoa, cmd, hanMs] = args;
+    assert.ok(Number.isFinite(hanMs));
+    log.push({ tabId: target.tabId, khoa, cmd });
+    lan[cmd] = (lan[cmd] || 0) + 1;
+    if (ne(cmd, lan[cmd])) throw new Error("Frame with ID 0 was removed.");
+    const r = await kichBan(cmd, khoa, lan[cmd]);
+    return [{ result: r ?? { ok: false, khongTraLoi: true } }];
+  };
+  return { log, lan };
+}
+
+const ketQua = () => b.goi.filter((g) => g.kind === "sellerAppKetQua");
+const tienDo = () => b.goi.filter((g) => g.kind === "sellerAppTienDo" && !g.data.nhan);   // không tính gói NHẬN LỆNH
+const goiNhan = () => b.goi.filter((g) => g.kind === "sellerAppTienDo" && g.data.nhan === true);
+const cho = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("nguồn flow-seller-app.js: không gửi action error, không debugger / mở-đóng tab / điều hướng / fetch / POST; chỉ executeScript một hàm cố định; manifest không đổi quyền host", () => {
+  const code = fs.readFileSync(path.join(GOC, "flow-seller-app.js"), "utf8").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.doesNotMatch(code, /action:\s*["']error["']/);
+  assert.doesNotMatch(code, /chrome\.debugger|chrome\.tabs\.(create|reload|remove|update)|fetch\(|POST/);
+  assert.equal((code.match(/chrome\.scripting\.executeScript/g) || []).length, 1);
+  const m = JSON.parse(fs.readFileSync(path.join(GOC, "manifest.json"), "utf8"));
+  assert.deepEqual([...m.host_permissions].sort(), ["https://accounts.shopee.vn/*", "https://banhang.shopee.vn/*", "https://subaccount.shopee.com/*"]);
+  assert.equal(m.content_scripts.length, 1);
+  assert.equal("externally_connectable" in m, false);
+  const bg = fs.readFileSync(path.join(GOC, "background.js"), "utf8");
+  assert.match(bg, /case "sellerApp":\s*await doSellerApp\(cmd\)/);
+  assert.match(bg, /case "sellerAppStop":\s*await doSellerAppStop\(cmd\)/);
+});
+
+test("đồng bộ: ping (thử lại tới khi trả lời) → syncStart → hỏi syncStatus tới khi xong → đúng MỘT gói kết quả ok; tiến độ chỉ khi chữ đổi; chỉ bắn vào đúng tab shop với đúng khoá", async () => {
+  datLai();
+  const { log } = lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return lan < 3 ? null : { ok: true, shopId: "777" };       // 2 lần đầu content chưa nạp
+    if (cmd === "syncStart") return { ok: true, started: true };
+    if (cmd === "syncStatus") {
+      if (lan === 1) return { ok: true, running: true, done: false, text: "Đang đọc trang 1" };
+      if (lan === 2) return { ok: true, running: true, done: false, text: "Đang đọc trang 1" };   // chữ không đổi
+      if (lan === 3) return { ok: true, running: true, done: false, text: "Đang đọc trang 2" };
+      return { ok: true, running: false, done: true, result: { ok: true, text: "Đã đồng bộ 120 SP" }, error: null };
+    }
+  });
+  await sa.doSellerApp({ token: "t1", viec: "sync", khoa: KHOA, shopId: 777 });
+
+  assert.deepEqual(log.map((x) => x.cmd), ["ping", "ping", "ping", "syncStart", "syncStatus", "syncStatus", "syncStatus", "syncStatus"]);
+  assert.ok(log.every((x) => x.tabId === 5 && x.khoa === KHOA));
+  const kq = ketQua();
+  assert.equal(kq.length, 1);
+  assert.deepEqual({ ...kq[0], action: undefined }, { action: undefined, kind: "sellerAppKetQua", token: "t1", data: { ok: true, viec: "sync", tomTat: "Đã đồng bộ 120 SP" } });
+  assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang đọc trang 1", "Đang đọc trang 2"]);
+  assert.ok(tienDo().every((g) => g.token === "t1"));
+  assert.ok(!b.goi.some((g) => g.action === "error"));
+});
+
+test("đồng bộ lỗi: Product Man báo lỗi → kết quả ok:false kèm loai suy từ câu lỗi (429 → rate-limit)", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "syncStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, result: { ok: false, text: null }, error: "Shopee trả HTTP 429 quá nhiều yêu cầu" };
+  });
+  await sa.doSellerApp({ token: "t2", viec: "sync", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.deepEqual(ketQua()[0].data, { ok: false, viec: "sync", tomTat: "Shopee trả HTTP 429 quá nhiều yêu cầu", loai: "rate-limit" });
+});
+
+test("video: videoStart → hỏi videoStatus (qua các đợt) → kết quả tóm tắt đếm gắn / lỗi / bỏ qua; tiến độ có số đợt", async () => {
+  datLai();
+  lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    if (lan === 1) return { ok: true, running: true, done: false, phase: "preparing", text: null };
+    if (lan === 2) return { ok: true, running: true, done: false, phase: "working", batch: 2, text: "SP 5/100" };
+    return { ok: true, running: false, done: true, success: true, attached: 190, failed: 3, skipped: 12, unverified: 1, report: "Đã gắn 190 SP\nchi tiết" };
+  });
+  await sa.doSellerApp({ token: "t3", viec: "video", khoa: KHOA, shopId: "777" });
+  assert.equal(ketQua().length, 1);
+  assert.deepEqual(ketQua()[0].data, { ok: true, viec: "video", tomTat: "Gắn video xong: gắn 190, lỗi 3, bỏ qua 12, chưa xác minh 1. Đã gắn 190 SP" });
+  assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang lập kế hoạch gắn video…", "Đang gắn video (đợt 2): SP 5/100"]);
+});
+
+test("video: kế hoạch rỗng ⇒ ok:true (nothing); lỗi lập kế hoạch ⇒ ok:false giữ loai no-app của Product Man; không còn gì thì không có gói thứ hai", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, nothing: true, report: "Không còn SP nào cần gắn video" };
+  });
+  await sa.doSellerApp({ token: "t4", viec: "video", khoa: KHOA });
+  assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "video", tomTat: "Không còn SP nào cần gắn video" }]);
+
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: false, reason: "Chưa mở app Shopee Upload / sai cổng (127.0.0.1:17890)", loai: "no-app" };
+  });
+  await sa.doSellerApp({ token: "t5", viec: "video", khoa: KHOA });
+  assert.deepEqual(ketQua().map((g) => g.data.loai), ["no-app"]);
+  assert.equal(ketQua().length, 1);
+});
+
+test("không trả lời tạm thời (tab chuyển trang, executeScript ném) không làm hỏng lượt; im lặng quá imLangToiDaMs liền ⇒ kết thúc lỗi 'không phản hồi'", async () => {
+  datLai();
+  lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    if (lan <= 3) return null;                                   // trang đang chuyển
+    return { ok: true, running: false, done: true, success: true, attached: 1, failed: 0, skipped: 0, unverified: 0 };
+  }, { ne: (cmd, lan) => cmd === "videoStatus" && lan === 2 });
+  await sa.doSellerApp({ token: "t6", viec: "video", khoa: KHOA });
+  assert.deepEqual(ketQua().map((g) => g.data.ok), [true]);
+
+  datLai();
+  lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "syncStart" ? { ok: true, started: true } : null));
+  await sa.doSellerApp({ token: "t7", viec: "sync", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.match(ketQua()[0].data.tomTat, /không phản hồi/);
+  assert.equal(ketQua()[0].data.loai, "other");
+});
+
+test("không bao giờ ping được (content Product Man chưa nạp) ⇒ lỗi sau choPingMs; thiếu / sai khoá, việc lạ, mất tab shop ⇒ kết quả lỗi NGAY (không bắn lệnh nào)", async () => {
+  datLai();
+  const { log } = lapTrang(() => null);
+  await sa.doSellerApp({ token: "t8", viec: "sync", khoa: KHOA });
+  assert.ok(log.every((x) => x.cmd === "ping") && log.length >= 3);
+  assert.match(ketQua()[0].data.tomTat, /không phản hồi trong/);
+  assert.equal(ketQua()[0].data.loai, "no-ext");   // lỗi hệ thống: app dừng cả lượt, không để từng shop chờ 60 giây
+
+  for (const [lenh, mong] of [
+    [{ token: "t9", viec: "sync", khoa: "" }, /khoá/],
+    [{ token: "t10", viec: "sync", khoa: "XYZ" }, /khoá/],
+    [{ token: "t11", viec: "xoa-het", khoa: KHOA }, /việc không hợp lệ/],
+  ]) {
+    datLai();
+    const l = lapTrang(() => ({ ok: true }));
+    await sa.doSellerApp(lenh);
+    assert.equal(l.log.length, 0);
+    assert.equal(ketQua().length, 1);
+    assert.equal(ketQua()[0].data.ok, false);
+    assert.match(ketQua()[0].data.tomTat, mong);
+  }
+
+  datLai();
+  ctx.shopTabId = null;
+  const l2 = lapTrang(() => ({ ok: true }));
+  await sa.doSellerApp({ token: "t12", viec: "sync", khoa: KHOA });
+  assert.equal(l2.log.length, 0);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.ok(!b.goi.some((g) => g.action === "error"));
+});
+
+test("tab ở trang captcha / đăng nhập / ngoài Seller Centre ⇒ kết quả loai captcha / login (không bắn lệnh); shop trong tab KHÁC shop yêu cầu ⇒ lỗi, không start", async () => {
+  for (const [url, loai] of [
+    ["https://banhang.shopee.vn/verify/traffic", "captcha"],
+    ["https://banhang.shopee.vn/login", "login"],
+    ["https://accounts.shopee.vn/signin", "login"],
+  ]) {
+    datLai(url);
+    const l = lapTrang(() => ({ ok: true }));
+    await sa.doSellerApp({ token: "tc", viec: "video", khoa: KHOA });
+    assert.equal(l.log.length, 0, url);
+    assert.equal(ketQua()[0].data.loai, loai, url);
+  }
+  datLai();
+  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "999" } : { ok: true }));
+  await sa.doSellerApp({ token: "tk", viec: "sync", khoa: KHOA, shopId: 777 });
+  assert.deepEqual(l.log.map((x) => x.cmd), ["ping"]);
+  assert.match(ketQua()[0].data.tomTat, /KHÁC shop yêu cầu/);
+});
+
+test("Product Man bận (busy) ở lần start đầu ⇒ lỗi; start không trả lời rồi retry thấy busy ⇒ coi như đã bắt đầu (không lỗi oan)", async () => {
+  datLai();
+  lapTrang((cmd) => (cmd === "ping" ? { ok: true } : { ok: false, reason: "busy" }));
+  await sa.doSellerApp({ token: "tb1", viec: "sync", khoa: KHOA });
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.match(ketQua()[0].data.tomTat, /bận/);
+
+  datLai();
+  lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "syncStart") return lan === 1 ? null : { ok: false, reason: "busy" };
+    return { ok: true, running: false, done: true, result: { ok: true, text: "xong" } };
+  });
+  await sa.doSellerApp({ token: "tb2", viec: "sync", khoa: KHOA });
+  assert.deepEqual(ketQua().map((g) => g.data.ok), [true]);
+});
+
+test("huỷ: sellerAppStop dừng hỏi, gửi videoStop (video) và KHÔNG có gói kết quả nào; đồng bộ thì chỉ dừng hỏi (không có lệnh dừng)", async () => {
+  datLai();
+  const { log } = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    if (cmd === "videoStop") return { ok: true, text: "Đã nhận lệnh dừng" };
+    return { ok: true, running: true, done: false, phase: "working", text: "SP 1/9" };
+  });
+  const chay = sa.doSellerApp({ token: "th1", viec: "video", khoa: KHOA });
+  await cho(80);
+  await sa.doSellerAppStop({ token: "th1" });
+  await chay;
+  assert.equal(ketQua().length, 0);
+  assert.equal(log.filter((x) => x.cmd === "videoStop").length, 1);
+  const soHoi = log.filter((x) => x.cmd === "videoStatus").length;
+  await cho(60);
+  assert.equal(log.filter((x) => x.cmd === "videoStatus").length, soHoi, "đã dừng hỏi");
+
+  datLai();
+  const l2 = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "syncStart" ? { ok: true, started: true } : { ok: true, running: true, done: false, text: "đang đọc" }));
+  const c2 = sa.doSellerApp({ token: "th2", viec: "sync", khoa: KHOA });
+  await cho(60);
+  await sa.doSellerAppStop({ token: "th2" });
+  await c2;
+  assert.equal(ketQua().length, 0);
+  assert.ok(!l2.log.some((x) => x.cmd === "videoStop"));
+
+  datLai();
+  const l3 = lapTrang(() => ({ ok: true }));
+  await sa.doSellerAppStop({ token: "khong-co" });          // không có lượt, không có viec ⇒ không làm gì, không ném
+  await sa.doSellerAppStop({ token: "khong-co", viec: "video", khoa: KHOA });   // không có lượt nhưng có viec+khoa ⇒ vẫn gửi videoStop vào tab shop hiện tại
+  assert.deepEqual(l3.log.map((x) => x.cmd), ["videoStop"]);
+});
+
+test("lệnh trùng token khi lượt đang chạy bị bỏ (không chạy hai lượt song song)", async () => {
+  datLai();
+  const { log } = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "syncStart" ? { ok: true, started: true } : { ok: true, running: true, done: false, text: "x" }));
+  const a = sa.doSellerApp({ token: "td", viec: "sync", khoa: KHOA });
+  await cho(40);
+  await sa.doSellerApp({ token: "td", viec: "sync", khoa: KHOA });
+  assert.equal(log.filter((x) => x.cmd === "syncStart").length, 1);
+  await sa.doSellerAppStop({ token: "td" });
+  await a;
+});
+
+test("phanLoaiLoi + chuTienDo + tomTatVideo: bảng ca khớp bản của Product Man (app-drive.js classifyError — cùng bộ ca)", async () => {
+  const bang = [
+    ["Chưa mở app Shopee Upload / sai cổng (127.0.0.1:17890) — mở app rồi thử lại", "no-app"],
+    ["App Shopee Upload từ chối kế hoạch video (HTTP 409)", "other"],
+    ["App Shopee Upload từ chối kế hoạch video (HTTP 429)", "other"],
+    ["App Shopee Upload từ chối token (HTTP 401)", "other"],
+    ["Hub từ chối token (HTTP 401)", "hub"],
+    ["Hub trả HTTP 429 quá tải", "hub"],
+    ["Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút", "rate-limit"],
+    ["Shopee trả HTTP 401", "login"],
+    ["Shopee trả HTTP 429 quá nhiều yêu cầu", "rate-limit"],
+    ["rơi trang /verify/traffic", "captcha"],
+    ["phiên Shopee chưa đăng nhập", "login"],
+    ["lỗi lạ", "other"],
+    ["", "other"],
+  ];
+  for (const [t, l] of bang) assert.equal(sa.phanLoaiLoi(t), l, t);
+  // Bản của Product Man: nạp app-drive.js vào vm và so cùng bảng.
+  const vm = await import("node:vm");
+  const src = fs.readFileSync(path.join(GOC, "..", "..", "..", "workspace", "extensions", "shopee-seller-sync", "app-drive.js"), "utf8");
+  if (src) {
+    const c = vm.createContext({ URL, JSON, Math, Date, Promise });
+    vm.runInContext(src, c);
+    for (const [t, l] of bang) assert.equal(vm.runInContext("globalThis", c).__shopeeSellerAppDrive.classifyError(t), l, t);
+  }
+  assert.equal(sa.chuTienDo("sync", { text: "đang đọc" }), "đang đọc");
+  assert.equal(sa.chuTienDo("video", { phase: "working", batch: 1, text: "SP 1/2" }), "Đang gắn video: SP 1/2");
+  assert.match(sa.tomTatVideo({ nothing: true, report: "không có" }), /không có/);
+});
+
+test("hàm tiêm pageGuiLenhSellerApp: chạy THẬT với window giả — bắn đúng khuôn tin tới đúng origin, nhận đúng câu trả lời cùng id (bỏ qua tin khác id / khác nguồn), hết hạn ⇒ khongTraLoi", async () => {
+  const dang = [];
+  const posted = [];
+  const win = {
+    location: { origin: "https://banhang.shopee.vn" },
+    addEventListener: (t, f) => { if (t === "message") dang.push(f); },
+    removeEventListener: (t, f) => { const i = dang.indexOf(f); if (i >= 0) dang.splice(i, 1); },
+    postMessage: (m, o) => { posted.push({ m, o }); },
+  };
+  const truoc = globalThis.window;
+  globalThis.window = win;
+  try {
+    const p = sa.pageGuiLenhSellerApp(KHOA, "ping", 500);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].o, "https://banhang.shopee.vn");
+    assert.deepEqual({ ...posted[0].m, id: "x" }, { __ssApp: true, id: "x", khoa: KHOA, cmd: "ping" });
+    const id = posted[0].m.id;
+    for (const f of [...dang]) {
+      f({ source: win, data: { __ssAppReply: true, id: "id-khac", ok: true } });          // khác id
+      f({ source: {}, data: { __ssAppReply: true, id, ok: true, sai: "nguồn" } });         // khác nguồn
+      f({ source: win, data: { __ssAppReply: true, id, ok: true, shopId: "777" } });
+    }
+    assert.deepEqual(await p, { __ssAppReply: true, id, ok: true, shopId: "777" });
+    assert.equal(dang.length, 0, "đã gỡ listener");
+    assert.deepEqual(await sa.pageGuiLenhSellerApp(KHOA, "ping", 20), { ok: false, khongTraLoi: true });
+    assert.equal(dang.length, 0);
+  } finally {
+    globalThis.window = truoc;
+  }
+});
+
+test("L2/M1: lượt video lỗi ở MỌI đường thoát sau khi đã gửi videoStart ⇒ gửi videoStop (trước gói kết quả); lỗi trước khi start / lượt đã báo xong ⇒ không có videoStop", async () => {
+  // (a) mất tab giữa lúc hỏi trạng thái
+  datLai();
+  const la = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    if (cmd === "videoStatus") { st.datLai(); b.lay(); return { ok: true, running: true, done: false, phase: "working", text: "x" }; }
+    return { ok: true, text: "đã nhận dừng" };
+  });
+  await sa.doSellerApp({ token: "s1", viec: "video", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.ok(la.log.some((x) => x.cmd === "videoStop"), "mất tab giữa chừng phải gửi videoStop");
+
+  // (b) im lặng quá hạn
+  datLai();
+  const lb = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return null;
+  });
+  await sa.doSellerApp({ token: "s2", viec: "video", khoa: KHOA });
+  assert.match(ketQua()[0].data.tomTat, /không phản hồi suốt/);
+  assert.equal(lb.log.filter((x) => x.cmd === "videoStop").length, 1);
+
+  // (c) start không trả lời (câu trả lời có thể đã mất, lượt có thể đã chạy)
+  datLai();
+  const lc = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : null));
+  await sa.doSellerApp({ token: "s3", viec: "video", khoa: KHOA });
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.equal(lc.log.filter((x) => x.cmd === "videoStop").length, 1);
+  const iStop = lc.log.findIndex((x) => x.cmd === "videoStop");
+  assert.ok(iStop > lc.log.findIndex((x) => x.cmd === "videoStart"));
+
+  // (d) không ping được: chưa start ⇒ KHÔNG gửi videoStop
+  datLai();
+  const ld = lapTrang(() => null);
+  await sa.doSellerApp({ token: "s4", viec: "video", khoa: KHOA });
+  assert.equal(ld.log.filter((x) => x.cmd === "videoStop").length, 0);
+
+  // (e) Product Man đã báo xong (thất bại) ⇒ không còn lượt nào để dừng
+  datLai();
+  const le = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: false, reason: "đã dừng theo yêu cầu", loai: "other", attached: 2, failed: 0, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "s5", viec: "video", khoa: KHOA });
+  assert.equal(le.log.filter((x) => x.cmd === "videoStop").length, 0);
+});
+
+test("M1: video xong nhưng bị dừng / ngắt giữa chừng ⇒ ok:false, tóm tắt có lý do dừng; loai suy từ lý do", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: false, reason: "đã dừng theo yêu cầu", loai: "other", attached: 7, failed: 1, skipped: 0, report: "Đã gắn 7" };
+  });
+  await sa.doSellerApp({ token: "m1", viec: "video", khoa: KHOA });
+  const d = ketQua()[0].data;
+  assert.equal(d.ok, false);
+  assert.equal(d.loai, "other");
+  assert.match(d.tomTat, /dừng giữa chừng: gắn 7, lỗi 1/);
+  assert.match(d.tomTat, /Lý do: đã dừng theo yêu cầu/);
+  assert.match(sa.tomTatVideo({ success: true, attached: 1, failed: 0, skipped: 0 }), /^Gắn video xong: gắn 1/);
+
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: false, reason: "Shopee đang giới hạn tần suất (HTTP 429)", loai: "rate-limit", attached: 0, failed: 1, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "m1b", viec: "video", khoa: KHOA });
+  assert.deepEqual([ketQua()[0].data.ok, ketQua()[0].data.loai], [false, "rate-limit"]);
+});
+
+test("M2/M3: lỗi Hub từ Product Man ⇒ loai hub; LOAI_KET_QUA có hub + no-ext; lượt vừa nhận lệnh gửi ĐÚNG MỘT gói NHẬN (nhan:true) có đúng token trước mọi lệnh vào trang", async () => {
+  assert.ok(sa.LOAI_KET_QUA.includes("hub") && sa.LOAI_KET_QUA.includes("no-ext"));
+  datLai();
+  const l = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "syncStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, result: { ok: false, text: null }, error: "Hub từ chối token (HTTP 401)" };
+  });
+  await sa.doSellerApp({ token: "h1", viec: "sync", khoa: KHOA });
+  assert.deepEqual([ketQua()[0].data.ok, ketQua()[0].data.loai], [false, "hub"]);
+  assert.equal(goiNhan().length, 1);
+  assert.equal(goiNhan()[0].token, "h1");
+  assert.ok(b.goi.indexOf(goiNhan()[0]) < b.goi.indexOf(ketQua()[0]));
+  void l;
+});

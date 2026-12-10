@@ -28,7 +28,7 @@ public sealed class SellerAccountStoreTests : IDisposable
             new SellerAccount
             {
                 Id = "shop-01", Label = "Shop Một",
-                Defaults = new SellerDefaults { StockPerVariation = 50, WeightGrams = 300, LengthCm = 20, WidthCm = 15, HeightCm = 5, ProductsPerFile = 25 },
+                Defaults = new SellerDefaults { StockPerVariation = 50, WeightGrams = 300, LengthCm = 20, WidthCm = 15, HeightCm = 5 },
                 Source = new SellerSource { BigSellerAccount = "bs1", Sheet = "Áo", FromRow = 2, ToRow = 200 },
                 DailyProductCap = 80,
             },
@@ -79,6 +79,29 @@ public sealed class SellerAccountStoreTests : IDisposable
     }
 
     [Fact]
+    public void FileCu_ConThuocTinhProductsPerFile_VanDocDuoc()
+    {
+        // File lưu trước khi bỏ cài đặt "SP mỗi file": mỗi tài khoản còn "ProductsPerFile": 30 → phải đọc được, không mất TK.
+        File.WriteAllText(_store.FilePath, """
+            {
+              "Settings": {},
+              "Accounts": [
+                { "Id": "shop-01", "Label": "Shop Một",
+                  "Defaults": { "StockPerVariation": 50, "WeightGrams": 300, "LengthCm": 20, "WidthCm": 15, "HeightCm": 5, "ProductsPerFile": 30 } },
+                { "Id": "shop-02", "Defaults": { "ProductsPerFile": 30 } }
+              ]
+            }
+            """);
+        var d = _store.Load();
+        Assert.Null(_store.LastCorruptBackupPath);
+        Assert.Equal(2, d.Accounts.Count);
+        Assert.Equal("Shop Một", d.Accounts[0].Label);
+        Assert.Equal(300, d.Accounts[0].Defaults.WeightGrams);
+        Assert.Empty(d.Accounts[0].Defaults.Validate());
+        Assert.Equal(new MassUploadDefaults(50, 300, 20, 15, 5, "k"), d.Accounts[0].Defaults.ToMassUploadDefaults("k"));
+    }
+
+    [Fact]
     public void GhiNguyenTu_KhongDeFileTam_GhiDeBanCu()
     {
         Assert.True(_store.Save(Sample()).Saved);
@@ -100,7 +123,7 @@ public sealed class SellerAccountStoreTests : IDisposable
         bad.Accounts.Add(new SellerAccount { Id = "shop-01" });                 // trùng mã
         bad.Accounts.Add(new SellerAccount { Id = "bad id/.." });                // mã sai
         bad.Accounts.Add(new SellerAccount { Id = "x", ProxyOverride = new() { Kind = SellerProxyKind.Static, Static = "1.2.3.4" } });
-        bad.Accounts.Add(new SellerAccount { Id = "y", Defaults = new SellerDefaults { WeightGrams = 0, ProductsPerFile = 500 } });
+        bad.Accounts.Add(new SellerAccount { Id = "y", Defaults = new SellerDefaults { WeightGrams = 0 } });
         bad.Settings.Pacing.PauseBetweenShopsMinMinutes = 3;
 
         var res = _store.Save(bad);
@@ -110,7 +133,6 @@ public sealed class SellerAccountStoreTests : IDisposable
         Assert.Contains(res.Errors, e => e.Contains("không hợp lệ"));
         Assert.Contains(res.Errors, e => e.Contains("proxy tĩnh sai"));
         Assert.Contains(res.Errors, e => e.Contains("Cân nặng"));
-        Assert.Contains(res.Errors, e => e.Contains("Số SP mỗi file"));
         Assert.Contains(res.Errors, e => e.Contains("≥ 5 phút"));
         Assert.Equal(before, File.ReadAllBytes(_store.FilePath));
     }
@@ -290,9 +312,9 @@ public sealed class SellerAccountStoreTests : IDisposable
     public void Defaults_MacDinhHopLe_DoiSangMassUploadDefaults()
     {
         Assert.Empty(new SellerDefaults().Validate());
-        var m = new SellerDefaults { StockPerVariation = 7, WeightGrams = 250, LengthCm = 30, WidthCm = 20, HeightCm = 10, ProductsPerFile = 40 }
+        var m = new SellerDefaults { StockPerVariation = 7, WeightGrams = 250, LengthCm = 30, WidthCm = 20, HeightCm = 10 }
             .ToMassUploadDefaults("sizechart:abc:d:\\1.jpeg");
-        Assert.Equal(new MassUploadDefaults(7, 250, 30, 20, 10, "sizechart:abc:d:\\1.jpeg", 40), m);
+        Assert.Equal(new MassUploadDefaults(7, 250, 30, 20, 10, "sizechart:abc:d:\\1.jpeg"), m);
 
         Assert.Throws<InvalidOperationException>(() => new SellerDefaults { StockPerVariation = 1_000_000 }.ToMassUploadDefaults("k"));
         Assert.Throws<InvalidOperationException>(() => new SellerDefaults().ToMassUploadDefaults(" "));

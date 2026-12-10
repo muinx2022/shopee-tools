@@ -277,7 +277,7 @@ public sealed class UploadStoreBatchTests : IDisposable
         var reopened = new UploadStore(DbPath, () => _clock.Now);
         Assert.Single(await reopened.ListBatchesAsync());
         Assert.Equal((long)UploadStore.SchemaVersion, Scalar("PRAGMA user_version;"));
-        Assert.Equal(6, UploadStore.SchemaVersion);
+        Assert.Equal(7, UploadStore.SchemaVersion);
     }
 
     // ── GĐ10 v6: sổ SKU đã xuất ────────────────────────────────────────────────────────────────────────────────────────
@@ -348,5 +348,37 @@ public sealed class UploadStoreBatchTests : IDisposable
         Assert.Single(await reopened.FindExportedAsync(["khac"], 214522044, ["B00002"], []));   // tra theo shopee_shop_id chạy được
         Assert.Equal(1, Scalar("SELECT count(*) FROM pragma_table_info('exported_sku') WHERE name = 'shopee_shop_id';"));
     }
-}
 
+    // ── v7: danh sách file đã xuất của lượt ───────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task FileCuaLuot_GhiLietKeXoa_KhongTronGiuaCacLuot_GhiLaiKhongNhanDoi()
+    {
+        Assert.Empty(await _store.ListExportFilesOfBatchAsync("A"));
+        Assert.Equal(2, await _store.RecordExportFilesAsync("A", [@"D:\ra\a_1.xlsx", @"D:\ra\a_2.xlsx", @"D:\ra\a_1.xlsx"]));
+        Assert.Equal(1, await _store.RecordExportFilesAsync("B", [@"D:\ra\b_1.xlsx"]));
+        Assert.Equal(0, await _store.RecordExportFilesAsync("A", [@"D:\ra\a_1.xlsx"]));
+        Assert.Equal([@"D:\ra\a_1.xlsx", @"D:\ra\a_2.xlsx"], await _store.ListExportFilesOfBatchAsync("A"));
+        Assert.Equal(2, await _store.DeleteExportFilesOfBatchAsync("A"));
+        Assert.Empty(await _store.ListExportFilesOfBatchAsync("A"));
+        Assert.Single(await _store.ListExportFilesOfBatchAsync("B"));
+    }
+
+    [Fact]
+    public async Task NangLenV7_TuDbV6_ThemBangExportFile_GiuSoSku()
+    {
+        _ = await _store.ListBatchesAsync();
+        Exec("""
+            DROP TABLE export_file;
+            INSERT INTO exported_sku (shop_key, sku, item_id_goc, batch_id, exported_at) VALUES ('S', 'B1', 5, 'cu', 1000);
+            PRAGMA user_version = 6;
+            """);
+
+        var reopened = new UploadStore(DbPath, () => _clock.Now);
+        Assert.Empty(await reopened.ListExportFilesOfBatchAsync("cu"));                 // khởi tạo + migrate
+        Assert.Equal(7L, Scalar("PRAGMA user_version;"));
+        Assert.Equal(1, await reopened.CountExportedSkusOfBatchAsync("cu"));            // dữ liệu v6 còn nguyên
+        await reopened.RecordExportFilesAsync("cu", [@"D:\x.xlsx"]);
+        Assert.Equal(1, Scalar("SELECT count(*) FROM export_file;"));
+    }
+}

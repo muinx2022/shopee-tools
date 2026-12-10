@@ -716,7 +716,7 @@ public sealed partial class MainViewModel
             }
             ShopeeShopsStatus = $"{shops.Count} shop đã đồng bộ trên Hub (cập nhật {now.ToLocalTime():HH:mm:ss})." +
                                 (matched.Count > 0 ? $" Tự gắn theo tên: {string.Join("; ", matched)} — bấm Lưu để giữ." : "");
-            foreach (var m in matched) Log($"Tự gắn shop Shopee theo tên: {m} (chưa lưu).");
+            Log(matched.Select(m => $"Tự gắn shop Shopee theo tên: {m} (chưa lưu)."));
         }
         finally { EndRowsBatch(); }                          // UpdateLinkedText + dựng danh sách + áp shop Hub; KHÔNG tự chọn shop đầu tiên
     }

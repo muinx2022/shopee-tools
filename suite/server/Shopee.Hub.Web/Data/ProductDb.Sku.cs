@@ -196,6 +196,35 @@ WHERE account_id=$1 AND sheet=$2 AND row_no=$3;";
                 + (dups.Count > 5 ? $" … (+{dups.Count - 5} SKU nữa)" : ""));
     }
 
+    /// <summary>Tra SKU → các dòng Product Man của MỌI shop (mọi account_id / sheet) theo <c>upper(btrim(sku))</c> khớp
+    /// TUYỆT ĐỐI (B8718 không khớp B87187). Đầu vào được chuẩn hoá giống phía DB (trim + hoa invariant), bỏ rỗng, distinct;
+    /// tối đa <see cref="SkuLookupMax"/> SKU/lần. Dùng index <c>ix_pr_sku_upper</c> (migration 16).</summary>
+    public async Task<List<ProductSkuRow>> FindRowsBySkusAsync(IEnumerable<string?> skus, CancellationToken ct)
+    {
+        var norm = (skus ?? Enumerable.Empty<string?>())
+            .Select(s => (s ?? "").Trim().ToUpperInvariant())
+            .Where(s => s.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (norm.Length == 0) return new();
+        if (norm.Length > SkuLookupMax)
+            throw new ArgumentException($"Tối đa {SkuLookupMax} SKU mỗi lần tra.", nameof(skus));
+        const string sql =
+            "SELECT account_id, sheet, row_no, btrim(sku), COALESCE(item_id,''), COALESCE(link,'') FROM product_rows " +
+            "WHERE upper(btrim(sku)) = ANY($1) ORDER BY account_id, sheet, row_no;";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(norm);
+        var list = new List<ProductSkuRow>();
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct))
+            list.Add(new ProductSkuRow(S(rd, 0), S(rd, 1), rd.GetInt32(2), S(rd, 3), S(rd, 4), S(rd, 5)));
+        return list;
+    }
+
+    /// <summary>Trần số SKU mỗi lần tra (khớp /seller-shops/{id}/by-sku).</summary>
+    public const int SkuLookupMax = 2_000;
+
     /// <summary>Đổi lỗi DB khó hiểu → câu tiếng Việt gọn cho UI. Vi phạm UNIQUE SKU per-shop (SqlState 23505) là lỗi
     /// hay gặp nhất khi sửa/nhập tay → thông báo rõ; còn lại giữ nguyên message.</summary>
     public static string Friendly(Exception ex) => ex switch

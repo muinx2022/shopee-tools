@@ -710,10 +710,6 @@
                                     <TextBox Style="{StaticResource num}" Text="{Binding WeightGrams, UpdateSourceTrigger=PropertyChanged}" />
                                 </StackPanel>
                                 <StackPanel Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="SP mỗi file (1–100)" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding ProductsPerFile, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Style="{StaticResource field}">
                                     <TextBlock Style="{StaticResource fieldLabel}" Text="Dài (cm)" />
                                     <TextBox Style="{StaticResource num}" Text="{Binding LengthCm, UpdateSourceTrigger=PropertyChanged}" />
                                 </StackPanel>

@@ -70,7 +70,7 @@ public partial class App : Application
             Action<string> log = msg => Dispatcher.BeginInvoke(() => _vm?.Log(msg));
             // Máy xuất không có ổ video của máy cào: SP không có bản cục bộ thì lấy video từ Hub (kho đệm riêng upload\video-cache).
             var service = new VideoService(export.Store, () => LocalMediaSettingsStore.Shared.Load(), FetchFromHubAsync, log,
-                hubVideos: new HubVideoSource(() => CoordinationRuntime.Client));
+                hubVideos: new HubVideoSource(() => CoordinationRuntime.Client), hubSkuLookup: LookupSkusOnHubAsync);
             _ = Task.Run(() => { try { service.CleanCache(); } catch { /* dọn kho đệm là việc phụ */ } });
             (_videoServer, status) = VideoServerStarter.TryStart(service, () => CoordinationRuntime.HarvestHubAccess()?.ApiToken, port,
                 $"chưa cấu hình Hub nên không mở — cấu hình Hub ở app Harvest (file {ExportService.HarvestHubConfigPath}) rồi mở lại app.", log);
@@ -85,6 +85,12 @@ public partial class App : Application
     private static async Task<IReadOnlyList<HarvestedItemData>> FetchFromHubAsync(IReadOnlyList<long> itemIds, CancellationToken ct) =>
         CoordinationRuntime.Client is { } hub
             ? await hub.GetHarvestedByItemsAsync(itemIds, ct)
+            : throw new InvalidOperationException("Chưa nối Hub.");
+
+    /// <summary>Gắn video: SKU trượt sổ đã xuất cục bộ thì tra Product Man trên Hub (mọi shop).</summary>
+    private static async Task<IReadOnlyList<ProductSkuRow>> LookupSkusOnHubAsync(IReadOnlyList<string> skus, CancellationToken ct) =>
+        CoordinationRuntime.Client is { } hub
+            ? await hub.FindProductsBySkusAsync(skus, ct)
             : throw new InvalidOperationException("Chưa nối Hub.");
 
     /// <summary>Mỗi 5 phút: thử đọc lại danh sách shop Hub nếu lần trước lỗi, và tự thêm shop mới của app check đơn (<see cref="MainViewModel.TickDongBoNenAsync"/>).</summary>

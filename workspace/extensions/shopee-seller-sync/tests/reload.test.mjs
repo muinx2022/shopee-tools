@@ -27,16 +27,9 @@ test("shouldReloadAfter(sync): chỉ khi đồng bộ ok", () => {
   assert.equal(should("sync", { ok: "true" }), false);
 });
 
-test("shouldReloadAfter(publish): lượt chạy HẾT + không SP lỗi riêng + không còn id ở bản nháp + đọc lại được + đồng bộ ok; SP lỗi riêng (V2) / dừng / lô lỗi / đổi shop / không đọc lại được / còn id ở bản nháp / đồng bộ hỏng → không", () => {
-  assert.equal(should("publish", full()), true);
-  assert.equal(should("publish", full({ ok: false, remainingTotal: 2, remainingIds: [11, 12], failedItemIds: [11, 12] })), false);       // V2: 2 SP Shopee từ chối riêng → KHÔNG tải lại, để user đọc danh sách lỗi
-  assert.equal(should("publish", full({ failedItemIds: [11] })), false);                                                                   // có SP lỗi (dù đã không còn ở bản nháp) cũng không
-  assert.equal(should("publish", full({ ok: false, remainingTotal: 3, remainingIds: [11, 12, 13], failedItemIds: [11, 12] })), false);   // id 13 báo thành công mà vẫn ở bản nháp: chưa rõ
-  assert.equal(should("publish", full({ ok: false, remainingTotal: 1, remainingIds: [13] })), false);                                     // còn id ở bản nháp không rõ lý do
-  for (const [name, extra] of [
-    ["dừng", { stopped: true }], ["lô lỗi", { failedBatch: 2 }], ["đổi shop", { shopChanged: true }], ["không đọc lại được", { remainingTotal: null }], ["thiếu remainingTotal", { remainingTotal: undefined }],
-    ["gửi chưa hết lô", { sentBatches: 2 }], ["chưa gửi POST nào", { sentAny: false }], ["không có lô nào", { totalBatches: 0, sentBatches: 0 }], ["đồng bộ sau đó hỏng", { syncOk: false }], ["không đồng bộ", { syncOk: undefined }],
-  ]) assert.equal(should("publish", full(extra)), false, name);
+test("shouldReloadAfter(publish): hiển thị bản nháp bằng giao diện KHÔNG bao giờ hẹn tải lại (op không còn trong ma trận) — dù kết quả trọn vẹn", () => {
+  assert.equal(should("publish", full()), false);
+  assert.equal(should("publish", { ok: true }), false);
 });
 
 test("shouldReloadAfter(delete bản nháp): xoá hết + đọc lại xác nhận + đồng bộ ok; không có gì để xoá / dừng / lỗi / còn sót / đồng bộ hỏng → không", () => {
@@ -72,7 +65,7 @@ test("shouldReloadAfter(xác nhận lại lần xoá trước): verified:true + 
 });
 
 test("shouldReloadAfter: đang bận / có phiên ghi đang chạy / có kế hoạch khác chờ / việc tự chạy → KHÔNG, dù kết quả trọn vẹn; thao tác lạ / dữ liệu sai dạng → không", () => {
-  for (const op of ["sync", "publish", "delete"]) {
+  for (const op of ["sync", "delete"]) {
     const r = op === "sync" ? { ok: true } : full();
     assert.equal(should(op, r, {}), true, op);
     for (const c of [{ busy: true }, { sessionRunning: true }, { otherPlan: true }, { auto: true }]) assert.equal(should(op, r, c), false, `${op} ${JSON.stringify(c)}`);

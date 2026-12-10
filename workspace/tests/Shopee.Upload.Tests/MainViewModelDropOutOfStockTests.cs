@@ -52,6 +52,8 @@ public sealed class MainViewModelDropOutOfStockTests : IDisposable
             Task.FromResult(new UnblockPreview(0, 0, 0, 0, null, false, null, shopeeShopId, null));
         public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
         public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
+        public Task<IReadOnlyList<string>> ListBatchFilesAsync(string batchId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<string>>([]);
+        public Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default) => Task.FromResult(0);
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 

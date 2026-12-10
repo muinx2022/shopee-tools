@@ -296,6 +296,9 @@ ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS claim_until tim
         // tính từ mốc này (không có thì từ created_at). Chỉ thêm cột nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: ADD COLUMN IF NOT EXISTS.
         (15, @"
 ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS progress_at timestamptz;"),
+        // Tra SKU → dòng Product Man theo upper(btrim(sku)) (POST /products/by-skus — app Upload gắn video tra item gốc khi sổ đã xuất cục bộ thiếu). Chỉ thêm index nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: IF NOT EXISTS.
+        (16, @"
+CREATE INDEX IF NOT EXISTS ix_pr_sku_upper ON product_rows (upper(btrim(sku)));"),
     };
 
     /// <summary>Version lớn nhất trong danh sách migration (test so với đây thay vì số cứng).</summary>

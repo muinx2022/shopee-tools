@@ -134,6 +134,18 @@ public sealed class MainViewModelExportTests : IDisposable
             return Task.FromResult(LedgerByBatch.Remove(batchId, out var n) ? n : 0);
         }
 
+        public Dictionary<string, IReadOnlyList<string>> BatchFiles { get; } = [];
+        public List<string> FilesForgotten { get; } = [];
+
+        public Task<IReadOnlyList<string>> ListBatchFilesAsync(string batchId, CancellationToken ct = default) =>
+            Task.FromResult(BatchFiles.TryGetValue(batchId, out var l) ? l : []);
+
+        public Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default)
+        {
+            FilesForgotten.Add(batchId);
+            return Task.FromResult(BatchFiles.Remove(batchId) ? 1 : 0);
+        }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -1395,5 +1407,106 @@ a_1.xlsx"]) with
 
         Assert.Contains("dữ liệu sửa từ Excel: tên 2/2, mô tả 1/2, giá 2/2", vm.ExportStatus);
         Assert.Contains("rơi về dữ liệu cào: tên 0, mô tả 1, giá 0 (1 SP", vm.ExportResultText);
+    }
+
+    // ── Xuất lại SP của lượt cũ (v7) ───────────────────────────────────────────────────────────────────────────────
+
+    private static readonly DateTimeOffset LedgerAt = new(2026, 12, 1, 3, 0, 0, TimeSpan.Zero);
+
+    private static LedgerBlockedException TwoBatches() => new(
+    [
+        new LedgerBlockedBatch("lot-9", LedgerAt, "Shop Một", 5, 120, 3, @"D:\xuat"),
+        new LedgerBlockedBatch("lot-7", null, "", 2, 10, 0, null),
+    ]);
+
+    private FakeExport LedgerExport(out string good, out string locked, out string other)
+    {
+        good = Path.Combine(_dir, "cu_1.xlsx");
+        other = Path.Combine(_dir, "cu_notes.txt");
+        locked = Path.Combine(_dir, "cu_2.xlsx");
+        File.WriteAllText(good, "x");
+        File.WriteAllText(other, "x");
+        File.WriteAllText(locked, "x");
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) => req.ReplaceLedgerBatches
+                ? Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "b_1.xlsx")]))
+                : throw TwoBatches(),
+            Unblock = new UnblockPreview(120, 4, 0, 116, LedgerAt.AddDays(-1), true, null, 214522044, LedgerAt),
+        };
+        export.LedgerByBatch["lot-9"] = 120;
+        export.LedgerByBatch["lot-7"] = 10;
+        return export;
+    }
+
+    [Fact]
+    public async Task XuatLai_Co_GoSoXoaFileDaGhiDanh_ChayLaiVoiCo_FileKhongXoaDuocThiCanhBao_LuotCuChuaGhiFileThiBaoXoaTay()
+    {
+        WriteConfig();
+        var export = LedgerExport(out var good, out var locked, out var other);
+        export.BatchFiles["lot-9"] = [good, locked, other, Path.Combine(_dir, "khong-con.xlsx")];
+        var prompts = new FakePrompts { ConfirmResult = true };
+        var vm = NewVm(export, prompts);
+
+        using (new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.None))   // đang mở trong Excel
+            await vm.ExportCommand.ExecuteAsync(null);
+
+        var prompt = Assert.Single(prompts.Confirms);
+        Assert.Contains("Lượt " + LedgerAt.ToLocalTime().ToString("dd/MM HH:mm", System.Globalization.CultureInfo.InvariantCulture), prompt);
+        Assert.Contains("Shop Một", prompt);
+        Assert.Contains("chặn 5 SP", prompt);
+        Assert.Contains("3 file", prompt);
+        Assert.Contains("!!! CHƯA ĐỒNG BỘ SAU KHI XUẤT", prompt);
+        Assert.Contains("Có = coi các lượt đó là KHÔNG đẩy lên Shopee", prompt);
+        Assert.Contains("ĐĂNG TRÙNG — chọn Không", prompt);
+        Assert.Equal(["lot-9", "lot-7"], export.UnblockCalls.Select(c => c.BatchId));    // xem trước từng lượt
+        Assert.Equal(["lot-9", "lot-7"], export.LedgerDeleted);
+        Assert.False(File.Exists(good));                                                  // file đã ghi danh bị xoá
+        Assert.True(File.Exists(locked));                                                 // đang mở → còn, chỉ cảnh báo
+        Assert.True(File.Exists(other));                                                  // không phải .xlsx → không đụng
+        Assert.Equal(2, export.Requests.Count);
+        Assert.False(export.Requests[0].ReplaceLedgerBatches);
+        Assert.True(export.Requests[1].ReplaceLedgerBatches);
+        Assert.Equal(export.Requests[0].BatchId, export.Requests[1].BatchId);
+        Assert.Contains("CẢNH BÁO", vm.ExportStatus);
+        Assert.Contains(locked, vm.ExportStatus);
+        Assert.Contains("lot-7 chưa ghi danh sách file — xoá tay file cũ nếu còn", vm.LogText);
+        Assert.Contains("Đã xoá file cũ: " + good, vm.LogText);
+    }
+
+    [Fact]
+    public async Task XuatLai_Khong_KhongGoSoKhongXoaFile_ChayLaiVoiCoDeBoSpCu()
+    {
+        WriteConfig();
+        var export = LedgerExport(out var good, out _, out _);
+        export.BatchFiles["lot-9"] = [good];
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+
+        await vm.ExportCommand.ExecuteAsync(null);
+
+        Assert.Single(prompts.Confirms);
+        Assert.Empty(export.LedgerDeleted);
+        Assert.Empty(export.FilesForgotten);
+        Assert.True(File.Exists(good));
+        Assert.Equal(2, export.Requests.Count);
+        Assert.True(export.Requests[1].ReplaceLedgerBatches);
+        Assert.Contains("xuất 2 SP", vm.ExportStatus);
+        Assert.DoesNotContain("CẢNH BÁO", vm.ExportStatus);
+    }
+
+    [Fact]
+    public async Task XuatLai_HubLoiKhiXemTruoc_VanHoi_KhongBoSot()
+    {
+        WriteConfig();
+        var export = LedgerExport(out _, out _, out _);
+        export.Unblock = new UnblockPreview(120, 0, 0, 120, null, false, "503", 214522044, LedgerAt);
+        var prompts = new FakePrompts { ConfirmResult = false };
+        var vm = NewVm(export, prompts);
+
+        await vm.ExportCommand.ExecuteAsync(null);
+
+        Assert.Contains("Không hỏi được Hub (503)", Assert.Single(prompts.Confirms));
+        Assert.True(export.Requests[1].ReplaceLedgerBatches);
     }
 }

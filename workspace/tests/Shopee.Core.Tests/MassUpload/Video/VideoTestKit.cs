@@ -104,6 +104,10 @@ internal sealed class VideoWorld : IDisposable
     public VideoService WithoutHub(TimeSpan? planBudget = null, TimeSpan? fileBudget = null) =>
         new(Store, () => Settings, FetchAsync, Logs.Add, null, null, null, planBudget, fileBudget, null);
 
+    /// <summary><see cref="VideoService"/> cùng thế giới này (chỉ ổ cục bộ) nhưng CÓ tra SKU → Product Man trên Hub bằng <paramref name="lookup"/>.</summary>
+    public VideoService WithSkuLookup(Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>> lookup) =>
+        new(Store, () => Settings, FetchAsync, Logs.Add, null, null, null, null, null, null, lookup);
+
     /// <summary>Chờ (theo token) trước khi trả dữ liệu SP của Hub — dựng "Hub JSON treo" để kiểm ngân sách.</summary>
     public Func<CancellationToken, Task>? HubGate { get; set; }
 

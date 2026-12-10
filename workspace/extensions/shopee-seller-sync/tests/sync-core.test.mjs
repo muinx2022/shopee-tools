@@ -137,6 +137,30 @@ test("runSync: cỡ trang 48 bị từ chối → thử cỡ nhỏ hơn (live 12
   assert.ok(shopee.calls.some((u) => u.includes("get_draft_product_list") && u.includes("page_size=20")));
 });
 
+test("bản nháp chia hết cỡ trang: trang kế trả code 0 không có data (hoặc data null) mà đã đủ total → đọc thành công", async () => {
+  const drafts = range(96, 1000).map((i) => draft(i, `D${i}`));   // 2 × cỡ trang 48
+  for (const bad of [{ code: 0 }, { code: 0, data: null }]) {
+    const lines = [];
+    const shopee = fakeShopee({ live: [draft(1, "a")], drafts, fail: (url) => (url.includes("page_number=3") ? { json: bad } : null) });
+    const r = await core.runSync(deps(shopee, { log: (l) => lines.push(l) }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.snapshot.items.length, 97);
+    assert.ok(lines.some((l) => l.includes("bản nháp trang 3: Shopee trả không có data, đã đủ 96/96 SP")));
+  }
+});
+
+test("bản nháp: trang kế thiếu data mà chưa đủ total, hoặc không biết total → vẫn lỗi kèm đoạn phản hồi", async () => {
+  const drafts = range(96, 1000).map((i) => draft(i, `D${i}`));
+  const missing = (url) => (url.includes("page_number=3") ? { json: { code: 0 } } : null);
+  const short = await core.runSync(deps(fakeShopee({ drafts, draftTotal: 100, fail: missing })));
+  assert.equal(short.ok, false);
+  assert.equal(short.snapshot, undefined);
+  assert.match(short.error, /bản nháp trang 3: thiếu data \(phản hồi:/);
+  const noTotal = await core.runSync(deps(fakeShopee({ drafts, noTotal: true, fail: missing })));
+  assert.equal(noTotal.ok, false);
+  assert.match(noTotal.error, /bản nháp trang 3: thiếu data \(phản hồi:/);
+});
+
 test("runSync: shop_info lỗi / thiếu shop_id / thiếu cookie → dừng trước khi đọc SP", async () => {
   for (const shopInfo of [{ code: 2, message: "no auth" }, ok({ name: "x" }), ok({ shop_id: "abc" })]) {
     const shopee = fakeShopee({ shopInfo, live: [draft(1, "a")] });

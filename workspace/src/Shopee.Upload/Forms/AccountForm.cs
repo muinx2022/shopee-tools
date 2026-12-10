@@ -79,7 +79,6 @@ public sealed partial class AccountForm : ObservableObject
     [ObservableProperty] private string _lengthCm = "";
     [ObservableProperty] private string _widthCm = "";
     [ObservableProperty] private string _heightCm = "";
-    [ObservableProperty] private string _productsPerFile = "";
     [ObservableProperty] private string _dailyProductCap = "";
 
     [ObservableProperty] private string _bigSellerAccount = "";

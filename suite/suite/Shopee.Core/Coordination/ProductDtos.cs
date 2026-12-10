@@ -107,5 +107,12 @@ public sealed record ProductInsertRowRequest(string Acct, string Sheet, ProductR
 /// <summary>Dòng vừa thêm: <see cref="RowNo"/> server cấp + <see cref="Sku"/> cuối cùng (đã sinh nếu để trống).</summary>
 public sealed record ProductInsertRowResponse(int RowNo, string Sku);
 
+/// <summary>Tra SKU → dòng Product Man của MỌI shop (tối đa 2000 SKU/lần; null/rỗng → kết quả rỗng).</summary>
+public sealed record ProductBySkusRequest(List<string>? Skus);
+/// <summary>1 dòng Product Man khớp SKU (Sku đã trim; ItemId / Link có thể rỗng).</summary>
+public sealed record ProductSkuRow(string AccountId, string Sheet, int RowNo, string Sku, string ItemId, string Link);
+/// <summary>Các dòng khớp (mọi account_id / sheet), sắp theo account_id, sheet, row_no.</summary>
+public sealed record ProductBySkusResponse(List<ProductSkuRow> Items);
+
 /// <summary>Có dòng KHÁC trong shop mang cùng SKU non-blank? (cảnh báo trùng trước khi lưu).</summary>
 public sealed record ProductSkuExistsResponse(bool Exists);

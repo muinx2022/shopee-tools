@@ -5,9 +5,13 @@
 //   - KHOÁ chung giữa các tab (lock.js, kind "attachVideo") do background giữ suốt lượt và tự gia hạn (heartbeat) — nhả khi lượt xong / dừng / tab đóng / bị ngắt;
 //   - content script ở trang sửa SP chỉ làm việc khi background xác nhận (HELLO): tab này đang có lượt VÀ URL đúng trang sửa của SP đang chờ — trang khác không bao giờ được động vào ô video;
 //   - bytes video: background tải từ app (video-client.js), chuyển cho content theo mẩu ≤ 1 MB (base64 — tin nhắn extension chỉ mang JSON).
-// Vòng đời một SP: navigating (tab đang sang trang sửa) → working (content đã nhận việc) → saving (đã bấm lưu / sắp bấm) → [RESULT] → pausing (nghỉ 3–6 giây) → navigating SP kế …;
+// Vòng đời một SP: navigating (tab đang sang trang sửa) → working (content đã nhận việc) → saving (đã bấm lưu / sắp bấm) → [RESULT] → pausing (nghỉ ngẫu nhiên 10–20 giây; có chrome.alarms đánh thức service worker) → navigating SP kế …;
 // Canh trang im: working / saving mà không có tin nào TỪ TRANG (BEAT / PHASE / HELLO) quá WORK_WATCH_MS → SP đó lỗi "trang không phản hồi" (tính vào đếm 3 lỗi) rồi đi tiếp; heartbeat của background chỉ gia hạn khoá, KHÔNG làm mới mốc này;
 // hết hàng đợi / dừng / lỗi → returning (tab về danh sách SP) → syncing (content đồng bộ lên Hub như bấm "Đồng bộ SP") → done (báo cáo nằm ở REPORT_KEY, lấy được sau khi chuyển trang).
+// TỰ CHẠY TIẾP CÁC ĐỢT (run.chain, chỉ khi user tick ô "Tự chạy tiếp các đợt sau đến hết" lúc Xác nhận; chuỗi gắn với ĐÚNG shop + tab của lượt): sau khi một đợt xong BÌNH THƯỜNG và đã đồng bộ Hub, nếu kế hoạch đợt đó
+// báo còn SP chưa kiểm (remaining > 0) thì → batchPause (nghỉ ngẫu nhiên 60–120 giây, timer + chrome.alarms như nghỉ giữa hai SP, sống qua service worker tắt nhờ trạng thái lưu) → planning (content ở trang danh sách lập
+// kế hoạch đợt kế qua SELLER_VIDEO_NEXT_PLAN, KHÔNG hiện panel xác nhận; SP đã làm ở các đợt trước của chuỗi bị loại khỏi kế hoạch) → navigating … như một đợt mới. Chuỗi dừng khi: Dừng (cả lúc nghỉ / lập kế hoạch),
+// đợt bị dừng / ngắt / shop đổi, kế hoạch kế không còn SP, đợt gắn 0 mà lỗi ≥ 1, tab sang shop khác, đủ VIDEO.maxBatches đợt, lập kế hoạch lỗi. Báo cáo cuối là TỔNG các đợt.
 // Không đụng chrome.* — store / lock / app / navigate / đồng hồ truyền vào được (test Node).
 import "./sync-core.js";
 
@@ -31,23 +35,37 @@ export const NAV_WATCH_MS = 60_000;
 export const SYNC_WATCH_MS = 120_000;
 /** Chờ chừng này trước khi chuyển trang (để tin trả lời cuối kịp về content). */
 export const NAV_DELAY_MS = 300;
+/** Tên báo thức chrome.alarms đánh thức service worker khi nghỉ giữa hai SP. Timer setTimeout KHÔNG sống qua lúc service worker MV3 bị tắt (~30 giây im), mà nghỉ 10–20 giây (đúng cỡ hạn ~30 giây im thì tắt) thì content không còn gửi BEAT
+ * (BEAT chỉ có lúc working / saving) nên không tin nhắn nào đánh thức nó — báo thức là đường dự phòng; timer vẫn là đường chính khi service worker còn sống. */
+export const ALARM_NAME = "seller-sync-video-advance";
+/** chrome.alarms không báo sớm hơn ~30 giây kể từ lúc đặt: báo thức chỉ là DỰ PHÒNG đặt ở max(giờ sang SP kế, bây giờ + chừng này) — trễ vài giây vẫn được; timer là đường chính. */
+const ALARM_MIN_DELAY_MS = 30_000;
 export const MAX_JOBS = 5000;
 export const MAX_SKIPPED = 30_000;
 
-const ACTIVE_PHASES = new Set(["navigating", "working", "saving", "pausing", "returning", "syncing"]);
-const PHASE_LABEL = { navigating: "đang mở trang sửa", working: "đang làm", saving: "đang lưu", pausing: "nghỉ giữa hai SP", returning: "đang về danh sách", syncing: "đang đồng bộ lại lên Hub" };
+const ACTIVE_PHASES = new Set(["navigating", "working", "saving", "pausing", "returning", "syncing", "batchPause", "planning"]);
+const PHASE_LABEL = { navigating: "đang mở trang sửa", working: "đang làm", saving: "đang lưu", pausing: "nghỉ giữa hai SP", returning: "đang về danh sách", syncing: "đang đồng bộ lại lên Hub", batchPause: "nghỉ trước đợt kế", planning: "đang lập kế hoạch đợt kế" };
 
 const isActive = (run) => Boolean(run) && ACTIVE_PHASES.has(run.phase);
 const inWork = (run) => run.phase === "working" || run.phase === "saving";
+/** Giữa hai đợt của lượt tự chạy: nghỉ (batchPause) hoặc content đang lập kế hoạch đợt kế (planning). Lúc này tab đứng yên ở trang danh sách, content là bên duy nhất còn sống để báo "còn sống". */
+const inChainWait = (run) => run.phase === "batchPause" || run.phase === "planning";
+const resultKey = (r) => `${r.kind}:${r.productId}`;
+const skipKey = (s) => `${s.kind}:${s.productId ?? s.sku}`;
+/** Kết quả của MỌI đợt đã xong trong chuỗi (run.chain.prior) + đợt hiện tại (run.results). Không có chuỗi → chỉ run.results như cũ. */
+const allResults = (run) => [...(run.chain?.prior ?? []), ...(run.results ?? [])];
+/** Mọi SP đã được làm trong chuỗi (gắn được / lỗi / bỏ qua / chưa xác minh): đợt sau KHÔNG lập kế hoạch lại chúng (SP lỗi vĩnh viễn không được chiếm chỗ mãi). Lần bấm tay sau thử lại bình thường. */
+const chainExcluded = (run) => [...new Set(allResults(run).map(resultKey))];
 const posInt = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 const trim = (s, n) => (typeof s === "string" && s.length > n ? `${s.slice(0, n)}…` : s);
 
 /**
  * @param {{ store: { get(key): Promise<any>, set(key, value|null): Promise<void> }, lock: ReturnType<import("./lock.js").createLockManager>,
  *           app: { file(shopId, itemId): Promise<{ ok, bytes?, reason? }> }, navigate(tabId, url): Promise<void>,
- *           now?: () => number, random?: () => number, setTimer?, clearTimer?, log?: (line) => void }} deps
+ *           now?: () => number, random?: () => number, setTimer?, clearTimer?, log?: (line) => void,
+ *           alarms?: { set(name, whenMs): Promise|void, clear(name): Promise|void } | null }} deps
  */
-export function createVideoRunner({ store, lock, app, navigate, now = Date.now, random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {} }) {
+export function createVideoRunner({ store, lock, app, navigate, now = Date.now, random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout, log = () => {}, known = null, alarms = null }) {
   let chain = Promise.resolve();
   const serial = (fn) => {
     const run = chain.then(fn, fn);
@@ -55,10 +73,14 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     return run;
   };
   const timers = { advance: null, watch: null };
+  /** Lỗi báo thức không bao giờ làm hỏng lượt (timer vẫn chạy khi service worker còn sống). */
+  const alarmSet = (whenMs) => { if (alarms) { try { Promise.resolve(alarms.set(ALARM_NAME, whenMs)).catch((e) => log(`gắn video: không đặt được báo thức: ${e?.message || e}`)); } catch (e) { log(`gắn video: không đặt được báo thức: ${e?.message || e}`); } } };
+  const alarmClear = () => { if (alarms) { try { Promise.resolve(alarms.clear(ALARM_NAME)).catch(() => {}); } catch (_) { /* bỏ qua */ } } };
   const clearTimers = () => {
     if (timers.advance !== null) clearTimer(timers.advance);
     if (timers.watch !== null) clearTimer(timers.watch);
     timers.advance = timers.watch = null;
+    alarmClear();
   };
   /** Bytes video đang giữ trong bộ nhớ (một SP một lúc): key → Promise<{ ok, bytes?, reason? }>. Mất khi service worker tắt — tải lại được (file đổi MD5 là xác định, cùng bytes). */
   const fileLoads = new Map();
@@ -73,7 +95,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
   };
 
   const counts = (run) => {
-    const res = run.results ?? [];
+    const res = allResults(run);
     return {
       attached: res.filter((r) => r.status === "attached").length,
       failed: res.filter((r) => r.status === "failed").length,
@@ -85,11 +107,20 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     const c = counts(run);
     const job = run.jobs[run.index];
     const pos = Math.min(run.index + 1, run.jobs.length);
-    return `Gắn video: SP ${pos}/${run.jobs.length}${job ? ` — ${job.sku}` : ""} (${PHASE_LABEL[run.phase] ?? run.phase}); đã gắn ${c.attached}, lỗi ${c.failed}, bỏ qua ${c.skipped}${c.unverified > 0 ? `, chưa xác minh ${c.unverified}` : ""}` +
+    // Nghỉ 10–20 giây giữa hai SP: nói rõ đang nghỉ + còn bao lâu + SP kế (popup / nút nổi hỏi lại mỗi vài giây nên số đếm lùi theo); hết nghỉ thì pha đổi nên dòng này tự biến mất.
+    // Nghỉ 60–120 giây giữa hai ĐỢT (lượt tự chạy): "đợt k" là số đợt SẮP chạy.
+    const head = run.phase === "pausing" && typeof run.nextAt === "number"
+      ? `Đang tạm nghỉ giữa các SP (còn ${Math.max(1, Math.ceil((run.nextAt - now()) / 1000))} giây) — SP kế: ${Math.min(run.index + 2, run.jobs.length)}/${run.jobs.length}`
+      : run.phase === "batchPause" && typeof run.nextAt === "number"
+        ? `Đang tạm nghỉ trước đợt kế (còn ${Math.max(1, Math.ceil((run.nextAt - now()) / 1000))} giây) — đợt ${(run.chain?.batch ?? 0) + 1}`
+        : run.phase === "planning"
+          ? `Đang đọc SP và lập kế hoạch đợt ${(run.chain?.batch ?? 0) + 1} (không cần xác nhận)`
+          : `Gắn video${run.chain ? ` (đợt ${run.chain.batch})` : ""}: SP ${pos}/${run.jobs.length}${job ? ` — ${job.sku}` : ""} (${PHASE_LABEL[run.phase] ?? run.phase})`;
+    return `${head}; đã gắn ${c.attached}, lỗi ${c.failed}, bỏ qua ${c.skipped}${c.unverified > 0 ? `, chưa xác minh ${c.unverified}` : ""}` +
       `${run.stop ? " — đang dừng…" : ""}. Đừng đóng tab Seller Centre này.`;
   };
   const linesOf = (rep, which) => (which === "errors" ? rep.errorLines : which === "unverified" ? rep.unverifiedLines : rep.skippedLines) ?? [];
-  const slimReport = (rep) => (rep ? { at: rep.at, text: rep.text, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, errorCount: rep.errors?.length ?? 0, skippedCount: rep.skipped ?? 0, truncated: rep.truncated === true } : null);
+  const slimReport = (rep) => (rep ? { at: rep.at, text: rep.text, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, errorCount: rep.errors?.length ?? 0, skippedCount: rep.skipped ?? 0, truncated: rep.truncated === true, interrupted: rep.interrupted ?? null, stopReason: rep.stopReason ?? null } : null);
 
   /** Rút gọn báo cáo khi chrome.storage.session hết dung lượng: mức 1 cắt các danh sách dài (giữ đếm + chữ), mức 2 chỉ còn số + chữ ngắn. Luôn ghi rõ "đã cắt". */
   const shrinkReport = (rep, level) => {
@@ -100,6 +131,23 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     }
     return { at: rep.at, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, tabId: rep.tabId, delivered: false, errors: [], errorLines: [], skippedLines: [], unverifiedLines: [],
       text: `${String(rep.text).split("\n").slice(0, 3).join("\n").slice(0, 600)}\n(báo cáo đã cắt gọn vì hết dung lượng lưu tạm)`, truncated: true };
+  };
+
+  /** Đầu vào của buildVideoReport: lượt thường = chính run; lượt tự chạy = tổng các đợt (kết quả cộng dồn, danh sách bỏ qua gộp qua các kế hoạch, bỏ những SP về sau đã gắn / đã làm ở đợt khác). */
+  const reportInput = (run, skippedPlan) => {
+    if (!run.chain) return { ...run, skippedPlan };
+    const done = new Set(chainExcluded(run));
+    return { ...run, results: allResults(run), jobs: { length: run.chain.prior.length + run.jobs.length }, batchCount: run.chain.batch, skippedPlan: skippedPlan.filter((s) => !done.has(`${s.kind}:${s.productId}`)) };
+  };
+  /** Gộp danh sách bỏ qua của kế hoạch đợt kế vào SKIPPED_KEY (không trùng); trả số dòng còn lại sau khi bỏ SP đã làm. */
+  const mergeSkipped = async (run, skippedNew) => {
+    let prev = [];
+    try { prev = (await store.get(SKIPPED_KEY)) ?? []; } catch (_) { prev = []; }
+    const seen = new Set(prev.map(skipKey));
+    for (const s of skippedNew) { if (prev.length >= MAX_SKIPPED) break; const k = skipKey(s); if (!seen.has(k)) { seen.add(k); prev.push(s); } }
+    try { await store.set(SKIPPED_KEY, prev); } catch (e) { log(`gắn video: không gộp được danh sách bỏ qua của đợt kế: ${e?.message || e}`); }
+    const done = new Set(chainExcluded(run));
+    return prev.filter((s) => !done.has(`${s.kind}:${s.productId}`)).length;
   };
 
   // ── Kết thúc ──
@@ -118,7 +166,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       let skippedPlan = [];
       try { skippedPlan = (await store.get(SKIPPED_KEY)) ?? []; } catch (e) { log(`gắn video: không đọc được danh sách bỏ qua: ${e?.message || e}`); }
       try { await store.set(SKIPPED_KEY, null); } catch (e) { log(`gắn video: không xoá được danh sách bỏ qua: ${e?.message || e}`); }
-      const full = core.buildVideoReport({ ...run, skippedPlan }, now());
+      const full = core.buildVideoReport(reportInput(run, skippedPlan), now());
       const { skippedList, ...rest } = full;                 // danh sách đối tượng bỏ qua có thể rất dài: báo cáo chỉ giữ dạng dòng chữ
       void skippedList;
       report = { ...rest, tabId: run.tabId, delivered: false };
@@ -143,8 +191,9 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     if (timers.watch !== null) clearTimer(timers.watch);
     const work = inWork(run);
     const sync = run.phase === "returning" || run.phase === "syncing";
-    const expect = { id: run.id, index: run.index, phase: run.phase, navAt: run.navAt, work, sync };
-    const ms = work ? Math.max(1000, workDeadlineIn(run)) : sync ? Math.max(1000, SYNC_WATCH_MS - idleMs(run)) : NAV_WATCH_MS;
+    const chainWait = inChainWait(run);
+    const expect = { id: run.id, index: run.index, phase: run.phase, navAt: run.navAt, work, sync, chainWait };
+    const ms = work ? Math.max(1000, workDeadlineIn(run)) : sync ? Math.max(1000, SYNC_WATCH_MS - idleMs(run)) : chainWait ? Math.max(1000, STALL_MS - idleMs(run) + 1000) : NAV_WATCH_MS;
     timers.watch = setTimer(() => { serial(() => watchFired(expect)).catch((e) => log(`gắn video: watchdog lỗi: ${e?.message || e}`)); }, ms);
   };
   /** Lý do SP đang làm (working / saving) phải bị bỏ ngay bây giờ, hoặc null: quá TRẦN CỨNG WORK_CAP_MS kể từ lúc vào working (kể cả khi trang vẫn BEAT đều — bước có thể kẹt ở một await); đã bấm Dừng mà
@@ -179,7 +228,16 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       // Về danh sách / đang đồng bộ: content gửi BEAT (sync) mỗi 10 giây trong lúc đồng bộ → canh tính từ LẦN HOẠT ĐỘNG CUỐI, không cố định kể từ lúc bắt đầu (shop lớn đồng bộ vài phút không bị cắt;
       // content chết thì im SYNC_WATCH_MS là bị gỡ).
       if (run.phase !== "returning" && run.phase !== "syncing") return;
-      if (idleMs(run) >= SYNC_WATCH_MS) await complete(run, { syncText: "Chưa đồng bộ lên Hub (trang danh sách không phản hồi) — bấm Đồng bộ SP." });
+      if (idleMs(run) >= SYNC_WATCH_MS) {
+        if (run.chain?.on && !run.stopReason) run.stopReason = "trang danh sách không phản hồi — không chạy tiếp các đợt sau";
+        await complete(run, { syncText: "Chưa đồng bộ lên Hub (trang danh sách không phản hồi) — bấm Đồng bộ SP." });
+      } else armWatch(run);
+      return;
+    }
+    if (expect.chainWait) {
+      // Nghỉ / lập kế hoạch giữa hai đợt: content ở trang danh sách gửi BEAT {chain:true} mỗi 10 giây; im quá STALL_MS (tab đóng / chuyển trang / service worker + content cùng chết) → kết thúc chuỗi, không treo.
+      if (!inChainWait(run)) return;
+      if (idleMs(run) > STALL_MS) await interrupt(run, "chuỗi tự chạy bị ngắt — tab Seller Centre không còn hoạt động giữa hai đợt quá 3 phút (đã đóng hoặc chuyển trang?)");
       else armWatch(run);
       return;
     }
@@ -193,7 +251,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
   const finish = async (run, reason = null) => {
     if (reason && !run.stopReason) run.stopReason = reason;
     clearTimers();
-    const attached = counts(run).attached;
+    const attached = (run.results ?? []).filter((r) => r.status === "attached").length;       // chỉ ĐỢT HIỆN TẠI (counts() là tổng các đợt)
     const needSync = !run.shopChanged && (attached > 0 || run.clicked === true);
     if (needSync) {
       run.phase = "returning";
@@ -204,16 +262,56 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       armWatch(run);
       return;
     }
-    await complete(run);
+    await endBatch(run);
     go(run.tabId, core.VIDEO_LIST_URL);
+  };
+
+  /**
+   * Một đợt đã xong phần việc (và đã đồng bộ Hub nếu cần). Lượt thường → đóng lượt (complete) trả báo cáo. Lượt tự chạy → quyết định: kết thúc (báo cáo cuối = TỔNG các đợt) hoặc nghỉ 60–120 giây rồi chạy đợt kế
+   * (trả null: lượt còn tiếp). Chỉ chạy tiếp khi đợt kết thúc BÌNH THƯỜNG: không có stopReason / interrupted / shop đổi / Dừng, kế hoạch đợt này còn SP chưa kiểm, không phải đợt gắn 0 mà có lỗi, chưa đủ maxBatches đợt.
+   */
+  const endBatch = async (run, syncText = null) => {
+    if (!run.chain?.on) return complete(run, { syncText });
+    if (syncText) run.syncText = syncText;
+    const k = run.chain.batch;
+    if (run.stop && !run.stopReason) run.stopReason = "đã dừng theo yêu cầu";
+    if (!run.stopReason && !run.interrupted) {
+      const res = run.results ?? [];
+      const attached = res.filter((r) => r.status === "attached").length;
+      const failed = res.filter((r) => r.status === "failed").length;
+      if (!(run.chain.remaining > 0)) run.chainNote = "Đã chạy hết: không còn SP nào chưa kiểm.";
+      else if (attached === 0 && failed >= 1) run.stopReason = `đợt ${k} không gắn được SP nào và có ${failed} SP lỗi — dừng, không chạy tiếp các đợt sau`;
+      else if (k >= core.VIDEO.maxBatches) run.stopReason = `đã chạy ${k} đợt (trần ${core.VIDEO.maxBatches} đợt) — bấm "Gắn video cho SP" để gắn tiếp`;
+    }
+    if (run.stopReason || run.interrupted || run.chainNote) return complete(run);
+    const delay = core.VIDEO.batchPauseMinMs + Math.floor(random() * (core.VIDEO.batchPauseMaxMs - core.VIDEO.batchPauseMinMs + 1));
+    run.phase = "batchPause";
+    run.nextAt = now() + delay;
+    run.activityAt = now();
+    await save(run);
+    scheduleAdvance(delay);
+    armWatch(run);
+    return null;
   };
 
   const scheduleAdvance = (ms) => {
     if (timers.advance !== null) clearTimer(timers.advance);
+    if (ms > 0) alarmSet(now() + Math.max(ms, ALARM_MIN_DELAY_MS)); else alarmClear();
     timers.advance = setTimer(() => { timers.advance = null; serial(advance).catch((e) => log(`gắn video: không sang SP kế: ${e?.message || e}`)); }, Math.max(0, ms));
   };
   const advance = async () => {
     const run = await load();
+    alarmClear();                                                   // đã tới giờ (timer hoặc báo thức) — báo thức còn lại không cần nữa
+    if (isActive(run) && run.phase === "batchPause") {
+      // Hết nghỉ giữa hai đợt: content (ở trang danh sách, nó hỏi trạng thái mỗi 3 giây) thấy phase "planning" thì lập kế hoạch đợt kế rồi báo qua nextBatch.
+      if (run.stop) { run.stopReason ??= "đã dừng theo yêu cầu"; await complete(run); return; }
+      run.phase = "planning";
+      run.navAt = now();
+      run.activityAt = run.navAt;
+      await save(run);
+      armWatch(run);
+      return;
+    }
     if (!isActive(run) || run.phase !== "pausing") return;
     if (run.stop) { await finish(run, "đã dừng theo yêu cầu"); return; }
     run.index += 1;
@@ -235,6 +333,8 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     run.activityAt = now();
     run.results.push({ index, sku: job.sku, kind: job.kind, productId: job.productId, status, reason: typeof reason === "string" ? trim(reason, 300) : null, at: now() });
     if (clicked || status === "attached") run.clicked = true;
+    // SP vừa gắn video xong: nhớ theo shop để lần lập kế hoạch sau bỏ qua không gọi Shopee (lỗi ghi nhớ không ảnh hưởng lượt).
+    if (status === "attached" && known) { try { await known.add(run.shopId, [job.productId]); } catch (_) { /* bỏ qua */ } }
     if (status === "failed") run.fails += 1;
     else if (status === "attached") run.fails = 0;
     if (shopChanged) { run.shopChanged = true; run.stopReason ??= "shop đã đổi giữa lượt"; }
@@ -274,40 +374,52 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     return true;
   };
 
+  /** Kiểm + chuẩn hoá kế hoạch từ content → { jobs, skippedPlan } | { error }. allowEmpty: kế hoạch không có SP (chỉ hợp lệ ở đợt kế của lượt tự chạy: nghĩa là đã hết). */
+  const parsePlan = (plan, allowEmpty = false) => {
+    if (!plan || typeof plan !== "object" || !Number.isSafeInteger(plan.shopId) || plan.shopId <= 0 || !Array.isArray(plan.items)) return { error: "kế hoạch sai dạng" };
+    if ((plan.items.length === 0 && !allowEmpty) || plan.items.length > MAX_JOBS) return { error: `kế hoạch có ${plan.items.length} SP (cần 1–${MAX_JOBS})` };
+    const jobs = [];
+    const seen = new Set();
+    for (const it of plan.items) {
+      if (!core.isVideoJob(it)) return { error: `kế hoạch có SP sai dạng (${trim(JSON.stringify(it), 100)})` };
+      const key = `${it.kind}:${it.productId}`;
+      if (seen.has(key)) return { error: `kế hoạch có SP trùng (${key})` };
+      seen.add(key);
+      jobs.push({ productId: it.productId, sku: it.sku.trim(), kind: it.kind, name: typeof it.name === "string" ? trim(it.name, 120) : "", itemIdGoc: it.itemIdGoc, bytes: it.bytes, durationSec: typeof it.durationSec === "number" ? it.durationSec : null });
+    }
+    const skippedPlan = (Array.isArray(plan.skipped) ? plan.skipped : []).slice(0, MAX_SKIPPED).map((s) => ({
+      productId: posInt(s?.productId), sku: typeof s?.sku === "string" ? s.sku : null, name: typeof s?.name === "string" ? trim(s.name, 60) : "", kind: s?.kind === "draft" ? "draft" : "live",
+      reason: typeof s?.reason === "string" ? trim(s.reason, 200) : "?",
+    }));
+    return { jobs, skippedPlan };
+  };
+  /** Số SP chưa kiểm mà kế hoạch báo (plan.remaining), 0 nếu thiếu / sai dạng. */
+  const remainingOf = (plan) => (Number.isSafeInteger(plan?.remaining) && plan.remaining > 0 ? plan.remaining : 0);
+
   const owned = (run, tabId, index) => isActive(run) && run.tabId === tabId && (index === undefined || run.index === index);
 
   // ── API ──
   const api = {
     /** Bắt đầu lượt cho kế hoạch `plan` (từ content: { shopId, shopName, items, skipped }) trên tab `tabId`. Lấy khoá chung; đang có lượt khác / khoá bị giữ → { ok:false, error, holder? }. */
-    start: ({ tabId, plan }) => serial(async () => {
+    start: ({ tabId, plan, autoContinue = false }) => serial(async () => {
       if (!Number.isSafeInteger(tabId)) return { ok: false, error: "không biết tab nào" };
       const cur = await load();
       if (isActive(cur)) {
         if (idleMs(cur) <= (inWork(cur) ? WORK_WATCH_MS : STALL_MS)) return { ok: false, error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" };
         await interrupt(cur, "lượt trước bị ngắt (không có hoạt động từ trang quá hạn)");
       }
-      if (!plan || typeof plan !== "object" || !Number.isSafeInteger(plan.shopId) || plan.shopId <= 0 || !Array.isArray(plan.items)) return { ok: false, error: "kế hoạch sai dạng" };
-      if (plan.items.length === 0 || plan.items.length > MAX_JOBS) return { ok: false, error: `kế hoạch có ${plan.items.length} SP (cần 1–${MAX_JOBS})` };
-      const jobs = [];
-      const seen = new Set();
-      for (const it of plan.items) {
-        if (!core.isVideoJob(it)) return { ok: false, error: `kế hoạch có SP sai dạng (${trim(JSON.stringify(it), 100)})` };
-        const key = `${it.kind}:${it.productId}`;
-        if (seen.has(key)) return { ok: false, error: `kế hoạch có SP trùng (${key})` };
-        seen.add(key);
-        jobs.push({ productId: it.productId, sku: it.sku.trim(), kind: it.kind, name: typeof it.name === "string" ? trim(it.name, 120) : "", itemIdGoc: it.itemIdGoc, bytes: it.bytes, durationSec: typeof it.durationSec === "number" ? it.durationSec : null });
-      }
-      const skippedPlan = (Array.isArray(plan.skipped) ? plan.skipped : []).slice(0, MAX_SKIPPED).map((s) => ({
-        productId: posInt(s?.productId), sku: typeof s?.sku === "string" ? s.sku : null, name: typeof s?.name === "string" ? trim(s.name, 60) : "", kind: s?.kind === "draft" ? "draft" : "live",
-        reason: typeof s?.reason === "string" ? trim(s.reason, 200) : "?",
-      }));
+      const parsed = parsePlan(plan);
+      if (parsed.error) return { ok: false, error: parsed.error };
+      const { jobs, skippedPlan } = parsed;
       const acq = await lock.acquire({ owner: tabId, kind: "attachVideo" });
       if (!acq.ok) return { ok: false, error: "đang có việc khác chạy (khoá chung giữa các tab)", holder: acq.holder };
       const t = now();
       const run = {
         id: `v${t.toString(36)}-${Math.floor(random() * 1e9).toString(36)}`, tabId, shopId: plan.shopId, shopName: typeof plan.shopName === "string" ? trim(plan.shopName, 120) : null,
         lockToken: acq.token, startedAt: t, updatedAt: t, activityAt: t, jobs, skippedPlanCount: skippedPlan.length, index: 0, phase: "navigating", navAt: t, results: [], fails: 0, stop: false, stopReason: null,
-        shopChanged: false, clicked: false, savedProductId: null, nextAt: null, syncText: null, interrupted: null,
+        shopChanged: false, clicked: false, savedProductId: null, nextAt: null, syncText: null, interrupted: null, chainNote: null,
+        // Tự chạy tiếp các đợt (user tick lúc Xác nhận): gắn với đúng shop + tab này. batch = số đợt đang chạy; remaining = SP chưa kiểm của kế hoạch đợt đó; prior = kết quả (rút gọn) của các đợt đã xong.
+        chain: autoContinue === true ? { on: true, batch: 1, remaining: remainingOf(plan), prior: [] } : null,
       };
       await store.set(REPORT_KEY, null);
       await store.set(SKIPPED_KEY, skippedPlan);
@@ -315,6 +427,33 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       go(tabId, core.videoEditUrl(jobs[0]));
       armWatch(run);
       return { ok: true, total: jobs.length };
+    }),
+
+    /** Lượt tự chạy, phase "planning": content (trang danh sách) báo kế hoạch đợt kế { shopId, shopName, items, skipped, remaining } hoặc lỗi lập kế hoạch (error). Kế hoạch hợp lệ có SP → chạy đợt kế luôn (KHÔNG có bước xác nhận);
+     * không có SP → kết thúc bình thường; lỗi / shop khác shop của chuỗi → kết thúc kèm lý do. Báo lúc không còn "planning" (đã bấm Dừng / lượt đã kết thúc) → bỏ qua. */
+    nextBatch: ({ tabId, plan, error }) => serial(async () => {
+      const run = await load();
+      if (!isActive(run) || run.tabId !== tabId || run.phase !== "planning" || run.chain?.on !== true) return { ok: false, ignored: true };
+      const k = run.chain.batch + 1;
+      const end = async (patch) => { Object.assign(run, patch); clearTimers(); await complete(run); return { ok: true, ended: true }; };
+      if (run.stop) return end({ stopReason: run.stopReason ?? "đã dừng theo yêu cầu" });
+      if (typeof error === "string" && error) return end({ stopReason: `không lập được kế hoạch đợt ${k}: ${trim(error, 300)}` });
+      if (!plan || typeof plan !== "object") return end({ stopReason: `kế hoạch đợt ${k} sai dạng` });
+      if (plan.shopId !== run.shopId) return end({ stopReason: `shop trong tab (shop_id ${plan.shopId}) khác shop của lượt (shop_id ${run.shopId}) — dừng, không gắn đợt ${k}` });
+      const parsed = parsePlan(plan, true);
+      if (parsed.error) return end({ stopReason: `kế hoạch đợt ${k}: ${parsed.error}` });
+      if (parsed.jobs.length === 0) { await mergeSkipped(run, parsed.skippedPlan); return end({ chainNote: "Đã chạy hết: lần lập kế hoạch cuối không còn SP nào cần gắn video." }); }
+      if (!(await touch(run))) return { ok: false, ended: true };       // mất khoá giữa chừng: touch đã kết thúc lượt "bị ngắt"
+      // Đợt vừa xong được cất gọn vào chain.prior (báo cáo cộng dồn; chainExcluded dùng cho kế hoạch sau), rồi bắt đầu đợt mới như start().
+      run.chain.prior.push(...run.results.map((r) => ({ sku: r.sku, kind: r.kind, productId: r.productId, status: r.status, reason: typeof r.reason === "string" ? trim(r.reason, 200) : null, batch: run.chain.batch })));
+      run.chain.batch = k;
+      run.chain.remaining = remainingOf(plan);
+      Object.assign(run, { jobs: parsed.jobs, index: 0, results: [], fails: 0, clicked: false, savedProductId: null, workStartAt: null, stopAt: null, nextAt: null, phase: "navigating", navAt: now(), activityAt: now() });
+      run.skippedPlanCount = await mergeSkipped(run, parsed.skippedPlan);
+      await save(run);
+      go(run.tabId, core.videoEditUrl(parsed.jobs[0]));
+      armWatch(run);
+      return { ok: true, total: parsed.jobs.length, batch: k };
     }),
 
     /** Content vừa nạp trang hỏi: có việc cho trang này không? → { action: "work", index, shopId, job } | { action: "verify", … } | { action: "sync" } | { action: "none", report? }. */
@@ -366,8 +505,12 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     }),
 
     /** Nhịp 10 giây của content khi đang làm một SP, kiểm lại video sau khi lưu, hoặc (sync:true) đồng bộ Hub cuối lượt (giữ khoá + đánh dấu còn sống). */
-    beat: ({ tabId, index, sync }) => serial(async () => {
+    beat: ({ tabId, index, sync, chain }) => serial(async () => {
       const run = await load();
+      if (chain === true) {                                              // nghỉ / lập kế hoạch giữa hai đợt: content ở trang danh sách báo "còn sống" + giữ khoá (service worker có thể đã ngủ trong lúc nghỉ)
+        if (!isActive(run) || run.tabId !== tabId || !inChainWait(run)) return { ok: false };
+        return { ok: await touch(run) };
+      }
       if (sync === true) {                                               // đồng bộ cuối lượt: không gắn với SP nào, chỉ cần đúng tab và đang returning / syncing
         if (!isActive(run) || run.tabId !== tabId || (run.phase !== "returning" && run.phase !== "syncing")) return { ok: false };
         return { ok: await touch(run) };
@@ -392,7 +535,8 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     synced: ({ tabId, ok, text }) => serial(async () => {
       const run = await load();
       if (!isActive(run) || run.tabId !== tabId || (run.phase !== "returning" && run.phase !== "syncing")) return { ok: false };
-      const report = await complete(run, { syncText: typeof text === "string" ? trim(text, 600) : (ok ? "Đã đồng bộ lại lên Hub." : "Chưa đồng bộ lên Hub.") });
+      const report = await endBatch(run, typeof text === "string" ? trim(text, 600) : (ok ? "Đã đồng bộ lại lên Hub." : "Chưa đồng bộ lên Hub."));
+      if (!report) return { ok: true, report: null, continuing: true };      // lượt tự chạy: đợt này xong, đang nghỉ trước đợt kế
       report.delivered = true;
       await store.set(REPORT_KEY, report);
       return { ok: true, report: slimReport(report) };
@@ -402,7 +546,19 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     stop: () => serial(async () => {
       const run = await load();
       if (!isActive(run)) return { ok: false, text: "Không có lượt gắn video nào đang chạy." };
-      if (run.phase === "returning" || run.phase === "syncing") return { ok: true, text: "Lượt đã xong phần việc, đang đồng bộ lại lên Hub." };
+      if (run.phase === "returning" || run.phase === "syncing") {
+        if (!run.chain?.on) return { ok: true, text: "Lượt đã xong phần việc, đang đồng bộ lại lên Hub." };
+        run.stop = true;                                                 // chuỗi tự chạy: đợt này đã xong, đồng bộ nốt rồi KHÔNG chạy đợt kế (endBatch đọc cờ này)
+        await save(run);
+        return { ok: true, text: "Đã nhận lệnh dừng — đợt này đang đồng bộ lại lên Hub, xong sẽ không chạy đợt kế." };
+      }
+      if (inChainWait(run)) {                                            // nghỉ / đang lập kế hoạch giữa hai đợt: dừng ngay (content đang lập kế hoạch bị BEAT ok:false làm huỷ)
+        run.stop = true;
+        run.stopReason ??= "đã dừng theo yêu cầu";
+        clearTimers();
+        await complete(run);
+        return { ok: true, text: "Đã dừng." };
+      }
       run.stop = true;
       if (inWork(run)) run.stopAt ??= now();                           // mốc của STOP_GRACE_MS: SP đang làm phải xong trong chừng đó
       if (run.phase === "navigating" || run.phase === "pausing") {
@@ -419,7 +575,9 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       if (isActive(run) && await handleStall(run)) run = await load();
       if (isActive(run)) {
         const c = counts(run);
-        return { active: true, phase: run.phase, index: run.index, total: run.jobs.length, sku: run.jobs[run.index]?.sku ?? null, tabId: run.tabId, stopping: run.stop === true, ...c, text: progressText(run), report: null };
+        return { active: true, phase: run.phase, index: run.index, total: run.jobs.length, sku: run.jobs[run.index]?.sku ?? null, tabId: run.tabId, stopping: run.stop === true, ...c, text: progressText(run), report: null,
+          // Lượt tự chạy: content cần biết khi nào tới lúc lập kế hoạch đợt kế (phase "planning") và loại những SP nào ra khỏi kế hoạch.
+          chain: run.chain?.on ? { batch: run.chain.batch, shopId: run.shopId, ...(run.phase === "planning" ? { excludeIds: chainExcluded(run) } : {}) } : null };
       }
       return { active: false, report: slimReport(await loadReport()) };
     }),
@@ -428,7 +586,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     labels: ({ which }) => serial(async () => {
       const run = await load();
       if (isActive(run)) {
-        const rep = core.buildVideoReport({ ...run, skippedPlan: (await store.get(SKIPPED_KEY)) ?? [] }, now());
+        const rep = core.buildVideoReport(reportInput(run, (await store.get(SKIPPED_KEY)) ?? []), now());
         return { ok: true, lines: linesOf(rep, which) };
       }
       const rep = await loadReport();
@@ -456,7 +614,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       const run = await load();
       if (!isActive(run)) return;
       if (await handleStall(run)) return;
-      if (run.phase === "pausing") scheduleAdvance((run.nextAt ?? now()) - now());
+      if (run.phase === "pausing" || run.phase === "batchPause") scheduleAdvance((run.nextAt ?? now()) - now());
       else armWatch(run);
     }),
 

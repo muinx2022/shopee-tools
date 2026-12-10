@@ -12,7 +12,7 @@ namespace Shopee.Core.MassUpload.Video;
 public static class VideoReasons
 {
     public const string NoSku = "không có SKU";
-    public const string NotInLedger = "SKU không có trong sổ đã xuất của shop";
+    public const string NotInLedger = "SKU không có trong sổ đã xuất lẫn dữ liệu SP trên Hub";
     public const string MultipleSources = "SKU ứng với nhiều SP gốc";
     public const string NotOnDisk = "chưa có video trên ổ";
     public const string OutOfLimits = "video ngoài giới hạn Shopee";
@@ -90,6 +90,8 @@ public sealed class VideoService
     /// <summary>Manifest Hub nhớ tối đa chừng này (một lượt kế hoạch hỏi cả trăm SP, không gọi lại từng SP).</summary>
     public static readonly TimeSpan ManifestTtl = TimeSpan.FromSeconds(60);
     public const int MetaParallelism = 4;
+    /// <summary>Ngân sách của MỘT lần tra SKU trên Hub khi lập kế hoạch (cộng với <see cref="DefaultPlanBudget"/> của phần video vẫn &lt; 120 giây extension chờ): quá thì các SKU đó trả <see cref="VideoReasons.HubFetching"/>.</summary>
+    public static readonly TimeSpan HubSkuLookupBudget = TimeSpan.FromSeconds(15);
     /// <summary>Ngân sách CHUNG của phần dùng Hub khi lập kế hoạch / kiểm một SP (manifest + meta + đối chiếu mã video): quá thì phần chưa xong trả <see cref="VideoReasons.HubFetching"/> —
     /// extension chờ 120 giây, không được để nó hết giờ.</summary>
     public static readonly TimeSpan DefaultPlanBudget = TimeSpan.FromSeconds(100);
@@ -112,6 +114,7 @@ public sealed class VideoService
     private readonly Func<LocalMediaSettings> _settings;
     private readonly Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> _fetchHub;
     private readonly Action<string>? _log;
+    private readonly Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>>? _hubSkuLookup;
     private readonly IHubVideoSource? _hubVideos;
     private readonly string? _cacheDir;
     private readonly Func<DateTimeOffset> _now;
@@ -132,11 +135,14 @@ public sealed class VideoService
     /// <param name="planBudget">Ngân sách thời gian phần dùng Hub khi lập kế hoạch (mặc định <see cref="DefaultPlanBudget"/>).</param>
     /// <param name="fileBudget">Ngân sách thời gian một lần lấy file (mặc định <see cref="DefaultFileBudget"/>).</param>
     /// <param name="cacheMaxBytes">Trần kho đệm (mặc định <see cref="CacheMaxBytes"/>).</param>
+    /// <param name="hubSkuLookup">Tra SKU → dòng Product Man trên Hub (app thật: <see cref="HubClient.FindProductsBySkusAsync"/>), CHỈ cho SKU không có trong sổ đã xuất cục bộ (sổ luôn thắng). Null = chỉ sổ như trước. Ném khi Hub lỗi.</param>
     public VideoService(UploadStore store, Func<LocalMediaSettings> settings,
         Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> fetchHub, Action<string>? log = null,
         IHubVideoSource? hubVideos = null, string? cacheDir = null, Func<DateTimeOffset>? now = null, TimeSpan? planBudget = null,
-        TimeSpan? fileBudget = null, long? cacheMaxBytes = null)
+        TimeSpan? fileBudget = null, long? cacheMaxBytes = null,
+        Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>>? hubSkuLookup = null)
     {
+        _hubSkuLookup = hubSkuLookup;
         _store = store;
         _settings = settings;
         _fetchHub = fetchHub;
@@ -173,13 +179,14 @@ public sealed class VideoService
     {
         var cfg = _settings();
 
-        // (1) SKU → itemId gốc. Chỉ khớp dòng sổ có shopee_shop_id = shopId (không ghép theo khoá shop của app).
+        // (1) SKU → itemId gốc. Sổ trước (chỉ dòng có shopee_shop_id = shopId, không ghép theo khoá shop của app); SKU trượt sổ thì tra Product Man trên Hub (mọi shop).
         var skus = inputs.Where(i => !string.IsNullOrWhiteSpace(i.Sku)).Select(i => SkuKey(i.Sku!)).Distinct(StringComparer.Ordinal).ToList();
         var ledger = skus.Count == 0
             ? []
             : await _store.FindExportedAsync([], shopId, skus, [], ct).ConfigureAwait(false);
         var itemsBySku = ledger.GroupBy(e => SkuKey(e.Sku), StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Select(e => e.ItemId).Distinct().ToList(), StringComparer.Ordinal);
+        var (hubItems, hubFailure) = await ResolveViaHubAsync(skus.Where(s => !itemsBySku.ContainsKey(s)).ToList(), ct).ConfigureAwait(false);
 
         var sources = new long?[inputs.Count];
         var rows = new VideoPlanRow?[inputs.Count];
@@ -187,7 +194,11 @@ public sealed class VideoService
         {
             var sku = inputs[i].Sku?.Trim() ?? "";
             if (sku.Length == 0) { rows[i] = Skip(inputs[i], sku, null, VideoReasons.NoSku); continue; }
-            if (!itemsBySku.TryGetValue(SkuKey(sku), out var items)) { rows[i] = Skip(inputs[i], sku, null, VideoReasons.NotInLedger); continue; }
+            if (!itemsBySku.TryGetValue(SkuKey(sku), out var items))
+            {
+                if (hubItems.TryGetValue(SkuKey(sku), out var viaHub)) items = viaHub;
+                else { rows[i] = Skip(inputs[i], sku, null, hubFailure ?? VideoReasons.NotInLedger); continue; }
+            }
             if (items.Count > 1) { rows[i] = Skip(inputs[i], sku, null, VideoReasons.MultipleSources); continue; }
             sources[i] = items[0];
         }
@@ -207,6 +218,42 @@ public sealed class VideoService
                 : Skip(inputs[i], sku, itemId, reason ?? VideoReasons.Partial);
         }
         return rows!;
+    }
+
+    /// <summary>SKU trượt sổ → tra Product Man trên Hub MỘT lần (mọi shop, mọi sheet: cùng catalog nên cùng SKU = cùng SP gốc). Trả theo khoá SKU: các itemId gốc khác nhau của SKU
+    /// (link → <see cref="HarvestSource.ItemIdOfKey"/> như exporter; link không ra id thì cột item_id; không ra gì thì bỏ dòng). SKU không có dòng nào KHÔNG có mặt trong kết quả (→ <see cref="VideoReasons.NotInLedger"/>).
+    /// Hub lỗi / quá <see cref="HubSkuLookupBudget"/>: <c>Failure</c> = lý do chung cho mọi SKU trượt sổ (<see cref="VideoReasons.HubUnreadable"/> / <see cref="VideoReasons.HubFetching"/>); KHÔNG ném (trừ khi bị huỷ).</summary>
+    private async Task<(Dictionary<string, List<long>> Items, string? Failure)> ResolveViaHubAsync(IReadOnlyList<string> missing, CancellationToken ct)
+    {
+        var result = new Dictionary<string, List<long>>(StringComparer.Ordinal);
+        if (_hubSkuLookup is null || missing.Count == 0) return (result, null);
+        string? failure = null;
+        IReadOnlyList<ProductSkuRow> found = [];
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ArmBudget(budget, HubSkuLookupBudget);
+        try { found = await _hubSkuLookup(missing, budget.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _log?.Invoke($"[video] tra {missing.Count} SKU trên Hub quá {HubSkuLookupBudget.TotalSeconds:0} giây — trả lý do thử lại.");
+            failure = VideoReasons.HubFetching;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log?.Invoke($"[video] không tra được {missing.Count} SKU trên Hub: {ex.Message}");
+            failure = VideoReasons.HubUnreadable;
+        }
+        if (failure is not null) return (result, failure);
+        foreach (var row in found ?? [])
+        {
+            var id = HarvestSource.ItemIdOfKey(HarvestItemKey.FromLink(row.Link))
+                     ?? (long.TryParse((row.ItemId ?? "").Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n > 0 ? n : (long?)null);
+            if (id is not { } itemId) continue;
+            var key = SkuKey(row.Sku ?? "");
+            if (key.Length == 0) continue;
+            if (!result.TryGetValue(key, out var ids)) result[key] = ids = [];
+            if (!ids.Contains(itemId)) ids.Add(itemId);
+        }
+        return (result, null);
     }
 
     private static VideoPlanRow Skip(VideoPlanInput input, string sku, long? itemId, string reason) =>

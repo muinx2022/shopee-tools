@@ -207,3 +207,32 @@ test("2c (popup): response có reloading:true → hiện chữ kết quả + 'Đ
     assert.notEqual(g.el("result").className, "bad");
   } finally { Date.now = realNow; g.restore(); }
 });
+
+// ───────── Vòng sửa sau phản biện (09/12/2026): ô gõ số của xoá SP theo yêu cầu app chỉ hiện khi kế hoạch KHÔNG một chạm ─────────
+test("popup xoá SP theo yêu cầu: kế hoạch một chạm ẩn ô gõ số và gửi planId; kế hoạch không một chạm hiện ô gõ, gửi kèm số gõ, gõ sai (typedMismatch) giữ panel", async () => {
+  const plan = (extra) => ({ ...IDLE, request: { state: "pending", count: 12, shopName: "s", shopId: 7, mode: "unsold" }, pending: { planId: "p1", text: "Xoá 12 SP?", ...extra } });
+  // một chạm
+  const one = await loadPopup((type, msg) => (type === "SELLER_DELLIVE_STATUS" ? plan({ oneClick: true }) : type === "SELLER_DELLIVE_CONFIRM" ? { ok: true, text: "✓ Đã xoá 12/12", sentTyped: msg.typed } : IDLE));
+  try {
+    assert.equal(one.el("dlPanel").hidden, false);
+    assert.equal(one.el("dlTyped").hidden, true);
+  } finally { one.restore(); }
+  // không một chạm: gõ sai → content trả typedMismatch → panel còn; gõ đúng → panel ẩn
+  let reply = { ok: false, typedMismatch: true, error: "gõ đúng số SP sẽ xoá (12)" };
+  const seen = [];
+  let consumed = false;   // sau khi xoá xong content không còn kế hoạch nào (như thật)
+  const typed = await loadPopup((type, msg) => { if (type === "SELLER_DELLIVE_STATUS") return consumed ? IDLE : plan({ oneClick: false }); if (type === "SELLER_DELLIVE_CONFIRM") { seen.push(msg); if (reply.ok) consumed = true; return reply; } return IDLE; });
+  try {
+    assert.equal(typed.el("dlTyped").hidden, false);
+    typed.el("dlTyped").value = "11";
+    await typed.click("dlGo");
+    assert.equal(seen[0].typed, "11");
+    assert.equal(seen[0].planId, "p1");
+    assert.equal(typed.el("dlPanel").hidden, false);                                  // gõ sai: panel còn để gõ lại
+    reply = { ok: true, text: "✓ Đã xoá 12/12" };
+    typed.el("dlTyped").value = "12";
+    await typed.click("dlGo");
+    assert.equal(seen[1].typed, "12");
+    assert.equal(typed.el("dlPanel").hidden, true);
+  } finally { typed.restore(); }
+});

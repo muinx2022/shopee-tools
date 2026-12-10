@@ -1,0 +1,440 @@
+// "QUẢN LÝ SP" — cổng điều khiển của app Suite qua window.postMessage (app-drive.js + dây nối trong content.js / background.js / app-config.js).
+// Khoá: chỉ cửa sổ xem của app (quietAuto + deleteCheck + appDriveKey trong app-config.json) nhận lệnh; sai / thiếu khoá = im lặng hoàn toàn.
+// Chạy: node --test "extensions/shopee-seller-sync/tests/app-drive.test.mjs"
+import test from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { createAppConfig, parseAppConfig, APP_DRIVE_KEY_RE } from "../app-config.js";
+import { readSrc } from "./read-src.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (f) => readSrc(path.join(ROOT, f));
+const CORE = read("sync-core.js");
+const DRIVE = read("app-drive.js");
+const CONTENT = read("content.js");
+const realSetTimeout = setTimeout;
+const tick = () => new Promise((r) => realSetTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+const ok = (data) => ({ code: 0, message: "succ", data });
+
+const KEY = "0123456789abcdef0123456789abcdef";
+// PHẢI bằng NGUYÊN VĂN những gì C# ghi (ProductManExtension.DungNoiDungCauHinh — test C# khoá cùng literal).
+const FILE_XEM = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, url: "https://api.example.com", token: "tok-app" });
+assert.equal(FILE_XEM, '{"source":"orders-app","quietAuto":true,"deleteCheck":true,"appDriveKey":"0123456789abcdef0123456789abcdef","url":"https://api.example.com","token":"tok-app"}');
+
+// ───────────────────────────── app-config.js ─────────────────────────────
+
+test("parseAppConfig: appDriveKey chỉ nhận chuỗi 16–128 ký tự [0-9a-f]; sai dạng ⇒ không có khoá; kết quả cũ không đổi hình dạng khi không có khoá", () => {
+  assert.equal(parseAppConfig(FILE_XEM).appDriveKey, KEY);
+  for (const bad of ["", "abc", "ZZZZZZZZZZZZZZZZZZZZ", "0123456789ABCDEF0123456789ABCDEF", "g".repeat(32), "a".repeat(129), 5, true, null, ["a".repeat(32)]]) {
+    const c = parseAppConfig(JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: bad }));
+    assert.equal("appDriveKey" in c, false, JSON.stringify(bad));
+  }
+  assert.ok(APP_DRIVE_KEY_RE.test("a".repeat(16)) && APP_DRIVE_KEY_RE.test("a".repeat(128)) && !APP_DRIVE_KEY_RE.test("a".repeat(15)) && !APP_DRIVE_KEY_RE.test("a".repeat(129)));
+});
+
+const cfgOf = (file) => createAppConfig({ readStored: async () => undefined, readAppFile: async () => file });
+
+test("createAppConfig.appDriveKey(): chỉ trả khoá khi CÙNG quietAuto + deleteCheck; làn check đơn (chỉ quietAuto) / Brave thường / không file ⇒ null; info() không lộ khoá", async () => {
+  assert.equal(await cfgOf(FILE_XEM).appDriveKey(), KEY);
+  const thieuDelete = JSON.stringify({ source: "orders-app", quietAuto: true, appDriveKey: KEY });
+  const thieuQuiet = JSON.stringify({ source: "orders-app", deleteCheck: true, appDriveKey: KEY });
+  const khongKhoa = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true });
+  for (const f of [thieuDelete, thieuQuiet, khongKhoa, null, "{ hỏng"]) assert.equal(await cfgOf(f).appDriveKey(), null, String(f));
+  assert.equal(JSON.stringify(await cfgOf(FILE_XEM).info()).includes(KEY), false);
+});
+
+test("background.js: SELLER_APP_MODE chỉ trả appDriveKey khi im lặng + deleteCheck; info()/HUB_INFO không đụng tới khoá", () => {
+  const bg = read("background.js");
+  const mode = bg.slice(bg.indexOf('case "SELLER_APP_MODE"'), bg.indexOf('case "HUB_TEST"'));
+  assert.ok(mode.includes("const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;"));
+  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey };"));
+});
+
+// ───────────────────────────── app-drive.js (đơn vị) ─────────────────────────────
+
+const loadDrive = () => {
+  const ctx = vm.createContext({ URL, JSON, Math, Date, Promise, String, Number, Object, Array });
+  ctx.globalThis = ctx;
+  vm.runInContext(DRIVE, ctx);
+  return ctx.__shopeeSellerAppDrive;
+};
+const Drive = loadDrive();
+
+/** Cửa sổ giả: ghi lại các tin postMessage trang nhận + cho phép "bắn" một tin tới listener. */
+const dungWin = () => {
+  const w = { listeners: [], posted: [], location: { origin: "https://banhang.shopee.vn" } };
+  w.addEventListener = (t, f) => { if (t === "message") w.listeners.push(f); };
+  w.postMessage = (m, o) => { w.posted.push({ m, o }); };
+  w.ban = async (data, source = w) => { for (const f of w.listeners) f({ data, source }); await settle(); };
+  return w;
+};
+const memStore = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); }, m }; };
+
+const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(), now } = {}) => {
+  const calls = [];
+  const o = {
+    url: () => "https://banhang.shopee.vn/portal/product/list/live/all?cnsc_shop_id=777",
+    text: () => "đang đọc",
+    run: async () => { calls.push("run"); return { ok: true, text: "Đã đồng bộ 10 SP" }; },
+    prepareVideo: async () => { calls.push("prepare"); return { ok: true, empty: false, text: "kế hoạch", summary: { count: 3 } }; },
+    livePlanId: () => "plan-1",
+    confirmVideo: async (planId, opt) => { calls.push(["confirm", planId, opt]); return { ok: true, started: true }; },
+    cancelVideo: () => { calls.push("cancel"); return { ok: true }; },
+    stopVideo: async () => { calls.push("stop"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
+    videoGet: async () => ({ active: false, report: null }),
+    ...ops,
+  };
+  const drive = Drive.create({ win, getKey: async () => key, ops: o, storage, ...(now ? { now } : {}) });
+  return { drive, win, calls, storage, ops: o };
+};
+const lenh = (cmd, extra = {}) => ({ __ssApp: true, id: "r" + Math.random().toString(36).slice(2), khoa: KEY, cmd, ...extra });
+const plain = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));   // vm tạo đối tượng khác realm: so sánh qua JSON
+const traLoi = (w, id) => plain(w.posted.find((p) => p.m.id === id)?.m);
+
+test("khoá: sai / thiếu khoá, không có khoá cấu hình, tin sai nguồn, tin lạ ⇒ IM LẶNG (không trả lời, không chạy gì)", async () => {
+  for (const [name, setup] of [
+    ["sai khoá", { key: KEY, msg: lenh("ping", { khoa: "f".repeat(32) }) }],
+    ["thiếu khoá", { key: KEY, msg: (() => { const m = lenh("ping"); delete m.khoa; return m; })() }],
+    ["không có khoá cấu hình (làn check đơn)", { key: null, msg: lenh("ping") }],
+    ["khoá cấu hình rỗng", { key: "", msg: lenh("ping", { khoa: "" }) }],
+    ["không phải tin app", { key: KEY, msg: { cmd: "ping", khoa: KEY, id: "x" } }],
+    ["id thiếu", { key: KEY, msg: (() => { const m = lenh("syncStart"); delete m.id; return m; })() }],
+    ["lệnh lạ", { key: KEY, msg: lenh("xoaHet") }],
+  ]) {
+    const t = dungDrive({ key: setup.key });
+    await t.win.ban(setup.msg);
+    assert.deepEqual(t.win.posted, [], name);
+    assert.deepEqual(t.calls, [], name);
+  }
+  const t = dungDrive();
+  await t.win.ban(lenh("syncStart"), { khac: "cửa sổ khác" });      // sai nguồn (source !== window)
+  assert.deepEqual(t.win.posted, []);
+  assert.deepEqual(t.calls, []);
+});
+
+test("ping trả shop_id của URL (cnsc_shop_id) hoặc null; đúng khoá thì trả lời ĐÚNG id, đích là origin Seller Centre", async () => {
+  const t = dungDrive();
+  const m = lenh("ping");
+  await t.win.ban(m);
+  assert.deepEqual(traLoi(t.win, m.id), { __ssAppReply: true, id: m.id, ok: true, shopId: "777" });
+  assert.equal(t.win.posted[0].o, "https://banhang.shopee.vn");
+  const t2 = dungDrive({ ops: { url: () => "https://banhang.shopee.vn/portal/shop" } });
+  const m2 = lenh("ping");
+  await t2.win.ban(m2);
+  assert.equal(traLoi(t2.win, m2.id).shopId, null);
+});
+
+test("syncStart: gọi run ĐÚNG một lần, trả ngay started; lượt hai khi đang chạy ⇒ busy; syncStatus chạy → xong (kèm kết quả); không có lượt nào ⇒ done:false", async () => {
+  let xong; const doi = new Promise((r) => { xong = r; });
+  const t = dungDrive({ ops: { run: async () => { await doi; return { ok: true, text: "Đã đồng bộ 12 SP" }; } } });
+  const s0 = lenh("syncStatus"); await t.win.ban(s0);
+  assert.deepEqual({ ...traLoi(t.win, s0.id) }, { __ssAppReply: true, id: s0.id, ok: true, running: false, done: false });
+
+  const a = lenh("syncStart"); await t.win.ban(a);
+  assert.deepEqual(traLoi(t.win, a.id), { __ssAppReply: true, id: a.id, ok: true, started: true });
+  const b = lenh("syncStart"); await t.win.ban(b);
+  assert.deepEqual(traLoi(t.win, b.id), { __ssAppReply: true, id: b.id, ok: false, reason: "busy" });
+  const s1 = lenh("syncStatus"); await t.win.ban(s1);
+  assert.equal(traLoi(t.win, s1.id).running, true);
+  assert.equal(traLoi(t.win, s1.id).text, "đang đọc");
+
+  xong(); await settle();
+  const s2 = lenh("syncStatus"); await t.win.ban(s2);
+  const r = traLoi(t.win, s2.id);
+  assert.equal(r.done, true); assert.equal(r.running, false); assert.equal(r.result.ok, true); assert.equal(r.result.text, "Đã đồng bộ 12 SP"); assert.equal(r.error, null);
+});
+
+test("syncStart: run báo lỗi / ném ⇒ syncStatus done kèm error; trạng thái SỐNG QUA TẢI LẠI (sessionStorage); lượt đang chạy mà trang đã nạp lại ⇒ coi là bị ngắt", async () => {
+  const storage = memStore();
+  const t = dungDrive({ storage, ops: { run: async () => ({ ok: false, error: "429 quá nhiều yêu cầu" }) } });
+  await t.win.ban(lenh("syncStart"));
+  const sau = dungDrive({ storage });                                     // "tải lại trang": instance mới, CÙNG storage
+  const s = lenh("syncStatus"); await sau.win.ban(s);
+  const r = traLoi(sau.win, s.id);
+  assert.deepEqual([r.done, r.result.ok, r.error], [true, false, "429 quá nhiều yêu cầu"]);
+
+  const th = dungDrive({ ops: { run: async () => { throw new Error("hỏng giữa chừng"); } } });
+  await th.win.ban(lenh("syncStart"));
+  const s2 = lenh("syncStatus"); await th.win.ban(s2);
+  assert.equal(traLoi(th.win, s2.id).error, "hỏng giữa chừng");
+
+  const treo = memStore();
+  const a = dungDrive({ storage: treo, ops: { run: () => new Promise(() => {}) } });
+  await a.win.ban(lenh("syncStart"));
+  const b = dungDrive({ storage: treo });
+  const s3 = lenh("syncStatus"); await b.win.ban(s3);
+  const r3 = traLoi(b.win, s3.id);
+  assert.deepEqual([r3.running, r3.done, r3.result.ok], [false, true, false]);
+  assert.match(r3.error, /tải lại/);
+  const m = lenh("syncStart"); await b.win.ban(m);               // instance mới được chạy lượt mới (không kẹt busy vĩnh viễn)
+  assert.equal(traLoi(b.win, m.id).started, true);
+});
+
+test("videoStart: lập kế hoạch rồi xác nhận với autoContinue:true (KHÔNG panel); trả ngay started; videoStatus bám trạng thái background (chạy → xong kèm báo cáo)", async () => {
+  let bg = { active: false, report: null };
+  const t = dungDrive({ ops: { videoGet: async () => bg } });
+  const a = lenh("videoStart"); await t.win.ban(a);
+  assert.deepEqual(traLoi(t.win, a.id), { __ssAppReply: true, id: a.id, ok: true, started: true });
+  assert.deepEqual(plain(t.calls), ["prepare", ["confirm", "plan-1", { autoContinue: true }]]);
+
+  bg = { active: true, phase: "working", index: 2, total: 9, text: "SP 3/9", stopping: false, chain: { batch: 2 } };
+  const s1 = lenh("videoStatus"); await t.win.ban(s1);
+  const r1 = traLoi(t.win, s1.id);
+  assert.deepEqual([r1.running, r1.done, r1.phase, r1.batch, r1.text], [true, false, "working", 2, "SP 3/9"]);
+
+  bg = { active: false, report: { text: "Đã gắn 80 / lỗi 2", attached: 80, failed: 2, skipped: 5, unverified: 1 } };
+  const s2 = lenh("videoStatus"); await t.win.ban(s2);
+  const r2 = traLoi(t.win, s2.id);
+  assert.deepEqual([r2.done, r2.success, r2.attached, r2.failed, r2.skipped, r2.unverified, r2.report], [true, true, 80, 2, 5, 1, "Đã gắn 80 / lỗi 2"]);
+});
+
+test("videoStart: kế hoạch RỖNG ⇒ nothing (không xác nhận); lỗi lập kế hoạch ⇒ failed kèm loai (no-app / rate-limit / login / captcha / other); xác nhận bị từ chối ⇒ failed", async () => {
+  const rong = dungDrive({ ops: { prepareVideo: async () => ({ ok: true, empty: true, text: "Không còn SP nào cần gắn video" }) } });
+  await rong.win.ban(lenh("videoStart"));
+  const s = lenh("videoStatus"); await rong.win.ban(s);
+  const r = traLoi(rong.win, s.id);
+  assert.deepEqual([r.done, r.success, r.nothing, r.report], [true, true, true, "Không còn SP nào cần gắn video"]);
+  assert.ok(!rong.calls.some((c) => Array.isArray(c) && c[0] === "confirm"));
+
+  for (const [error, loai] of [
+    ["Chưa mở app Shopee Upload / sai cổng (127.0.0.1:17890) — mở app rồi thử lại", "no-app"],
+    ["Shopee trả HTTP 429 quá nhiều yêu cầu", "rate-limit"],
+    ["phiên Shopee chưa đăng nhập", "login"],
+    ["rơi trang /verify/traffic", "captcha"],
+    ["lỗi lạ", "other"],
+  ]) {
+    const t = dungDrive({ ops: { prepareVideo: async () => ({ ok: false, error }) } });
+    await t.win.ban(lenh("videoStart"));
+    const q = lenh("videoStatus"); await t.win.ban(q);
+    const x = traLoi(t.win, q.id);
+    assert.deepEqual([x.done, x.success, x.reason, x.loai], [true, false, error, loai], error);
+  }
+  const tu = dungDrive({ ops: { confirmVideo: async () => ({ ok: false, error: "đang có việc khác chạy (khoá chung giữa các tab)" }) } });
+  await tu.win.ban(lenh("videoStart"));
+  const q = lenh("videoStatus"); await tu.win.ban(q);
+  assert.deepEqual([traLoi(tu.win, q.id).success, traLoi(tu.win, q.id).loai], [false, "other"]);
+});
+
+test("videoStart gửi lại khi đang lập kế hoạch ⇒ đã nhận (already); videoStop lúc đang lập kế hoạch ⇒ huỷ (cancelVideo) + failed; videoStop lúc lượt chạy ⇒ gọi stopVideo; background không trả lời ⇒ ok:false (tạm thời)", async () => {
+  let thaPrepare; const cho = new Promise((r) => { thaPrepare = r; });
+  const t = dungDrive({ ops: { prepareVideo: async () => { await cho; return { ok: true, empty: true, text: "x" }; } } });
+  await t.win.ban(lenh("videoStart"));
+  const b = lenh("videoStart"); await t.win.ban(b);
+  assert.deepEqual([traLoi(t.win, b.id).ok, traLoi(t.win, b.id).started, traLoi(t.win, b.id).already], [true, true, true]);   // gửi lại khi lượt của CHÍNH instance này đang chạy ⇒ đã nhận, không chạy đường ống thứ hai
+  const sp = lenh("videoStatus"); await t.win.ban(sp);
+  assert.deepEqual([traLoi(t.win, sp.id).running, traLoi(t.win, sp.id).phase], [true, "preparing"]);
+  const st = lenh("videoStop"); await t.win.ban(st);
+  assert.ok(t.calls.includes("cancel"));
+  assert.equal(traLoi(t.win, st.id).ok, true);
+  thaPrepare(); await settle();
+
+  const chay = dungDrive({ ops: { videoGet: async () => ({ active: true, phase: "working" }) } });
+  const st2 = lenh("videoStop"); await chay.win.ban(st2);
+  assert.ok(chay.calls.includes("stop"));
+  assert.equal(traLoi(chay.win, st2.id).text, "Đã nhận lệnh dừng");
+
+  const mat = dungDrive({ ops: { videoGet: async () => null } });
+  const q = lenh("videoStatus"); await mat.win.ban(q);
+  assert.equal(traLoi(mat.win, q.id).ok, false);
+});
+
+// ───────────────────────────── nối dây trong content.js (VM) ─────────────────────────────
+
+const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7" }) => {
+  const state = { sent: [], pushes: 0, posted: [], msgListeners: [], fetches: [], locks: 0 };
+  const els = new Map();
+  const mk = () => { const h = {}; return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
+  const root = { innerHTML: "", querySelector: (sel) => { if (!els.has(sel)) els.set(sel, mk()); return els.get(sel); } };
+  const host = { ...mk(), attachShadow: () => root };
+  const respond = (json) => ({ ok: true, status: 200, json: async () => json, text: async () => JSON.stringify(json) });
+  const fetchImpl = async (url) => {
+    const p = new URL(url).pathname;
+    state.fetches.push(p);
+    if (p === "/api/selleraccount/shop_info/") return respond(ok({ shop_id: 7, name: "shop7" }));
+    if (p.endsWith("/search_product_list")) return respond(ok({ products: [{ id: 1, name: "SP 1", parent_sku: "B1" }], page_info: { cursor: "", total: 1 } }));
+    if (p.endsWith("/get_draft_product_list")) return respond(ok({ products: [], page_info: { total: 0 } }));
+    throw new Error("URL lạ " + url);
+  };
+  const ctx = vm.createContext({
+    URL, Date, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, AbortController,
+    console: { log() {} },
+    setTimeout: (f, ms) => { if (ms >= 2_500 && !(ms >= 5_000 && ms <= 10_000)) return realSetTimeout(f, ms); f(); return 0; }, clearTimeout: () => {},
+    setInterval: () => 1, clearInterval: () => {},
+    fetch: (url) => fetchImpl(url),
+    navigator: { clipboard: { writeText: async () => {} } },
+    document: { body: host, createElement: () => host },
+    localStorage: { getItem: () => null }, sessionStorage: (() => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { m.set(k, v); }, removeItem: (k) => { m.delete(k); } }; })(),
+    location: { origin: "https://banhang.shopee.vn", pathname, search, hash: "", get href() { return this.origin + this.pathname + this.search; }, reload() {} },
+    chrome: {
+      runtime: {
+        sendMessage: async (msg) => {
+          state.sent.push(msg.type);
+          switch (msg.type) {
+            case "SELLER_APP_MODE": return mode();
+            case "SELLER_SYNC_COOKIES": return { cds: "cds-abc", shopUserId: "5" };
+            case "SELLER_LOCK_ACQUIRE": state.locks++; return { ok: true, token: "t1" };
+            case "SELLER_LOCK_HEARTBEAT": case "SELLER_LOCK_RELEASE": return { ok: true };
+            case "SELLER_SYNC_PUSH": state.pushes++; return { kind: "ok", response: { gone: 0, finalized: true } };
+            case "SELLER_VIDEO_HELLO": return { action: "none" };
+            case "SELLER_VIDEO_GET": return { active: false, report: null };
+            default: return { ok: true };
+          }
+        },
+        onMessage: { addListener: () => {} },
+      },
+    },
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  ctx.addEventListener = (t, f) => { if (t === "message") state.msgListeners.push(f); };
+  ctx.removeEventListener = () => {};
+  ctx.postMessage = (m, o) => { state.posted.push({ m, o }); };
+  vm.runInContext(CORE, ctx);
+  vm.runInContext(DRIVE, ctx);
+  vm.runInContext(CONTENT, ctx);
+  const g = vm.runInContext("globalThis", ctx);                          // `window` THẬT bên trong vm (khác sandbox `ctx`): content.js so ev.source với nó
+  const ban = async (data) => { for (const f of state.msgListeners) f({ data, source: g }); await settle(); };
+  return { state, ban };
+};
+const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey() }; };
+
+test("content.js (cửa sổ xem có khoá): ping + syncStart chạy Đồng bộ SP THẬT (đọc SP → đẩy Hub 1 lần), syncStatus báo xong; tin sai khoá không làm gì", async () => {
+  const c = loadContent({ mode: modeFile(FILE_XEM) });
+  await settle();
+  assert.equal(c.state.msgListeners.length, 1);
+  await c.ban({ __ssApp: true, id: "bad", khoa: "e".repeat(32), cmd: "syncStart" });
+  assert.deepEqual(c.state.posted, []);
+  assert.equal(c.state.pushes, 0);
+
+  await c.ban({ __ssApp: true, id: "p1", khoa: KEY, cmd: "ping" });
+  assert.deepEqual(plain(c.state.posted.at(-1)?.m), { __ssAppReply: true, id: "p1", ok: true, shopId: "7" });
+  await c.ban({ __ssApp: true, id: "s1", khoa: KEY, cmd: "syncStart" });
+  assert.equal(plain(c.state.posted.at(-1)?.m)?.started, true);
+  await settle();
+  await c.ban({ __ssApp: true, id: "s2", khoa: KEY, cmd: "syncStatus" });
+  const r = plain(c.state.posted.at(-1)?.m);
+  assert.deepEqual([r.done, r.result.ok], [true, true]);
+  assert.equal(c.state.pushes, 1, "đẩy Hub đúng một lần");
+});
+
+test("content.js: làn check đơn (chỉ quietAuto, KHÔNG deleteCheck / khoá) và Brave thường KHÔNG nhận lệnh window nào — kể cả tin mang đúng chuỗi khoá", async () => {
+  const laneChinh = JSON.stringify({ source: "orders-app", quietAuto: true, url: "https://api.example.com", token: "tok-app" });
+  const rieng = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true });
+  for (const file of [laneChinh, rieng, null]) {
+    const c = loadContent({ mode: modeFile(file) });
+    await settle();
+    await c.ban({ __ssApp: true, id: "x", khoa: KEY, cmd: "ping" });
+    await c.ban({ __ssApp: true, id: "y", khoa: KEY, cmd: "syncStart" });
+    assert.deepEqual(c.state.posted, [], String(file));
+    assert.equal(c.state.pushes, 0);
+    assert.equal(c.state.locks, 0);
+  }
+  // background cũ không trả appDriveKey / trả lỗi ⇒ cũng im lặng
+  for (const mode of [async () => ({ quiet: true, deleteCheck: true }), async () => ({ kind: "bad", reason: "x" })]) {
+    const c = loadContent({ mode });
+    await settle();
+    await c.ban({ __ssApp: true, id: "x", khoa: KEY, cmd: "ping" });
+    assert.deepEqual(c.state.posted, []);
+  }
+});
+
+test("nguồn: app-drive.js là classic script nạp TRƯỚC content.js; không dùng chrome.*, không fetch / XHR; manifest không thêm quyền", () => {
+  const code = DRIVE.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.doesNotMatch(code, /chrome\.|fetch\(|XMLHttpRequest|import |export /);
+  const m = JSON.parse(read("manifest.json"));
+  assert.deepEqual(m.content_scripts[0].js, ["sync-core.js", "app-drive.js", "content.js"]);
+  assert.deepEqual(m.host_permissions, ["https://banhang.shopee.vn/*", "https://api.schedra.net/*", "http://localhost/*", "http://127.0.0.1/*"]);
+  assert.equal("externally_connectable" in m, false);
+});
+
+// ───────────────────────────── vòng sửa sau phản biện ─────────────────────────────
+
+test("M2 classifyError: no-app CHỈ cho lỗi kết nối; app từ chối ⇒ other; lỗi Hub ⇒ hub; 429 / 401 của Hub hay app KHÔNG phải của Shopee; 429 của Shopee ⇒ rate-limit", () => {
+  for (const [text, loai] of [
+    ["Chưa mở app Shopee Upload / sai cổng (127.0.0.1:17890) — mở app rồi thử lại, hoặc kiểm cổng ở Cài đặt của extension", "no-app"],
+    ["App Shopee Upload từ chối kế hoạch video (HTTP 409)", "other"],
+    ["App Shopee Upload từ chối kế hoạch video (HTTP 400: bad)", "other"],
+    ["App Shopee Upload từ chối kế hoạch video (HTTP 429)", "other"],
+    ["App Shopee Upload từ chối token (HTTP 401) — token Hub của extension khác token của app", "other"],
+    ["Hub từ chối token (HTTP 401)", "hub"],
+    ["Hub từ chối token (HTTP 403)", "hub"],
+    ["Hub trả HTTP 429 quá tải", "hub"],
+    ["Shopee đang giới hạn tần suất (HTTP 429) — chờ vài phút rồi chạy lại phần còn lại", "rate-limit"],
+    ["Shopee trả HTTP 429", "rate-limit"],
+    ["Shopee trả HTTP 401", "login"],
+    ["phiên Shopee chưa đăng nhập", "login"],
+    ["rơi trang /verify/traffic", "captcha"],
+    ["lỗi lạ 4290 ở bước 429x", "other"],
+  ]) assert.equal(Drive.classifyError(text), loai, text);
+});
+
+test("M1 videoStatus: lượt xong mà báo cáo có interrupted / stopReason ⇒ success:false kèm reason + loai suy từ lý do; không có lý do ⇒ success:true", async () => {
+  for (const [rep, success, reason] of [
+    [{ text: "x", attached: 3, failed: 0, skipped: 0, stopReason: "đã dừng theo yêu cầu" }, false, "đã dừng theo yêu cầu"],
+    [{ text: "x", attached: 1, failed: 2, skipped: 0, interrupted: "tab bị đóng giữa lượt" }, false, "tab bị đóng giữa lượt"],
+    [{ text: "x", attached: 5, failed: 0, skipped: 0, interrupted: null, stopReason: null }, true, null],
+  ]) {
+    const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: rep }) } });
+    await t.win.ban(lenh("videoStart"));
+    const q = lenh("videoStatus"); await t.win.ban(q);
+    const x = traLoi(t.win, q.id);
+    assert.deepEqual([x.done, x.success, x.reason, x.attached], [true, success, reason, rep.attached]);
+    if (!success) assert.equal(x.loai, "other");
+  }
+  const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: { text: "x", attached: 0, failed: 1, stopReason: "Shopee đang giới hạn tần suất (HTTP 429)" } }) } });
+  await t.win.ban(lenh("videoStart"));
+  const q = lenh("videoStatus"); await t.win.ban(q);
+  assert.deepEqual([traLoi(t.win, q.id).success, traLoi(t.win, q.id).loai], [false, "rate-limit"]);
+});
+
+test("M1 slimReport (video-run.js) mang interrupted / stopReason (null khi không có) — popup không đổi hành vi", () => {
+  const src = read("video-run.js");
+  const m = src.match(/const slimReport = [^\n]+/);
+  assert.ok(m, "không thấy slimReport");
+  assert.ok(m[0].includes("interrupted: rep.interrupted ?? null") && m[0].includes("stopReason: rep.stopReason ?? null"));
+});
+
+test("L4: videoStart gửi lại khi pipeline CÙNG instance đang started / confirming ⇒ trả current state, không chạy pipeline thứ hai, không ghi đè trạng thái", async () => {
+  let thaConfirm; const cho = new Promise((r) => { thaConfirm = r; });
+  const t = dungDrive({ ops: { confirmVideo: async (id, o) => { t.calls.push(["confirm", id, o]); await cho; return { ok: true }; }, videoGet: async () => ({ active: true, phase: "working" }) } });
+  await t.win.ban(lenh("videoStart"));                       // đang confirming
+  const b = lenh("videoStart"); await t.win.ban(b);
+  assert.deepEqual([traLoi(t.win, b.id).ok, traLoi(t.win, b.id).already], [true, true]);
+  thaConfirm(); await settle();                              // → started
+  const c = lenh("videoStart"); await t.win.ban(c);
+  assert.deepEqual([traLoi(t.win, c.id).ok, traLoi(t.win, c.id).already], [true, true]);   // started + background còn active
+  assert.equal(t.calls.filter((x) => x === "prepare").length, 1);
+  assert.equal(t.calls.filter((x) => Array.isArray(x) && x[0] === "confirm").length, 1);
+  const q = lenh("videoStatus"); await t.win.ban(q);
+  assert.equal(traLoi(t.win, q.id).running, true);           // không bị failVideo ghi đè
+});
+
+test("L4: started nhưng background KHÔNG còn active (lượt trước đã xong) ⇒ videoStart là lượt MỚI (chạy pipeline lại)", async () => {
+  const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: null }) } });
+  await t.win.ban(lenh("videoStart")); await settle();       // started
+  await t.win.ban(lenh("videoStart")); await settle();
+  assert.equal(t.calls.filter((x) => x === "prepare").length, 2);
+});
+
+test("L2: videoStop tới TRƯỚC videoStart (không có lượt để dừng) ⇒ videoStart kế tiếp bị từ chối ĐÚNG MỘT lần; sau đó chạy bình thường", async () => {
+  const t = dungDrive({ ops: { stopVideo: async () => { t.calls.push("stop"); return { ok: false, text: "Không có lượt gắn video nào đang chạy." }; } } });
+  await t.win.ban(lenh("videoStop"));
+  const a = lenh("videoStart"); await t.win.ban(a);
+  assert.deepEqual([traLoi(t.win, a.id).ok, traLoi(t.win, a.id).reason], [false, "stopped"]);
+  assert.ok(!t.calls.includes("prepare"));
+  const b = lenh("videoStart"); await t.win.ban(b);
+  assert.deepEqual([traLoi(t.win, b.id).ok, traLoi(t.win, b.id).started], [true, true]);
+  assert.ok(t.calls.includes("prepare"));
+});
+
+test("L2: cờ dừng-trước hết hạn sau 30 giây (videoStart muộn không bị từ chối oan)", async () => {
+  const dong = { ms: 1_000_000 };
+  const t = dungDrive({ now: () => dong.ms, ops: { stopVideo: async () => ({ ok: false, text: "không có lượt" }) } });
+  await t.win.ban(lenh("videoStop"));
+  dong.ms += 31_000;
+  const a = lenh("videoStart"); await t.win.ban(a);
+  assert.deepEqual([traLoi(t.win, a.id).ok, traLoi(t.win, a.id).started], [true, true]);
+});

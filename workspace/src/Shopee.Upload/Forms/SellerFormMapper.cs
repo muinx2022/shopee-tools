@@ -55,7 +55,6 @@ public static class SellerFormMapper
             LengthCm = Num(d.LengthCm),
             WidthCm = Num(d.WidthCm),
             HeightCm = Num(d.HeightCm),
-            ProductsPerFile = Num(d.ProductsPerFile),
             DailyProductCap = Num(a.DailyProductCap),
             ImageKey = a.ImageKey ?? "",
             ShopeeShopId = a.ShopeeShopId is { } shopId ? shopId.ToString(CultureInfo.InvariantCulture) : "",
@@ -160,7 +159,6 @@ public static class SellerFormMapper
         a.Defaults.LengthCm = Int(f.LengthCm, pre + "dài (cm)", errors);
         a.Defaults.WidthCm = Int(f.WidthCm, pre + "rộng (cm)", errors);
         a.Defaults.HeightCm = Int(f.HeightCm, pre + "cao (cm)", errors);
-        a.Defaults.ProductsPerFile = Int(f.ProductsPerFile, pre + "số SP mỗi file", errors);
 
         a.Source ??= new SellerSource();
         a.Source.BigSellerAccount = f.BigSellerAccount.Trim();

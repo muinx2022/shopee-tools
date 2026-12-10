@@ -17,8 +17,9 @@ public sealed record MassUploadFile(string Path, IReadOnlyList<MassUploadFileEnt
 /// chép nguyên nội dung.</item>
 /// <item>Ghi theo MÃ CỘT ở dòng 1 (shop khác có bộ cột kênh khác). Cột có style số → <c>&lt;v&gt;</c>; còn lại inline
 /// string <c>xml:space="preserve"</c>, escape XML, bỏ ký tự điều khiển không hợp lệ.</item>
-/// <item>Chia file: ≤ N SP, ≤ 1000 dòng, file nén ≤ 3 MB (đo sau khi ghi, vượt thì bớt SP rồi ghi lại). Một SP không bao
-/// giờ bị tách qua 2 file.</item>
+/// <item>Chia file: trần quyết định là file nén ≤ 3 MB (<see cref="MassUploadLimits.MaxFileBytes"/>, đo sau khi ghi): file đầu ghi thử theo trần dòng an toàn
+/// <see cref="MassUploadLimits.MaxDataRowsPerFile"/> rồi bớt SP; các file sau đoán số SP theo bytes/dòng của file trước (~97% trần), file còn non thì thử gom thêm
+/// (tối đa vài lần ghi mỗi file). Một SP không bao giờ bị tách qua 2 file.</item>
 /// </list>
 /// Sheet bản nâng cao ~5 MB: xử lý tuyến tính bằng IndexOf, không regex trên cả chuỗi.
 /// </summary>
@@ -29,12 +30,11 @@ public static class MassUploadTemplateWriter
     /// nâng cao, thiếu cột bắt buộc, có mã cột bản mẫu không có, một SP một mình đã vượt giới hạn file, hoặc thư mục đích
     /// đã có file <c>&lt;prefix&gt;-NN.xlsx</c> (không bao giờ ghi đè).</summary>
     public static IReadOnlyList<MassUploadFile> WriteFiles(string templatePath, TemplateSchema schema,
-        IReadOnlyList<MassUploadProduct> products, string outputDirectory, string fileNamePrefix, int productsPerFile,
+        IReadOnlyList<MassUploadProduct> products, string outputDirectory, string fileNamePrefix,
         MassUploadLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(products);
-        if (productsPerFile <= 0) throw new ArgumentOutOfRangeException(nameof(productsPerFile));
         var lim = limits ?? MassUploadLimits.Default;
         Validate(schema, products, lim);
         if (products.Count == 0) return [];
@@ -50,40 +50,86 @@ public static class MassUploadTemplateWriter
                 $"Thư mục đích đã có file \"{existing}\" cùng tiền tố \"{fileNamePrefix}\" — không ghi đè");
         var files = new List<MassUploadFile>();
         var i = 0;
+        // Bytes / dòng của file xong ngay trước (nén không tuyến tính nhưng đủ để đoán lần ghi đầu của file sau).
+        double? bytesPerRow = null;
         while (i < products.Count)
         {
-            var take = 0;
-            var rows = 0;
-            while (i + take < products.Count && take < productsPerFile
-                   && rows + products[i + take].Rows.Count <= lim.MaxDataRowsPerFile)
-                rows += products[i + take++].Rows.Count;
+            // Số SP đầu tiên từ i mà tổng dòng ≤ maxRows (luôn ≥ 1: mỗi SP đã được Validate ≤ MaxDataRowsPerFile).
+            int TakeForRows(int cap)
+            {
+                var n = 0;
+                var r = 0;
+                while (i + n < products.Count && r + products[i + n].Rows.Count <= cap)
+                    r += products[i + n++].Rows.Count;
+                return Math.Max(1, n);
+            }
+            int RowsOf(int n) => products.Skip(i).Take(n).Sum(p => p.Rows.Count);
+
+            var maxRows = lim.MaxDataRowsPerFile;
+            if (bytesPerRow is { } bpr && bpr > 0)
+                maxRows = (int)Math.Clamp(TargetFill * lim.MaxFileBytes / bpr, 1, lim.MaxDataRowsPerFile);
+            var take = TakeForRows(maxRows);
 
             var path = Path.Combine(outputDirectory,
                 $"{fileNamePrefix}-{(files.Count + 1).ToString("00", CultureInfo.InvariantCulture)}.xlsx");
             if (File.Exists(path)) // có ai đó tạo chen giữa lượt
                 throw new InvalidOperationException($"File đích \"{path}\" đã tồn tại — không ghi đè");
+            var tooBig = int.MaxValue;   // số SP nhỏ nhất đã biết là vượt trần
+            MassUploadFile file;
             while (true)
             {
-                var file = WriteFile(template, schema, products.Skip(i).Take(take).ToList(), path);
-                if (file.SizeBytes <= lim.MaxFileBytes)
-                {
-                    files.Add(file);
-                    break;
-                }
+                file = WriteFile(template, schema, products.Skip(i).Take(take).ToList(), path);
+                if (file.SizeBytes <= lim.MaxFileBytes) break;
                 if (take == 1)
                 {
                     TryDelete(path);
                     throw new InvalidOperationException(
                         $"SP {products[i].ItemId} một mình đã ra file {file.SizeBytes} byte > {lim.MaxFileBytes}");
                 }
+                tooBig = take;
                 // Ước theo tỉ lệ kích cỡ (nén không tuyến tính nên vẫn đo lại), luôn bớt ít nhất 1 SP.
                 var estimate = (int)(take * (double)lim.MaxFileBytes / file.SizeBytes * 0.95);
                 take = Math.Clamp(estimate, 1, take - 1);
             }
+
+            // Còn non (< GrowBelow trần) mà còn SP: thử gom thêm, tối đa MaxGrowTries lần ghi thêm; ghi ra file phụ, vừa trần mới thay file
+            // cũ (không vừa → bỏ file phụ, giữ file cũ nên không phải ghi lại).
+            for (var g = 0; g < MaxGrowTries && i + take < products.Count && file.SizeBytes < GrowBelow * lim.MaxFileBytes; g++)
+            {
+                var wantRows = (int)Math.Min(RowsOf(take) * TargetFill * lim.MaxFileBytes / file.SizeBytes, lim.MaxDataRowsPerFile);
+                var grown = Math.Min(TakeForRows(Math.Max(wantRows, 1)), tooBig - 1);
+                if (grown <= take) break;
+                var tryPath = path + ".grow";
+                MassUploadFile cand;
+                try { cand = WriteFile(template, schema, products.Skip(i).Take(grown).ToList(), tryPath); }
+                catch { TryDelete(tryPath); throw; }
+                if (cand.SizeBytes <= lim.MaxFileBytes)
+                {
+                    File.Move(tryPath, path, overwrite: true);
+                    file = cand with { Path = path };
+                    take = grown;
+                }
+                else
+                {
+                    TryDelete(tryPath);
+                    tooBig = grown;
+                }
+            }
+            files.Add(file);
+            bytesPerRow = (double)file.SizeBytes / Math.Max(1, RowsOf(take));
             i += take;
         }
         return files;
     }
+
+    /// <summary>Mục tiêu lấp đầy file (so với <see cref="MassUploadLimits.MaxFileBytes"/>) khi đoán số SP cho lần ghi.</summary>
+    private const double TargetFill = 0.97;
+
+    /// <summary>File xong mà nhỏ hơn mức này (so với trần) và còn SP thì thử gom thêm.</summary>
+    private const double GrowBelow = 0.85;
+
+    /// <summary>Số lần ghi thêm tối đa cho mỗi file khi gom thêm SP.</summary>
+    private const int MaxGrowTries = 2;
 
     /// <summary>Ghi đúng các SP này vào MỘT file (không chia). Không kiểm 3 MB — <see cref="WriteFiles"/> lo.</summary>
     public static MassUploadFile WriteFile(byte[] template, TemplateSchema schema, IReadOnlyList<MassUploadProduct> products,
