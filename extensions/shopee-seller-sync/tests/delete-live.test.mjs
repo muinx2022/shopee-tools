@@ -125,13 +125,29 @@ const run = async (w, { typed, depsExtra } = {}) => {
 
 // ── Hàm thuần ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+test("parseDeletePending: autoDelete CHỈ true khi Hub gửi đúng boolean true (Hub cũ / chuỗi / số ⇒ false ⇒ app không tự xoá)", () => {
+  const base = { requestId: 5, shopId: 7, items: [{ itemId: 1, sku: "a", name: "b" }] };
+  assert.equal(core.parseDeletePending({ ...base, autoDelete: true }).autoDelete, true);
+  for (const v of [undefined, false, null, "true", 1, "yes", [], {}]) assert.equal(core.parseDeletePending({ ...base, autoDelete: v }).autoDelete, false, JSON.stringify(v));
+});
+
+test("buildFinalizeEmptyReport: chỉ yêu cầu autoDelete; verified:true, 0 đã xoá, notDeleted = attempted = id Hub còn cho phép; qua được normalizeDeleteResult", async () => {
+  const { normalizeDeleteResult } = await import("../hub-client.js");
+  const rep = core.buildFinalizeEmptyReport({ autoDelete: true, requestId: 9, shopId: 7, hubItemIds: [3, 4, 4, -1, 1.5, "x"] });
+  assert.deepEqual(plain(rep), { shopId: 7, requestId: 9, deletedItemIds: [], notDeletedItemIds: [3, 4], attemptedItemIds: [3, 4], verified: true, stopped: false, message: rep.message });
+  assert.doesNotThrow(() => normalizeDeleteResult({ type: "SELLER_DEL_REQ_RESULT", ...rep }));
+  assert.doesNotThrow(() => normalizeDeleteResult({ ...core.buildFinalizeEmptyReport({ autoDelete: true, requestId: 9, shopId: 7, hubItemIds: [] }) }));
+  for (const p of [null, {}, { autoDelete: false, requestId: 9, shopId: 7 }, { autoDelete: "true", requestId: 9, shopId: 7 }, { autoDelete: true, requestId: 0, shopId: 7 }, { autoDelete: true, requestId: 9, shopId: "7" }])
+    assert.equal(core.buildFinalizeEmptyReport(p), null, JSON.stringify(p));
+});
+
 test("parseDeletePending: nhận yêu cầu đúng hợp đồng (itemId > 2^31 vẫn nhận); sai dạng → ném, không đoán", () => {
   const good = core.parseDeletePending({
     requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90,
     items: [{ itemId: 46_522_336_894, sku: " B1 ", name: "Áo" }, { itemId: 46_522_336_879, sku: null, name: null }], excluded: [{ itemId: 9, reason: "sold-recently" }, { itemId: 10, reason: "too-new" }],
   });
   assert.deepEqual(plain(good), {
-    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90, mode: "unsold", confirmedCount: null,
+    requestId: 5, shopId: 7, createdAt: "2026-11-27T01:00:00Z", days: 90, mode: "unsold", confirmedCount: null, autoDelete: false,
     items: [{ id: 46_522_336_894, sku: "B1", name: "Áo" }, { id: 46_522_336_879, sku: null, name: null }], excluded: [{ id: 9, reason: "sold-recently" }, { id: 10, reason: "too-new" }],
   });
   const withItems = (items) => ({ requestId: 5, shopId: 7, items });

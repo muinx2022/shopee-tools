@@ -1837,7 +1837,7 @@
 
   /**
    * Kiểm yêu cầu xoá Hub trả (GET delete-requests/pending, 200). Sai dạng → ném SyncError (không đoán). itemId PHẢI là số nguyên dương an toàn (kiểu number), không trùng.
-   * Trả { requestId, shopId, createdAt, days, mode, confirmedCount (số nguyên dương | null), items: [{ id, sku, name }], excluded: [{ id, reason }] }. `mode` lạ → ném.
+   * Trả { requestId, shopId, createdAt, days, mode, confirmedCount (số nguyên dương | null), autoDelete (true CHỈ khi Hub gửi đúng `autoDelete:true` — client cũ / Hub cũ ⇒ false ⇒ app KHÔNG tự xoá), items: [{ id, sku, name }], excluded: [{ id, reason }] }. `mode` lạ → ném.
    */
   const parseDeletePending = (json) => {
     const bad = (why) => new SyncError(`Hub trả yêu cầu xoá sai dạng: ${why}`);
@@ -1860,7 +1860,7 @@
     }
     const excluded = Array.isArray(json.excluded)
       ? json.excluded.filter(isObj).map((e) => ({ id: toId(e.itemId), reason: typeof e.reason === "string" && e.reason ? e.reason : "?" })) : [];
-    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, days: toId(json.days), mode, confirmedCount: parseConfirmedCount(json.confirmedCount), items, excluded };
+    return { requestId, shopId, createdAt: typeof json.createdAt === "string" ? json.createdAt : null, days: toId(json.days), mode, confirmedCount: parseConfirmedCount(json.confirmedCount), autoDelete: json.autoDelete === true, items, excluded };
   };
 
   /** Hỏi Hub yêu cầu xoá `pending` của shop (deps.getPending(shopId) → { ok:true, none:true } | { ok:true, pending } | { ok:false, reason }). Hub không có yêu cầu → null.
@@ -1903,7 +1903,7 @@
   /**
    * Bước 1 của xoá SP đang bán: shop_info → hỏi Hub yêu cầu `pending` (shop lệch → từ chối) → đọc HẾT danh sách live → kế hoạch = Items của Hub ∩ live. Chưa xoá gì.
    * Trả { ok:true, none:true } (Hub không có yêu cầu) | { ok:true, empty:true, plan } (không SP nào còn đang bán để xoá) | { ok:true, plan } | { ok:false, error }.
-   * plan = { planId, requestId, shopId, shopName, createdAt, days, confirmedCount, oneClick (bool), oneClickWhy (lý do phải gõ lại số, null nếu oneClick), items: [{ id, sku, name }] (SẼ xoá), requested (Items + bị Hub loại), notLive (Items không còn đang bán),
+   * plan = { planId, requestId, shopId, shopName, createdAt, days, confirmedCount, autoDelete (bool, Hub opt-in tự xoá), hubItemIds (id Hub còn cho phép), oneClick (bool), oneClickWhy (lý do phải gõ lại số, null nếu oneClick), items: [{ id, sku, name }] (SẼ xoá), requested (Items + bị Hub loại), notLive (Items không còn đang bán),
    * excludedCount, excludedReasons, preview (≤ 5 SKU đầu sẽ xoá) }.
    */
   const prepareDeleteLive = async (deps) => {
@@ -1924,7 +1924,7 @@
         empty: items.length === 0,
         plan: {
           planId: newPlanId(), requestId: hub.requestId, shopId: shop.shopId, shopName: shop.name, createdAt: hub.createdAt, days: hub.days, mode: hub.mode, items,
-          confirmedCount: hub.confirmedCount, oneClick: oneClick.ok, oneClickWhy: oneClick.why,
+          confirmedCount: hub.confirmedCount, autoDelete: hub.autoDelete === true, hubItemIds: hub.items.map((i) => i.id), oneClick: oneClick.ok, oneClickWhy: oneClick.why,
           requested: hub.items.length + hub.excluded.length, notLive, excludedCount: hub.excluded.length, excludedReasons: groupReasons(hub.excluded),
           preview: items.slice(0, LIMITS.previewNames).map((i) => i.sku || i.name || `(id ${i.id})`),
         },
@@ -1932,6 +1932,20 @@
     } catch (e) {
       return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${e?.message || e}` };
     }
+  };
+
+  /**
+   * Nội dung báo Hub để CHỐT một yêu cầu TỰ XOÁ "không còn gì để xoá" (kế hoạch rỗng: SP không còn đang bán / Hub đã loại hết) — app khỏi thử lại vô hạn. Hàm thuần: p = kết quả
+   * `prepareDeleteLive` thể rỗng ({ autoDelete, requestId, shopId, hubItemIds }). CHỈ yêu cầu `autoDelete === true` (Hub opt-in); khác → null (không chốt). verified:true, 0 SP đã xoá;
+   * các SP Hub còn cho phép mà không còn đang bán → notDeleted (cũng nằm trong attempted, đúng luật của normalizeDeleteResult).
+   */
+  const buildFinalizeEmptyReport = (p) => {
+    if (!isObj(p) || p.autoDelete !== true || !Number.isSafeInteger(p.shopId) || p.shopId <= 0 || !Number.isSafeInteger(p.requestId) || p.requestId <= 0) return null;
+    const ids = [...new Set((Array.isArray(p.hubItemIds) ? p.hubItemIds : []).filter((n) => Number.isSafeInteger(n) && n > 0))];
+    return {
+      shopId: p.shopId, requestId: p.requestId, deletedItemIds: [], notDeletedItemIds: ids, attemptedItemIds: ids, verified: true, stopped: false,
+      message: "tự xoá: không còn SP nào đang bán / đủ điều kiện để xoá — app chốt yêu cầu",
+    };
   };
 
   /** Phản hồi API xoá SP đang bán: như deleteOutcome (HTTP 200 + code === 0 / error === 0), riêng 429 / 403 dùng câu báo của hiển thị bản nháp (cùng cầu nối). */
@@ -3023,7 +3037,7 @@
       idList, draftId, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,
-      parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
+      parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, buildFinalizeEmptyReport, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
       shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
       VIDEO_DUP_SKU_REASON, VIDEO_UNVERIFIED_REASON, verifyAfterSave, VIDEO, VIDEO_UI, VIDEO_SAVE_LABEL, VIDEO_LIST_URL, VIDEO_WATCH_PREFIX, VIDEO_WATCH_SKIP, VIDEO_LIVE_SAVE_SUFFIX, isSaveEventFor, videoSkuKey, normText, videoEditPath, videoEditUrl, videoUrlMatches, isVideoListUrl, isVideoJob, planVideoCandidates, matchVideoPlan,

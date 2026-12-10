@@ -27,6 +27,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     {
         _svc = services ?? throw new ArgumentNullException(nameof(services));
         _tepNhatKy = new XemLaneFileLog(_svc.ThuMucNhatKy);
+        CuaSoDoi += KhiCuaSoDoiXoaLive;   // tự xoá SP đang bán xếp hàng chờ cửa sổ list shop của người dùng đóng thì chạy khi nó đóng
     }
 
     /// <summary>Nhật ký bền theo ngày của làn Xem (<see cref="IXemLaneServices.ThuMucNhatKy"/>); không có thư mục = không ghi.</summary>
@@ -433,6 +434,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     {
         try
         {
+            ChoLuotXoaKhiThoat();   // đang giữa lượt xoá SP đang bán: huỷ + chờ CÓ HẠN extension báo kết thúc (kẻo SP đã xoá mà Hub không biết)
             HuyQuanLySp();
             if (NganXemDangDung) { DongCuaSoHoSoXem(); }
         }

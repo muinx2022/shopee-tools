@@ -437,4 +437,21 @@ public class HubClientSellerShopTests
 
         Assert.Empty(hub.Goi);
     }
+
+    [Fact]
+    public async Task CreateDeleteRequest_GuiAutoDeleteChiKhiYeuCau_ClientCuKhongCoTruong()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = _ => (200, """{"requestId":5,"shopId":9,"status":"pending","createdAt":"2026-12-11T00:00:00+00:00","days":0,"totalCount":1,"doneCount":0,"autoDelete":true}""");
+        using var client = Client(hub);
+
+        var info = await client.CreateSellerShopDeleteRequestAsync(9, [1], 0, "manual", confirmedCount: 1, mergeWithPending: false, autoDelete: true);
+        await client.CreateSellerShopDeleteRequestAsync(9, [1], 0, "manual", confirmedCount: 1);
+
+        Assert.True(info.AutoDelete);
+        using var d1 = System.Text.Json.JsonDocument.Parse(hub.Goi[0].Body);
+        Assert.True(d1.RootElement.GetProperty("autoDelete").GetBoolean());
+        using var d2 = System.Text.Json.JsonDocument.Parse(hub.Goi[1].Body);
+        Assert.True(!d2.RootElement.TryGetProperty("autoDelete", out var v) || v.ValueKind == System.Text.Json.JsonValueKind.Null);
+    }
 }

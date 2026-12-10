@@ -115,8 +115,7 @@ public sealed partial class XemLaneHost
     /// <summary>"Đóng list shop" của ribbon: đóng cửa sổ xem (Brave của list shop) và huỷ lượt tự động đang chạy nếu có (nó chạy NGAY trên cửa sổ đó nên không thể ở lại).</summary>
     public void DongListShop()
     {
-        HuyQuanLySp();
-        DongCuaSoHoSoXem();
+        DungCoChoXoaLive();   // đang giữa lượt xoá SP đang bán thì chờ extension báo kết thúc rồi mới đóng; còn lại đóng ngay
         Log(EmailCua(null), CauDaDongCuaSoXem);
     }
 
@@ -124,11 +123,7 @@ public sealed partial class XemLaneHost
     internal const string CauDaDongCuaSoXem = "Đã đóng cửa sổ list shop.";
 
     /// <summary>Nút "Dừng" của form: huỷ lượt qua đường đóng cửa sổ xem sẵn có (huỷ token + giết Brave của hồ sơ xem). Không đụng ngăn chính.</summary>
-    internal void DungQuanLySp()
-    {
-        HuyQuanLySp();
-        DongCuaSoHoSoXem();
-    }
+    internal void DungQuanLySp() => DungCoChoXoaLive();
 
     /// <summary>Nơi nhận câu tiến độ THẬT của lượt đang chạy (ribbon Product Man); null = không ai nghe.</summary>
     private Action<string>? _tienDoTuDong;
@@ -187,6 +182,7 @@ public sealed partial class XemLaneHost
         var email = acc.Email;
         var ten = viec.TenViec();
         vm.BatDau(viec, _svc.Results.GetShops(accountId).Count);
+        _viecDangChay = viec;
         Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.");
 
         string? cauCuoi = null;
@@ -234,13 +230,14 @@ public sealed partial class XemLaneHost
                         {
                             vm.CapNhatTienDo(p);
                             try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
-                            if (viec == ViecQuanLySp.XoaSpDangBan) { BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false); }
+                            if (viec == ViecQuanLySp.XoaSpDangBan) { _xoaLiveDaCoTienDo = true; BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false); }
                         };
                     Action<KetQuaQuanLySpMotShop> baoShop =
                         mot =>
                         {
                             vm.GhiKetQuaShop(viec, mot);
                             Log(email, $"[Tự động Product Man] {mot.ShopName}: " + (mot.Ok ? "xong — " : "LỖI — ") + mot.TomTat);
+                            if (viec == ViecQuanLySp.XoaSpDangBan) { try { _khiXongShopXoaLive?.Invoke(mot); } catch { /* ghi nhận kết quả là phụ */ } }
                         };
                     // Đã đọc chắc shop_info của shop vừa mở ⇒ ghi account_shops.sp_shop_id (cho đúng dòng picker; không bao giờ rỗng).
                     Action<ShopListItem, string, string?> baoXacMinh =
@@ -280,6 +277,7 @@ public sealed partial class XemLaneHost
                 try { DongCuaSoHoSoXem(); } catch { /* đóng là best-effort */ }
             }
             if (ReferenceEquals(_quanLySpCts, cts)) { _quanLySpCts = null; _quanLySpAccountId = null; }
+            _viecDangChay = null;
             var biDung = cts.IsCancellationRequested;
             _luotCuoiBiDung = biDung;
             vm.KetThuc(cauCuoi);

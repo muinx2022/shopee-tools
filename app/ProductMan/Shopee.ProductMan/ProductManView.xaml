@@ -742,6 +742,9 @@
                                        Visibility="{Binding DeleteRouteLine, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" AutomationProperties.Name="Cách xoá yêu cầu" />
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding AutoXoaText}"
                                        Visibility="{Binding HasAutoXoaText, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Trạng thái tự xoá" />
+                            <Button HorizontalAlignment="Left" Margin="0,4,0,0" Padding="10,2" Content="Chạy lại tự xoá" Command="{Binding ChayLaiTuXoaCommand}"
+                                    Visibility="{Binding ShowChayLaiTuXoa, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Chạy lại tự xoá"
+                                    ToolTip="Bỏ dấu Dừng / số lần lỗi của yêu cầu này và để app tự xoá lại (cửa sổ list shop của bạn đang mở thì app hỏi trước khi đóng)." />
                             <Button HorizontalAlignment="Left" Margin="0,4,0,0" Padding="10,2" Content="Mở shop để xoá" Command="{Binding OpenShopForDeleteCommand}"
                                     Visibility="{Binding ShowOpenShopForDelete, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Mở shop để xoá"
                                     ToolTip="Nhờ app check đơn mở shop rồi chuyển tới danh sách SP đang bán; extension tự kiểm và chuẩn bị xoá — bạn tự bấm xoá." />

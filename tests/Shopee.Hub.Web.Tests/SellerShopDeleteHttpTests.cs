@@ -650,29 +650,7 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
     }
 
     [PgFact]
-    public async Task PendingDeleteRequests_LietKeMoiYeuCauPending_BoYeuCauDaHuy_VaKhongHetHan()
-    {
-        var (c, shop, _) = await ShopMau();
-        var a = await Info(await Tao(c, shop, 30, 1, 3));
-        await using (var conn = await _app.MoDbAsync())
-        {
-            await using var cmd = new NpgsqlCommand("UPDATE seller_shop_delete_requests SET created_at = now() - interval '48 hours' WHERE id = $1", conn);
-            cmd.Parameters.AddWithValue(a.RequestId);
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        var res = await c.GetAsync(HubRoutes.SellerShopPendingDeleteRequests);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        var ds = (await res.Content.ReadFromJsonAsync<SellerShopPendingDeleteListResponse>())!.Requests;
-        Assert.Contains(ds, r => r.RequestId == a.RequestId && r.ShopId == shop && r.Status == SellerShopDeleteStatuses.Pending);
-
-        Assert.Equal(HttpStatusCode.OK, (await c.DeleteAsync(Url(shop, $"/delete-requests/{a.RequestId}"))).StatusCode);
-        var sau = (await (await c.GetAsync(HubRoutes.SellerShopPendingDeleteRequests)).Content.ReadFromJsonAsync<SellerShopPendingDeleteListResponse>())!.Requests;
-        Assert.DoesNotContain(sau, r => r.RequestId == a.RequestId);
-    }
-
-    [PgFact]
-    public async Task S5_GetCurrent_YeuCauCu_KhongTuHetHan_VanPending()
+    public async Task S5_GetCurrent_YeuCauQuaHan_ChiGoiCurrent_TuCancelledKemLyDo()
     {
         var (c, shop, _) = await ShopMau();
         var a = await Info(await Tao(c, shop, 30, 1, 3));
@@ -683,13 +661,13 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
             await cmd.ExecuteNonQueryAsync();
         }
 
-        // 2026-12-11: yêu cầu xoá KHÔNG còn tự hết hạn sau 24 giờ — chỉ huỷ / xoá xong mới đổi trạng thái.
+        // CHỈ gọi current (không pending / create / cancel): extension kiểm requestId + status trước MỖI lô bằng route này, nên nó phải tự đưa yêu cầu quá hạn về cancelled.
         var cur = await Info(await c.GetAsync(Url(shop, "/delete-requests/current")));
 
         Assert.Equal(a.RequestId, cur.RequestId);
-        Assert.Equal(SellerShopDeleteStatuses.Pending, cur.Status);
-        Assert.Null(cur.FinishedAt);
-        Assert.Equal("pending", (string)(await Dem2("SELECT status FROM seller_shop_delete_requests WHERE id = $1", a.RequestId))!);
+        Assert.Equal((SellerShopDeleteStatuses.Cancelled, "hết hạn sau 24 giờ"), (cur.Status, cur.Message));
+        Assert.NotNull(cur.FinishedAt);
+        Assert.Equal("cancelled", (string)(await Dem2("SELECT status FROM seller_shop_delete_requests WHERE id = $1", a.RequestId))!);
     }
 
     [PgFact]
@@ -762,10 +740,12 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
             await cmd.ExecuteNonQueryAsync();
         }
         var pen = await c.GetAsync(Url(shop, "/delete-requests/pending"));
-        Assert.Equal(HttpStatusCode.OK, pen.StatusCode);                                                        // không hết hạn: extension vẫn lấy được yêu cầu
+        Assert.Equal(HttpStatusCode.NotFound, pen.StatusCode);
+        Assert.Equal("no-pending-delete-request", await Loi(pen));
         var cur = await Info(await c.GetAsync(Url(shop, "/delete-requests/current")));
-        Assert.Equal(SellerShopDeleteStatuses.Pending, cur.Status);
-        Assert.Equal(HttpStatusCode.OK, (await c.DeleteAsync(Url(shop, $"/delete-requests/{a.RequestId}"))).StatusCode);   // vẫn huỷ tay được
+        Assert.Equal((SellerShopDeleteStatuses.Cancelled, "hết hạn sau 24 giờ"), (cur.Status, cur.Message));
+        Assert.NotNull(cur.FinishedAt);
+        Assert.Equal(HttpStatusCode.Conflict, (await c.DeleteAsync(Url(shop, $"/delete-requests/{a.RequestId}"))).StatusCode);   // đã hết hạn: không huỷ được nữa
         Assert.Equal(HttpStatusCode.OK, (await Tao(c, shop, 30, 1, 3)).StatusCode);                                             // tạo mới bình thường
     }
 
@@ -1213,16 +1193,16 @@ INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku) SELECT i
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync(Url(shop, "/delete-requests/pending"))).StatusCode);
         Assert.Equal(SellerShopDeleteStatuses.Pending, (await Info(await c.GetAsync(Url(shop, "/delete-requests/current")))).Status);
 
-        await using (var conn = await _app.MoDbAsync())                                                         // không còn hạn 24 giờ cho manual
+        await using (var conn = await _app.MoDbAsync())                                                         // hạn 24 giờ vẫn áp cho manual
         {
             await using var cmd = new NpgsqlCommand("UPDATE seller_shop_delete_requests SET created_at = now() - interval '24 hours 1 minute' WHERE id = $1", conn);
             cmd.Parameters.AddWithValue(info.RequestId);
             await cmd.ExecuteNonQueryAsync();
         }
         var het = await c.GetAsync(Url(shop, "/delete-requests/pending"));
-        Assert.Equal(HttpStatusCode.OK, het.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, het.StatusCode);
         var cur = await Info(await c.GetAsync(Url(shop, "/delete-requests/current")));
-        Assert.Equal((SellerShopDeleteStatuses.Pending, SellerShopDeleteModes.Manual), (cur.Status, cur.Mode));
+        Assert.Equal((SellerShopDeleteStatuses.Cancelled, "hết hạn sau 24 giờ", SellerShopDeleteModes.Manual), (cur.Status, cur.Message, cur.Mode));
     }
 
     [PgFact]

@@ -149,6 +149,7 @@ public sealed class ProductManModule
             store,
             ui: action => _dispatcher.BeginInvoke(action),
             confirm: message => MessageBox.Show(message, "Shopee Product Man", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes,
+            confirmMacDinhKhong: message => MessageBox.Show(message, "Shopee Product Man", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes,
             export: export,
             showBrowserFeatures: false,
             shopeeShops: new ShopeeShopsService(_o.Hub, xem, log),

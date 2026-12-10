@@ -306,6 +306,11 @@ ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_type     tex
 ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_kind     text;
 ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_reason   text;
 ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_deadline timestamptz;"),
+        // Tự xoá SP đang bán theo yêu cầu (2026-12-11, vòng sửa phản biện): auto_delete = Product Man MỚI gửi `autoDelete:true` khi tạo yêu cầu (đã gõ số xác nhận) ⇒ app được TỰ xoá yêu cầu này
+        // và yêu cầu không hết hạn 24 giờ. Client cũ không gửi ⇒ false ⇒ KHÔNG bao giờ tự xoá + vẫn hết hạn 24 giờ như trước. Mặc định false cho mọi dòng cũ (yêu cầu đang nằm trên Hub không đột nhiên bị app tự xoá).
+        // Chỉ thêm cột nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (18, @"
+ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS auto_delete boolean NOT NULL DEFAULT false;"),
     };
 
     /// <summary>Version lớn nhất trong danh sách migration (test so với đây thay vì số cứng).</summary>

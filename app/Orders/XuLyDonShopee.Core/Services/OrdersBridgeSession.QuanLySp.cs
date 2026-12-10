@@ -357,6 +357,7 @@ public sealed partial class OrdersBridgeSession
         string? dungCaLuot = null;
         var boQuaDongTab = false;
         var daGuiLenh = false;
+        TaskCompletionSource<string?>? tcsLuot = null;   // tcs của lệnh sellerApp đang chờ (để Dừng lượt xoá SP đang bán chờ gói "đã dừng" của extension)
         KetCucMotShopQlsp Xong() => new(mot!, loai, dungCaLuot, boQuaDongTab);
         KetCucMotShopQlsp Captcha(string tomTat, string lyDo)
         {
@@ -416,6 +417,7 @@ public sealed partial class OrdersBridgeSession
             if (!boQuaShop)
             {
                 var tcs = _channel.ArmSellerApp(token);
+                tcsLuot = tcs;
                 // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với tab (ping) và app-drive.js đối chiếu lần nữa với cnsc_shop_id trước khi xoá (một lần / shop).
                 object lenh = shopIdDaXacMinh is null
                     ? new { action = "sellerApp", token, viec = viecGoi, khoa }
@@ -436,7 +438,13 @@ public sealed partial class OrdersBridgeSession
         }
         catch (OperationCanceledException)
         {
-            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            if (daGuiLenh)
+            {
+                await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false);
+                // XOÁ SP ĐANG BÁN (không hoàn tác; lô dở + báo Hub chạy trong trang): chờ extension báo lượt xoá KẾT THÚC (gói "đã dừng") tối đa HanChoDungXoaLive TRƯỚC khi để tầng App giết Brave —
+                // giết ngay thì lô đang gửi dở không kịp báo Hub (SP đã xoá mà Hub không biết).
+                if (viec == ViecQuanLySp.XoaSpDangBan && tcsLuot is not null) { await ChoLuotXoaDungXongAsync(tcsLuot, dem).ConfigureAwait(false); }
+            }
             throw;
         }
         catch (ExtensionKhongNhanLenhException ex)
@@ -643,6 +651,21 @@ public sealed partial class OrdersBridgeSession
         {
             return new KetQuaQuanLySpMotShop(shopLogin, shopName, false, "extension trả kết quả không đọc được");
         }
+    }
+
+    /// <summary>Hạn chờ extension báo lượt <b>xoá SP đang bán</b> kết thúc sau khi Dừng (lô dở xong + đã báo Hub) trước khi tầng App đóng Brave. Extension chờ tối đa 60 giây (<c>choDungXoaLiveMs</c>) rồi báo gói; hạn này dài hơn một chút.</summary>
+    internal static TimeSpan HanChoDungXoaLive { get; set; } = TimeSpan.FromSeconds(70);
+
+    /// <summary>Chờ gói kết quả sau Dừng (best-effort, không ném); quá hạn thì thôi — Brave sẽ bị đóng.</summary>
+    private async Task ChoLuotXoaDungXongAsync(TaskCompletionSource<string?> tcs, string dem)
+    {
+        try
+        {
+            L($"{dem}: đã dừng — chờ extension báo lượt xoá kết thúc (tối đa {HanChoDungXoaLive.TotalSeconds:0}s) rồi mới đóng cửa sổ...");
+            var xong = await Task.WhenAny(tcs.Task, Task.Delay(HanChoDungXoaLive)).ConfigureAwait(false);
+            L(ReferenceEquals(xong, tcs.Task) ? $"{dem}: extension báo lượt xoá đã kết thúc." : $"{dem}: hết hạn chờ — đóng cửa sổ (yêu cầu giữ trên Hub để xác nhận / làm tiếp).");
+        }
+        catch { /* best-effort */ }
     }
 
     /// <summary>Gửi <c>sellerAppStop</c> (không token = lượt hiện tại của shop đang chạy). Best-effort, không ném, không chờ nối lại lâu.</summary>

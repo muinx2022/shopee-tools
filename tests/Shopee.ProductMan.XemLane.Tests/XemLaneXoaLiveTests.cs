@@ -140,7 +140,7 @@ public class XemLaneXoaLiveTests
     }
 
     [Fact]
-    public async Task NguoiDungDung_BoHang_TamDungNhipNen30Phut_YeuCauMoiXoaTamDung()
+    public async Task NguoiDungDung_BoHang_DauDungTheoYeuCau_NhipNenBoQua_YeuCauMoiXoaDau()
     {
         using var rig = new Rig();
         rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
@@ -162,9 +162,11 @@ public class XemLaneXoaLiveTests
         rig.Gio += TimeSpan.FromMinutes(10);
         var nen = rig.Host.RequestAutoDeleteLive([Muc(5)], false);
         Assert.Equal(AutoDeleteLiveState.Nothing, nen.State);
-        Assert.Contains("tạm dừng", nen.Message);
+        Assert.True(nen.Blocked);
+        Assert.Contains("bạn đã Dừng", nen.Message);
+        Assert.True(rig.Host.TrangThaiYeuCauXoa(-5)!.NguoiDungDung);
         rig.Host.ThanXoaSpDangBan = (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) => { rig.MucTieu.Add(mucTieu); return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, null)); };
-        var moi = rig.Host.RequestAutoDeleteLive([Muc(5)], true);          // người dùng tạo yêu cầu mới ⇒ bỏ tạm dừng
+        var moi = rig.Host.RequestAutoDeleteLive([Muc(5)], true);          // người dùng tạo/gộp/"Chạy lại" ⇒ bỏ dấu Dừng
         Assert.Equal(AutoDeleteLiveState.Started, moi.State);
         await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
     }
@@ -202,5 +204,151 @@ public class XemLaneXoaLiveTests
         IAutoProductMan hopDong = rig.Host;
         var ack = hopDong.RequestAutoDeleteLive([Muc(5)], true);
         Assert.Equal(AutoDeleteLiveState.Started, ack.State);
+    }
+
+    private static AutoDeleteLiveTarget MucYc(long shop, long req, int n = 3) => new(shop, null, null, "Shop " + shop, req, n);
+
+    private static void ThanLoi(Rig rig, List<string>? log = null)
+    {
+        rig.Host.ThanXoaSpDangBan = (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) =>
+        {
+            rig.MucTieu.Add(mucTieu);
+            phien.Process = rig.R.TaoCuaSo().TienTrinh;
+            foreach (var l in mucTieu.Keys) { khiXong(new KetQuaQuanLySpMotShop(l, "S", false, "✗ lỗi giả")); }
+            return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, null));
+        };
+    }
+
+    [StaFact]
+    public async Task NhipNen_KhongDongCuaSoListShopCuaNguoiDung_XepHangChayKhiCuaSoDong()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        var cs = rig.R.TaoCuaSo();
+        rig.Host.ThanMoListShop = (phien, _, _) => { phien.Process = cs.TienTrinh; return Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, null)); };
+        await rig.Host.MoListShopChoTaiKhoanAsync(id, null);
+        Assert.True(rig.Host.CuaSoHoSoXemDangMo);
+
+        var ack = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], userInitiated: false);
+
+        Assert.Equal(AutoDeleteLiveState.Queued, ack.State);
+        Assert.True(cs.Song);                                   // cửa sổ của người dùng KHÔNG bị giết
+        Assert.True(rig.Host.CuaSoHoSoXemDangMo);
+        Assert.Empty(rig.MucTieu);
+        Assert.Equal(1, rig.Host.SoMucHangXoaLive);
+
+        rig.Host.DongListShop();                                // người dùng đóng cửa sổ ⇒ CuaSoDoi ⇒ chạy
+        await XemRig.ChoAsync(() => rig.MucTieu.Count == 1 && !rig.Host.DangXoaSpTuDong);
+        Assert.Equal("5", rig.MucTieu[0]["shop.mot"]);
+    }
+
+    [StaFact]
+    public async Task NguoiDungDongYDongCuaSo_ChayNgay_KhongDongYThiXepHang()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        var cs = rig.R.TaoCuaSo();
+        rig.Host.ThanMoListShop = (phien, _, _) => { phien.Process = cs.TienTrinh; return Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, null)); };
+        await rig.Host.MoListShopChoTaiKhoanAsync(id, null);
+
+        var khong = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], userInitiated: true, dongCuaSoDangMo: false);
+        Assert.Equal(AutoDeleteLiveState.Queued, khong.State);
+        Assert.True(cs.Song);
+
+        var co = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], userInitiated: true, dongCuaSoDangMo: true);
+        Assert.Equal(AutoDeleteLiveState.Started, co.State);
+        await XemRig.ChoAsync(() => rig.MucTieu.Count == 1 && !rig.Host.DangXoaSpTuDong);
+    }
+
+    [Fact]
+    public async Task LoiLienTiep_LuiNhipTheoYeuCau_DungSau5Lan_ChayLaiXoaDau_LuuBenQuaHostMoi()
+    {
+        using var rig = new Rig();
+        rig.R.Svc.ThuMucTrangThai = rig.R.Svc.BaseDir;
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        ThanLoi(rig);
+        for (var n = 1; n <= XemLaneHost.XoaLiveSoLanToiDa; n++)
+        {
+            var ack = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], userInitiated: n == 1);
+            Assert.Equal(AutoDeleteLiveState.Started, ack.State);
+            await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+            Assert.Equal(n, rig.Host.TrangThaiYeuCauXoa(11)!.SoLanLoi);
+            var giua = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], false);   // đang lùi nhịp
+            Assert.Equal(AutoDeleteLiveState.Nothing, giua.State);
+            rig.Gio += XemLaneHost.LuiNhipXoaLive(n) + TimeSpan.FromSeconds(1);
+        }
+        Assert.Equal(TimeSpan.FromMinutes(30), XemLaneHost.LuiNhipXoaLive(1));
+        Assert.Equal(TimeSpan.FromHours(6), XemLaneHost.LuiNhipXoaLive(9));
+        var chan = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], false);
+        Assert.Equal(AutoDeleteLiveState.Nothing, chan.State);
+        Assert.True(chan.Blocked);
+        Assert.Contains("Mở shop để xoá", chan.Message);
+        Assert.Contains("Huỷ yêu cầu", chan.Message);
+        Assert.Equal(XemLaneHost.XoaLiveSoLanToiDa, rig.MucTieu.Count);
+
+        using var host2 = new XemLaneHost(rig.R.Svc) { GioXoaLive = () => rig.Gio };   // khởi động lại app: trạng thái còn
+        var sau = host2.RequestAutoDeleteLive([MucYc(5, 11)], false);
+        Assert.True(sau.Blocked);
+        var yeuCauMoi = rig.Host.RequestAutoDeleteLive([MucYc(5, 12)], false);        // yêu cầu mới (requestId mới) ⇒ làm lại
+        Assert.Equal(AutoDeleteLiveState.Started, yeuCauMoi.State);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+    }
+
+    [Fact]
+    public async Task ChayLai_NguoiDungBamUserInitiated_XoaDauDungVaSoLanLoi()
+    {
+        using var rig = new Rig();
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        ThanLoi(rig);
+        rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], true);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+        Assert.Equal(1, rig.Host.TrangThaiYeuCauXoa(11)!.SoLanLoi);
+        var chayLai = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], true);
+        Assert.Equal(AutoDeleteLiveState.Started, chayLai.State);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+        Assert.Equal(1, rig.Host.TrangThaiYeuCauXoa(11)!.SoLanLoi);   // đếm lại từ 0 rồi lỗi lần 1
+    }
+
+    [Fact]
+    public async Task DungViecKhac_KhongTamDungTuXoa_ChiBoLuotHangHienTai()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        rig.R.Chon(id);
+        var vao = new TaskCompletionSource();
+        rig.Host.ThanQuanLySp = async (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
+        {
+            phien.Process = rig.R.TaoCuaSo().TienTrinh;
+            vao.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return null!;
+        };
+        var dongBo = rig.Host.ChayTuDongAsync(id, ViecQuanLySp.DongBo);
+        await vao.Task;
+        rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], true);
+        Assert.Equal(1, rig.Host.SoMucHangXoaLive);
+
+        rig.Host.DungQuanLySp();
+        await dongBo;
+        await XemRig.ChoAsync(() => rig.Host.SoMucHangXoaLive == 0);
+
+        Assert.Null(rig.Host.TrangThaiYeuCauXoa(11));            // KHÔNG đánh dấu Dừng cho yêu cầu chưa chạy
+        var nen = rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], false);   // nhịp nền kế tiếp nạp lại ngay
+        Assert.Equal(AutoDeleteLiveState.Started, nen.State);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+    }
+
+    [Fact]
+    public async Task HaiShopCungNhanPicker_ShopSauXepLaiChoLuotSau_KhongDanhDauDaThu()
+    {
+        using var rig = new Rig();
+        var a = rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        rig.R.Svc.Results.UpsertShops(a, [new ShopListItem("5", "Một", "shop.mot"), new ShopListItem("6", "Hai", "shop.mot")], ghiShopId: true);
+
+        rig.Host.RequestAutoDeleteLive([MucYc(5, 11), MucYc(6, 12)], true);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+
+        Assert.True(rig.MucTieu.Count >= 1);
+        Assert.Null(rig.Host.TrangThaiYeuCauXoa(12)?.ThuLaiTu);   // shop bị hoãn không bị ghi "đã thử"
     }
 }

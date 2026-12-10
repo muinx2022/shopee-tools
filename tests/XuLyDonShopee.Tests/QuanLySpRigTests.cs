@@ -367,6 +367,42 @@ public class QuanLySpRigTests
     [Fact]
     public async Task XoaSpDangBan_Huy_GuiSellerAppStopMangViecDeleteLive()
     {
+        var hanCu = OrdersBridgeSession.HanChoDungXoaLive;
+        OrdersBridgeSession.HanChoDungXoaLive = TimeSpan.FromMilliseconds(300);   // không ngồi chờ 70 giây thật
+        try { await XoaSpDangBanHuyCore(); }
+        finally { OrdersBridgeSession.HanChoDungXoaLive = hanCu; }
+    }
+
+    [Fact]
+    public async Task XoaSpDangBan_Huy_ChoExtensionBaoLuotXoaKetThucRoiMoiThoat_ChoToiDaHanChoDung()
+    {
+        var hanCu = OrdersBridgeSession.HanChoDungXoaLive;
+        OrdersBridgeSession.HanChoDungXoaLive = TimeSpan.FromSeconds(30);
+        try
+        {
+            await using var b = await Ban.DungAsync();
+            var batDau = new TaskCompletionSource();
+            string? tokenLuot = null;
+            b.TraLoi = (n, token, rig) => { tokenLuot = token; batDau.TrySetResult(); return Task.CompletedTask; };   // lượt xoá "đang chạy" (không trả lời)
+            using var cts = new CancellationTokenSource();
+            var chay = b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, cts.Token, mucTieuXoaLive: MucTieu(("shop.mot", "111")));
+            await batDau.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            cts.Cancel();
+            var dl = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < dl && b.GoiSellerAppStop.Count == 0) { await Task.Delay(20); }
+            Assert.NotEmpty(b.GoiSellerAppStop);
+            await Task.Delay(500);
+            Assert.False(chay.IsCompleted, "phải CHỜ extension báo lượt xoá kết thúc, chưa được thoát (kẻo app giết Brave giữa lô)");
+
+            // extension báo gói "đã dừng" sau khi lô dở xong + báo Hub
+            await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token = tokenLuot, data = new { ok = false, viec = "deleteLive", tomTat = "đã dừng theo yêu cầu", loai = "other" } });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChoAsync(chay));
+        }
+        finally { OrdersBridgeSession.HanChoDungXoaLive = hanCu; }
+    }
+
+    private static async Task XoaSpDangBanHuyCore()
+    {
         await using var b = await Ban.DungAsync();
         var batDau = new TaskCompletionSource();
         b.TraLoi = (n, token, rig) => { batDau.TrySetResult(); return Task.CompletedTask; };   // không trả lời ⇒ chờ

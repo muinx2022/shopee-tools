@@ -15,7 +15,7 @@ const KHOA = "0123456789abcdef0123456789abcdef";
 const TRANG_SHOP = "https://banhang.shopee.vn/portal/product/list/live/all?cnsc_shop_id=777";
 
 // Rút ngắn mọi hạn để test chạy nhanh.
-Object.assign(sa.HAN_SELLER_APP, { choPingMs: 400, moiPingMs: 30, nhipPingMs: 10, motTinMs: 50, nhipHoiMs: 10, nhipSongMs: 60, imLangToiDaMs: 120 });
+Object.assign(sa.HAN_SELLER_APP, { choPingMs: 400, moiPingMs: 30, nhipPingMs: 10, motTinMs: 50, nhipHoiMs: 10, nhipSongMs: 60, imLangToiDaMs: 120, choDungXoaLiveMs: 250, nhipDungXoaLiveMs: 10 });
 
 function datLai(url = TRANG_SHOP) {
   st.datLai();
@@ -519,7 +519,7 @@ test("deleteLive: thiếu shopId / tab không báo shop / tab ở shop khác ⇒
   }
 });
 
-test("deleteLive: không có yêu cầu ⇒ ok 'nothing'; thất bại ⇒ ok:false giữ loai + gửi deleteLiveStop (trừ khi Product Man đã báo xong); sellerAppStop gửi deleteLiveStop, không có gói kết quả", async () => {
+test("deleteLive: không có yêu cầu ⇒ ok 'nothing'; thất bại ⇒ ok:false giữ loai + gửi deleteLiveStop (trừ khi Product Man đã báo xong); sellerAppStop gửi deleteLiveStop rồi chờ trang xong (xem test kế) — gói đã-dừng duy nhất", async () => {
   datLai();
   lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "Hub không có yêu cầu xoá nào" }));
   await sa.doSellerApp({ token: "l2", viec: "deleteLive", khoa: KHOA, shopId: "777" });
@@ -538,5 +538,46 @@ test("deleteLive: không có yêu cầu ⇒ ok 'nothing'; thất bại ⇒ ok:fa
   await sa.doSellerAppStop({ token: "l4" });
   await chay;
   assert.ok(k.log.some((x) => x.cmd === "deleteLiveStop"));
+  assert.equal(ketQua().length, 1);   // gói "đã dừng" sau khi chờ (hết hạn vì trang giả luôn running)
+});
+
+test("deleteLive + Dừng: gửi deleteLiveStop rồi CHỜ trang báo lượt xoá kết thúc (deleteLiveStatus done) mới gửi MỘT gói 'đã dừng' cho app (để app đóng Brave sau); hết hạn mà chưa xong vẫn gói, nói rõ chưa xác nhận", async () => {
+  datLai();
+  let daDung = false, soHoiSauDung = 0;
+  const l = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "deleteLiveStart") return { ok: true, started: true };
+    if (cmd === "deleteLiveStop") { daDung = true; return { ok: true }; }
+    if (daDung) { soHoiSauDung++; return soHoiSauDung < 3 ? { ok: true, running: true, done: false, phase: "deleting", text: "lô dở" } : { ok: true, running: false, done: true, success: false, reason: "đã dừng theo yêu cầu", loai: "other" }; }
+    return { ok: true, running: true, done: false, phase: "deleting", text: "Đang xoá lô 1/3" };
+  });
+  const chay = sa.doSellerApp({ token: "dl-dung", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  await cho(80);
+  await sa.doSellerAppStop({ token: "dl-dung" });
+  await chay;
+  assert.equal(l.log.filter((x) => x.cmd === "deleteLiveStop").length, 1);
+  assert.ok(soHoiSauDung >= 3, "phải hỏi tới khi trang báo xong");
+  const kq = ketQua();
+  assert.equal(kq.length, 1);
+  assert.deepEqual([kq[0].token, kq[0].data.ok, kq[0].data.viec], ["dl-dung", false, "deleteLive"]);
+  assert.match(kq[0].data.tomTat, /đã dừng theo yêu cầu/);
+
+  datLai();
+  lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : cmd === "deleteLiveStop" ? { ok: true } : { ok: true, running: true, done: false, text: "kẹt" }));
+  const c2 = sa.doSellerApp({ token: "dl-ket", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  await cho(80);
+  await sa.doSellerAppStop({ token: "dl-ket" });
+  await c2;
+  const k2 = ketQua();
+  assert.equal(k2.length, 1);
+  assert.match(k2[0].data.tomTat, /hết hạn chờ/);
+
+  // xoá NHÁP / video / đồng bộ: KHÔNG chờ, KHÔNG gói kết quả (hành vi cũ)
+  datLai();
+  lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : { ok: true, running: true, done: false, text: "x" }));
+  const c3 = sa.doSellerApp({ token: "dn-dung", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
+  await cho(80);
+  await sa.doSellerAppStop({ token: "dn-dung" });
+  await c3;
   assert.equal(ketQua().length, 0);
 });

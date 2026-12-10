@@ -45,6 +45,9 @@ public interface IXemLaneServices
     /// <summary>Thư mục nhật ký bền của làn Xem (file theo ngày <c>xem-lane-yyyy-MM-dd.log</c>); null = không ghi file. Shopee.App trả <c>&lt;Workspace&gt;\logs</c>. Mặc định null để bản giả của test KHÔNG ghi ra dữ liệu thật.</summary>
     string? ThuMucNhatKy => null;
 
+    /// <summary>Thư mục lưu trạng thái bền của tự xoá SP đang bán (số lần lỗi / lùi nhịp / Dừng theo yêu cầu — file <c>tu-xoa-sp-trang-thai.json</c>). null (mặc định) = KHÔNG lưu file (chỉ nhớ trong phiên) — bản giả của test không được ghi vào thư mục dùng chung. Shopee.App trả thư mục dữ liệu check đơn.</summary>
+    string? ThuMucTrangThai => null;
+
     /// <summary>Cấu hình Hub cấp cho extension Product Man (hỏi TƯƠI mỗi lần phóng); null = chưa cấu hình.</summary>
     HubExtensionConfig? LayCauHinhHub();
 }

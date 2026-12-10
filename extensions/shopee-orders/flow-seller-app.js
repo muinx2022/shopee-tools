@@ -26,6 +26,8 @@ export const HAN_SELLER_APP = {
   nhipHoiMs: 5_000,         // hỏi trạng thái
   nhipSongMs: 60_000,       // nhịp sống của gói tiến độ khi chữ không đổi
   imLangToiDaMs: 300_000,   // không nhận được câu trả lời nào liền chừng này ⇒ kết thúc lỗi
+  choDungXoaLiveMs: 60_000, // sau "Dừng" lượt xoá SP đang bán: chờ trang báo lượt xoá KẾT THÚC (lô dở xong + đã báo Hub) tối đa chừng này rồi mới để app đóng Brave
+  nhipDungXoaLiveMs: 1_500, // nhịp hỏi deleteLiveStatus trong lúc chờ đó
 };
 
 export const LOAI_KET_QUA = Object.freeze(["no-app", "hub", "no-ext", "rate-limit", "login", "captcha", "other"]);
@@ -303,6 +305,22 @@ export async function doSellerAppStop(cmd) {
     const lenhDung = viec ? LENH_THEO_VIEC[viec][2] : null;
     if (lenhDung && tabId != null && KHOA_HOP_LE.test(khoa)) {
       await guiLenh(tabId, khoa, lenhDung, HAN_SELLER_APP.motTinMs);
+    }
+    // XOÁ SP ĐANG BÁN (không hoàn tác, lô dở + báo Hub chạy trong trang): KHÔNG để app giết Brave ngay — chờ trang báo lượt xoá KẾT THÚC (deleteLiveStatus done) tối đa choDungXoaLiveMs rồi
+    // gửi MỘT gói kết quả (ok:false, "đã dừng") để app biết mà đóng cửa sổ. Hết hạn mà chưa xong: vẫn gói, nói rõ chưa xác nhận được.
+    if (run && viec === "deleteLive" && tabId != null && KHOA_HOP_LE.test(khoa) && String(token)) {
+      const han = Date.now() + HAN_SELLER_APP.choDungXoaLiveMs;
+      let st = null;
+      while (Date.now() < han) {
+        st = await guiLenh(tabId, khoa, "deleteLiveStatus", HAN_SELLER_APP.motTinMs);
+        if (st && st.ok === true && st.done === true) break;
+        await ngu(HAN_SELLER_APP.nhipDungXoaLiveMs);
+      }
+      const xong = !!(st && st.ok === true && st.done === true);
+      send({
+        action: "pageData", kind: "sellerAppKetQua", token,
+        data: { ok: false, viec: "deleteLive", tomTat: cat(xong ? `đã dừng theo yêu cầu${st.text || st.reason ? ": " + (st.text || st.reason) : ""}` : "đã dừng — hết hạn chờ lượt xoá báo kết thúc (chưa xác nhận được; Hub giữ yêu cầu)"), loai: "other" },
+      });
     }
   } catch (_) { /* huỷ là best-effort */ }
 }

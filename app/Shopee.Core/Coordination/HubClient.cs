@@ -683,10 +683,10 @@ public sealed partial class HubClient : IDisposable
     /// <see cref="SellerShopDeleteRequestInfo.ExcludedCount"/>) và huỷ yêu cầu pending cũ của shop. Hub từ chối (400 body sai / id không thuộc shop,
     /// 404 shop, 409 <c>orders-shop-not-linked</c> / <c>no-eligible-items</c>) → HttpRequestException kèm mã lỗi của Hub trong message và
     /// <see cref="HttpRequestException.StatusCode"/>. <paramref name="mode"/> = <see cref="SellerShopDeleteModes"/> (null = <c>unsold</c>; <c>manual</c> = xoá thủ công, <paramref name="days"/> nên = 0). Dùng _http.</summary>
-    public async Task<SellerShopDeleteRequestInfo> CreateSellerShopDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default, int? confirmedCount = null, bool mergeWithPending = false)
+    public async Task<SellerShopDeleteRequestInfo> CreateSellerShopDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, CancellationToken ct = default, int? confirmedCount = null, bool mergeWithPending = false, bool autoDelete = false)
     {
         // confirmedCount = số người dùng ĐÃ GÕ xác nhận trên Product Man (phải bằng itemIds.Count; với mergeWithPending = TỔNG của tập gộp: SP mới + SP còn lại của yêu cầu đang chờ): check đơn tự xoá chỉ khi có số này, và không bao giờ xoá nhiều hơn.
-        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests"), new SellerShopDeleteCreateRequest(itemIds, days, mode, confirmedCount, mergeWithPending), ct);
+        using var r = await _http.PostAsJsonAsync(SellerShopUrl(shopId, "/delete-requests"), new SellerShopDeleteCreateRequest(itemIds, days, mode, confirmedCount, mergeWithPending, autoDelete ? true : null), ct);
         if (!r.IsSuccessStatusCode)
         {
             // 409 sales-data-warning: Hub tự chặn vì dữ liệu đơn xấu — đưa chữ của từng cảnh báo vào message để user thấy VÌ SAO.

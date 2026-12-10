@@ -61,6 +61,9 @@ public sealed class XemLaneServices : IXemLaneServices
     /// <summary>Nhật ký bền của làn Xem nằm cạnh log của Harvest: <c>&lt;Workspace&gt;\logs\xem-lane-yyyy-MM-dd.log</c> (cùng gốc dữ liệu với Product Man).</summary>
     public string? ThuMucNhatKy => _thuMucNhatKy ?? Shopee.Core.Infrastructure.SuitePaths.WorkspaceModuleDir("logs");
 
+    /// <summary>Trạng thái bền của tự xoá SP: cạnh DB check đơn (cùng thư mục dữ liệu); test truyền thư mục nhật ký tạm thì dùng luôn thư mục đó (không đụng thư mục thật).</summary>
+    public string? ThuMucTrangThai => _thuMucNhatKy ?? BaseDir;
+
     private readonly string? _thuMucNhatKy;
 
     public HubExtensionConfig? LayCauHinhHub() => _services.LayCauHinhHubChoExtension?.Invoke();

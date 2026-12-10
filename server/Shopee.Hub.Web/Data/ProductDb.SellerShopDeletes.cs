@@ -15,9 +15,20 @@ public enum SellerShopDeleteCancelOutcome { Cancelled, NotFound, NotPending }
 /// </summary>
 public sealed partial class ProductDb
 {
-    /// <summary>KHÔNG CÒN hạn 24 giờ (2026-12-11, plans/2026-12-11-tu-xoa-sp-theo-yeu-cau.md): yêu cầu <c>pending</c> chỉ kết thúc khi xong / huỷ / bị thay bằng yêu cầu mới (gắn video có thể mất hàng giờ nên không được tự huỷ ngầm).
-    /// Giữ hàm (các đường đọc / tạo / huỷ vẫn gọi) nhưng là no-op để không phải sửa chữ ký; yêu cầu CŨ đã bị huỷ "hết hạn sau 24 giờ" trước đây vẫn nằm nguyên ở trạng thái <c>cancelled</c>.</summary>
-    public Task ExpireSellerShopDeleteRequestsAsync(long shopId, CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Hạn 24 giờ CHỈ còn cho yêu cầu <c>pending</c> KHÔNG bật <c>auto_delete</c> (client cũ — không ai tự xoá nên không để nằm vô hạn; tính từ lần báo tiến độ cuối <c>progress_at</c>, không có thì từ lúc tạo) → <c>cancelled</c> kèm message "hết hạn sau 24 giờ" (R1c).
+    /// Yêu cầu <c>auto_delete = true</c> (Product Man mới, app tự xoá; migration 18) KHÔNG hết hạn (2026-12-11: gắn video có thể mất hàng giờ) — chỉ kết thúc khi xong / huỷ / bị thay / app chốt "không còn gì để xoá".
+    /// Gọi đầu mọi đường đọc / tạo / huỷ để trạng thái luôn nhất quán; một UPDATE rẻ, dùng index <c>(shop_id, created_at)</c>.</summary>
+    public async Task ExpireSellerShopDeleteRequestsAsync(long shopId, CancellationToken ct)
+    {
+        const string sql = @"
+UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now(), message = 'hết hạn sau 24 giờ'
+WHERE shop_id = $1 AND status = 'pending' AND NOT auto_delete AND COALESCE(progress_at, created_at) < now() - make_interval(hours => $2);";
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue(shopId);
+        cmd.Parameters.AddWithValue(SellerShopLimits.DeleteRequestTtlHours);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
 
     private const string DeleteRequestCols =
         "r.id, r.shop_id, r.status, r.created_at, r.days, (SELECT count(*) FROM seller_shop_delete_request_items i WHERE i.request_id = r.id), " +
@@ -25,14 +36,14 @@ public sealed partial class ProductDb
         "(SELECT count(*) FROM seller_shop_delete_request_items a WHERE a.request_id = r.id AND a.outcome = 'attempted'), r.mode, " +
         "r.confirmed_count, r.claimed_by, r.claim_until, " +
         "(SELECT count(*) FROM seller_shop_delete_request_items d WHERE d.request_id = r.id AND d.outcome = 'deleted'), " +
-        "(SELECT count(*) FROM seller_shop_delete_request_items m WHERE m.request_id = r.id AND m.outcome IS NULL), r.progress_at";
+        "(SELECT count(*) FROM seller_shop_delete_request_items m WHERE m.request_id = r.id AND m.outcome IS NULL), r.progress_at, r.auto_delete";
 
     private static SellerShopDeleteRequestInfo ReadDeleteRequest(NpgsqlDataReader rd) =>
         new(rd.GetInt64(0), rd.GetInt64(1), rd.GetString(2), rd.GetFieldValue<DateTimeOffset>(3), rd.GetInt32(4), (int)rd.GetInt64(5), rd.GetInt32(6),
             rd.IsDBNull(7) ? null : rd.GetFieldValue<DateTimeOffset>(7), rd.IsDBNull(8) ? null : rd.GetInt32(8), rd.IsDBNull(9) ? null : rd.GetInt32(9),
             rd.IsDBNull(10) ? null : rd.GetBoolean(10), rd.IsDBNull(11) ? null : rd.GetString(11), (int)rd.GetInt64(12), rd.GetString(13),
             rd.IsDBNull(14) ? null : rd.GetInt32(14), rd.IsDBNull(15) ? null : rd.GetString(15), rd.IsDBNull(16) ? null : rd.GetFieldValue<DateTimeOffset>(16),
-            (int)rd.GetInt64(17), (int)rd.GetInt64(18), rd.IsDBNull(19) ? null : rd.GetFieldValue<DateTimeOffset>(19));
+            (int)rd.GetInt64(17), (int)rd.GetInt64(18), rd.IsDBNull(19) ? null : rd.GetFieldValue<DateTimeOffset>(19), rd.GetBoolean(20));
 
     /// <summary>Các dòng SP của shop (kể cả đã mất) có itemId trong <paramref name="itemIds"/> — chỉ phần luật xoá cần. Id không có dòng thì vắng mặt.</summary>
     public async Task<Dictionary<long, SellerShopDeleteProduct>> GetSellerShopDeleteProductsAsync(long shopId, IReadOnlyCollection<long> itemIds,
@@ -60,13 +71,13 @@ SELECT item_id, name, parent_sku, status, gone_at, first_seen_at FROM seller_sho
     /// <see cref="SellerShopDeleteClaimedException"/>. Yêu cầu cũ → <c>cancelled</c> message "đã gộp vào #N"; SP <c>attempted</c> của nó được chép sang (vẫn <c>attempted</c>) để đường xác nhận lại không mất dấu.</para></summary>
     public async Task<SellerShopDeleteRequestInfo?> CreateSellerShopDeleteRequestAsync(long shopId, int days,
         IReadOnlyList<SellerShopDeleteItem> items, int excludedCount, long? ordersShopId, string mode, CancellationToken ct, int? confirmedCount = null,
-        SellerShopDeleteMergeFrom? merge = null)
+        SellerShopDeleteMergeFrom? merge = null, bool autoDelete = false)
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
         const string sqlCancel = @"
 UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now() WHERE shop_id = $1 AND status = 'pending';";
         const string sqlInsert = @"
-INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id, mode, confirmed_count) VALUES ($1, 'pending', $2, $3, $4, $5, $6) RETURNING id;";
+INSERT INTO seller_shop_delete_requests (shop_id, status, days, excluded_count, orders_shop_id, mode, confirmed_count, auto_delete) VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7) RETURNING id;";
         const string sqlItems = @"
 INSERT INTO seller_shop_delete_request_items (request_id, item_id, sku, name)
 SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::text[]) AS u(item_id, sku, name);";
@@ -115,6 +126,7 @@ SELECT $1, u.item_id, u.sku, u.name FROM unnest($2::bigint[], $3::text[], $4::te
                     cmd.Parameters.Add(Param(ordersShopId));
                     cmd.Parameters.AddWithValue(mode);
                     cmd.Parameters.Add(Param(confirmedCount));
+                    cmd.Parameters.AddWithValue(autoDelete);
                     id = (long)(await cmd.ExecuteScalarAsync(ct))!;
                 }
                 await using (var cmd = new NpgsqlCommand(sqlItems, conn, tx))
@@ -164,10 +176,11 @@ SELECT $1, item_id, sku, name, 'attempted' FROM seller_shop_delete_request_items
         return await rd.ReadAsync(ct) ? ReadDeleteRequest(rd) : null;
     }
 
-    /// <summary>Mọi yêu cầu <c>pending</c> của MỌI shop (không lọc lại, rẻ) — Product Man tự xoá ở nhịp nền hỏi để biết shop nào có việc (chỉ yêu cầu có <c>ConfirmedCount</c> &gt; 0 mới được tự xoá — client lọc).</summary>
+    /// <summary>Mọi yêu cầu <c>pending</c> BẬT <c>auto_delete</c> (và có <c>confirmed_count</c> &gt; 0) của MỌI shop (không lọc lại, rẻ) — Product Man tự xoá ở nhịp nền hỏi để biết shop nào có việc.
+    /// Yêu cầu cũ (<c>auto_delete = false</c>, client cũ) KHÔNG bao giờ nằm trong danh sách này: không tự xoá, xoá tay bằng extension.</summary>
     public async Task<List<SellerShopDeleteRequestInfo>> GetSellerShopPendingDeleteRequestsAsync(CancellationToken ct)
     {
-        const string sql = "SELECT " + DeleteRequestCols + " FROM seller_shop_delete_requests r WHERE r.status = 'pending' ORDER BY r.created_at, r.id;";
+        const string sql = "SELECT " + DeleteRequestCols + " FROM seller_shop_delete_requests r WHERE r.status = 'pending' AND r.auto_delete AND r.confirmed_count > 0 ORDER BY r.created_at, r.id;";
         var list = new List<SellerShopDeleteRequestInfo>();
         await using var conn = await _dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, conn);
@@ -207,7 +220,7 @@ SELECT $1, item_id, sku, name, 'attempted' FROM seller_shop_delete_request_items
             await using var rd = await cmd.ExecuteReaderAsync(ct);
             if (!await rd.ReadAsync(ct)) return null;
             info = ReadDeleteRequest(rd);
-            ordersShop = rd.IsDBNull(20) ? null : rd.GetInt64(20);
+            ordersShop = rd.IsDBNull(21) ? null : rd.GetInt64(21);
         }
         var items = new List<SellerShopDeleteItem>();
         await using (var cmd = new NpgsqlCommand(sqlItems, conn))

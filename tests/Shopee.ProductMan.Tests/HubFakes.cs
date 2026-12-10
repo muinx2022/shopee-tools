@@ -91,8 +91,11 @@ internal sealed class FakeHub : IShopeeShopsService
         if (CreateGate is not null) await CreateGate();
         if (CreateError is not null) throw CreateError;
         return Current = new SellerShopDeleteRequestInfo(900 + CreateCalls.Count, shopId, "pending", DateTimeOffset.Now, days, itemIds.Count, 0,
-            null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold, ConfirmedCount: confirmedCount);
+            null, null, null, null, null, Mode: mode ?? SellerShopDeleteModes.Unsold, ConfirmedCount: confirmedCount, AutoDelete: confirmedCount is > 0 && !SinhYeuCauCu);
     }
+
+    /// <summary>true = giả lập Hub cũ: yêu cầu tạo ra KHÔNG có cờ autoDelete.</summary>
+    public bool SinhYeuCauCu { get; set; }
 
     /// <summary>Yêu cầu xoá mới nhất Hub "đang giữ" (mọi shop dùng chung — test chỉ dựng một shop có yêu cầu).</summary>
     public SellerShopDeleteRequestInfo? Current { get; set; }

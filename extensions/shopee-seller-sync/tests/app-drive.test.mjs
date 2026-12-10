@@ -107,7 +107,7 @@ const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(),
     stopDelete: () => { calls.push("stopDelete"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
     deleteGet: () => ({ running: true, progress: "Đang xoá lô 2/5" }),
     prepareDeleteLive: async () => { calls.push("prepareDeleteLive"); return { ok: true, empty: false, summary: { planId: "lp-1", count: 30, shopId: "777", requestId: 9 } }; },
-    liveDeleteLivePlan: () => ({ planId: "lp-1", count: 30, shopId: "777", requestId: 9, oneClick: true, confirmedCount: 30, oneClickWhy: null }),
+    liveDeleteLivePlan: () => ({ planId: "lp-1", count: 30, shopId: "777", requestId: 9, oneClick: true, confirmedCount: 30, oneClickWhy: null, autoDelete: true }),
     confirmDeleteLive: async (planId, typed) => { calls.push(["confirmDeleteLive", planId, typed]); return { ok: true, stopped: false, text: "✓ Đã xoá 30/30 SP của Shop A (shop_id 777); 0 còn trên Shopee." }; },
     cancelDeleteLive: () => { calls.push("cancelDeleteLive"); return { ok: true }; },
     stopDeleteLive: () => { calls.push("stopDeleteLive"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
@@ -674,10 +674,10 @@ test("deleteLiveStart: shop KHÔNG có yêu cầu / không còn SP đang bán �
 
 test("deleteLiveStart: yêu cầu CHƯA có số xác nhận (oneClick false / confirmedCount thiếu hoặc nhỏ hơn số SP) ⇒ KHÔNG tự xoá, huỷ kế hoạch, failed kèm lý do", async () => {
   for (const live of [
-    { planId: "lp-1", count: 30, shopId: "777", oneClick: false, confirmedCount: null, oneClickWhy: "Yêu cầu chưa được gõ xác nhận số lượng ở Product Man" },
-    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: null },
-    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: 29 },
-    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: 0 },
+    { planId: "lp-1", count: 30, shopId: "777", autoDelete: true, oneClick: false, confirmedCount: null, oneClickWhy: "Yêu cầu chưa được gõ xác nhận số lượng ở Product Man" },
+    { planId: "lp-1", count: 30, shopId: "777", autoDelete: true, oneClick: true, confirmedCount: null },
+    { planId: "lp-1", count: 30, shopId: "777", autoDelete: true, oneClick: true, confirmedCount: 29 },
+    { planId: "lp-1", count: 30, shopId: "777", autoDelete: true, oneClick: true, confirmedCount: 0 },
   ]) {
     const t = dungDrive({ ops: { liveDeleteLivePlan: () => live } });
     await hoi(t, "deleteLiveStart"); await settle();
@@ -687,6 +687,47 @@ test("deleteLiveStart: yêu cầu CHƯA có số xác nhận (oneClick false / c
     assert.deepEqual([r.done, r.success], [true, false]);
     assert.match(r.reason, /chưa được xác nhận số lượng/);
   }
+});
+
+test("deleteLiveStart: yêu cầu KHÔNG bật autoDelete (client cũ / Hub cũ) ⇒ KHÔNG tự xoá dù mọi thứ khác hợp lệ, huỷ kế hoạch, failed (xoá tay bằng panel)", async () => {
+  for (const autoDelete of [false, undefined, null, "true", 1]) {
+    const t = dungDrive({ ops: { liveDeleteLivePlan: () => ({ planId: "lp-1", count: 30, shopId: "777", requestId: 9, oneClick: true, confirmedCount: 30, autoDelete }) } });
+    await hoi(t, "deleteLiveStart"); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDeleteLive"), String(autoDelete));
+    assert.ok(t.calls.includes("cancelDeleteLive"));
+    const r = await hoi(t, "deleteLiveStatus");
+    assert.deepEqual([r.done, r.success], [true, false]);
+    assert.match(r.reason, /không bật tự xoá/);
+  }
+});
+
+test("deleteLiveStart: kế hoạch RỖNG của yêu cầu autoDelete ⇒ CHỐT yêu cầu trên Hub (finalizeDeleteLiveEmpty) rồi nothing; chốt lỗi tạm ⇒ failed (không coi là xong); yêu cầu không autoDelete ⇒ không chốt", async () => {
+  const empty = { ok: true, empty: true, text: "không còn SP nào đang bán để xoá", autoDelete: true, requestId: 9, shopId: 777, hubItemIds: [1, 2] };
+  let ta = dungDrive({ ops: { prepareDeleteLive: async () => empty, finalizeDeleteLiveEmpty: async (p) => { ta.calls.push(["finalize", p.requestId, p.hubItemIds]); return { ok: true }; } } });
+  await hoi(ta, "deleteLiveStart"); await settle();
+  assert.deepEqual(ta.calls.filter((c) => Array.isArray(c)), [["finalize", 9, [1, 2]]]);
+  let r = await hoi(ta, "deleteLiveStatus");
+  assert.deepEqual([r.done, r.success, r.nothing, r.finalized], [true, true, true, true]);
+
+  // chốt lỗi tạm (mạng / 429 / 403 / bên khác giữ chỗ): KHÔNG nothing — failed để app lùi nhịp thử lại
+  const tb = dungDrive({ ops: { prepareDeleteLive: async () => empty, finalizeDeleteLiveEmpty: async () => ({ ok: false, error: "chưa báo được Hub (Hub 429)" }) } });
+  await hoi(tb, "deleteLiveStart"); await settle();
+  r = await hoi(tb, "deleteLiveStatus");
+  assert.deepEqual([r.done, r.success], [true, false]);
+  assert.match(r.reason, /không chốt được yêu cầu.*429/);
+
+  // extension cũ hơn (không có hàm chốt) cũng không được "nothing" im lặng khi yêu cầu autoDelete
+  const tc = dungDrive({ ops: { prepareDeleteLive: async () => empty, finalizeDeleteLiveEmpty: undefined } });
+  await hoi(tc, "deleteLiveStart"); await settle();
+  assert.equal((await hoi(tc, "deleteLiveStatus")).success, false);
+
+  // yêu cầu KHÔNG autoDelete: không chốt gì trên Hub
+  let called = false;
+  const td = dungDrive({ ops: { prepareDeleteLive: async () => ({ ...empty, autoDelete: false }), finalizeDeleteLiveEmpty: async () => { called = true; return { ok: true }; } } });
+  await hoi(td, "deleteLiveStart"); await settle();
+  assert.equal(called, false);
+  r = await hoi(td, "deleteLiveStatus");
+  assert.deepEqual([r.success, r.nothing, r.finalized], [true, true, false]);
 });
 
 test("deleteLiveStart: kế hoạch thuộc shop KHÁC lệnh / bị thay / hết hạn giữa prepare và confirm ⇒ KHÔNG xoá", async () => {

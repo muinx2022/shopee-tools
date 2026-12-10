@@ -51,7 +51,7 @@
    * @param {() => Promise<boolean>} [o.canDeleteLive]   cửa sổ này có được XOÁ SP ĐANG BÁN theo yêu cầu không (cờ RIÊNG `deleteLive` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt tự xoá; KHÔNG dùng chung cờ xoá nháp). Mặc định: không.
    * @param {object} o.ops        việc thật của content.js: url(), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
    *                              prepareDelete(), liveDeletePlan() → {planId, count}|null, confirmDelete(typed, planId), cancelDelete(), stopDelete(), deleteGet() → {running, progress};
-   *                              xoá SP đang bán (CHÍNH hàm của panel): prepareDeleteLive(), liveDeleteLivePlan() → {planId, count, shopId, requestId, oneClick, confirmedCount}|null, confirmDeleteLive(planId, typed), cancelDeleteLive(), stopDeleteLive(), deleteLiveGet() → {running, progress}.
+   *                              xoá SP đang bán (CHÍNH hàm của panel): prepareDeleteLive(), liveDeleteLivePlan() → {planId, count, shopId, requestId, oneClick, confirmedCount, autoDelete}|null, confirmDeleteLive(planId, typed), finalizeDeleteLiveEmpty(p) → {ok, error?} (chốt yêu cầu autoDelete rỗng trên Hub), cancelDeleteLive(), stopDeleteLive(), deleteLiveGet() → {running, progress}.
    * @param {{get:(k:string)=>string|null,set:(k:string,v:string)=>void}} o.storage  sessionStorage (đã bọc try).
    * @param {() => number} [o.now]
    */
@@ -219,9 +219,24 @@
     const deleteLivePipeline = async (shopIdLenh) => {
       const p = await ops.prepareDeleteLive();
       if (!p?.ok) { failDeleteLive(p?.error); return; }
-      if (p.none === true || p.empty === true || !p.summary) { write(DELETE_LIVE_KEY, { state: "nothing", inst, text: typeof p.text === "string" ? p.text : "Shop không có yêu cầu xoá SP nào cần làm", at: now() }); return; }
+      const textNothing = typeof p.text === "string" ? p.text : "Shop không có yêu cầu xoá SP nào cần làm";
+      if (p.empty === true) {
+        // Kế hoạch RỖNG (SP không còn đang bán / Hub đã loại hết): yêu cầu autoDelete KHÔNG thể tiến thêm ⇒ CHỐT trên Hub để app khỏi thử lại vô hạn. Chốt lỗi (mạng / 429 / 403 / bên khác giữ chỗ) ⇒ báo THẤT BẠI (app thử lại có lùi nhịp), KHÔNG coi là xong.
+        if (p.autoDelete !== true) { write(DELETE_LIVE_KEY, { state: "nothing", inst, text: textNothing, at: now() }); return; }
+        const f = await ops.finalizeDeleteLiveEmpty?.(p);
+        if (f?.ok === true) write(DELETE_LIVE_KEY, { state: "nothing", inst, text: `${textNothing} Đã chốt yêu cầu trên Hub.`, finalized: true, at: now() });
+        else failDeleteLive(`không chốt được yêu cầu trên Hub: ${f?.error ?? "extension không hỗ trợ chốt"}`);
+        return;
+      }
+      if (p.none === true || !p.summary) { write(DELETE_LIVE_KEY, { state: "nothing", inst, text: textNothing, at: now() }); return; }
       const live = ops.liveDeleteLivePlan();
       if (!live || typeof live.planId !== "string" || live.planId !== p.summary.planId || !(live.count > 0)) { failDeleteLive("kế hoạch xoá SP không còn hiệu lực (đã quá hạn hoặc bị thay) — không xoá gì"); return; }
+      if (live.autoDelete !== true) {
+        // Opt-in tự xoá: yêu cầu do client CŨ tạo (Hub không đánh dấu autoDelete) KHÔNG bao giờ được tự xoá, dù tab / lệnh hợp lệ — chỉ panel (người dùng bấm tay) xoá được.
+        ops.cancelDeleteLive();
+        failDeleteLive("yêu cầu xoá này không bật tự xoá (do Product Man cũ tạo) — KHÔNG tự xoá; xoá tay bằng nút \"Xoá các SP đã chọn\" của extension");
+        return;
+      }
       if (String(live.shopId) !== shopIdLenh) { ops.cancelDeleteLive(); failDeleteLive(`sai shop — yêu cầu xoá thuộc shop ${live.shopId}, lệnh nhắm shop ${shopIdLenh} — không xoá gì`); return; }
       if (live.oneClick !== true || !Number.isSafeInteger(live.confirmedCount) || !(live.confirmedCount >= live.count)) {
         ops.cancelDeleteLive();
@@ -257,7 +272,7 @@
           return { ok: true, running: false, done: true, success: false, reason: "trang tải lại giữa lúc xoá SP đang bán — lượt bị ngắt (có thể đã xoá một phần; Hub vẫn giữ yêu cầu để làm tiếp)", loai: "other" };
         }
         case "nothing":
-          return { ok: true, running: false, done: true, success: true, nothing: true, count: 0, text: st.text ?? null };
+          return { ok: true, running: false, done: true, success: true, nothing: true, finalized: st.finalized === true, count: 0, text: st.text ?? null };
         case "done":
           return { ok: true, running: false, done: true, success: true, nothing: false, count: st.count ?? null, text: st.text ?? null };
         case "failed":

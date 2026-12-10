@@ -23,13 +23,17 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
     private sealed class FakeAuto : IMoCuaSoXem
     {
         public List<(IReadOnlyList<AutoDeleteLiveTarget> Targets, bool User)> Requests { get; } = [];
+        public List<bool> DongCuaSo { get; } = [];
+        public bool CuaSoNguoiDung { get; set; }
+        public bool CuaSoListShopCuaNguoiDung => CuaSoNguoiDung;
         public AutoDeleteLiveAck Ack { get; set; } = new(AutoDeleteLiveState.Started, "Bắt đầu tự xoá", [7]);
         public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged;
         public void Phat(AutoDeleteLiveStatus s) => AutoDeleteLiveStatusChanged?.Invoke(s);
 
-        public AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated)
+        public AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated, bool dongCuaSoDangMo = false)
         {
             Requests.Add((targets, userInitiated));
+            DongCuaSo.Add(dongCuaSoDangMo);
             return Ack;
         }
 
@@ -47,7 +51,7 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
 
     private static SellerShopProduct P(long id) => new(id, "SP " + id, "SKU" + id, "live", 100000, 100000, 5, null, null, Now, null);
 
-    private (MainViewModel Vm, FakeHub Hub, FakeAuto Auto) Setup(Func<string, int, string?>? typed = null)
+    private (MainViewModel Vm, FakeHub Hub, FakeAuto Auto) Setup(Func<string, int, string?>? typed = null, Func<string, bool>? confirmKhong = null)
     {
         var store = new SellerAccountStore(Path.Combine(_dir, "a.json"), Path.Combine(_dir, "p"));
         Assert.True(store.Save(new SellerAccountsData { Accounts = [new SellerAccount { Id = "a1", Label = "Shop A", ShopeeShopId = 7 }] }, browserChecks: false).Saved);
@@ -56,7 +60,7 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         hub.OrdersShops.Add(new SellerShopOrdersShop(1, "Shop A kiểm đơn", "sub.a", LastVisitAt: null));
         hub.Products[7] = [P(1), P(2), P(3)];
         var auto = new FakeAuto();
-        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, now: () => Now, delay: (_, _) => Task.CompletedTask, moShop: auto, typedConfirm: typed);
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, now: () => Now, delay: (_, _) => Task.CompletedTask, moShop: auto, typedConfirm: typed, confirmMacDinhKhong: confirmKhong);
         vm.IsSyncScreen = true;
         vm.SelectedSyncRow = vm.SyncRows.Single(r => r.Account?.Label == "Shop A");
         foreach (var id in new long[] { 1, 2, 3 }) vm.ShopeeProducts.Single(r => r.ItemId == id).IsSelected = true;
@@ -97,14 +101,67 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
     public async Task NhipNen_ChiLayYeuCauPendingCoSoXacNhan_VaNhoHostVoiUserInitiatedFalse()
     {
         var (vm, hub, auto) = Setup();
-        SellerShopDeleteRequestInfo R(long id, long shop, string st, int? cc) => new(id, shop, st, Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: cc);
-        hub.PendingList = [R(1, 7, "pending", 3), R(2, 8, "pending", null), R(3, 9, "pending", 0), R(4, 10, "cancelled", 5)];
+        SellerShopDeleteRequestInfo R(long id, long shop, string st, int? cc, bool auto = true) => new(id, shop, st, Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: cc, AutoDelete: auto);
+        hub.PendingList = [R(1, 7, "pending", 3), R(2, 8, "pending", null), R(3, 9, "pending", 0), R(4, 10, "cancelled", 5), R(5, 11, "pending", 4, auto: false)];
 
         await vm.TuXoaTheoNhipNenAsync();
 
         var yc = Assert.Single(auto.Requests);
         Assert.False(yc.User);
         Assert.Equal([7L], yc.Targets.Select(t => t.SellerShopId));
+        Assert.Equal((1L, 3), (yc.Targets[0].RequestId, yc.Targets[0].ConfirmedCount));   // host nhớ Dừng / lỗi theo requestId
+    }
+
+    [Fact]
+    public async Task YeuCauCuKhongAutoDelete_KhongNhoHostTuXoa_CoCauGiaiThich()
+    {
+        var (vm, hub, auto) = Setup((_, n) => n.ToString());
+        hub.SinhYeuCauCu = true;
+
+        await vm.RequestDeleteAsync();
+
+        Assert.Empty(auto.Requests);
+        Assert.Contains("KHÔNG tự xoá", vm.DeleteRouteLine);
+        Assert.Contains("24 giờ", vm.DeleteRouteLine);
+    }
+
+    [Fact]
+    public async Task CuaSoListShopCuaNguoiDung_HoiXacNhan_KhongDongYThiTruyenFalse_DongYThiTruyenTrue()
+    {
+        foreach (var dongY in new[] { false, true })
+        {
+            var (vm, _, auto) = Setup((_, n) => n.ToString(), confirmKhong: _ => dongY);
+            auto.CuaSoNguoiDung = true;
+            await vm.RequestDeleteAsync();
+            Assert.Equal(dongY, Assert.Single(auto.DongCuaSo));
+        }
+    }
+
+    [Fact]
+    public async Task KhongCoCuaSoNguoiDung_KhongHoi_NhipNenLuonTruyenFalse()
+    {
+        var (vm, hub, auto) = Setup((_, n) => n.ToString(), confirmKhong: _ => throw new InvalidOperationException("không được hỏi"));
+        await vm.RequestDeleteAsync();
+        Assert.False(Assert.Single(auto.DongCuaSo));
+        hub.PendingList = [new(1, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3, AutoDelete: true)];
+        auto.CuaSoNguoiDung = true;
+        await vm.TuXoaTheoNhipNenAsync();
+        Assert.False(auto.DongCuaSo[^1]);                              // nhịp nền không bao giờ xin đóng cửa sổ
+    }
+
+    [Fact]
+    public async Task ChayLaiTuXoa_GoiHostUserInitiated_VoiRequestIdCuaYeuCauDangCho()
+    {
+        var (vm, hub, auto) = Setup((_, n) => n.ToString());
+        await vm.RequestDeleteAsync();
+        auto.Requests.Clear();
+        Assert.True(vm.ShowChayLaiTuXoa);
+
+        vm.ChayLaiTuXoaCommand.Execute(null);
+
+        var yc = Assert.Single(auto.Requests);
+        Assert.True(yc.User);
+        Assert.Equal(hub.Current!.RequestId, yc.Targets[0].RequestId);
     }
 
     [Fact]
@@ -125,7 +182,7 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         var (vm, hub, auto) = Setup();
         hub.Shops[0] = hub.Shops[0] with { OrdersShopId = 1 };
         await vm.RefreshShopeeShopsAsync();
-        hub.PendingList = [new SellerShopDeleteRequestInfo(1, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3)];
+        hub.PendingList = [new SellerShopDeleteRequestInfo(1, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3, AutoDelete: true)];
 
         await vm.TuXoaTheoNhipNenAsync();
 
@@ -134,20 +191,22 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
     }
 
     [Fact]
-    public void ChuHuongDan_KhongConHan24Gio_VaKhongCoCauApCheckDonCu()
+    public void ChuHuongDan_YeuCauAutoDeleteKhongHetHan_YeuCauCuHet24Gio()
     {
         var (vm, _, _) = Setup();
-        var voiSo = new SellerShopDeleteRequestInfo(1, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3);
-        var khongSo = voiSo with { ConfirmedCount = null };
-        foreach (var r in new[] { voiSo, khongSo })
-        {
-            var s = vm.DeleteRouteText(r);
-            Assert.DoesNotContain("24 giờ", s);
-            Assert.DoesNotContain("trên app check đơn", s);
-            Assert.Contains("không tự hết hạn", s);
-        }
-        Assert.Contains("App tự xoá", vm.DeleteRouteText(voiSo));
+        var voiSo = new SellerShopDeleteRequestInfo(1, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3, AutoDelete: true);
+        var khongSo = voiSo with { ConfirmedCount = null, AutoDelete = false };
+        var cu = voiSo with { AutoDelete = false };
+        var s = vm.DeleteRouteText(voiSo);
+        Assert.DoesNotContain("24 giờ", s);
+        Assert.DoesNotContain("trên app check đơn", s);
+        Assert.Contains("không tự hết hạn", s);
+        Assert.Contains("bấm Dừng chỉ dừng", s.Replace("Bấm Dừng", "bấm Dừng"));
+        Assert.Contains("Huỷ yêu cầu", s);
+        Assert.Contains("App tự xoá", s);
         Assert.Contains("KHÔNG tự xoá", vm.DeleteRouteText(khongSo));
+        Assert.Contains("KHÔNG tự xoá", vm.DeleteRouteText(cu));
+        Assert.Contains("24 giờ", vm.DeleteRouteText(cu));
     }
 
     // ─────────────── Phần B: tab Vi phạm không rỗng vì bộ lọc phụ ───────────────

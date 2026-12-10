@@ -15,7 +15,7 @@ Làn **Xem** (cửa sổ list shop, cổng cầu nối 47822) thuộc **Product 
 
 - Hồ sơ Brave: `BrowserProfilePaths.ForAccountXem(dirname(Database.Path), id, BrowserLocator.LoaiHoSo)`; làn `LanCauNoi.Xem`; dấu giết `od-ho-so-xem…`; thư mục tạm KHÔNG chứa `shopee-orders`.
 - Cổng 47822 + khoá `appDriveKey` + cờ `deleteCheck` chỉ ở làn Xem (xem `app/Orders/CLAUDE.md`, mục Cầu nối).
-- `XemLaneHost.XoaLive.cs` (11/12/2026): tự xoá SP đang bán theo yêu cầu — `RequestAutoDeleteLive` (hàng `_hangXoaLive`, `XoaLiveNghiThuLai` 30', tạm dừng sau Dừng), `ThanXoaSpDangBan` (chỗ nối test), `_xemChoXoaNhap` cũng bật cho `XoaSpDangBan`; xem mục "Tự xoá SP theo yêu cầu" ở `app/Orders/CLAUDE.md`.
+- `XemLaneHost.XoaLive.cs` (11/12/2026): tự xoá SP đang bán theo yêu cầu — `RequestAutoDeleteLive` (hàng `_hangXoaLive`; trạng thái bền THEO yêu cầu `tu-xoa-sp-trang-thai.json` qua `IXemLaneServices.ThuMucTrangThai`: lỗi lùi nhịp 30'→6h, dừng sau 5 lần, dấu Dừng của người dùng; nhịp nền KHÔNG đóng cửa sổ list shop của người dùng — xếp hàng, chạy khi `CuaSoDoi`; Dừng giữa lượt xoá chờ extension báo kết thúc ≤80s), `ThanXoaSpDangBan` (chỗ nối test), `_xemChoXoaNhap` cũng bật cho `XoaSpDangBan`; xem mục "Tự xoá SP theo yêu cầu" ở `app/Orders/CLAUDE.md`.
 - Cổng `_xemTungChay` (chỉ dọn thư mục tạm khi đã từng mở), `_xemThoatTcs` (đợi lượt xem cũ thoát hẳn), `_xemChoXoaNhap` (đóng cửa sổ sau lượt Xoá bản nháp), xác minh shop trước khi xoá.
 
 ## Ranh giới với check đơn

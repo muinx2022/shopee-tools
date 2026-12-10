@@ -117,7 +117,8 @@ public enum AutoJob
 }
 
 /// <summary>Một shop có yêu cầu xoá SP đang bán đã xác nhận số. <paramref name="OrdersUsername"/> / <paramref name="OrdersName"/> = shop check đơn đã ghép trên Hub (để host tìm tài khoản giữ shop như "Mở shop"); null = không ghép.</summary>
-public sealed record AutoDeleteLiveTarget(long SellerShopId, string? OrdersUsername, string? OrdersName, string? ShopName);
+/// <paramref name="RequestId"/> / <paramref name="ConfirmedCount"/> = yêu cầu xoá <c>pending</c> mà việc này nhắm tới (0 = không biết): host nhớ Dừng / số lần lỗi / lùi nhịp THEO yêu cầu (yêu cầu mới hoặc gộp ⇒ requestId mới ⇒ làm lại từ đầu).
+public sealed record AutoDeleteLiveTarget(long SellerShopId, string? OrdersUsername, string? OrdersName, string? ShopName, long RequestId = 0, int ConfirmedCount = 0);
 
 /// <summary>Trạng thái trả lời của <see cref="IAutoProductMan.RequestAutoDeleteLive"/>.</summary>
 public enum AutoDeleteLiveState
@@ -136,7 +137,8 @@ public enum AutoDeleteLiveState
 }
 
 /// <summary>Kết quả <see cref="IAutoProductMan.RequestAutoDeleteLive"/>. <paramref name="Message"/> = câu cho người dùng; <paramref name="Accepted"/> = id shop (Product Man) đã nhận vào việc tự xoá.</summary>
-public sealed record AutoDeleteLiveAck(AutoDeleteLiveState State, string Message, IReadOnlyList<long> Accepted)
+/// <paramref name="Blocked"/> = có yêu cầu bị chặn chờ NGƯỜI DÙNG (đã Dừng / quá số lần lỗi) — <paramref name="Message"/> nói rõ cách làm tiếp (Mở shop để xoá tay · Huỷ yêu cầu · Chạy lại tự xoá).
+public sealed record AutoDeleteLiveAck(AutoDeleteLiveState State, string Message, IReadOnlyList<long> Accepted, bool Blocked = false)
 {
     public static readonly AutoDeleteLiveAck Unsupported = new(AutoDeleteLiveState.Unsupported, AutoRunResult.NoCheckOrders, Array.Empty<long>());
 }
@@ -185,8 +187,12 @@ public interface IAutoProductMan
     /// Mặc định (bản giả / module check đơn không dựng được) = <see cref="AutoDeleteLiveAck.Unsupported"/>.
     /// </summary>
     /// <param name="targets">Shop có yêu cầu đã xác nhận (id shop Product Man + username / tên shop check đơn đã ghép nếu có — để tìm tài khoản).</param>
-    /// <param name="userInitiated">true = người dùng vừa tạo yêu cầu (bỏ "tạm dừng" do bấm Dừng trước đó); false = nhịp nền 5 phút (bỏ qua shop vừa thử trong vòng 30 phút, và không chạy khi đang tạm dừng sau một lần Dừng).</param>
-    AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated) => AutoDeleteLiveAck.Unsupported;
+    /// <param name="dongCuaSoDangMo">CHỈ có nghĩa khi <paramref name="userInitiated"/> = true: người dùng ĐÃ ĐỒNG Ý (hộp xác nhận, mặc định Không) đóng cửa sổ list shop do HỌ mở để tự xoá chạy ngay. false ⇒ cửa sổ người dùng đang mở KHÔNG bị đóng — việc xếp hàng và chạy khi cửa sổ đó đóng. Nhịp nền (<paramref name="userInitiated"/> = false) KHÔNG BAO GIỜ đóng cửa sổ đang mở.</param>
+    /// <param name="userInitiated">true = người dùng vừa tạo yêu cầu (bỏ dấu "đã Dừng" + số lần lỗi của đúng các yêu cầu được gửi); false = nhịp nền 5 phút (bỏ qua yêu cầu đã Dừng / quá số lần lỗi / đang lùi nhịp).</param>
+    AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated, bool dongCuaSoDangMo = false) => AutoDeleteLiveAck.Unsupported;
+
+    /// <summary>Có cửa sổ list shop đang SỐNG mà là của NGƯỜI DÙNG (không phải lượt tự động / mở dở nào) — Product Man hỏi xác nhận trước khi cho tự xoá đóng nó. Mặc định false.</summary>
+    bool CuaSoListShopCuaNguoiDung => false;
 
     /// <summary>Việc tự xoá SP đang bán đang chạy (kể cả lúc còn đợi cửa sổ xem) — Shell dùng để HOÃN cập nhật tự động. Mặc định false.</summary>
     bool DangXoaSpTuDong => false;

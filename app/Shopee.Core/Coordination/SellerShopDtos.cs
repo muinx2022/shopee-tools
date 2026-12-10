@@ -47,6 +47,9 @@ public static class SellerShopLimits
     /// Dưới mức này: <c>POST delete-requests</c> → 400 <c>days-too-short</c>; <c>GET pending</c> của yêu cầu cũ → 409 <c>days-too-short</c>. Màn lọc của app vẫn nhận mọi số ngày 1..<see cref="MaxSalesWindowDays"/>.</summary>
     public const int MinDeleteDays = 30;
 
+    /// <summary>Yêu cầu xoá <c>pending</c> KHÔNG bật <c>autoDelete</c> (client cũ) tạo quá chừng này giờ thì Hub tự chuyển <c>cancelled</c> (message "hết hạn sau 24 giờ"). Yêu cầu <c>autoDelete</c> (Product Man mới, app tự xoá) KHÔNG hết hạn (2026-12-11).</summary>
+    public const int DeleteRequestTtlHours = 24;
+
     /// <summary>Thời hạn "giữ chỗ" (lease) mặc định của một lần nhận yêu cầu xoá (<c>POST delete-requests/{id}/claim</c>) — phút. Hết hạn mà chưa báo kết quả thì bên khác nhận được.</summary>
     public const int DeleteClaimMinutes = 30;
 
@@ -354,7 +357,7 @@ public static class SellerShopDeleteReasons
 
 /// <summary>Chế độ của một yêu cầu xoá (đợt 2b, cột <c>mode</c>). <see cref="Unsold"/> = đường lọc "không bán được" của đợt 2 (cần ghép shop check đơn, Hub đọc sales, mọi chốt dữ liệu,
 /// <see cref="SellerShopLimits.MinDeleteDays"/>…). <see cref="Manual"/> = xoá thủ công, KHÔNG qua lọc: không cần ghép shop, Hub không đọc sales / không kiểm cảnh báo dữ liệu / không kiểm Days
-/// (Days = 0); vẫn kiểm id thuộc shop, SP còn đang hoạt động và chưa mất, ≤ <see cref="SellerShopLimits.MaxDeleteItems"/>, không trùng, hạn 24 giờ, một pending mỗi shop.</summary>
+/// (Days = 0); vẫn kiểm id thuộc shop, SP còn đang hoạt động và chưa mất, ≤ <see cref="SellerShopLimits.MaxDeleteItems"/>, không trùng, hạn 24 giờ (trừ yêu cầu autoDelete), một pending mỗi shop.</summary>
 public static class SellerShopDeleteModes
 {
     public const string Unsold = "unsold";
@@ -364,7 +367,7 @@ public static class SellerShopDeleteModes
 /// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/delete-requests: <see cref="ItemIds"/> (1..<see cref="SellerShopLimits.MaxDeleteItems"/>,
 /// không trùng, đều thuộc shop) + <see cref="Days"/> (1..<see cref="SellerShopLimits.MaxSalesWindowDays"/>) = số ngày "không bán được" mà app đang lọc.
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/>: null / thiếu = <see cref="SellerShopDeleteModes.Unsold"/> (app cũ); mode lạ → 400 <c>mode</c>. Với <see cref="SellerShopDeleteModes.Manual"/> Hub bỏ qua <see cref="Days"/> (lưu 0).</summary>
-public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null, int? ConfirmedCount = null, bool MergeWithPending = false);
+public sealed record SellerShopDeleteCreateRequest(IReadOnlyList<long> ItemIds, int Days, string? Mode = null, int? ConfirmedCount = null, bool MergeWithPending = false, bool? AutoDelete = null);
 
 /// <summary>Luật thuần của GỘP yêu cầu xoá (<see cref="SellerShopDeleteCreateRequest.MergeWithPending"/>): <c>ItemIds</c> của body là phần MỚI; Hub gộp với các SP CÒN LẠI (chưa có kết quả) của yêu cầu <c>pending</c> đang chờ
 /// (trùng id chỉ tính một lần). <c>ConfirmedCount</c> PHẢI bằng đúng số SP của tập đã gộp (người dùng gõ TỔNG); sai ⇒ 400 <c>confirmed-count</c> kèm <c>expected</c>.</summary>
@@ -383,7 +386,7 @@ public static class SellerShopDeleteMerge
 public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
     int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message,
     int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, string? ClaimedBy = null, DateTimeOffset? ClaimUntil = null,
-    int? DoneCount = null, int? RemainingCount = null, DateTimeOffset? ProgressAt = null);
+    int? DoneCount = null, int? RemainingCount = null, DateTimeOffset? ProgressAt = null, bool AutoDelete = false);
 
 /// <summary>Body <c>GET pending-delete-requests</c> (<see cref="HubRoutes.SellerShopPendingDeleteRequests"/>, 2026-12-11): mọi yêu cầu xoá <c>pending</c> của mọi shop, cũ nhất trước. Product Man tự xoá chỉ lấy yêu cầu có <see cref="SellerShopDeleteRequestInfo.ConfirmedCount"/> &gt; 0.</summary>
 public sealed record SellerShopPendingDeleteListResponse(List<SellerShopDeleteRequestInfo> Requests);
@@ -425,7 +428,7 @@ public sealed record SellerShopDeleteExcluded(long ItemId, string Reason);
 /// <see cref="Excluded"/> = SP bị loại kèm lý do (vd vừa có đơn mới). Extension chỉ được xoá SP nằm trong <see cref="Items"/>.
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu — extension ghi rõ "xoá THỦ CÔNG" khác "xoá SP không bán được"; mode lạ → từ chối, không xoá.</summary>
 public sealed record SellerShopDeletePending(long RequestId, long ShopId, DateTimeOffset CreatedAt, int Days,
-    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null);
+    IReadOnlyList<SellerShopDeleteItem> Items, IReadOnlyList<SellerShopDeleteExcluded> Excluded, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, bool AutoDelete = false);
 
 /// <summary>Body POST <c>delete-requests/{id}/result</c>. <see cref="Verified"/>=true: extension đã ĐỌC LẠI đủ danh sách và báo SP nào đã xoá thật (<see cref="DeletedItemIds"/>) /
 /// chưa xoá (<see cref="NotDeletedItemIds"/>); Hub gỡ dòng của SP đã xoá, yêu cầu → <c>done</c>. <see cref="Verified"/>=false (mặc định — thiếu cờ coi như false, phía an toàn):

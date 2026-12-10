@@ -32,6 +32,8 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly SellerAccountStore _store;
     private readonly Action<Action> _ui;
     private readonly Func<string, bool> _confirm;
+    /// <summary>Hộp Có/Không nhưng mặc định Không (hỏi việc đóng cửa sổ list shop của người dùng để tự xoá). Không truyền = dùng <see cref="_confirm"/>.</summary>
+    private readonly Func<string, bool> _confirmMacDinhKhong;
     private readonly List<string> _logLines = [];
     private SellerAccountsData _loaded = new();
     private readonly Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener> _openerFactory;
@@ -74,8 +76,9 @@ public sealed partial class MainViewModel : ObservableObject
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false, Func<string, int, string?>? typedConfirm = null,
-        Func<string, int, int, KetQuaGopXoa?>? mergeConfirm = null)
+        Func<string, int, int, KetQuaGopXoa?>? mergeConfirm = null, Func<string, bool>? confirmMacDinhKhong = null)
     {
+        _confirmMacDinhKhong = confirmMacDinhKhong ?? confirm;
         _autoThemShopCheckDon = autoThemShopCheckDon;
         _typedConfirm = typedConfirm;
         _mergeConfirm = mergeConfirm;

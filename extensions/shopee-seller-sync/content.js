@@ -675,7 +675,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     const s = {
       planId: plan.planId, requestId: plan.requestId, mode: plan.mode, shopName: plan.shopName, shopId: plan.shopId, count: plan.items.length, requested: plan.requested,
       notLive: plan.notLive, excludedCount: plan.excludedCount, excludedReasons: plan.excludedReasons, preview: plan.preview, days: plan.days,
-      oneClick: plan.oneClick === true, oneClickWhy: plan.oneClickWhy ?? null, confirmedCount: plan.confirmedCount ?? null,
+      oneClick: plan.oneClick === true, oneClickWhy: plan.oneClickWhy ?? null, confirmedCount: plan.confirmedCount ?? null, autoDelete: plan.autoDelete === true,
     };
     return { ...s, text: delLiveText(s) };
   };
@@ -786,7 +786,8 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         const text = `Yêu cầu #${r.plan.requestId} của shop ${r.plan.shopName ?? ""} (shop_id ${r.plan.shopId}): không còn SP nào đang bán để xoá` +
           ` (${r.plan.notLive} SP không còn đang bán, ${r.plan.excludedCount} SP bị Hub loại).`;
         render(text);
-        return { ok: true, empty: true, text };
+        // Thêm cho đường TỰ XOÁ (app-drive.js): cờ autoDelete của Hub + id để chốt yêu cầu "không còn gì để xoá" — panel không dùng.
+        return { ok: true, empty: true, text, autoDelete: r.plan.autoDelete === true, requestId: r.plan.requestId, shopId: r.plan.shopId, hubItemIds: r.plan.hubItemIds ?? [] };
       }
       pending = { kind: "deleteLive", plan: r.plan, at: Date.now() };
       const summary = delLiveSummaryOf(r.plan);
@@ -835,6 +836,20 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       return `✗ Chưa báo được Hub (${r.reason ?? "lỗi không rõ"}) — app sẽ vẫn thấy các SP này cho tới khi gửi được. Đã lưu lại (${lastQueued} kết quả đang chờ), extension tự gửi lại ở lần mở popup / đồng bộ sau.`;
     }
     return `✗ Hub từ chối kết quả xoá (${r?.reason ?? "background không trả lời"}) — KHÔNG gửi lại được; kiểm tra trên app (SP đã xoá thật trên Shopee: ${report.deletedItemIds.length}).`;
+  };
+
+  /**
+   * CHỐT yêu cầu TỰ XOÁ "không còn gì để xoá" (kế hoạch rỗng: SP không còn đang bán / Hub đã loại hết) để app khỏi thử lại vô hạn: báo Hub kết quả verified với 0 SP đã xoá
+   * (các SP Hub còn cho phép mà không còn live → notDeleted) → yêu cầu `done`. CHỈ cho yêu cầu autoDelete. Lỗi mạng / Hub 429 / 403 / bên khác giữ chỗ → { ok:false } và KHÔNG chốt (kết quả nếu xếp hàng đợi vẫn sẽ gửi sau).
+   */
+  const finalizeDeleteLiveEmpty = async (p) => {
+    try {
+      const body = core.buildFinalizeEmptyReport(p);
+      if (body === null) return { ok: false, error: "yêu cầu không bật tự xoá — không chốt" };
+      const r = await send({ type: "SELLER_DEL_REQ_RESULT", ...body });
+      if (r?.ok === true) return { ok: true };
+      return { ok: false, error: r?.queued ? `chưa báo được Hub (${r.reason ?? "lỗi tạm"}) — thử lại sau` : `Hub không nhận kết quả chốt (${r?.reason ?? "background không trả lời"})` };
+    } catch (e) { return { ok: false, error: e?.message || String(e) }; }
   };
 
   /** Câu kết quả cuối của một lượt xoá SP đang bán. */
@@ -1805,10 +1820,11 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       liveDeleteLivePlan: () => {
         const p = livePending();
         return p?.kind === "deleteLive"
-          ? { planId: p.plan.planId, count: p.plan.items.length, shopId: p.plan.shopId, requestId: p.plan.requestId, oneClick: p.plan.oneClick === true, confirmedCount: p.plan.confirmedCount ?? null, oneClickWhy: p.plan.oneClickWhy ?? null }
+          ? { planId: p.plan.planId, count: p.plan.items.length, shopId: p.plan.shopId, requestId: p.plan.requestId, oneClick: p.plan.oneClick === true, confirmedCount: p.plan.confirmedCount ?? null, oneClickWhy: p.plan.oneClickWhy ?? null, autoDelete: p.plan.autoDelete === true }
           : null;
       },
       confirmDeleteLive: (planId, typed) => confirmDeleteLive(planId, typed),
+      finalizeDeleteLiveEmpty: (p) => finalizeDeleteLiveEmpty(p),
       cancelDeleteLive: () => cancelDeleteLive(),
       stopDeleteLive: () => stopDeleteLive(),
       deleteLiveGet: () => ({ running: deleteLiveSession.running, progress: deleteLiveSession.progress ? progressText(deleteLiveSession.progress) : null }),

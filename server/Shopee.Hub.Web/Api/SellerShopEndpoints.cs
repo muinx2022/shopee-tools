@@ -138,6 +138,8 @@ public static class SellerShopEndpoints
                 var mode = r.Mode ?? SellerShopDeleteModes.Unsold;
                 if (mode is not (SellerShopDeleteModes.Unsold or SellerShopDeleteModes.Manual)) return Results.BadRequest(new { error = "mode" });
                 var thuCong = mode == SellerShopDeleteModes.Manual;
+                // Opt-in tự xoá (migration 18): chỉ khi client MỚI gửi `autoDelete:true` VÀ có số xác nhận > 0. Gộp (merge) KHÔNG kế thừa cờ của yêu cầu cũ — chỉ giữ true nếu client gộp cũng gửi true.
+                var tuXoa = r.AutoDelete == true && r.ConfirmedCount is > 0;
                 if (r.ItemIds is not { Count: > 0 } ids) return Results.BadRequest(new { error = "items-required" });
                 if (ids.Count > SellerShopLimits.MaxDeleteItems)
                     return Results.BadRequest(new { error = "too-many-items", max = SellerShopLimits.MaxDeleteItems });
@@ -180,7 +182,7 @@ public static class SellerShopEndpoints
                     var spThuCong = duyet.Eligible.Select(i => new SellerShopDeleteItem(i, rows[i].ParentSku, rows[i].Name)).ToList();
                     try
                     {
-                        var yc = await pdb.CreateSellerShopDeleteRequestAsync(id, 0, spThuCong, duyet.Excluded.Count, null, SellerShopDeleteModes.Manual, ct, r.ConfirmedCount, gop);
+                        var yc = await pdb.CreateSellerShopDeleteRequestAsync(id, 0, spThuCong, duyet.Excluded.Count, null, SellerShopDeleteModes.Manual, ct, r.ConfirmedCount, gop, tuXoa);
                         return yc is null
                             ? Results.Json(new { error = "delete-request-conflict" }, statusCode: StatusCodes.Status409Conflict)
                             : Results.Json(yc);
@@ -200,7 +202,7 @@ public static class SellerShopEndpoints
                 var items = verdict.Eligible.Select(i => new SellerShopDeleteItem(i, rows[i].ParentSku, rows[i].Name)).ToList();
                 try
                 {
-                    var info = await pdb.CreateSellerShopDeleteRequestAsync(id, r.Days, items, verdict.Excluded.Count, os, SellerShopDeleteModes.Unsold, ct, r.ConfirmedCount, gop);
+                    var info = await pdb.CreateSellerShopDeleteRequestAsync(id, r.Days, items, verdict.Excluded.Count, os, SellerShopDeleteModes.Unsold, ct, r.ConfirmedCount, gop, tuXoa);
                     return info is null
                         ? Results.Json(new { error = "delete-request-conflict" }, statusCode: StatusCodes.Status409Conflict)
                         : Results.Json(info);
@@ -211,7 +213,7 @@ public static class SellerShopEndpoints
                 }
             }));
 
-        // Mọi yêu cầu xoá đang chờ của MỌI shop (Product Man tự xoá ở nhịp nền 5 phút). Route cũ KHÔNG có ⇒ client nhận 404 và coi như Hub cũ.
+        // Mọi yêu cầu xoá đang chờ VÀ bật autoDelete (có số xác nhận) của MỌI shop (Product Man tự xoá ở nhịp nền 5 phút). Yêu cầu cũ (autoDelete=false) KHÔNG có trong danh sách. Route cũ KHÔNG có ⇒ client nhận 404 và coi như Hub cũ.
         api.MapGet("pending-delete-requests", (IServiceProvider sp, CancellationToken ct) =>
             ProductApiEndpoints.WithPgHarvest(sp, async pdb => Results.Json(new SellerShopPendingDeleteListResponse(await pdb.GetSellerShopPendingDeleteRequestsAsync(ct)))));
 
@@ -236,7 +238,7 @@ public static class SellerShopEndpoints
             }));
 
         // Extension lấy yêu cầu pending: Hub lọc lại NGAY LÚC GỌI (SP vừa có đơn mới bị loại, kèm lý do). Items = SP còn đủ điều kiện.
-        // Không còn hạn 24 giờ (pending giữ tới khi xong / huỷ). R1b: ghép shop đổi so với lúc tạo → 409 orders-shop-changed. R1: dữ liệu đơn xấu → 409 sales-data-warning.
+        // Hạn 24 giờ chỉ còn cho yêu cầu KHÔNG bật autoDelete (client cũ); yêu cầu autoDelete giữ tới khi xong / huỷ. Body trả thêm `autoDelete`. R1b: ghép shop đổi so với lúc tạo → 409 orders-shop-changed. R1: dữ liệu đơn xấu → 409 sales-data-warning.
         // Cả hai 409 sau KHÔNG trả Items.
         api.MapGet("{shopId}/delete-requests/pending", (string shopId, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>
             ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
@@ -253,7 +255,7 @@ public static class SellerShopEndpoints
                     var conTc = duyetTc.Eligible.ToHashSet();
                     var itemsTc = pending.Items.Where(i => conTc.Contains(i.ItemId))
                         .Select(i => rowsTc.TryGetValue(i.ItemId, out var p) ? new SellerShopDeleteItem(i.ItemId, p.ParentSku ?? i.Sku, p.Name ?? i.Name) : i).ToList();
-                    return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, itemsTc, duyetTc.Excluded, SellerShopDeleteModes.Manual, pending.Info.ConfirmedCount));
+                    return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, itemsTc, duyetTc.Excluded, SellerShopDeleteModes.Manual, pending.Info.ConfirmedCount, pending.Info.AutoDelete));
                 }
                 // T5: yêu cầu cũ (tạo trước khi có luật) mà Days < MinDeleteDays: không giao. 409 (không phải 404: extension báo rõ "yêu cầu không còn hợp lệ", không im lặng như chưa có yêu cầu).
                 if (pending.Info.Days < SellerShopLimits.MinDeleteDays)
@@ -272,7 +274,7 @@ public static class SellerShopEndpoints
                 // SKU / tên lấy từ dòng SP hiện tại, thiếu thì dùng bản chụp lúc tạo yêu cầu.
                 var items = pending.Items.Where(i => con.Contains(i.ItemId))
                     .Select(i => rows.TryGetValue(i.ItemId, out var p) ? new SellerShopDeleteItem(i.ItemId, p.ParentSku ?? i.Sku, p.Name ?? i.Name) : i).ToList();
-                return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, items, verdict.Excluded, SellerShopDeleteModes.Unsold, pending.Info.ConfirmedCount));
+                return Results.Json(new SellerShopDeletePending(pending.Info.RequestId, id, pending.Info.CreatedAt, pending.Info.Days, items, verdict.Excluded, SellerShopDeleteModes.Unsold, pending.Info.ConfirmedCount, pending.Info.AutoDelete));
             }));
 
         // Extension báo kết quả. verified=true: xoá cứng các dòng SP đã xoá thật → done. verified=false (hoặc thiếu cờ): chỉ ghi attempted → unconfirmed, KHÔNG gỡ dòng nào.

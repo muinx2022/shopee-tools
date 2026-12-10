@@ -60,6 +60,15 @@ nhịp nền), chỉ yêu cầu có confirmedCount, xác minh shop, cờ launch,
 
 ## 5. Báo cáo thực thi (3A + 3B; 3C chưa làm)
 
+### Vòng sửa phản biện (11/12/2026)
+- **Opt-in `autoDelete`** (Hub migration 18, cột `auto_delete NOT NULL DEFAULT false`): Product Man mới gửi `autoDelete:true` khi có số xác nhận; client cũ không gửi ⇒ false ⇒ không bao giờ tự xoá và vẫn hết hạn 24h (hết hạn lười chỉ với `NOT auto_delete`). Route `pending-delete-requests`, nhịp nền, trigger sau tạo và `deleteLiveStart` của extension đều chỉ nhận `autoDelete`. Gộp giữ true chỉ khi client mới gửi.
+- **Không lặp vô hạn**: không có SP đủ điều kiện ⇒ extension chốt yêu cầu trên Hub (lỗi tạm không chốt); host đếm lỗi theo requestId, lùi nhịp 30'/1h/2h/4h/6h, dừng tự xoá sau 5 lần, lưu bền; UI hiện cách làm tiếp.
+- **Cửa sổ list shop của người dùng**: nhịp nền không đóng; xếp hàng, chạy khi cửa sổ đóng; việc người dùng khởi động hỏi xác nhận (mặc định Không).
+- **Dừng**: dấu bền theo yêu cầu, chỉ bị xoá khi tạo/gộp yêu cầu mới hoặc nút "Chạy lại tự xoá"; Dừng việc khác chỉ bỏ lượt hàng hiện tại.
+- **Dừng / thoát giữa lượt xoá**: chờ extension báo kết thúc (≤60s ở extension, ≤70s ở session, ≤80s host; thoát app ≤25s) rồi mới đóng Brave.
+- **Hai shop cùng nhãn picker / race**: xếp lại hàng, không đánh dấu đã thử.
+- Test: XemLane 112, ProductMan 621, Core 388, Hub 459 (+PgFact mới chưa chạy được vì máy không có Postgres), node seller-sync 542, orders 113.
+
 **3A — tự xoá SP đang bán**
 - Kích hoạt: sau khi tạo / gộp yêu cầu có `confirmedCount` > 0, `MainViewModel.TuXoaSauKhiTaoYeuCau` gọi `IAutoProductMan.RequestAutoDeleteLive(targets, userInitiated: true)`; nhịp nền 5 phút (`TickDongBoNenAsync` → `TuXoaTheoNhipNenAsync`) hỏi route Hub MỚI `GET /api/seller-shops/pending-delete-requests` rồi gọi với `userInitiated: false`. Hub cũ trả 404 ⇒ `HubClient` trả null ⇒ im lặng.
 - Host `XemLaneHost.XoaLive.cs`: tìm tài khoản giữ shop (`TimTaiKhoanMoShop`), hàng `_hangXoaLive`; rảnh ⇒ chạy ngay, đang có việc tự động ⇒ xếp hàng và chạy ngay sau việc đó (`TiepTucHangXoaLiveSauViec` ở cuối `ChayQuanLySpAsync`); việc bị Dừng ⇒ bỏ hàng + tạm dừng nhịp nền 30'; nhịp nền bỏ qua shop vừa thử trong 30'.

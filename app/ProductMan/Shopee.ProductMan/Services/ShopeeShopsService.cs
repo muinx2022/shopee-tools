@@ -93,7 +93,7 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null, IMoCuaSoXem
         await Client.GetSellerShopSalesAsync(shopId, days, ct).ConfigureAwait(false);
 
     public async Task<SellerShopDeleteRequestInfo> CreateDeleteRequestAsync(long shopId, IReadOnlyList<long> itemIds, int days, string? mode = null, int? confirmedCount = null, bool mergeWithPending = false, CancellationToken ct = default) =>
-        await Client.CreateSellerShopDeleteRequestAsync(shopId, itemIds, days, mode, ct, confirmedCount, mergeWithPending).ConfigureAwait(false);
+        await Client.CreateSellerShopDeleteRequestAsync(shopId, itemIds, days, mode, ct, confirmedCount, mergeWithPending, autoDelete: confirmedCount is > 0).ConfigureAwait(false);
 
     public async Task<SellerShopDeleteRequestInfo?> GetDeleteCurrentAsync(long shopId, CancellationToken ct = default) =>
         await Client.GetSellerShopDeleteCurrentAsync(shopId, ct).ConfigureAwait(false);

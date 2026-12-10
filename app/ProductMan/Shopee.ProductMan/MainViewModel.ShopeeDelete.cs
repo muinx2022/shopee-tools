@@ -276,11 +276,12 @@ public sealed partial class MainViewModel
     /// <summary>Câu cách xoá của yêu cầu đang pending: luôn xoá ở cửa sổ xem bằng extension (check đơn không tự xoá nữa).
     /// Yêu cầu thiếu số xác nhận (ConfirmedCount không dương — client cũ) thì extension KHÔNG cho xác nhận một chạm, bắt gõ lại số SP — nói rõ để người dùng khỏi ngạc nhiên.</summary>
     internal string DeleteRouteText(SellerShopDeleteRequestInfo r) =>
-        r.ConfirmedCount is not > 0 ? "Yêu cầu này chưa có số xác nhận ở Product Man nên app KHÔNG tự xoá: bấm \"Mở shop để xoá\" (hoặc ribbon Product Man → Mở list shop), vào đúng shop, bấm \"Xoá các SP đã chọn\" trên extension, gõ lại số SP rồi \"Xác nhận\" (yêu cầu không tự hết hạn)."
+        r.ConfirmedCount is not > 0 ? "Yêu cầu này chưa có số xác nhận ở Product Man nên app KHÔNG tự xoá: bấm \"Mở shop để xoá\" (hoặc ribbon Product Man → Mở list shop), vào đúng shop, bấm \"Xoá các SP đã chọn\" trên extension, gõ lại số SP rồi \"Xác nhận\" (yêu cầu hết hạn sau 24 giờ)."
+        : !r.AutoDelete ? "Yêu cầu này do bản Product Man cũ tạo (không bật tự xoá) nên app KHÔNG tự xoá: bấm \"Mở shop để xoá\", vào đúng shop, bấm \"Xoá các SP đã chọn\" rồi \"Xác nhận\" trên extension (yêu cầu hết hạn sau 24 giờ)."
         : DuongXoaTrongCuaSoXem;
 
     /// <summary>Hướng dẫn chung: xoá chỉ làm ở cửa sổ xem (hồ sơ Brave riêng của app check đơn), người dùng bấm hai lần trên extension (không gõ lại số SP — đã gõ ở đây).</summary>
-    private const string DuongXoaTrongCuaSoXem = "App tự xoá: tự mở list shop và vào đúng shop để xoá (đang có việc tự động khác thì chờ nó xong); yêu cầu không tự hết hạn — bấm \"Huỷ yêu cầu\" để dừng. Muốn xoá tay thì bấm \"Mở shop để xoá\", rồi \"Xoá các SP đã chọn\" và \"Xác nhận\" trên extension.";
+    private const string DuongXoaTrongCuaSoXem = "App tự xoá: tự mở list shop và vào đúng shop để xoá (đang có việc tự động khác thì chờ nó xong; đang mở list shop của bạn thì chờ bạn đóng); yêu cầu không tự hết hạn. Bấm Dừng chỉ dừng tự xoá yêu cầu này (bấm \"Chạy lại tự xoá\" để chạy tiếp) — bấm \"Huỷ yêu cầu\" để bỏ hẳn. Muốn xoá tay thì bấm \"Mở shop để xoá\", rồi \"Xoá các SP đã chọn\" và \"Xác nhận\" trên extension.";
 
     // ─────────────── tạo yêu cầu xoá ───────────────
 
@@ -472,6 +473,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(DeleteRouteLine));
         OnPropertyChanged(nameof(ShowOpenShopForDelete));
         OpenShopForDeleteCommand.NotifyCanExecuteChanged();
+        DoiNutChayLaiTuXoa();
         OnPropertyChanged(nameof(CanCancelDeleteRequest));
         CancelDeleteRequestCommand.NotifyCanExecuteChanged();
     }

@@ -45,6 +45,8 @@ internal sealed class DichVuGia : IXemLaneServices
     public HubExtensionConfig? CauHinhHub { get; set; }
     /// <summary>Thư mục nhật ký bền; null (mặc định) = host KHÔNG ghi file. Test nhật ký đặt thư mục dưới thư mục tạm của DB.</summary>
     public string? ThuMucNhatKy { get; set; }
+    /// <summary>Thư mục trạng thái bền của tự xoá SP; null (mặc định) = không ghi file. Test persist đặt = BaseDir (thư mục tạm của DB).</summary>
+    public string? ThuMucTrangThai { get; set; }
 
     public List<(long AccountId, IReadOnlyList<ShopListItem> Shops)> DocShop { get; } = new();
     public List<(long AccountId, string ShopLogin, int? Tong, int? GioiHan)> DemSp { get; } = new();

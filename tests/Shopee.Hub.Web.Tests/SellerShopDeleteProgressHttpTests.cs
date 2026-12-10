@@ -176,26 +176,27 @@ public sealed class SellerShopDeleteProgressHttpTests : IClassFixture<HarvestHub
         Assert.Contains(await DocHet(c, shop), p => p.ItemId == 9);                                // SP ngoài yêu cầu không bị gỡ
     }
 
-    // ─────────────── không còn hạn 24 giờ (2026-12-11) ───────────────
+    // ─────────────── hạn 24 giờ theo progress_at ───────────────
 
     [PgFact]
-    public async Task KhongHetHan_DuTaoHayTienDoCuaRaTuLauLam_VanPending()
+    public async Task Han_TinhTuLanTienDoCuoi_KhongTienDoThiTuLucTao()
     {
         var (c, shop, req) = await TaoYeuCau();
         await Tien(c, shop, req.RequestId, null, deleted: [1]);
         await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '30 hours', progress_at = now() - interval '2 hours' WHERE id = $1;", req.RequestId);
 
         var cur = (await Cur(c, shop))!;
-        Assert.Equal("pending", cur.Status);
+        Assert.Equal("pending", cur.Status);                                                       // tạo 30 giờ trước nhưng tiến độ mới 2 giờ trước ⇒ còn hạn
 
         await Sql("UPDATE seller_shop_delete_requests SET progress_at = now() - interval '25 hours' WHERE id = $1;", req.RequestId);
         cur = (await Cur(c, shop))!;
-        Assert.Equal("pending", cur.Status);                                                       // tiến độ cuối 25 giờ trước: KHÔNG tự huỷ nữa
+        Assert.Equal("cancelled", cur.Status);
+        Assert.Equal("hết hạn sau 24 giờ", cur.Message);
         Assert.Equal(1, cur.DoneCount);                                                            // số đã xoá vẫn hiện
 
         var (c2, shop2, req2) = await TaoYeuCau();
         await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '25 hours' WHERE id = $1;", req2.RequestId);
-        Assert.Equal("pending", (await Cur(c2, shop2))!.Status);                                   // không tiến độ, tạo 25 giờ trước ⇒ vẫn pending
+        Assert.Equal("cancelled", (await Cur(c2, shop2))!.Status);                                 // không tiến độ ⇒ vẫn hết hạn từ lúc tạo
     }
 
     // ─────────────── gộp ───────────────
@@ -301,7 +302,93 @@ public sealed class SellerShopDeleteProgressHttpTests : IClassFixture<HarvestHub
     public void Gop_Thuan_MoiTruocConLaiSau_BoTrung()
         => Assert.Equal(new long[] { 3, 4, 1, 2 }, SellerShopDeleteMerge.Gop([3, 4], [1, 2, 3]).ToArray());
 
+    // ─────────────── opt-in autoDelete (migration 18) ───────────────
+
+    private async Task<(HttpClient C, long Shop, SellerShopDeleteRequestInfo Req)> TaoYeuCauAuto(bool? autoDelete, params long[] ids)
+    {
+        var (c, shop, _) = await TaoYeuCau(10, 9);                                                  // dựng shop + SP
+        await c.DeleteAsync(Url(shop, $"/delete-requests/{(await Cur(c, shop))!.RequestId}"));
+        var res = await c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest(ids, 0, SellerShopDeleteModes.Manual, ids.Length, false, autoDelete));
+        Assert.True(res.StatusCode == HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
+        return (c, shop, (await res.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(Web))!);
+    }
+
+    [PgFact]
+    public async Task AutoDelete_KhongGui_LaFalse_HetHan24Gio_ConAutoDeleteTrueThiKhongHetHan()
+    {
+        var (c, shop, cu) = await TaoYeuCauAuto(null, 1, 2);
+        Assert.False(cu.AutoDelete);
+        await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '48 hours' WHERE id = $1;", cu.RequestId);
+        Assert.Equal("cancelled", (await Cur(c, shop))!.Status);
+
+        var (c2, shop2, moi) = await TaoYeuCauAuto(true, 1, 2);
+        Assert.True(moi.AutoDelete);
+        await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '48 hours' WHERE id = $1;", moi.RequestId);
+        var cur = (await Cur(c2, shop2))!;
+        Assert.Equal("pending", cur.Status);
+        Assert.True(cur.AutoDelete);
+    }
+
+    [PgFact]
+    public async Task AutoDelete_ChiTrueKhiCoSoXacNhan_BodyPendingMangCo()
+    {
+        var (c, shop, req) = await TaoYeuCau(10, 1, 2);                                              // không autoDelete
+        var pen = await c.GetFromJsonAsync<SellerShopDeletePending>(Url(shop, "/delete-requests/pending"), Web);
+        Assert.False(pen!.AutoDelete);
+        var (c2, shop2, auto) = await TaoYeuCauAuto(true, 3, 4);
+        var pen2 = await c2.GetFromJsonAsync<SellerShopDeletePending>(Url(shop2, "/delete-requests/pending"), Web);
+        Assert.True(pen2!.AutoDelete);
+        Assert.Equal(auto.RequestId, pen2.RequestId);
+        Assert.NotEqual(0, req.RequestId);
+    }
+
+    [PgFact]
+    public async Task AutoDelete_Gop_GiuTrueChiKhiClientMoiGui()
+    {
+        var (c, shop, req) = await TaoYeuCauAuto(true, 1, 2, 3);
+        var gopMoi = await c.PostAsJsonAsync(Url(shop, "/delete-requests"), new SellerShopDeleteCreateRequest([4], 0, SellerShopDeleteModes.Manual, 4, true, true));
+        Assert.True((await gopMoi.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(Web))!.AutoDelete);
+
+        var (c2, shop2, _) = await TaoYeuCauAuto(true, 1, 2, 3);
+        var gopCu = await c2.PostAsJsonAsync(Url(shop2, "/delete-requests"), new SellerShopDeleteCreateRequest([4], 0, SellerShopDeleteModes.Manual, 4, true));   // client cũ: không gửi cờ
+        Assert.False((await gopCu.Content.ReadFromJsonAsync<SellerShopDeleteRequestInfo>(Web))!.AutoDelete);
+        Assert.NotEqual(0, req.RequestId);
+    }
+
+    [PgFact]
+    public async Task PendingDeleteRequests_ChiLietKeYeuCauAutoDeleteCoSoXacNhan_BoCuVaDaHuy()
+    {
+        var (_, _, auto) = await TaoYeuCauAuto(true, 1, 2);
+        var (_, _, cu) = await TaoYeuCau(10, 1, 2);
+        var (c3, shop3, huy) = await TaoYeuCauAuto(true, 1);
+        await c3.DeleteAsync(Url(shop3, $"/delete-requests/{huy.RequestId}"));
+
+        var c = await _app.KhachCoTokenAsync();
+        var ds = (await c.GetFromJsonAsync<SellerShopPendingDeleteListResponse>(HubRoutes.SellerShopPendingDeleteRequests, Web))!.Requests;
+
+        Assert.Contains(ds, r => r.RequestId == auto.RequestId && r.AutoDelete);
+        Assert.DoesNotContain(ds, r => r.RequestId == cu.RequestId);
+        Assert.DoesNotContain(ds, r => r.RequestId == huy.RequestId);
+        Assert.All(ds, r => Assert.True(r.AutoDelete && r.ConfirmedCount is > 0));
+    }
+
+    [PgFact]
+    public async Task Migration18_ThemCotAutoDelete_MacDinhFalse_ChayLaiVoHai()
+    {
+        var (_, _, req) = await TaoYeuCau(10, 1);
+        Assert.False(req.AutoDelete);
+        Assert.Equal(1L, await Dem("SELECT count(*) FROM information_schema.columns WHERE table_name = 'seller_shop_delete_requests' AND column_name = 'auto_delete' AND is_nullable = 'NO';"));
+        Assert.True(ProductDb.LatestMigrationVersion >= 18);
+    }
+
+    private async Task<long> Dem(string sql)
+    {
+        await using var conn = await _app.MoDbAsync();
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+    }
+
     [Fact]
     public void MigrationMoiNhat_ToiThieuMuoiLam()
-        => Assert.True(ProductDb.LatestMigrationVersion >= 15);
+        => Assert.True(ProductDb.LatestMigrationVersion >= 18);
 }
