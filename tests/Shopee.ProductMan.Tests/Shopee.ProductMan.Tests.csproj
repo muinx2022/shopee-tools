@@ -26,18 +26,13 @@
        thay vì %AppData%. Test ở đây đều truyền đường dẫn tạm cho Store; đây là lưới an toàn nếu có chỗ lỡ dùng mặc định. -->
   <ItemGroup>
     <None Update="data-dir.txt" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Bộ JSON mẫu của hợp đồng "Mở shop" (dùng chung hai phía: Product Man và app check đơn). -->
-    <None Include="MauMoShop\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\app\Shopee.Core\Shopee.Core.csproj" />
     <ProjectReference Include="..\..\app\ProductMan\Shopee.ProductMan\Shopee.ProductMan.csproj" />
+    <!-- Theme của Suite (Application.Resources) cho test dựng view thật + test adapter/shell. -->
+    <ProjectReference Include="..\..\app\Shopee.App\Shopee.App.csproj" />
   </ItemGroup>
 
-  <!-- Gốc dữ liệu = %AppData%\ShopeeBackend\Workspace (knob đọc bởi SuitePaths.IsWorkspaceRoot). KHÔNG đặt ở Directory.Build.props:
-       mất knob âm thầm = dữ liệu Harvest/Product Man "biến mất". Gỡ ở GĐ5 (chuyển dữ liệu sang %AppData%\ShopeeSuite). -->
-  <ItemGroup>
-    <RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" />
-  </ItemGroup>
 </Project>

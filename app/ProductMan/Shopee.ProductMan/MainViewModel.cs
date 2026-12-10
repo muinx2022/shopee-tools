@@ -11,7 +11,7 @@ namespace Shopee.Upload;
 
 /// <summary>
 /// Màn chính GĐ5a: proxy chung + nhịp chạy + danh sách tài khoản seller, lưu bằng <see cref="SellerAccountStore"/>, và nút mở Brave
-/// thử qua proxy cho tài khoản đang chọn (<see cref="SellerBrowserService"/> → <see cref="SellerRunGate"/>).
+/// thử qua proxy cho tài khoản đang chọn (đường này đã tắt từ GĐ3).
 /// <list type="bullet">
 /// <item>Kiểm (<see cref="SellerAccountStore.Validate"/>) chạy lại mỗi lần sửa ô: lỗi/cảnh báo hiện ngay; có lỗi thì không lưu.</item>
 /// <item>Đọc file lỗi (khoá, quyền…) → KHÔNG cho lưu: lưu lúc đó là ghi đè mất toàn bộ tài khoản.</item>
@@ -54,7 +54,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <param name="ui">Chạy một việc trên luồng UI (log/đếm ngược từ luồng nền).</param>
     /// <param name="confirm">Hỏi Có/Không.</param>
-    /// <param name="openerFactory">Dựng chỗ mở Brave (nhận sink log + đếm ngược). Mặc định <see cref="SellerBrowserService"/> thật;
+    /// <param name="openerFactory">Dựng chỗ mở Brave (nhận sink log + đếm ngược). Mặc định ném (không còn bản thật);
     /// test tiêm bản giả.</param>
     /// <param name="prompts">Hộp thoại của hai nút nhập (GĐ5c). Mặc định <see cref="WpfImportPrompts"/>.</param>
     /// <param name="export">Phần chạy thật của panel xuất (GĐ8). null = <see cref="DisabledExportService"/> (không đọc/ghi gì).</param>
@@ -85,7 +85,7 @@ public sealed partial class MainViewModel : ObservableObject
         _store = store;
         _ui = ui;
         _confirm = confirm;
-        _openerFactory = openerFactory ?? ((log, waiting) => new SellerBrowserService(log, waiting));
+        _openerFactory = openerFactory ?? ((_, _) => throw new NotSupportedException("Product Man không còn đường mở Brave riêng (dùng cửa sổ Xem của check đơn)."));
         _prompts = prompts ?? new WpfImportPrompts();
         Settings = new SettingsForm();
         InitExport(export, exportPrompts);

@@ -5,7 +5,7 @@ using Shopee.Core.Infrastructure;
 namespace Shopee.Upload;
 
 /// <summary>
-/// Chặn chạy 2 bản <c>ShopeeProductMan.exe</c> (trước đây ShopeeUpload.exe) trên cùng kho dữ liệu (cùng khuôn <c>HarvestSingleInstance</c> của app Harvest, mutex tên
+/// Chặn chạy 2 bản Product Man trên cùng kho dữ liệu — tab Product Man trong Suite và exe cũ <c>ShopeeUpload.exe</c> dùng CHUNG mutex này (cùng khuôn <c>HarvestSingleInstance</c> của app Harvest, mutex tên
 /// RIÊNG nên không đụng Harvest/Scrape/Update). Gắn với thư mục dữ liệu nên user Windows khác (AppData khác) không bị chặn oan.
 /// </summary>
 public static class UploadSingleInstance
@@ -19,7 +19,8 @@ public static class UploadSingleInstance
         return @"Global\ShopeeUpload-" + hash;
     }
 
-    public static string DefaultMutexName() => MutexName(SuitePaths.Root);
+    /// <summary>Cùng tên mutex mà exe cũ dùng trên cùng kho dữ liệu (exe cũ: <c>SuitePaths.Root</c> = Workspace) ⇒ dùng <see cref="SuitePaths.WorkspaceRoot"/>.</summary>
+    public static string DefaultMutexName() => MutexName(SuitePaths.WorkspaceRoot);
 
     /// <summary>Giữ mutex suốt đời process. Trả null nếu đã có bản khác giữ (hoặc không mở được mutex — coi như đang chạy cho an
     /// toàn). Bản giữ chết thì OS tự huỷ mutex → bản sau mở được.</summary>

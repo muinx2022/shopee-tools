@@ -46,17 +46,18 @@ public interface IShopeeShopsService
     /// <summary>Huỷ yêu cầu xoá đang pending. Ném khi yêu cầu không còn pending (extension đã xong / bị thay) hay không có.</summary>
     Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default);
 
-    /// <summary>Mở link trong trình duyệt mặc định.</summary>
+    /// <summary>Mở link SP (cửa sổ Xem của check đơn, dự phòng trình duyệt mặc định).</summary>
     void OpenUrl(string url);
 }
 
-/// <summary>Bản thật: Hub qua <see cref="CoordinationRuntime.Client"/> (cấu hình Hub của app Harvest, như <see cref="ExportService"/>).</summary>
-public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeShopsService
+/// <summary>Bản thật: Hub qua <see cref="CoordinationRuntime.Client"/> (Hub chung của cả app, như <see cref="ExportService"/>).</summary>
+public sealed class ShopeeShopsService(Func<HubClient?>? hub = null, IMoCuaSoXem? xem = null, Action<string>? log = null,
+    Action<string>? openDefaultBrowser = null) : IShopeeShopsService
 {
     private readonly Func<HubClient?> _hub = hub ?? (() => CoordinationRuntime.Client);
 
     public string? HubProblem => _hub() is null
-        ? $"Chưa nối Hub — cấu hình Hub ở app Harvest (file {ExportService.HarvestHubConfigPath}) rồi mở lại app."
+        ? $"Chưa nối Hub — cấu hình Hub ở tab Cài đặt của app (file {HubClientConfigStore.Shared.FilePath}), bấm lưu rồi thử lại."
         : null;
 
     private HubClient Client => _hub() ?? throw new InvalidOperationException(HubProblem);
@@ -93,8 +94,28 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null) : IShopeeSh
     public async Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
         await Client.CancelSellerShopDeleteRequestAsync(shopId, requestId, ct).ConfigureAwait(false);
 
+    /// <summary>Mở link SP: ưu tiên tab mới trong cửa sổ Xem của check đơn (<see cref="IMoCuaSoXem.MoTrangAsync"/>); không có cửa sổ Xem / lỗi thì
+    /// ghi log rồi dự phòng bằng trình duyệt mặc định của hệ thống. Không chờ (gọi từ luồng UI).</summary>
     public void OpenUrl(string url)
     {
+        if (xem is null) { OpenInDefaultBrowser(url); return; }
+        _ = OpenInXemAsync(url);
+    }
+
+    /// <summary>Thân của <see cref="OpenUrl"/> (tách để test chờ được). Không ném.</summary>
+    internal async Task OpenInXemAsync(string url)
+    {
+        var opened = false;
+        try { opened = await xem!.MoTrangAsync(url).ConfigureAwait(false); }
+        catch (Exception ex) { log?.Invoke($"Không mở được link trong cửa sổ Xem ({ex.Message})."); }
+        if (opened) return;
+        log?.Invoke("Cửa sổ Xem của check đơn chưa mở (bấm \"Mở shop\" trước) — mở link bằng trình duyệt mặc định.");
+        OpenInDefaultBrowser(url);
+    }
+
+    private void OpenInDefaultBrowser(string url)
+    {
+        if (openDefaultBrowser is not null) { openDefaultBrowser(url); return; }
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch { /* không mở được trình duyệt — link vẫn có trong log */ }
     }

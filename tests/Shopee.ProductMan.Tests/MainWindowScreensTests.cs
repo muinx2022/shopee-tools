@@ -8,7 +8,7 @@ using Shopee.Upload.Services;
 
 namespace Shopee.Upload.Tests;
 
-/// <summary>GĐ10b: dựng <see cref="MainWindow"/> THẬT (STA) với Hub giả, chuyển qua lại ba tab "Đồng bộ Shopee" / "Xuất Excel" /
+/// <summary>GĐ10b: dựng <see cref="ProductManView"/> THẬT (trong một Window thử) (STA) với Hub giả, chuyển qua lại ba tab "Đồng bộ Shopee" / "Xuất Excel" /
 /// "Cấu hình": không lỗi XAML, không lỗi binding (bắt qua <see cref="PresentationTraceSources.DataBindingSource"/>), mỗi màn hiện đúng phần
 /// của nó.</summary>
 public sealed class MainWindowScreensTests
@@ -69,11 +69,7 @@ public sealed class MainWindowScreensTests
             var dir = Path.Combine(Path.GetTempPath(), "upload-window-" + Guid.NewGuid().ToString("N"));
             try
             {
-                // Test chạy trong testhost: pack://application:,,, (icon của cửa sổ) phải trỏ về assembly app.
-                typeof(Application).GetField("_resourceAssembly", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-                    .SetValue(null, typeof(App).Assembly);
-                var app = Application.Current as App ?? new App();
-                app.InitializeComponent();
+                TestHost.EnsureApp();   // theme của Suite (brush/font/h1…) — ProductManView không còn tự mang theme
                 PresentationTraceSources.Refresh();
                 PresentationTraceSources.DataBindingSource.Listeners.Add(errors);
                 PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
@@ -83,7 +79,7 @@ public sealed class MainWindowScreensTests
                 store.Save(new SellerAccountsData { Accounts = [new SellerAccount { Id = "seller-1", Label = "Shop A", ShopeeShopId = 7 }] },
                     browserChecks: false);
                 var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: new FakeShopee());
-                var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+                var w = TestHost.Make(vm);
                 w.Show();
                 w.UpdateLayout();
                 Assert.Equal(AppScreen.Config, vm.Screen);
@@ -128,7 +124,6 @@ public sealed class MainWindowScreensTests
                 Assert.False(Visible(w, "Ảnh bảng size"));
                 KiemManLocKhongBan(dir);                              // GĐ15 đợt 2: cửa sổ thứ hai, màn lọc + yêu cầu xoá
                 KiemManGopShop(dir);                                  // plan 2026-12-01: danh sách gộp + nút Mở shop + màn Xuất Excel gọn
-                KiemManBatPhanTrinhDuyet(dir);                        // ShowBrowserFeatures = true: màn Tài khoản cũ đầy đủ
                 KiemListBoxThat(dir);                                 // vòng sửa 1 (X9): ListBox thật — nhóm 2 → nhóm 1 không mất chọn, xoá không nhảy, tiêu đề theo nhãn
                 Dispatch(w);
                 w.Close();
@@ -199,7 +194,7 @@ public sealed class MainWindowScreensTests
     {
         var store = new SellerAccountStore(Path.Combine(dir, "b.json"), Path.Combine(dir, "q"));
         var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: new FakeShopeeBan());
-        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        var w = TestHost.Make(vm);
         w.Show();
         vm.IsSyncScreen = true;
         vm.SelectedHubShop = vm.HubShops.Single();
@@ -264,7 +259,7 @@ public sealed class MainWindowScreensTests
         hub.Shops.Add(new SellerShopInfo(7, "ngxuanmui", null, DateTimeOffset.Now, ["live"], new() { ["live"] = 1 }, 0));
         hub.Shops.Add(new SellerShopInfo(9, "Chỉ có trên Hub", null, DateTimeOffset.Now, ["live"], new() { ["live"] = 1 }, 0));
         var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, moShop: new FakeMoShop());
-        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        var w = TestHost.Make(vm);
         w.Show();
         vm.IsSyncScreen = true;
         w.UpdateLayout();
@@ -336,7 +331,7 @@ public sealed class MainWindowScreensTests
         hub.Shops.Add(Hs(9, "Chín khác"));
         hub.Products[9] = [new SellerShopProduct(31, "SP 31", "S31", "live", 1000, 1000, 5, null, null, DateTimeOffset.Now, null)];
         var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
-        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        var w = TestHost.Make(vm);
         w.Show();
         vm.IsSyncScreen = true;
         w.UpdateLayout();
@@ -387,7 +382,7 @@ public sealed class MainWindowScreensTests
         hub.Shops.Add(Hs(7, "Shop Bảy"));
         hub.Products[7] = [new SellerShopProduct(1, "SP 1", "S1", "live", 1000, 1000, 5, null, null, DateTimeOffset.Now, null)];
         vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
-        w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w = TestHost.Make(vm);
         w.Show();
         vm.IsSyncScreen = true;
         w.UpdateLayout();
@@ -438,7 +433,7 @@ public sealed class MainWindowScreensTests
         hub.Shops.Add(Hs(8, "Aaa"));
         hub.Shops.Add(Hs(9, "Bbb"));
         vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub);
-        w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+        w = TestHost.Make(vm);
         w.Show();
         vm.IsSyncScreen = true;
         w.UpdateLayout();
@@ -462,25 +457,6 @@ public sealed class MainWindowScreensTests
         w.Close();
     }
 
-    /// <summary><c>ShowBrowserFeatures</c> = true: màn Tài khoản giữ đủ Thêm / Bật-Tắt / Xoá / Nhập như cũ, không có tab Đồng bộ, không có dòng "Sửa shop ở tab…".</summary>
-    private static void KiemManBatPhanTrinhDuyet(string dir)
-    {
-        var store = StoreWith(dir, "trinhduyet", true, new SellerAccount { Id = "a1", Label = "Shop A" });
-        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: true, shopeeShops: new FakeHub());
-        var w = new MainWindow(vm) { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
-        w.Show();
-        w.UpdateLayout();
-        Dispatch(w);
-
-        Assert.Equal(AppScreen.Config, vm.Screen);
-        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Màn Tài khoản" })
-            Assert.True(Visible(w, name), name);
-        Assert.False(Visible(w, "Màn Đồng bộ Shopee"));
-        Assert.False(Visible(w, "Sửa shop ở tab Đồng bộ Shopee"));
-        Assert.False(Visible(w, "Mở shop"));
-        w.Close();
-    }
-
     /// <summary>Phần tử có AutomationProperties.Name đúng tên đang hiện trên màn (cả chuỗi cha đều Visible).</summary>
     private static bool Visible(DependencyObject root, string automationName) =>
         All(root).OfType<FrameworkElement>().Any(e => System.Windows.Automation.AutomationProperties.GetName(e) == automationName && e.IsVisible);
@@ -498,4 +474,33 @@ public sealed class MainWindowScreensTests
     /// <summary>Chạy hết việc đang chờ của Dispatcher (binding cập nhật trễ).</summary>
     private static void Dispatch(Window w) =>
         w.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+}
+
+/// <summary>Chỗ dựng view Product Man thật trong một cửa sổ thử, với theme của Suite làm tài nguyên Application (đúng môi trường tab trong Suite).</summary>
+internal static class TestHost
+{
+    public static void EnsureApp()
+    {
+        // Test chạy trong testhost: pack://application:,,, phải trỏ về assembly của Suite (nơi có Themes/Theme.xaml).
+        typeof(Application).GetField("_resourceAssembly", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .SetValue(null, typeof(Shopee.Suite.ViewModels.ShellViewModel).Assembly);
+        var app = Application.Current ?? new Application();
+        if (!app.Resources.MergedDictionaries.Any())
+        {
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/ShopeeSuite;component/Themes/Theme.xaml") });
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/ShopeeSuite;component/Themes/Icons.xaml") });
+            app.Resources["BoolToVis"] = new BooleanToVisibilityConverter();
+        }
+    }
+
+    public static Window Make(MainViewModel vm) => new()
+    {
+        Content = new ProductManView(),
+        DataContext = vm,
+        Width = 1320,
+        Height = 880,
+        ShowActivated = false,
+        WindowStartupLocation = WindowStartupLocation.Manual,
+        Left = -5000,
+    };
 }

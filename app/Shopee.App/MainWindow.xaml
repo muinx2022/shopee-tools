@@ -16,6 +16,7 @@
     <Window.InputBindings>
         <KeyBinding Modifiers="Control" Key="D1" Command="{Binding SelectTabAtCommand}" CommandParameter="0" />
         <KeyBinding Modifiers="Control" Key="D2" Command="{Binding SelectTabAtCommand}" CommandParameter="1" />
+        <KeyBinding Modifiers="Control" Key="D3" Command="{Binding SelectTabAtCommand}" CommandParameter="2" />
     </Window.InputBindings>
 
     <Grid>
@@ -164,6 +165,8 @@
 
         <!-- ══════════ Row 2: NỘI DUNG màn đang chọn ══════════ -->
         <ContentControl Grid.Row="2" Content="{Binding CurrentScreen}" />
+        <!-- Tab Product Man: view dựng MỘT lần (lần đầu mở tab — xem MainWindow.xaml.cs) rồi giữ sống, chuyển tab chỉ ẩn/hiện. -->
+        <Grid x:Name="ProductManHost" Grid.Row="2" Visibility="Collapsed" />
 
         <!-- ══════════ Row 3: THANH TRẠNG THÁI (cao 32, nền trung tính — KHÔNG cam) ══════════
              Các đoạn cao hết thanh, hover sáng nhẹ, ngăn nhau bằng vạch 1×16. Style ở Theme.xaml

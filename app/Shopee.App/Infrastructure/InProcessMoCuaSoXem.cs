@@ -1,0 +1,112 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Shopee.Upload.Services;
+using XuLyDonShopee.Core.Services.MoShop;
+
+namespace Shopee.Suite.Infrastructure;
+
+/// <summary>
+/// Cầu nối TRONG TIẾN TRÌNH giữa tab Product Man (<see cref="IMoCuaSoXem"/>) và module check đơn (<see cref="IMoShopXuLy"/> + mở trang trên cửa sổ Xem) — thay named pipe
+/// <c>MoShopClient</c> ↔ <c>MoShopPipeServer</c> của hai exe riêng. Cùng ngữ nghĩa với pipe (để UI Product Man giữ nguyên):
+/// <list type="bullet">
+/// <item>Yêu cầu ánh xạ y như <c>MoShopGiaoThuc.PhanTichYeuCau</c>: <c>sellerShopId</c> &gt; 0 (không thì <c>bad-request</c>), chuỗi trống → null + cắt khoảng trắng, <c>intent</c> chỉ nhận "xoa-sp".</item>
+/// <item>Kết quả ánh xạ từng trường (<c>windowOpen</c>/<c>stopsCheck</c>/<c>closesWindow</c>/<c>pendingRun</c> "HH:mm"/<c>running</c>); câu chữ qua <see cref="MoShopGiaoThuc.LamSachUrl"/> (không rò token trong URL).</item>
+/// <item>Một <c>open</c> một lúc (lượt thứ hai → <c>busy</c>); cờ giữ tới khi VIỆC thật xong dù client đã thôi chờ (huỷ / quá hạn không dừng việc — cửa sổ là của người dùng).</item>
+/// <item>Hạn: <c>query</c> 10 giây, <c>open</c> 20 phút → mã <c>timeout</c>. Lỗi bất ngờ → mã <c>error</c>, không ném; chỉ ném <see cref="OperationCanceledException"/> khi người gọi huỷ.</item>
+/// </list>
+/// </summary>
+public sealed class InProcessMoCuaSoXem : IMoCuaSoXem
+{
+    private readonly IMoShopXuLy _xuLy;
+    private readonly Func<string, Task<bool>> _moTrang;
+    private int _dangMo;
+
+    /// <summary>Hạn chờ <c>query</c>. <c>internal</c> + settable để test rút ngắn.</summary>
+    internal TimeSpan QueryTimeout { get; set; } = MoShopGiaoThuc.HanQuery;
+
+    /// <summary>Hạn chờ <c>open</c>.</summary>
+    internal TimeSpan OpenTimeout { get; set; } = MoShopGiaoThuc.HanOpen;
+
+    /// <param name="xuLy">Thường <c>AccountsViewModel.BoXuLyMoShop</c> (tự marshal về UI thread).</param>
+    /// <param name="moTrang">Thường <c>AccountsViewModel.MoTrangTrenCuaSoXemAsync</c>.</param>
+    public InProcessMoCuaSoXem(IMoShopXuLy xuLy, Func<string, Task<bool>> moTrang)
+    {
+        _xuLy = xuLy;
+        _moTrang = moTrang;
+    }
+
+    /// <summary>PURE — ánh xạ yêu cầu; null + lý do khi sai (giống <c>bad-request</c> của pipe).</summary>
+    internal static (MoShopYeuCau? YeuCau, string? Loi) AnhXaYeuCau(MoShopRequest r)
+    {
+        if (r.Op != MoShopRequest.QueryOp && r.Op != MoShopRequest.OpenOp) return (null, "op phải là \"query\" hoặc \"open\"");
+        if (r.SellerShopId <= 0) return (null, "sellerShopId bắt buộc và phải là số nguyên > 0");
+        static string? Trim(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+        var yDinh = string.Equals(r.Intent, MoShopRequest.IntentDeleteProducts, StringComparison.Ordinal) ? MoShopYeuCau.YDinhXoaSp : null;
+        return (new MoShopYeuCau(r.Op, r.SellerShopId, Trim(r.OrdersUsername), Trim(r.OrdersName), yDinh), null);
+    }
+
+    /// <summary>PURE — ánh xạ kết quả (cùng luật của <c>MoShopWire.ParseLine</c>: <c>pendingRun</c> chỉ nhận "HH:mm").</summary>
+    internal static MoShopResult AnhXaKetQua(MoShopTraLoi t)
+    {
+        var pending = t.PendingRun is { } p && System.Text.RegularExpressions.Regex.IsMatch(p, @"^\d{1,2}:\d{2}$") ? p : null;
+        return new MoShopResult(t.Ok, t.Code, MoShopGiaoThuc.LamSachUrl(t.Message), t.Entry, t.Account, t.StopsCheck, t.ClosesWindow, t.WindowOpen, pending, t.Running);
+    }
+
+    public Task<MoShopResult> QueryAsync(MoShopRequest request, CancellationToken ct = default)
+        => ChayAsync(request, null, QueryTimeout, ct);
+
+    public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default)
+        => ChayAsync(request, onProgress, OpenTimeout, ct);
+
+    private async Task<MoShopResult> ChayAsync(MoShopRequest request, Action<string>? onProgress, TimeSpan han, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var (yeuCau, loi) = AnhXaYeuCau(request);
+        if (yeuCau is null) return MoShopResult.Local(MoShopCodes.BadRequest, loi ?? "yêu cầu sai");
+
+        var laOpen = yeuCau.Op == MoShopYeuCau.OpOpen;
+        if (laOpen && Interlocked.CompareExchange(ref _dangMo, 1, 0) != 0)
+            return MoShopResult.Local(MoShopCodes.Busy, "Đang có một lượt Mở shop khác đang chạy — đợi xong rồi thử lại.");
+
+        Task<MoShopTraLoi> viec;
+        try
+        {
+            // Token của handler = None: client thôi chờ (huỷ / quá hạn) KHÔNG dừng việc — cửa sổ Brave là của người dùng (đúng hành vi server pipe).
+            viec = laOpen
+                ? _xuLy.MoAsync(yeuCau, msg => { if (msg.Length > 0) { try { onProgress?.Invoke(MoShopGiaoThuc.LamSachUrl(msg)); } catch { /* tiến độ là phụ */ } } }, CancellationToken.None)
+                : _xuLy.HoiAsync(yeuCau, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            if (laOpen) Interlocked.Exchange(ref _dangMo, 0);
+            return MoShopResult.Local(MoShopCodes.Error, "Lỗi nội bộ: " + ex.Message);
+        }
+
+        if (laOpen) _ = viec.ContinueWith(_ => Interlocked.Exchange(ref _dangMo, 0), TaskScheduler.Default);
+
+        try
+        {
+            using var gioiHan = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            gioiHan.CancelAfter(han);
+            var cho = Task.Delay(Timeout.InfiniteTimeSpan, gioiHan.Token);
+            var xong = await Task.WhenAny(viec, cho).ConfigureAwait(false);
+            if (xong != viec)
+            {
+                _ = viec.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);   // lượt chạy tiếp ở nền: không để lỗi muộn thành "unobserved"
+                if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+                return MoShopResult.Local(MoShopCodes.Timeout, "");
+            }
+            return AnhXaKetQua(await viec.ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { return MoShopResult.Local(MoShopCodes.Error, "Lỗi nội bộ: " + ex.Message); }
+    }
+
+    public async Task<bool> MoTrangAsync(string url, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try { return await _moTrang(url).ConfigureAwait(false); }
+        catch (Exception) { return false; }
+    }
+}

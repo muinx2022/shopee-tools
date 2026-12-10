@@ -80,21 +80,6 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task ThieuKeyChung_NutMoBraveBaoLoi_KhongMoBrave()
-    {
-        var vm = NewVm();
-        vm.AddCommand.Execute(null);   // tài khoản đi proxy chung, chưa có key chung
-
-        await vm.OpenBraveCommand.ExecuteAsync(null);
-
-        Assert.Null(vm.Session);
-        Assert.False(vm.HasSession);
-        Assert.Contains("Chưa cấu hình key Kiot chung", vm.BrowserStatus);
-        Assert.Contains("ProxyConfig", vm.LogText);
-        Assert.True(vm.OpenBraveCommand.CanExecute(null));   // mở lại được sau khi báo lỗi
-    }
-
-    [Fact]
     public async Task ProxyTinhSai_NutMoBraveBaoLoi_KhongMoBrave()
     {
         var vm = NewVm();

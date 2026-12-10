@@ -46,6 +46,8 @@
     <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
     <!-- Module "Xử lý đơn Shopee" (phase 1b): app đơn hàng nay là thư viện, shell nạp MainViewModel qua OrdersModuleHost. -->
     <ProjectReference Include="..\Orders\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
+    <!-- Module "Product Man" (GĐ3): thư viện, hiện thành tab trong shell. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot). -->
+    <ProjectReference Include="..\ProductMan\Shopee.ProductMan\Shopee.ProductMan.csproj" />
   </ItemGroup>
 
   <!-- ════ Gói kèm extension vào output để app tự chứa (chạy máy khác không cần repo) ════ -->

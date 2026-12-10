@@ -1,4 +1,4 @@
-<Window x:Class="Shopee.Upload.MainWindow"
+<UserControl x:Class="Shopee.Upload.ProductManView"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -7,15 +7,18 @@
         xmlns:f="clr-namespace:Shopee.Upload.Forms"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
-        Title="Shopee Product Man"
-        Icon="pack://application:,,,/Assets/app-icon.ico"
-        Width="1320" Height="880" MinWidth="1040" MinHeight="660"
-        WindowStartupLocation="CenterScreen"
         Background="{StaticResource WindowBackgroundBrush}"
         FontFamily="{StaticResource UiFont}" FontSize="12.5"
         TextOptions.TextFormattingMode="Display">
 
-    <Window.Resources>
+    <UserControl.Resources>
+        <!-- Style RIÊNG của Product Man (gói gọn trong control — không rò sang tab khác của Suite). Brush/font/h1/caption/fieldLabel/CheckBox
+             dùng chung theme của Suite (giá trị giống hệt bản cũ). -->
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="Themes/ProductManStyles.xaml" />
+        </ResourceDictionary.MergedDictionaries>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
         <!-- Ô số nhỏ (căn phải, mono). -->
         <Style x:Key="num" TargetType="{x:Type TextBox}" BasedOn="{StaticResource {x:Type TextBox}}">
             <Setter Property="HorizontalContentAlignment" Value="Right" />
@@ -26,13 +29,14 @@
         </Style>
         <!-- Cầu nối DataContext cho cột ô tick của lưới SP (GridViewColumn không nằm trong cây hiển thị). -->
         <local:BindingProxy x:Key="vmProxy" Data="{Binding}" />
-        <!-- Danh sách gộp ở màn Đồng bộ (plan 2026-12-01 W1): chia hai nhóm theo ShopListRow.GroupName. Source gán ở MainWindow.xaml.cs. -->
+        <!-- Danh sách gộp ở màn Đồng bộ (plan 2026-12-01 W1): chia hai nhóm theo ShopListRow.GroupName. Source gán ở ProductManView.xaml.cs. -->
         <CollectionViewSource x:Key="syncRowsView">
             <CollectionViewSource.GroupDescriptions>
                 <PropertyGroupDescription PropertyName="GroupName" />
             </CollectionViewSource.GroupDescriptions>
         </CollectionViewSource>
-    </Window.Resources>
+            </ResourceDictionary>
+    </UserControl.Resources>
 
     <Grid Margin="16,14,16,16">
         <Grid.RowDefinitions>
@@ -51,11 +55,7 @@
             </Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,16,0">
                 <TextBlock Style="{StaticResource h1}" Text="Shopee Product Man" />
-                <TextBlock Style="{StaticResource caption}" Margin="0,3,0,0"
-                           Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}"
-                           Text="Cấu hình proxy + tài khoản seller, mở Brave thử qua proxy rồi tự đăng nhập Shopee trong profile đó. Chưa đăng SP (chờ extension GĐ3)." />
                 <TextBlock Style="{StaticResource caption}" Margin="0,3,0,0" TextWrapping="Wrap"
-                           Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}"
                            Text="Xuất file xlsx theo mẫu Đăng Hàng Loạt của Shopee từ dữ liệu đã cào trên Hub. Bạn tự sửa file (tên, mô tả) rồi tự đẩy lên Shopee — app không truy cập Shopee." />
                 <TextBlock Style="{StaticResource caption}" Margin="0,2,0,0" Foreground="{StaticResource TextMutedBrush}">
                     <Run Text="File cấu hình:" />
@@ -66,23 +66,9 @@
                 <Border Margin="0,10,0,0" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
                     <StackPanel Orientation="Horizontal">
                         <RadioButton Style="{StaticResource screenTab}" GroupName="screen" Content="Đồng bộ Shopee" IsChecked="{Binding IsSyncScreen}"
-                                     AutomationProperties.Name="Màn Đồng bộ Shopee"
-                                     Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}" />
-                        <!-- Tab này là màn danh sách shop + thanh xuất; app còn phần trình duyệt thì không có thanh xuất → gọi là "Tài khoản". -->
-                        <RadioButton GroupName="screen" IsChecked="{Binding IsConfigScreen}">
-                            <RadioButton.Style>
-                                <Style TargetType="{x:Type RadioButton}" BasedOn="{StaticResource screenTab}">
-                                    <Setter Property="Content" Value="Xuất Excel" />
-                                    <Setter Property="AutomationProperties.Name" Value="Màn Xuất Excel" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ShowBrowserFeatures}" Value="True">
-                                            <Setter Property="Content" Value="Tài khoản" />
-                                            <Setter Property="AutomationProperties.Name" Value="Màn Tài khoản" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </RadioButton.Style>
-                        </RadioButton>
+                                     AutomationProperties.Name="Màn Đồng bộ Shopee" />
+                        <RadioButton Style="{StaticResource screenTab}" GroupName="screen" Content="Xuất Excel" IsChecked="{Binding IsConfigScreen}"
+                                     AutomationProperties.Name="Màn Xuất Excel" />
                         <RadioButton Style="{StaticResource screenTab}" GroupName="screen" Content="Cấu hình" IsChecked="{Binding IsSettingsScreen}"
                                      AutomationProperties.Name="Màn Cấu hình" />
                     </StackPanel>
@@ -148,101 +134,8 @@
 
                     <!-- ── Cột trái: proxy chung + nhịp chạy + cấu hình xuất ── -->
                     <StackPanel Grid.Column="0">
-                        <Border Style="{StaticResource card}" DataContext="{Binding Settings}" Margin="0,0,0,12"
-                                Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                            <StackPanel>
-                                <TextBlock Style="{StaticResource h2}" Text="Proxy chung" />
-                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10" TextWrapping="Wrap"
-                                           Text="Có key Kiot: mỗi lần mở shop đổi IP mới. Không có key: mọi shop đi proxy tĩnh, cùng một IP (chỉ dùng để thử)." />
-                                <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Key Kiot" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <local:RevealPasswordBox Password="{Binding KiotKey, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Key Kiot chung" />
-                                        <TextBlock Grid.Column="1" Text="{Binding KiotKeyMask}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                   FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}"
-                                                   ToolTip="Chỉ hiện 4 ký tự cuối" />
-                                    </Grid>
-                                </StackPanel>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Vùng" />
-                                        <ComboBox ItemsSource="{x:Static f:KiotRegions.All}" SelectedItem="{Binding Region}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu" />
-                                        <ComboBox ItemsSource="{x:Static f:ProxySchemes.All}" SelectedItem="{Binding Type}" />
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,0"
-                                           Visibility="{Binding IsRandomRegion, Converter={StaticResource BoolToVis}}"
-                                           Text="Vùng đang là random — nên chọn một vùng cố định (bac / trung / nam)." />
-                                <!-- GĐ5d: proxy tĩnh chung — chỉ dùng khi không có key Kiot. -->
-                                <StackPanel Style="{StaticResource field}" Margin="0,10,0,4">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Proxy tĩnh (dùng khi không có key Kiot)" />
-                                    <TextBox Style="{StaticResource mono}" Text="{Binding StaticProxy, UpdateSourceTrigger=PropertyChanged}"
-                                             AutomationProperties.Name="Proxy tĩnh chung"
-                                             ToolTip="host:port[:user:pass], hoặc IP &lt;tab&gt; cổng [&lt;tab&gt; user &lt;tab&gt; pass] chép từ danh sách proxy" />
-                                </StackPanel>
-                                <TextBlock Style="{StaticResource caption}" Margin="0,0,0,4" TextWrapping="Wrap" Text="{Binding StaticProxyPreview}" />
-                                <TextBlock FontWeight="Medium" Margin="0,2,0,0" Text="{Binding ProxyInUse}" AutomationProperties.Name="Proxy chung đang dùng" />
-                                <TextBlock Style="{StaticResource warnText}" Margin="0,2,0,0" TextWrapping="Wrap" Text="{Binding StaticIgnoredNote}"
-                                           Visibility="{Binding StaticIgnoredNote, Converter={x:Static local:NullToVisibility.WhenNotNull}}" />
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
-                                Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                            <StackPanel>
-                                <TextBlock Style="{StaticResource h2}" Text="Nhịp chạy" />
-                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,10"
-                                           Text="Dùng khi chạy đăng SP (GĐ5). Nghỉ giữa 2 shop ≥ 5 phút để kịp đổi IP Kiot." />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <StackPanel Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa file: từ" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMin, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseFilesMax, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1" Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Nghỉ giữa shop: từ" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMin, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến (phút)" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding PauseShopsMax, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="2" Style="{StaticResource field}" Margin="0,0,12,0">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Chạy từ giờ (0–23)" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding ActiveFromHour, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="2" Grid.Column="1" Style="{StaticResource field}" Margin="0">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="đến giờ (1–24)" />
-                                        <TextBox Style="{StaticResource num}" Text="{Binding ActiveToHour, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                </Grid>
-                            </StackPanel>
-                        </Border>
                         <!-- GĐ8: ảnh bảng size + thư mục xuất (cấu hình chung). -->
-                        <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}"
-                                Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12" DataContext="{Binding Settings}">
                             <StackPanel>
                                 <TextBlock Style="{StaticResource h2}" Text="Cấu hình xuất" />
                                 <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
@@ -255,7 +148,7 @@
                                         <TextBox Style="{StaticResource mono}" Text="{Binding SizeChartImagePath, UpdateSourceTrigger=PropertyChanged}"
                                                  AutomationProperties.Name="Ảnh bảng size" />
                                         <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn ảnh bảng size"
-                                                Command="{Binding DataContext.PickSizeChartCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                                Command="{Binding DataContext.PickSizeChartCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                     </Grid>
                                 </StackPanel>
                                 <StackPanel Style="{StaticResource field}" Margin="0">
@@ -268,7 +161,7 @@
                                         <TextBox Style="{StaticResource mono}" Text="{Binding ExportDirectory, UpdateSourceTrigger=PropertyChanged}"
                                                  AutomationProperties.Name="Thư mục xuất" />
                                         <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn thư mục xuất"
-                                                Command="{Binding DataContext.PickExportFolderCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                                Command="{Binding DataContext.PickExportFolderCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                     </Grid>
                                 </StackPanel>
                                 <!-- GĐ9: ảnh SP lấy link kho ảnh gốc trên Hub; ảnh Hub chưa có thì tải CDN (mặc định) hoặc bỏ SP. -->
@@ -286,8 +179,7 @@
                     <!-- ── Cột phải: Hub (ảnh tạm theo lượt + dung lượng) ── -->
                     <StackPanel Grid.Column="2">
                         <!-- GĐ8: ảnh tạm trên Hub theo lượt xuất. -->
-                        <Border Style="{StaticResource card}" Margin="0,0,0,12"
-                                Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Style="{StaticResource h2}" Text="Ảnh tạm theo lượt" />
                                 <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,8" TextWrapping="Wrap" Text="{Binding ClearWarningText}" />
@@ -326,8 +218,7 @@
                             </StackPanel>
                         </Border>
                         <!-- GĐ9: dung lượng Hub + xoá sạch kho ảnh gốc Harvest. -->
-                        <Border Style="{StaticResource card}" Margin="0,0,0,12"
-                                Visibility="{Binding ShowExportFeatures, Converter={StaticResource BoolToVis}}">
+                        <Border Style="{StaticResource card}" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Style="{StaticResource h2}" Text="Dung lượng Hub" />
                                 <Grid Margin="0,-2,0,0">
@@ -388,28 +279,7 @@
                         <Run Text="{Binding Accounts.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
                     </TextBlock>
                     <!-- Thêm / Bật-Tắt / Xoá chuyển sang màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt (GĐ5) giữ nguyên ở đây. -->
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10"
-                                Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
-                        <Button Command="{Binding AddCommand}" Margin="0,0,6,0" ToolTip="Thêm shop (mã tự sinh)" AutomationProperties.Name="Thêm shop">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource btnGlyph}" Text="+" FontSize="14" FontWeight="Bold"
-                                           Foreground="{StaticResource AccentBrush}" />
-                                <TextBlock Text="Thêm" />
-                            </StackPanel>
-                        </Button>
-                        <Button Command="{Binding ToggleCommand}" Content="Bật/Tắt" Margin="0,0,6,0" AutomationProperties.Name="Bật hoặc tắt shop" />
-                        <Button Command="{Binding DeleteCommand}" ToolTip="Xoá shop khỏi danh sách" AutomationProperties.Name="Xoá shop khỏi danh sách">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
-                                <TextBlock Text="Xoá" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
                     <!-- GĐ5c: chỉ điền vào form, chưa lưu. -->
-                    <WrapPanel Grid.Row="2" Margin="0,0,0,10" Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
-                        <Button Command="{Binding ImportPasswordsCommand}" Content="Nhập mật khẩu từ Excel" Margin="0,0,0,6"
-                                ToolTip="Đọc cột ACC, Pass, mail, pass Mail của file .xlsx rồi điền vào tài khoản khớp (chưa lưu)" />
-                    </WrapPanel>
                     <ListBox Grid.Row="3" ItemsSource="{Binding Accounts}" SelectedItem="{Binding Selected}"
                              BorderThickness="0" Background="Transparent"
                              ItemContainerStyle="{StaticResource acctListItem}"
@@ -427,15 +297,7 @@
                                         <TextBlock x:Name="name" Text="{Binding DisplayName}" FontWeight="Medium"
                                                    Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="NoWrap"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                                            <Run Text="{Binding Id, Mode=OneWay}" />
-                                            <Run Text="·" />
-                                            <Run Text="{Binding ProxySummary, Mode=OneWay}" />
-                                        </TextBlock>
-                                        <TextBlock Style="{StaticResource caption}" FontSize="11.5" TextWrapping="NoWrap"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                                                   TextTrimming="CharacterEllipsis">
                                             <Run Text="{Binding Id, Mode=OneWay}" />
                                             <Run Text="·" />
                                             <Run Text="{Binding Sheet, Mode=OneWay}" />
@@ -457,19 +319,8 @@
             <!-- ── Cột phải: sửa tài khoản đang chọn ── -->
             <Border Grid.Column="2" Style="{StaticResource card}" Padding="0">
                 <Grid>
-                    <TextBlock Margin="16" Visibility="{Binding Selected, Converter={x:Static local:NullToVisibility.WhenNull}}">
-                        <TextBlock.Style>
-                            <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource caption}">
-                                <Setter Property="Text" Value="Chưa có shop nào — bấm Thêm." />
-                                <Style.Triggers>
-                                    <!-- App chỉ xuất file: shop thêm ở tab Đồng bộ Shopee. -->
-                                    <DataTrigger Binding="{Binding ShowExportFeatures}" Value="True">
-                                        <Setter Property="Text" Value="Chưa có shop nào — thêm shop ở tab Đồng bộ Shopee." />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
+                    <TextBlock Margin="16" Style="{StaticResource caption}" Text="Chưa có shop nào — thêm shop ở tab Đồng bộ Shopee."
+                               Visibility="{Binding Selected, Converter={x:Static local:NullToVisibility.WhenNull}}" />
                     <ScrollViewer VerticalScrollBarVisibility="Auto" DataContext="{Binding Selected}"
                                   Visibility="{Binding Converter={x:Static local:NullToVisibility.WhenNotNull}}">
                         <StackPanel Margin="16,14,16,14">
@@ -481,154 +332,18 @@
                             </TextBlock>
 
                             <!-- Nhãn + Bật chuyển sang chi tiết ở màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt giữ ở đây. -->
-                            <Grid Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Nhãn (tên shop)" />
-                                    <TextBox Text="{Binding Label, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <CheckBox Grid.Column="1" IsChecked="{Binding Enabled}" Content="Bật"
-                                          VerticalAlignment="Center" Margin="0,8,0,0" />
-                            </Grid>
 
                             <!-- Phần gắn shop_id / chọn shop đã đồng bộ chuyển sang màn Đồng bộ Shopee; ở đây chỉ còn lối sang đó. -->
-                            <Button Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"
-                                    Command="{Binding DataContext.GoToSyncScreenCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                            <Button
+                                    Command="{Binding DataContext.GoToSyncScreenCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
                                     Content="Sửa shop ở tab Đồng bộ Shopee" HorizontalAlignment="Left" Margin="0,2,0,6"
                                     AutomationProperties.Name="Sửa shop ở tab Đồng bộ Shopee"
                                     ToolTip="Nhãn, bật / tắt, gắn shop Shopee, thêm / xoá shop nay nằm ở tab Đồng bộ Shopee" />
 
-                            <StackPanel Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Style="{StaticResource section}" Text="THƯ MỤC PROFILE BRAVE" />
-                            <StackPanel Style="{StaticResource field}" Margin="0,0,0,4">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="Thư mục riêng (để trống = mặc định)" />
-                                <TextBox Style="{StaticResource mono}" Text="{Binding ProfileDir, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                            <TextBlock Style="{StaticResource caption}">
-                                <Run Text="Đường dẫn thật:" />
-                                <Run Text="{Binding ResolvedProfileDir, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" />
-                            </TextBlock>
-
-                            <TextBlock Style="{StaticResource section}" Text="PROXY" />
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <RadioButton GroupName="proxyKind" Content="Dùng proxy chung" IsChecked="{Binding IsSharedProxy}" />
-                                <RadioButton GroupName="proxyKind" Content="Key Kiot riêng" IsChecked="{Binding IsKiotOwnProxy}" />
-                                <RadioButton GroupName="proxyKind" Content="Proxy tĩnh" IsChecked="{Binding IsStaticProxy}" />
-                            </StackPanel>
-
-                            <TextBlock Style="{StaticResource caption}" Margin="0,0,0,6"
-                                       Visibility="{Binding IsSharedProxy, Converter={StaticResource BoolToVis}}"
-                                       Text="Đi proxy chung (tab Cấu hình): key Kiot (đổi IP mới mỗi lần mở), không có key thì proxy tĩnh chung." />
-
-                            <StackPanel Visibility="{Binding IsKiotOwnProxy, Converter={StaticResource BoolToVis}}">
-                                <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Key Kiot riêng" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <local:RevealPasswordBox Password="{Binding OwnKiotKey, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Key Kiot riêng" />
-                                        <TextBlock Grid.Column="1" Text="{Binding OwnKiotKeyMask}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                   FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}" />
-                                    </Grid>
-                                </StackPanel>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="160" />
-                                        <ColumnDefinition Width="160" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Vùng" />
-                                        <ComboBox ItemsSource="{x:Static f:KiotRegions.All}" SelectedItem="{Binding OwnRegion}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu" />
-                                        <ComboBox ItemsSource="{x:Static f:ProxySchemes.All}" SelectedItem="{Binding OverrideType}" />
-                                    </StackPanel>
-                                    <CheckBox Grid.Column="2" IsChecked="{Binding OwnKeepIp}" VerticalAlignment="Center" Margin="0,8,0,0"
-                                              Content="Giữ IP (không đổi IP mỗi lần mở)" />
-                                </Grid>
-                                <TextBlock Style="{StaticResource warnText}" Margin="0,-4,0,6"
-                                           Visibility="{Binding IsOwnRegionRandom, Converter={StaticResource BoolToVis}}"
-                                           Text="Vùng đang là random — nên chọn một vùng cố định." />
-                            </StackPanel>
-
-                            <StackPanel Visibility="{Binding IsStaticProxy, Converter={StaticResource BoolToVis}}">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="160" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Style="{StaticResource field}">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="host:port[:user:pass] hoặc host &lt;tab&gt; port" />
-                                        <TextBox Style="{StaticResource mono}" Text="{Binding StaticProxy, UpdateSourceTrigger=PropertyChanged}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                        <TextBlock Style="{StaticResource fieldLabel}" Text="Kiểu (khi không ghi scheme)" />
-                                        <ComboBox ItemsSource="{x:Static f:ProxySchemes.All}" SelectedItem="{Binding OverrideType}" />
-                                    </StackPanel>
-                                </Grid>
-                                <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,6" Text="{Binding StaticProxyPreview}" />
-                            </StackPanel>
-
-                            <TextBlock Style="{StaticResource section}" Text="ĐĂNG NHẬP SHOPEE (NÚT &quot;MỞ + ĐĂNG NHẬP SHOPEE&quot;)" />
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <StackPanel Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Tài khoản Shopee (SĐT / tên / email)" />
-                                    <TextBox Text="{Binding ShopeeLogin, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Mật khẩu Shopee (tối đa 16 ký tự)" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <local:RevealPasswordBox Password="{Binding ShopeePassword, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Mật khẩu Shopee" />
-                                        <TextBlock Grid.Column="1" Text="{Binding ShopeePasswordMask}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                   FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}"
-                                                   ToolTip="Chỉ hiện 4 ký tự cuối" />
-                                    </Grid>
-                                </StackPanel>
-                                <StackPanel Grid.Row="1" Style="{StaticResource field}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Email xác minh (Hotmail/Outlook)" />
-                                    <TextBox Text="{Binding VerifyEmail, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                                <StackPanel Grid.Row="1" Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,10">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="Mật khẩu email" />
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <local:RevealPasswordBox Password="{Binding VerifyEmailPassword, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Mật khẩu email" />
-                                        <TextBlock Grid.Column="1" Text="{Binding VerifyEmailPasswordMask}" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                   FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondaryBrush}"
-                                                   ToolTip="Chỉ hiện 4 ký tự cuối" />
-                                    </Grid>
-                                </StackPanel>
-                            </Grid>
-                            <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,6" TextWrapping="Wrap"
-                                       Text="Shopee đòi mã thì app mở Hotmail ở tab mới (chỉ đăng nhập, không đọc mail) — bạn tự lấy mã và nhập; app tự nhận khi đăng nhập xong. Sai mật khẩu thì dừng, không thử lại. Mật khẩu lưu thường trong file cấu hình, không mã hoá." />
-                            </StackPanel>
 
 
                             <TextBlock Style="{StaticResource section}" Text="NGUỒN SP" />
-                            <StackPanel Style="{StaticResource field}" Margin="0,0,0,10"
-                                        Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                            <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
                                 <TextBlock Style="{StaticResource fieldLabel}" Text="File Excel nguồn (link SP, như app Harvest)" />
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -638,7 +353,7 @@
                                     <TextBox Style="{StaticResource mono}" Text="{Binding WorkbookPath, UpdateSourceTrigger=PropertyChanged}"
                                              AutomationProperties.Name="File Excel nguồn" />
                                     <Button Grid.Column="1" Content="Chọn…" Margin="6,0,0,0" AutomationProperties.Name="Chọn file Excel nguồn"
-                                            Command="{Binding DataContext.PickWorkbookCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                            Command="{Binding DataContext.PickWorkbookCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                 </Grid>
                             </StackPanel>
                             <Grid>
@@ -651,7 +366,7 @@
                                 <StackPanel Grid.Column="1" Style="{StaticResource field}">
                                     <TextBlock Style="{StaticResource fieldLabel}" Text="Sheet" />
                                     <ComboBox IsEditable="True" Text="{Binding Sheet, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Sheet"
-                                              ItemsSource="{Binding DataContext.SheetNames, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                              ItemsSource="{Binding DataContext.SheetNames, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2" Style="{StaticResource field}">
                                     <TextBlock Style="{StaticResource fieldLabel}" Text="Từ dòng (Excel)" />
@@ -665,15 +380,14 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock Style="{StaticResource caption}" Margin="0,-4,0,6"
-                                       Text="{Binding DataContext.SheetStatus, RelativeSource={RelativeSource AncestorType=Window}}"
-                                       Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+                                       Text="{Binding DataContext.SheetStatus, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
 
-                            <StackPanel Visibility="{Binding DataContext.ShowExportFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
                                 <TextBlock Style="{StaticResource section}" Text="FILE MẪU SHOPEE (BẢN NÂNG CAO, MỖI FILE MỘT NGÀNH CẤP 1)" />
                                 <TextBlock Style="{StaticResource caption}" Margin="0,-2,0,6" TextWrapping="Wrap"
                                            Text="Tải ở Shopee: Đăng Hàng Loạt → Tải về Bản Mẫu → Bản mẫu nâng cao → chọn ngành cấp 1. SP vào mẫu đúng ngành; ngành không có mẫu thì báo thiếu, không xuất. Bản basic nhận mọi ngành còn lại (không có thuộc tính → SP vào Bản nháp)." />
-                                <ListBox ItemsSource="{Binding DataContext.Templates, RelativeSource={RelativeSource AncestorType=Window}}"
-                                         SelectedItem="{Binding DataContext.SelectedTemplate, RelativeSource={RelativeSource AncestorType=Window}}"
+                                <ListBox ItemsSource="{Binding DataContext.Templates, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
+                                         SelectedItem="{Binding DataContext.SelectedTemplate, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
                                          MinHeight="40" MaxHeight="160" AutomationProperties.Name="Danh sách file mẫu"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                     <ListBox.ItemTemplate>
@@ -687,9 +401,9 @@
                                 </ListBox>
                                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <Button Content="Thêm file mẫu…" Margin="0,0,6,0"
-                                            Command="{Binding DataContext.AddTemplatesCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                            Command="{Binding DataContext.AddTemplatesCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                     <Button Content="Bỏ file mẫu đang chọn"
-                                            Command="{Binding DataContext.RemoveTemplateCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
+                                            Command="{Binding DataContext.RemoveTemplateCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}" />
                                 </StackPanel>
                             </StackPanel>
 
@@ -717,13 +431,6 @@
                                 </StackPanel>
                             </UniformGrid>
 
-                            <StackPanel Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                                <TextBlock Style="{StaticResource section}" Text="TRẦN" />
-                                <StackPanel Style="{StaticResource field}" HorizontalAlignment="Left" Width="200" Margin="0">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="SP đăng tối đa mỗi ngày" />
-                                    <TextBox Style="{StaticResource num}" Text="{Binding DailyProductCap, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
-                            </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
@@ -866,7 +573,7 @@
 
                         <!-- Shop trong danh sách (nhóm 1): Nhãn, Bật, chọn shop Shopee đã đồng bộ, shop_id, trạng thái gắn (chuyển từ tab Xuất Excel). -->
                         <StackPanel Margin="0,0,0,6" DataContext="{Binding SelectedSyncRow.Account}"
-                                    Visibility="{Binding DataContext.IsAppRowSelected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"
+                                    Visibility="{Binding DataContext.IsAppRowSelected, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}, Converter={StaticResource BoolToVis}}"
                                     AutomationProperties.Name="Sửa shop trong danh sách">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -887,8 +594,8 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Style="{StaticResource field}" Margin="0,0,12,6">
                                     <TextBlock Style="{StaticResource fieldLabel}" Text="Chọn trong các shop đã đồng bộ" />
-                                    <ComboBox ItemsSource="{Binding DataContext.HubShops, RelativeSource={RelativeSource AncestorType=Window}}"
-                                              SelectedItem="{Binding DataContext.PickedShopeeShop, RelativeSource={RelativeSource AncestorType=Window}}"
+                                    <ComboBox ItemsSource="{Binding DataContext.HubShops, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
+                                              SelectedItem="{Binding DataContext.PickedShopeeShop, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
                                               DisplayMemberPath="Display" AutomationProperties.Name="Shop Shopee đã đồng bộ" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Style="{StaticResource field}" Margin="0,0,0,6">
@@ -898,11 +605,11 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock Style="{StaticResource caption}" Margin="0,-2,0,2" TextWrapping="Wrap"
-                                       Text="{Binding DataContext.ShopeeLinkedText, RelativeSource={RelativeSource AncestorType=Window}}"
+                                       Text="{Binding DataContext.ShopeeLinkedText, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
                                        AutomationProperties.Name="Trạng thái gắn shop Shopee" />
                             <TextBlock Style="{StaticResource caption}" Margin="0,0,0,2" TextWrapping="Wrap"
-                                       Text="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}}"
-                                       Visibility="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType=Window}, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
+                                       Text="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
+                                       Visibility="{Binding DataContext.LinkedSyncSummary, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" />
                         </StackPanel>
 
                         <!-- Shop đã đồng bộ nhưng chưa có trong danh sách (nhóm 2): chỉ xem + thêm vào danh sách; ô sửa khoá (không có `Selected` nào bị đụng tới). -->
@@ -1101,7 +808,7 @@
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
                                             <Button Content="Mở" Padding="8,1" ToolTip="{Binding Url}" AutomationProperties.Name="Mở trên Seller Centre"
-                                                    Command="{Binding DataContext.OpenShopeeProductCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    Command="{Binding DataContext.OpenShopeeProductCommand, RelativeSource={RelativeSource AncestorType={x:Type local:ProductManView}}}"
                                                     CommandParameter="{Binding}" />
                                         </DataTemplate>
                                     </GridViewColumn.CellTemplate>
@@ -1148,46 +855,6 @@
         </Grid>
 
         <!-- ══════════ BRAVE THỬ ══════════ -->
-        <Border Grid.Row="3" Style="{StaticResource card}" Margin="0,12,0,10" Padding="16,10"
-                Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
-                    <TextBlock FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" Text="{Binding BrowserStatus}"
-                               TextWrapping="Wrap" />
-                    <TextBlock Style="{StaticResource caption}" Text="{Binding Countdown}" Foreground="{StaticResource BrandTextBrush}"
-                               Visibility="{Binding IsOpening, Converter={StaticResource BoolToVis}}" />
-                    <TextBlock Style="{StaticResource caption}" Margin="0,2,0,0"
-                               Text="Brave mở trang trắng qua proxy (đã kiểm IP ra ≠ IP máy). Tự gõ browserleaks.com/webrtc để kiểm, rồi vào banhang.shopee.vn đăng nhập — hoặc bấm &quot;Mở + đăng nhập Shopee&quot; để app tự đăng nhập. Mỗi lúc một Brave; tắt app thì Brave đóng theo." />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Command="{Binding OpenBraveCommand}" Margin="0,0,6,0" ToolTip="Mở Brave cho tài khoản đang chọn">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource btnGlyph}" Text="▶" Foreground="{StaticResource AccentBrush}" />
-                            <TextBlock Text="Mở Brave qua proxy" />
-                        </StackPanel>
-                    </Button>
-                    <Button Command="{Binding OpenAndLoginCommand}" Margin="0,0,6,0"
-                            ToolTip="Mở Brave qua proxy rồi tự đăng nhập Shopee bằng tài khoản đang nhập trên form">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource btnGlyph}" Text="▶" Foreground="{StaticResource SuccessBrush}" />
-                            <TextBlock Text="Mở + đăng nhập Shopee" />
-                        </StackPanel>
-                    </Button>
-                    <Button Command="{Binding CancelOpenCommand}" Content="Huỷ" Margin="0,0,6,0"
-                            ToolTip="Huỷ lượt mở, hoặc dừng luồng đăng nhập (Brave để nguyên)" />
-                    <Button Command="{Binding CloseBraveCommand}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource btnGlyph}" Text="■" Foreground="{StaticResource DangerBrush}" />
-                            <TextBlock Text="Đóng Brave" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-            </Grid>
-        </Border>
 
         <!-- ══════════ XUẤT XLSX (GĐ8) — chỉ ở màn Xuất Excel ══════════ -->
         <Border Grid.Row="3" Style="{StaticResource card}" Margin="0,12,0,10" Padding="16,10"
@@ -1246,4 +913,4 @@
         <!-- ══════════ LOG ══════════ -->
         <TextBox x:Name="LogBox" Grid.Row="4" Style="{StaticResource log}" Text="{Binding LogText, Mode=OneWay}" />
     </Grid>
-</Window>
+</UserControl>

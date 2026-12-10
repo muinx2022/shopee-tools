@@ -373,13 +373,13 @@ public sealed class MainViewModelMoShopTests : IDisposable
     }
 
     [Fact]
-    public void NotRunning_DoQuyen_NoiHaiAppChayKhacQuyen_ConKhongLyDoThiGiuCauCu()
+    public void NotRunning_ConLyDoThiNoiKemLyDo_KhongLyDoThiGiuCauCu()
     {
         var plain = MainViewModel.DescribeMoShop(MoShopResult.Local(MoShopCodes.NotRunning, ""), "X");
-        var perm = MainViewModel.DescribeMoShop(MoShopResult.Local(MoShopCodes.NotRunning, MoShopClient.PermissionNote), "X");
+        var perm = MainViewModel.DescribeMoShop(MoShopResult.Local(MoShopCodes.NotRunning, "module check đơn chưa dựng được"), "X");
 
         Assert.Equal("Mở app Shopee Check Đơn rồi bấm lại.", plain);
-        Assert.Equal("Mở app Shopee Check Đơn rồi bấm lại, hoặc hai app chạy khác quyền (một bên quyền admin).", perm);
+        Assert.Equal("Mở app Shopee Check Đơn rồi bấm lại, hoặc module check đơn chưa dựng được.", perm);
     }
 
     // ─────────────── vòng sửa 2 (Z7): hộp xác nhận hiện message của query ───────────────

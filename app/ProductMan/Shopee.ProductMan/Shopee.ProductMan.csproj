@@ -1,17 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- GĐ3: Product Man là THƯ VIỆN (tab "Product Man" trong ShopeeSuite). Exe ShopeeProductMan đã bỏ — bản cũ ở workspace\publish\ShopeeUpload
+       là đường lui. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot), KHÔNG cần knob Shopee.DataRoot. -->
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Shopee.Upload</RootNamespace>
-    <AssemblyName>ShopeeProductMan</AssemblyName>
+    <AssemblyName>Shopee.ProductMan</AssemblyName>
     <Version>1.0.0</Version>
-    <StartupObject>Shopee.Upload.Program</StartupObject>
-    <!-- Manifest DPI PerMonitorV2 dùng chung với các app khác (chỉ đọc, không sửa project Workspace). -->
-    <ApplicationManifest>..\..\Harvest\Shopee.Workspace\app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\..\..\assets\upload-icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <!-- SDK desktop không có sẵn System.IO + System.Net.Http trong implicit using. -->
@@ -24,22 +21,13 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Resource Include="..\..\..\assets\upload-icon.ico" Link="Assets\app-icon.ico" />
-  </ItemGroup>
-
-  <!-- CHỈ tham chiếu Shopee.Core (plan GĐ5a): không kéo Shopee.Workspace vào app đăng SP. -->
+  <!-- CHỈ tham chiếu Shopee.Core: không kéo Orders/Harvest vào. "Mở shop" đi qua IMoCuaSoXem do shell (Shopee.App) cài. -->
   <ItemGroup>
     <ProjectReference Include="..\..\Shopee.Core\Shopee.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Shopee.ProductMan.Tests" />
-  </ItemGroup>
-
-  <!-- Gốc dữ liệu = %AppData%\ShopeeBackend\Workspace (knob đọc bởi SuitePaths.IsWorkspaceRoot). KHÔNG đặt ở Directory.Build.props:
-       mất knob âm thầm = dữ liệu Harvest/Product Man "biến mất". Gỡ ở GĐ5 (chuyển dữ liệu sang %AppData%\ShopeeSuite). -->
-  <ItemGroup>
-    <RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" />
+    <InternalsVisibleTo Include="Shopee.Suite.Tests" />
   </ItemGroup>
 </Project>

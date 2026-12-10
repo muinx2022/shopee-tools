@@ -3,12 +3,14 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Shopee.Core.Infrastructure;
 using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
 using Shopee.Suite.Services;
+using Shopee.Upload;
 using OrdersMainViewModel = XuLyDonShopee.App.ViewModels.MainViewModel;
 
 namespace Shopee.Suite.ViewModels;
@@ -37,12 +39,22 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly Dictionary<RibbonTab, object> _screenByTab = new();
 
     /// <summary>ViewModel màn đang hiển thị của tab đang chọn (nội dung ContentControl chính).</summary>
-    public object? CurrentScreen =>
+    public object? CurrentScreen => RawScreen is ProductManTabViewModel ? null : RawScreen;
+
+    private object? RawScreen =>
         SelectedTab is not null && _screenByTab.TryGetValue(SelectedTab, out var vm) ? vm : null;
+
+    /// <summary>Tab Product Man đang chọn? View của nó được MainWindow giữ SỐNG suốt đời app (chuyển tab chỉ ẩn/hiện, không dựng lại) nên
+    /// <see cref="CurrentScreen"/> trả null cho nó — không đi qua ContentControl/DataTemplate.</summary>
+    public bool IsProductManActive => RawScreen is ProductManTabViewModel;
+
+    /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
+    public ProductManModule ProductMan { get; }
 
     partial void OnSelectedTabChanged(RibbonTab? value)
     {
         OnPropertyChanged(nameof(CurrentScreen));
+        OnPropertyChanged(nameof(IsProductManActive));
     }
 
     // ══════════ Footer trạng thái (cấp shell): đoạn Shopee ══════════
@@ -79,6 +91,7 @@ public sealed partial class ShellViewModel : ObservableObject
         UpdateService.PrepareShutdownAsync = async () =>
         {
             await OrdersModuleHost.StopAsync();
+            await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
         };
         // Lệnh update từ Hub → cùng đường dừng-êm + restart như nút tay.
         Shopee.Core.Coordination.HubUpdateHook.UpdateRequested =
@@ -145,6 +158,19 @@ public sealed partial class ShellViewModel : ObservableObject
             };
         }
 
+        // ── Tab: Product Man (GĐ3) — LUÔN có. "Mở shop" / mở link SP đi THẲNG sang module check đơn (cửa sổ Xem) trong cùng tiến trình;
+        // không có module check đơn thì Product Man vẫn chạy, nút Mở shop báo "check đơn chưa chạy". Init chạy sau khi cửa sổ hiện. ──
+        ProductMan = new ProductManModule(new ProductManModuleOptions
+        {
+            MoCuaSoXem = ordersVm is null ? null
+                : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync),
+        });
+        var pmScreen = new RibbonScreenItem("Product Man", AppIcons.Inventory, ProductMan.Tab, toolTip: "Xuất Excel đăng hàng loạt · đồng bộ SP với Shopee · danh sách shop");
+        var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
+        {
+            new RibbonGroup("Màn hình", new object[] { pmScreen }),
+        });
+
         // ── Tab 2: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ──
         var setScreen = new RibbonScreenItem("Cài đặt", AppIcons.Settings, unifiedSettings,
             toolTip: "Giao diện · cấu hình Shopee Suite + Đơn hàng");
@@ -175,8 +201,9 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Hành động", new object[] { nutCapNhat }),
         });
 
-        // Thứ tự tab: Shopee → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
+        // Thứ tự tab: Shopee → Product Man → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
         if (ordersTab is not null) Tabs.Add(ordersTab);
+        Tabs.Add(productManTab);
         Tabs.Add(settingsTab);
 
         // Ráp lệnh điều hướng + trạng thái active cho mọi nút màn (post-wire vì cần tham chiếu tab đã dựng xong).

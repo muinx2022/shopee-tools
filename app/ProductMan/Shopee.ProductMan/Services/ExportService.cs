@@ -64,9 +64,8 @@ public interface IExportService : IAsyncDisposable
 
 /// <summary>
 /// Bản thật (GĐ8): sổ <c>upload.db</c> (<see cref="UploadStore"/>), bước đệm ảnh (<see cref="ImagePrepWorker"/> — tải ảnh gốc từ CDN
-/// Shopee bằng IP máy, đổi MD5, đưa lên kho ảnh Hub), Hub qua <see cref="CoordinationRuntime.Client"/>. Cấu hình Hub là file RIÊNG
-/// của app Harvest (<c>harvest\hub-client.json</c>) — cùng cách app Harvest lấy <see cref="HubClient"/>; App gán kho đó cho
-/// <see cref="CoordinationRuntime.ClientStore"/> (<see cref="UseHarvestHubConfig"/>) trước khi init. Worker chỉ chạy khi có lượt xuất.
+/// Shopee bằng IP máy, đổi MD5, đưa lên kho ảnh Hub), Hub qua <see cref="CoordinationRuntime.Client"/>. Hub là Hub CHUNG của cả app (cấu hình của Suite — <see cref="CoordinationRuntime"/>; module này KHÔNG đụng
+/// <c>ClientOnly</c>/<c>ClientStore</c>). Worker chỉ chạy khi có lượt xuất.
 /// </summary>
 public sealed class ExportService : IExportService
 {
@@ -76,9 +75,6 @@ public sealed class ExportService : IExportService
     private readonly MassUploadExporter _exporter;
     private readonly Func<HubClient?> _hub;
     private readonly Action<string>? _log;
-
-    /// <summary>Lỗi lúc khởi tạo kết nối Hub (App ghi lại); null = không có. <see cref="HubProblem"/> hiện kèm.</summary>
-    public static string? HubInitError { get; set; }
 
     /// <param name="log">Log một dòng (luồng nền).</param>
     public ExportService(Action<string>? log = null, string? dbPath = null, Func<HubClient?>? hub = null, HttpClient? fetch = null,
@@ -98,26 +94,14 @@ public sealed class ExportService : IExportService
                 : throw new InvalidOperationException("Chưa nối Hub."));
     }
 
-    /// <summary>Đường dẫn file cấu hình Hub của app Harvest: <c>&lt;SuitePaths.Root&gt;\harvest\hub-client.json</c>.</summary>
-    public static string HarvestHubConfigPath => Path.Combine(SuitePaths.ModuleDir("harvest"), "hub-client.json");
-
-    /// <summary>Gọi MỘT lần lúc khởi động, trước <see cref="CoordinationRuntime.InitForCurrentMode"/>: chỉ dựng client (không
-    /// heartbeat / poll / lease), đọc cấu hình Hub RIÊNG của app Harvest — như app Harvest.</summary>
-    public static void UseHarvestHubConfig()
-    {
-        CoordinationRuntime.ClientOnly = true;
-        CoordinationRuntime.ClientStore = new HubClientConfigStore(HarvestHubConfigPath);
-    }
-
     /// <summary>Sổ <c>upload.db</c> của app (máy chủ video đọc sổ SKU đã xuất ở đây — GĐ11a).</summary>
     public UploadStore Store => _store;
 
     public string? HubProblem => _hub() is null
-        ? $"Chưa nối Hub — cấu hình Hub ở app Harvest (file {HarvestHubConfigPath}) rồi mở lại app."
-          + (HubInitError is { } e ? $" Lỗi lúc nối: {e}" : "")
+        ? $"Chưa nối Hub — cấu hình Hub ở tab Cài đặt của app (file {HubConfigPath}), bấm lưu rồi thử lại."
         : null;
 
-    public string HubConfigPath => HarvestHubConfigPath;
+    public string HubConfigPath => HubClientConfigStore.Shared.FilePath;
 
     public Task<MassUploadExportResult> ExportAsync(MassUploadExportRequest request, IProgress<ExportProgress> progress,
         CancellationToken ct) => _exporter.RunAsync(request, progress, ct);

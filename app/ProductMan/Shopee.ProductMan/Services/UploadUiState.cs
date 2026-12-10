@@ -13,9 +13,8 @@ public sealed class UploadUiState(string? path)
     private bool _loaded;
     private int? _pageSize;
 
-    /// <summary>File mặc định: <c>&lt;SuitePaths.Root&gt;\upload\ui-state.json</c>.</summary>
-    public static string DefaultPath() =>
-        Path.Combine(Shopee.Core.Infrastructure.SuitePaths.ModuleDir("upload"), "ui-state.json");
+    /// <summary>File mặc định: <c>&lt;SuitePaths.WorkspaceRoot&gt;\upload\ui-state.json</c> (kho cũ của Product Man, xem <see cref="ProductManPaths"/>).</summary>
+    public static string DefaultPath() => ProductManPaths.UiStateFile;
 
     /// <summary>Đọc file một lần (lỗi / file hỏng → coi như trống).</summary>
     private void EnsureLoaded()

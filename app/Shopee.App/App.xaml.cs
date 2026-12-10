@@ -15,6 +15,8 @@ public partial class App : Application
     /// <summary>Hook đóng app chạy ĐÚNG MỘT LẦN (Closing của cửa sổ chính, Exit và SessionEnding đều gọi).</summary>
     private int _shutdownHooksRan;
 
+    private ShellViewModel? _shell;
+
     /// <summary>Đang trong <see cref="HandleUiCallbackException"/> phía Notify. Lỗi của chính hộp thoại không mở hộp thoại thứ hai.</summary>
     private static int _uiErrorDepth;
 
@@ -83,7 +85,9 @@ public partial class App : Application
         try { _ = Services.UpdateService.Shared.CheckAsync(); }
         catch (Exception ex) { TryLog("UpdateService.Check", ex); }
 
-        var window = new MainWindow { DataContext = new ShellViewModel() };
+        var shell = new ShellViewModel();
+        _shell = shell;
+        var window = new MainWindow { DataContext = shell };
         MainWindow = window;
         // Module đơn hàng dùng cửa sổ shell làm owner cho hộp thoại/chọn thư mục (ConfirmDialog…).
         XuLyDonShopee.App.Services.DialogService.MainWindow = window;
@@ -91,11 +95,25 @@ public partial class App : Application
         // Hook đóng app: WPF không có một event "sắp thoát" duy nhất → gắn cả 3 đường (đóng cửa sổ chính,
         // Application.Shutdown() từ AppRestart/Velopack, và Windows log-off/shutdown). RunShutdownHooks tự
         // chống chạy lặp. Closing (không phải Closed) để còn kịp block trước khi cửa sổ biến mất.
-        window.Closing += (_, _) => RunShutdownHooks();
+        // Product Man còn thay đổi chưa lưu → hỏi như exe cũ; Huỷ = KHÔNG đóng Suite (chưa chạy hook nào).
+        window.Closing += (_, e) =>
+        {
+            try { if (!shell.ProductMan.ConfirmClose(window)) { e.Cancel = true; return; } }
+            catch (Exception ex) { TryLog("ProductMan.ConfirmClose", ex); }
+            RunShutdownHooks();
+        };
         Exit += (_, _) => RunShutdownHooks();
         SessionEnding += (_, _) => RunShutdownHooks();
 
         window.Show();
+
+        // Product Man (mutex dữ liệu + ViewModel + máy chủ video 17890): chạy SAU khi cửa sổ đã hiện, lúc UI rảnh — khởi động Suite không chậm thêm.
+        // Máy chủ video phải chạy dù chưa mở tab (extension seller-sync trong cửa sổ Xem gọi) nên Init không đợi tới lúc mở tab.
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try { shell.ProductMan.Init(); }
+            catch (Exception ex) { TryLog("ProductMan.Init", ex); }
+        }));
     }
 
     /// <summary>
@@ -105,6 +123,10 @@ public partial class App : Application
     private void RunShutdownHooks()
     {
         if (Interlocked.Exchange(ref _shutdownHooksRan, 1) != 0) return;
+
+        // Product Man: dừng máy chủ video + việc nền, nhả mutex dữ liệu (đợi tối đa vài giây, không treo thoát).
+        try { _shell?.ProductMan.Shutdown(); }
+        catch (Exception ex) { TryLog("ProductMan.Shutdown", ex); }
 
         // Module đơn hàng: dừng vòng "Chạy tự động" + kill hết phiên Brave (block như app gốc, tránh Brave mồ côi).
         // KHÔNG chặn UI thread vô hạn: chạy trên thread-pool + chờ có hạn (bản cũ GetResult() thẳng trên UI thread

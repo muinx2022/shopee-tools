@@ -225,13 +225,4 @@ public sealed class MainViewModelXoaTuDongTests : IDisposable
         await vm.LamMoiTrangThaiXoaNenAsync();
         Assert.Equal(truoc, vm.DeleteStatusText);
     }
-
-    // ─────────────── pipe: ý định ───────────────
-
-    [Fact]
-    public void MoShopRequest_Intent_ChiGhiKhiCo()
-    {
-        Assert.DoesNotContain("intent", MoShopWire.SerializeRequest(MoShopRequest.Open(7, "u", "n")));
-        Assert.Contains("\"intent\":\"xoa-sp\"", MoShopWire.SerializeRequest(MoShopRequest.Open(7, "u", "n", MoShopRequest.IntentDeleteProducts)));
-    }
 }
