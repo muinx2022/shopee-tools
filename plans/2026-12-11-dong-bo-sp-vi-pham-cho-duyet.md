@@ -1,6 +1,6 @@
 # Đồng bộ SP: thêm danh sách "Vi phạm" + "Chờ duyệt bởi Shopee"
 
-Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: XONG (chưa deploy Hub)
+Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: XONG — Hub đã deploy 2026-12-11 01:23 (bản dọn repo, backup Shopee.Hub.Web.dll.bak-20261211-012312), Suite publish 01:21
 
 ## 1. Yêu cầu
 
