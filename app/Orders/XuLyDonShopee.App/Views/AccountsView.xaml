@@ -677,7 +677,8 @@
                                 <!-- HAI NÚT PHẢI KHAI TRƯỚC cụm trái. DockPanel chia chỗ theo THỨ TỰ KHAI: khai
                                      cụm trái trước thì cửa sổ hẹp lại là nó ăn hết bề ngang, nút bị dồn còn 0px
                                      và BIẾN MẤT IM LẶNG (không cắt chữ, không tràn — chỉ mất). -->
-                                <!-- "Đóng cửa sổ": lối đóng/huỷ DUY NHẤT cho cửa sổ mà "Mở list shop" để lại.
+                                <!-- "Đóng cửa sổ": đóng cửa sổ LÁT CẮT của hồ sơ chính / huỷ lượt chạy trên hồ sơ chính. Cửa sổ list shop (làn Xem) đã chuyển sang Product Man từ 10/12/2026 — nút này KHÔNG đóng nó nữa (ribbon Product Man → "Đóng list shop").
+                                     Ghi chú cũ: lối đóng/huỷ cho cửa sổ mà "Mở list shop" để lại.
                                      Trước 18/08/2026 mọi câu chữ đều bảo "bấm ■ Dừng" — mà không .xaml nào bind
                                      CanStop, tức nút đó KHÔNG TỒN TẠI.
 
@@ -690,7 +691,7 @@
                                         Style="{StaticResource secondary}"
                                         Command="{Binding DongCuaSoXemCommand}"
                                         IsEnabled="{Binding CoTheDongCuaSo}"
-                                        ToolTip="Đóng cửa sổ xem (Mở list shop / Mở shop). Không có cửa sổ xem thì huỷ lượt đang chạy trên hồ sơ chính (như cũ).">
+                                        ToolTip="Đóng cửa sổ lát cắt của hồ sơ chính (Chạy thử...) hoặc huỷ lượt đang chạy trên hồ sơ chính. KHÔNG đóng cửa sổ list shop — cửa sổ đó thuộc Product Man: dùng 'Đóng list shop' ở ribbon Product Man.">
                                     <StackPanel Orientation="Horizontal">
                                         <c:PathIcon Data="{DynamicResource IconClose}" />
                                         <TextBlock Text="Đóng cửa sổ" Style="{StaticResource btnLabel}" />

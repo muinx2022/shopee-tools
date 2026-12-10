@@ -53,3 +53,10 @@ Test mới: vòng shop không gửi lệnh đồng bộ SP nào; không còn nú
 Thêm `BoDongBoSpKhoiCheckDonTests` (vòng shop không gửi lệnh `readSyncShop`/`readProductPage`/`checkProduct`/`cancelSyncProducts`; ctor runner/phiên không còn tham số đồng bộ SP; `AccountsView` không còn nút/cột "Đồng bộ SP").
 **Số liệu**: XuLyDonShopee.Tests 3800 pass + 1 đỏ cũ → 3164 pass + 2 đỏ (đỏ cũ `MoListShopTests.PhienRoiLoi_…` + chập chờn `KmVongRigTests.CaC_ShopHongGiuaChung…` xanh khi chạy riêng); Suite 194+1 đỏ cũ → 154+1 đỏ cũ; ProductMan 576 → 576;
 node shopee-orders 137 → 109; seller-sync 511 → 511. Build solution 0 lỗi, 0 warning (trừ xUnit2013 cũ của Hub tests).
+
+### Vòng sửa phản biện (10/12/2026, sau f79845b)
+
+- **F (Medium)** Mất tự ghép seller shop ↔ shop check đơn trên Hub (`DongBoSanPhamVong.Ghep` là chỗ DUY NHẤT tự ghi `seller_shops.orders_shop_id`): chuyển sang Product Man — nhịp nền 5' (`MainViewModel.CheckDon.TuGhepShopBanAsync`, sau lần đọc Hub thành công) + hàm thuần `GhepShopCheckDon.KeHoachTuGhepShopBan`
+  (luật cũ `QuyetDinhTuGhep`: username duy nhất = tên shop bán, KHÔNG ghi đè ghép có sẵn, không giành shop đã bị shop khác ghép, mơ hồ thì không đoán, hai shop bán cùng một ứng viên thì bỏ cả hai, cờ `autoLinkedSellerShopIds` trong `ui-state.json` để người dùng bỏ ghép thì không ghép lại). Nút "Ghép"/"Dùng gợi ý" giữ nguyên; Hub không đổi. Test `TuGhepShopBanTests` (13).
+- **C (Medium)** `sp_shop_id` writer áp lại luật `XacMinhShop` cũ: `ResultsRepository.QuyetDinhGhiSpShopId` (thuần) — không ghi đè sp_shop_id/shop_id khác, không ghi id đã là của dòng khác cùng tài khoản, khớp chỉ theo tên thì tên hiển thị phải duy nhất. `IXemLaneServices.OnShopVerified` trả lý do từ chối, host ghi nhật ký.
+- **D (Low)** `TimTaiKhoanMoShop.CauKhongThay` + nhãn bậc (b) không còn nhắc nút "Đồng bộ SP ngay" (nay: Product Man → Tự động → Đồng bộ, hoặc "Ghép" tay). **G** Khôi phục test cho phần mã giữ lại (`ProductShopChangTests`: token/captcha/hạn C# > extension + hằng JS; `CacLoaiLoi` đã có sẵn trong `DongBoSanPhamLuatTests`), sửa comment cũ ở `flow-product-sync.js` và `Database.cs`.

@@ -38,7 +38,12 @@ public interface IXemLaneServices
     void OnProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log);
 
     /// <summary>Đã XÁC MINH chắc shop của dòng picker (<paramref name="shopLogin"/>) là shop <paramref name="spShopId"/> (đọc <c>shop_info</c> khớp) ⇒ ghi <c>account_shops.sp_shop_id</c>. Không bao giờ gọi với giá trị rỗng.</summary>
-    void OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop);
+    /// <param name="khopTheoTenThoi">Bằng chứng CHỈ là tên (shop_id của dòng picker khác shop_id đọc được) — khi đó tên hiển thị phải duy nhất trong tài khoản mới được ghi.</param>
+    /// <returns><c>null</c> = đã ghi (hoặc không có gì để ghi); khác null = bị TỪ CHỐI theo luật an toàn của <c>ResultsRepository.QuyetDinhGhiSpShopId</c> (câu lý do để host ghi nhật ký).</returns>
+    string? OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop, bool khopTheoTenThoi = false);
+
+    /// <summary>Thư mục nhật ký bền của làn Xem (file theo ngày <c>xem-lane-yyyy-MM-dd.log</c>); null = không ghi file. Shopee.App trả <c>&lt;Workspace&gt;\logs</c>. Mặc định null để bản giả của test KHÔNG ghi ra dữ liệu thật.</summary>
+    string? ThuMucNhatKy => null;
 
     /// <summary>Cấu hình Hub cấp cho extension Product Man (hỏi TƯƠI mỗi lần phóng); null = chưa cấu hình.</summary>
     HubExtensionConfig? LayCauHinhHub();

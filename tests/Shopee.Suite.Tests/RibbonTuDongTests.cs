@@ -77,6 +77,43 @@ public class RibbonTuDongTests
         Assert.True(nhom.IsEnabled);
     }
 
+    [Fact]
+    public void TaoNhomTuDong_CoDongTrangThaiCuoiNhom_VaNhanTrangThaiLanXemHienRa()
+    {
+        var (r, _, _, _) = Dung();
+        Assert.Same(r.TrangThaiItem, r.Group.Items[^1]);
+        Assert.IsType<RibbonTextItem>(r.Group.Items[^1]);
+
+        r.NhanTrangThaiLanXem("Đang mở list shop trên hồ sơ riêng — vài phút...");
+        Assert.Equal("Đang mở list shop trên hồ sơ riêng — vài phút...", r.TrangThaiItem.Text);
+        Assert.Equal(r.TrangThaiItem.Text, r.TrangThaiItem.ToolTip);
+
+        r.NhanTrangThaiLanXem("   ");   // rỗng KHÔNG xoá câu đang có
+        Assert.Equal("Đang mở list shop trên hồ sơ riêng — vài phút...", r.TrangThaiItem.Text);
+    }
+
+    [Fact]
+    public async Task TienDoCuaLuot_VaTongKet_CungHienOODongTrangThai()
+    {
+        var (r, a, _, _) = Dung();
+        await r.DongBoCommand.ExecuteAsync(null);
+        Assert.Equal("xong", r.TrangThaiItem.Text);
+    }
+
+    [Fact]
+    public void MainWindowXaml_CoDataTemplateChoRibbonTextItem()
+    {
+        var dir = AppContext.BaseDirectory;
+        string? xaml = null;
+        for (var d = new DirectoryInfo(dir); d is not null; d = d.Parent)
+        {
+            var f = Path.Combine(d.FullName, "app", "Shopee.App", "MainWindow.xaml");
+            if (File.Exists(f)) { xaml = File.ReadAllText(f); break; }
+        }
+        Assert.NotNull(xaml);
+        Assert.Contains("DataType=\"{x:Type vm:RibbonTextItem}\"", xaml);
+    }
+
     [StaFact]
     public void TaoNhomTuDong_MoiIconTraRaHinhThat()
     {

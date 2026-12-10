@@ -1234,9 +1234,36 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
         Assert.Null(AccountsViewModel.CauTuChoiQuenShop(false, false, false));
         Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiQuenShop(true, false, false));
         Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiQuenShop(true, true, true)); // phiên chạy thì dừng phiên trước
-        Assert.Contains("Đóng cửa sổ 'Mở list shop'", AccountsViewModel.CauTuChoiQuenShop(false, false, true));
+        Assert.Contains("'Đóng cửa sổ'", AccountsViewModel.CauTuChoiQuenShop(false, false, true));   // cửa sổ lát cắt chính
+        // Cửa sổ list shop (Product Man) giữ hồ sơ: nút 'Đóng cửa sổ' của check đơn KHÔNG đóng được ⇒ chỉ sang Product Man.
+        var xem = AccountsViewModel.CauTuChoiQuenShop(false, false, false, cuaSoListShopDangMo: true);
+        Assert.Contains("Product Man", xem);
+        Assert.Contains("Đóng list shop", xem);
+        Assert.DoesNotContain("'Đóng cửa sổ'", xem);
+        Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiQuenShop(true, false, false, cuaSoListShopDangMo: true));
+        Assert.Contains("Lát cắt", AccountsViewModel.CauTuChoiQuenShop(false, true, false, cuaSoListShopDangMo: true));
         Assert.Contains("Lát cắt", AccountsViewModel.CauTuChoiQuenShop(false, true, false));
         Assert.Contains("Lát cắt", AccountsViewModel.CauTuChoiQuenShop(false, true, true)); // lát cắt còn chạy ⇒ chưa phải lúc "đóng cửa sổ"
+    }
+
+    [Fact]
+    public void CauTuChoiDoiKieuVaTen_ChiCuaSoListShopGiu_ChiSangProductMan()
+    {
+        var S = KieuDangNhap.Subaccount; var V = KieuDangNhap.VaoThang;
+        var kieu = AccountsViewModel.CauTuChoiDoiKieuDangNhap(S, V, phienDangChay: false, dangGiuHoSo: true, chiCuaSoListShopGiu: true);
+        var ten = AccountsViewModel.CauTuChoiDoiTenDangNhap(false, true, chiCuaSoListShopGiu: true);
+        foreach (var c in new[] { kieu, ten })
+        {
+            Assert.Contains("Cửa sổ list shop của tài khoản này đang mở bên Product Man", c);
+            Assert.Contains("'Đóng list shop' ở ribbon Product Man", c);
+            Assert.DoesNotContain("Dừng phiên", c);
+        }
+        // Phiên đang chạy ⇒ vẫn bảo dừng phiên (dù có cả cửa sổ list shop); không đổi kiểu ⇒ không từ chối.
+        Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiDoiKieuDangNhap(S, V, true, true, chiCuaSoListShopGiu: true));
+        Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiDoiTenDangNhap(true, true, chiCuaSoListShopGiu: true));
+        Assert.Null(AccountsViewModel.CauTuChoiDoiKieuDangNhap(S, S, false, true, chiCuaSoListShopGiu: true));
+        // Hồ sơ chính / lát cắt cũng giữ (cờ chiCuaSoListShopGiu=false) ⇒ câu cũ.
+        Assert.Contains("Dừng phiên", AccountsViewModel.CauTuChoiDoiKieuDangNhap(S, V, false, true));
     }
 
     [Fact]
@@ -1352,7 +1379,7 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
             var daHoi = 0;
             vm.XacNhanQuenShop = msg => { daHoi++; return Task.FromResult(true); };
             await vm.QuenShopDaLuuCommand.ExecuteAsync(null);
-            Assert.Contains("Đóng cửa sổ 'Mở list shop'", vm.ErrorMessage);   // nói ĐÚNG việc, không phải "Dừng phiên"
+            Assert.Contains("'Đóng cửa sổ'", vm.ErrorMessage);   // nói ĐÚNG việc, không phải "Dừng phiên"
             Assert.DoesNotContain("Dừng phiên", vm.ErrorMessage);
             Assert.Equal(0, daHoi);
             Assert.Equal("111", services.Results.GetShopIdCuaTaiKhoan(id));

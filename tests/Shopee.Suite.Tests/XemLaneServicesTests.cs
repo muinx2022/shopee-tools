@@ -130,4 +130,49 @@ public sealed class XemLaneServicesTests : IDisposable
         Assert.DoesNotContain("KhoiDongMoShop", src);
         Assert.DoesNotContain("DungMoShopAsync", src);
     }
+
+    [Fact]
+    public void Shell_CapNhat_DongCuaSoXemTruocKhiChoStopAsync()
+    {
+        var shell = Doc("app", "Shopee.App", "ViewModels", "ShellViewModel.cs");
+        var khoi = shell.IndexOf("UpdateService.PrepareShutdownAsync = async () =>", StringComparison.Ordinal);
+        Assert.True(khoi >= 0);
+        var dong = shell.IndexOf("DongCuaSoXemKhiThoat();", khoi, StringComparison.Ordinal);
+        var cho = shell.IndexOf("await OrdersModuleHost.StopAsync();", khoi, StringComparison.Ordinal);
+        Assert.True(dong > khoi && cho > khoi, "thiếu một trong hai bước");
+        Assert.True(dong < cho, "phải huỷ lượt Tự động / đóng cửa sổ xem TRƯỚC khi chờ StopAsync của check đơn");
+    }
+
+    [Fact]
+    public void Shell_TrangThaiCuaLanXem_DuocNoiVaoODongTrangThaiRibbon()
+    {
+        var shell = Doc("app", "Shopee.App", "ViewModels", "ShellViewModel.cs");
+        Assert.Contains("xemLane.TrangThaiDoi +=", shell);
+        Assert.Contains("NhanTrangThaiLanXem", shell);
+    }
+
+    [Fact]
+    public void OnShopVerified_TuChoiGhiDeIdKhac_TraLyDo_KhongGhi()
+    {
+        var svc = Dung();
+        var id = svc.Accounts.Insert(new Account { Email = "a@mail.com", Password = "p" });
+        svc.Results.UpsertShops(id, [new ShopListItem("", "Shop Một", "shop.mot")], ghiShopId: false);
+        var xl = new XemLaneServices(svc, () => id);
+
+        Assert.Null(xl.OnShopVerified(id, "shop.mot", "5551", "Shop Một"));
+        var ly = xl.OnShopVerified(id, "shop.mot", "6662", "Shop Một");
+
+        Assert.NotNull(ly);
+        Assert.Equal("5551", svc.Results.LayShopChoMoShop().Single(s => s.AccountId == id).SpShopId);
+    }
+
+    [Fact]
+    public void ThuMucNhatKy_TruyenVao_ThiDungDung_KhongThiLaWorkspaceLogs()
+    {
+        var svc = Dung();
+        var dir = Path.Combine(Path.GetTempPath(), "xl-nk-" + Guid.NewGuid().ToString("N"));
+        Assert.Equal(dir, new XemLaneServices(svc, () => null, dir).ThuMucNhatKy);
+        var src = Doc("app", "Shopee.App", "Infrastructure", "XemLaneServices.cs");
+        Assert.Contains("WorkspaceModuleDir(\"logs\")", src);
+    }
 }

@@ -138,8 +138,9 @@ public sealed partial class ShellViewModel : ObservableObject
         // Module đơn hàng: kill hết phiên Brave trước khi restart.
         UpdateService.PrepareShutdownAsync = async () =>
         {
-            await OrdersModuleHost.StopAsync();
+            // Đóng cửa sổ xem + huỷ lượt Tự động TRƯỚC khi chờ module check đơn dừng: StopAsync có thể mất vài giây, lượt Tự động đang chạy phải dừng ngay chứ không chạy tiếp trong lúc chờ.
             DongCuaSoXemKhiThoat();
+            await OrdersModuleHost.StopAsync();
             await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
             await Harvest!.ShutdownAsync();   // dừng runner Harvest + đẩy nốt outbox (chạy trên UI thread, có hạn)
         };
@@ -254,6 +255,9 @@ public sealed partial class ShellViewModel : ObservableObject
             xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy,
             kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
             thongBao: cau => Dialogs.Notify(cau, "Tự động Product Man", DialogIcon.Warning));
+        // Trạng thái của làn Xem (đăng nhập / chờ mã / từng shop) hiện ở ô "Trạng thái" của nhóm "Tự động" (Product Man): host phát từ luồng bất kỳ ⇒ về UI thread.
+        if (XemLane is { } xemLane)
+            xemLane.TrangThaiDoi += cau => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => _autoRibbon?.NhanTrangThaiLanXem(cau));
         // Danh sách tài khoản check đơn đổi (thêm / xoá / sync shop) ⇒ làm mới ô chọn ngay (không đợi mở lại tab); tài khoản đã chọn mà bị xoá thì ô tự bỏ chọn và nút tắt.
         if (ordersVm is not null) ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () => _autoRibbon?.LamMoiTaiKhoan();
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>

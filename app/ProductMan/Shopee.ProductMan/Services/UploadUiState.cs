@@ -10,6 +10,7 @@ public sealed class UploadUiState(string? path)
     private readonly object _lock = new();
     private string? _screen;
     private readonly HashSet<long> _deletedOrdersShopIds = [];
+    private readonly HashSet<long> _autoLinkedSellerShopIds = [];
     private bool _loaded;
     private int? _pageSize;
 
@@ -33,6 +34,9 @@ public sealed class UploadUiState(string? path)
             if (doc.RootElement.TryGetProperty("deletedOrdersShopIds", out var d) && d.ValueKind == JsonValueKind.Array)
                 foreach (var e in d.EnumerateArray())
                     if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var id)) _deletedOrdersShopIds.Add(id);
+            if (doc.RootElement.TryGetProperty("autoLinkedSellerShopIds", out var al) && al.ValueKind == JsonValueKind.Array)
+                foreach (var e in al.EnumerateArray())
+                    if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var sid)) _autoLinkedSellerShopIds.Add(sid);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* coi như trống */ }
     }
@@ -97,13 +101,34 @@ public sealed class UploadUiState(string? path)
         }
     }
 
+    /// <summary>Shop bán (Hub) đã được tự ghép / đã thấy có ghép — không tự ghép lại nếu người dùng bỏ ghép sau đó (cờ <c>sp_da_tu_ghep</c> cũ của check đơn).</summary>
+    public IReadOnlyCollection<long> LoadAutoLinkedSellerShopIds()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return [.. _autoLinkedSellerShopIds];
+        }
+    }
+
+    public void AddAutoLinkedSellerShopIds(IEnumerable<long> ids)
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            var doi = false;
+            foreach (var id in ids) doi |= _autoLinkedSellerShopIds.Add(id);
+            if (doi) Write();
+        }
+    }
+
     private void Write()
     {
         if (path is null) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(new { screen = _screen, pageSize = _pageSize, deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray() }));
+            File.WriteAllText(path, JsonSerializer.Serialize(new { screen = _screen, pageSize = _pageSize, deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray(), autoLinkedSellerShopIds = _autoLinkedSellerShopIds.Order().ToArray() }));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* không lưu được thì lần sau mở màn mặc định */ }
     }

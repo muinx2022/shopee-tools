@@ -9,7 +9,7 @@ namespace XuLyDonShopee.Core.Services.MoShop;
 /// <param name="Kieu">Kiểu đăng nhập của tài khoản: quyết định <c>entry</c> (<c>truc-tiep</c> / <c>subacc</c>).</param>
 /// <param name="ShopLogin">Nhãn shop trong <c>account_shops</c> (khoá cùng <paramref name="AccountId"/>): login của shop trên picker, hoặc tên đăng nhập (kiểu vào thẳng).</param>
 /// <param name="ShopId"><c>account_shops.shop_id</c> — chỉ có với kiểu vào thẳng (shop_info).</param>
-/// <param name="SpShopId"><c>account_shops.sp_shop_id</c> — shop_id Shopee ĐÃ XÁC MINH qua "Đồng bộ SP".</param>
+/// <param name="SpShopId"><c>account_shops.sp_shop_id</c> — shop_id Shopee ĐÃ XÁC MINH qua Product Man → Tự động (Đồng bộ / Gắn video / Xoá bản nháp).</param>
 public sealed record ShopTaiKhoanMoShop(
     long AccountId, string Account, KieuDangNhap Kieu, string ShopLogin, string? ShopId, string? SpShopId);
 
@@ -29,10 +29,10 @@ public sealed record KetQuaTimTaiKhoan(
 public static class TimTaiKhoanMoShop
 {
     /// <summary>Câu <c>not-found</c> (X3). Thứ tự có chủ đích: cách CHẮC nhất và đúng với MỌI kiểu tài khoản (ghép shop trong Product Man) đứng TRƯỚC; "chạy check đơn một lần" chỉ có tác dụng với tài khoản
-    /// VÀO THẲNG (check đơn ghi <c>shop_id</c> từ shop_info), còn tài khoản PHỤ thì picker không cho shop_id nên phải đồng bộ SP một lần (xác minh shop → ghi <c>sp_shop_id</c>).</summary>
+    /// VÀO THẲNG (check đơn ghi <c>shop_id</c> từ shop_info), còn tài khoản PHỤ thì picker không cho shop_id nên phải chạy Product Man → Tự động → Đồng bộ một lần (xác minh shop → ghi <c>sp_shop_id</c>).</summary>
     public const string CauKhongThay =
         "Chưa biết tài khoản check đơn nào giữ shop này. Cách chắc nhất: ghép shop này với shop check đơn trong Product Man (Dùng gợi ý / Ghép). "
-        + "Hoặc để app tự biết: với tài khoản VÀO THẲNG, chạy check đơn một lần là đủ; với tài khoản PHỤ chạy check đơn không đủ — cần đồng bộ SP một lần (nút \"Đồng bộ SP ngay\" của app check đơn). "
+        + "Hoặc để app tự biết: với tài khoản VÀO THẲNG, chạy check đơn một lần là đủ; với tài khoản PHỤ chạy check đơn không đủ — cần chạy Product Man → Tự động → Đồng bộ một lần (nó ghi shop_id đã xác minh), hoặc ghép shop thủ công (nút \"Ghép\") trong Product Man. "
         + "Xong thì thử lại.";
 
     public static KetQuaTimTaiKhoan Tim(long sellerShopId, string? ordersUsername, IReadOnlyList<ShopTaiKhoanMoShop> dong)
@@ -45,7 +45,7 @@ public static class TimTaiKhoanMoShop
 
         // (b) sp_shop_id
         var b = dong.Where(r => Bang(r.SpShopId, id)).ToList();
-        if (b.Count > 0) { return Chot(b, "shop_id đã xác minh qua Đồng bộ SP"); }
+        if (b.Count > 0) { return Chot(b, "shop_id đã xác minh qua Product Man (Tự động → Đồng bộ)"); }
 
         // (c) shop_login = ordersUsername
         var nhan = ordersUsername?.Trim();

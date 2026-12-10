@@ -44,10 +44,9 @@ export const HAN_DONG_BO = {
 };
 
 /**
- * Mọi `loai` của gói lỗi (khớp OrdersBridgeChannel/DongBoSanPham.CacLoaiLoi bên C# — có test khoá hai phía).
- * Tắt đồng bộ SP cho HẾT VÒNG ngay (phía C# `LaLoiTatVongNgay`): 429, 403, captcha, dang-nhap, chan-bot.
- * `khac` và `qua-gio` (phía C# `LaLoiLapThiTatVong`): lỗi riêng shop, chỉ tắt vòng khi HAI shop liên tiếp gặp.
- * KHÔNG tắt (lỗi của riêng shop/tab): mat-tab, ngoai-seller, doc-thieu, khac-shop. (`con-tro` còn trong danh sách cho khớp C# `DongBoSanPham.CacLoaiLoi`; không còn lệnh nào sinh ra nó.)
+ * Mọi `loai` của gói lỗi (khớp OrdersBridgeChannel/DongBoSanPham.CacLoaiLoi bên C# — có test khoá hai phía: DongBoSanPhamLuatTests.CacLoaiLoi_KhopBanExtension).
+ * Từ 10/12/2026 bước này chỉ còn phục vụ "Mở shop" + xác minh shop trước khi xoá bản nháp (đồng bộ SP đã bỏ khỏi check đơn): phía C# `DongBoSanPham.PhanTichShop` chuẩn hoá `loai` về danh sách này
+ * (loại lạ ⇒ "khac"); các hàm phân nhóm cũ (`LaLoiTatVongNgay` / `LaLoiLapThiTatVong`) đã bị xoá cùng vòng đồng bộ SP. (`con-tro` giữ trong danh sách cho khớp C#; không còn lệnh nào sinh ra nó.)
  */
 export const LOAI_LOI_DONG_BO = Object.freeze([
   "429", "403", "captcha", "dang-nhap", "chan-bot", "qua-gio", "mat-tab", "ngoai-seller", "doc-thieu", "khac-shop", "con-tro", "khac",

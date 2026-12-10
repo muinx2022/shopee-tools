@@ -1,4 +1,5 @@
 using Shopee.Core.Coordination;
+using Shopee.Core.MassUpload;
 using Shopee.Core.MassUpload.Seller;
 
 namespace Shopee.Upload.Import;
@@ -130,5 +131,50 @@ public static class GhepShopCheckDon
         }
         var claims = found.GroupBy(f => f.ShopeeShopId).ToDictionary(g => g.Key, g => g.Count());
         return found.Where(f => claims[f.ShopeeShopId] == 1).ToList();
+    }
+
+    /// <summary>Kết quả <see cref="KeHoachTuGhepShopBan"/>: <see cref="Ghep"/> = (shop bán, shop check đơn) nên PUT ghép ngay; <see cref="DanhDau"/> = shop bán cần ghi cờ "đã tự ghép / đã thấy ghép" (người dùng bỏ ghép sau đó thì KHÔNG ghép lại).</summary>
+    public sealed record KeHoachTuGhep(List<(long SellerShopId, long OrdersShopId)> Ghep, List<long> DanhDau);
+
+    /// <summary>
+    /// TỰ GHÉP shop bán (Hub) ↔ shop check đơn — luật của <c>DongBoSanPhamVong.ThuGhepAsync</c> / <c>DongBoSanPham.QuyetDinhTuGhep</c> cũ (bị mất khi bỏ đồng bộ SP khỏi check đơn 10/12/2026), chuyển sang Product Man.
+    /// HÀM THUẦN, danh sách phải là bản ĐỌC TƯƠI từ Hub. Ứng viên của shop bán = shop check đơn có <c>Username</c> bằng TÊN shop bán (tên shop_info; bỏ hoa thường, gộp khoảng trắng; username rỗng không bao giờ khớp).
+    /// <list type="bullet">
+    /// <item>Shop bán ĐÃ có ghép (của người dùng hay lần trước) ⇒ KHÔNG BAO GIỜ ghi đè; chỉ <see cref="KeHoachTuGhep.DanhDau"/> cờ (S2: bỏ ghép sau đó thì không ghép lại).</item>
+    /// <item>Shop bán đã có cờ trong <paramref name="daTuGhep"/> ⇒ bỏ qua (người dùng đã bỏ ghép, hoặc đã tự ghép một lần).</item>
+    /// <item>0 ứng viên ⇒ chưa có dòng trên Hub (báo danh chưa xong) — lần sau; &gt;1 ứng viên ⇒ mơ hồ, KHÔNG đoán; ứng viên đang được shop bán KHÁC ghép ⇒ KHÔNG giành;
+    /// hai shop bán chưa ghép cùng chọn một ứng viên ⇒ cả hai bỏ (không đoán).</item>
+    /// </list>
+    /// </summary>
+    public static KeHoachTuGhep KeHoachTuGhepShopBan(
+        IEnumerable<SellerShopInfo> sellerShops, IEnumerable<SellerShopOrdersShop> ordersShops, IReadOnlyCollection<long> daTuGhep)
+    {
+        var sellers = sellerShops.Where(x => x is not null).ToList();
+        var orders = ordersShops.Where(o => o is not null).ToList();
+        var co = daTuGhep.ToHashSet();
+        var daGhepBoi = sellers.Where(x => x.OrdersShopId is not null).Select(x => x.OrdersShopId!.Value).ToHashSet();
+        var danhDau = new List<long>();
+        var chon = new List<(long SellerShopId, long OrdersShopId)>();
+
+        foreach (var sh in sellers)
+        {
+            if (sh.OrdersShopId is not null)
+            {
+                if (!co.Contains(sh.ShopId)) danhDau.Add(sh.ShopId);
+                continue;
+            }
+            if (co.Contains(sh.ShopId)) continue;
+
+            var ten = GoiYShopCheckDon.ChuanHoaTen(sh.Name);
+            if (ten.Length == 0) continue;
+            var ung = orders.Where(o => GoiYShopCheckDon.ChuanHoaTen(o.Username) == ten).DistinctBy(o => o.Id).ToList();
+            if (ung.Count != 1) continue;                    // 0: chưa có dòng; >1: mơ hồ
+            if (daGhepBoi.Contains(ung[0].Id)) continue;     // đang được shop bán khác ghép: không giành
+            chon.Add((sh.ShopId, ung[0].Id));
+        }
+
+        // Hai shop bán chưa ghép trỏ cùng một shop check đơn: không đoán — bỏ cả hai.
+        var trung = chon.GroupBy(c => c.OrdersShopId).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        return new KeHoachTuGhep(chon.Where(c => !trung.Contains(c.OrdersShopId)).ToList(), danhDau);
     }
 }

@@ -59,6 +59,8 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         DungCommand = new RelayCommand(Dung, () => DangChay);
         DongListShopCommand = new RelayCommand(() => _auto.CloseListShop(), () => !DangChay);
 
+        TrangThaiItem = new RibbonTextItem("Trạng thái", "Trạng thái của cửa sổ list shop (mở list shop / đăng nhập / từng shop)");
+
         LamMoiTaiKhoan();
         Group = TaoNhomTuDong(this);
     }
@@ -68,6 +70,9 @@ public sealed partial class AutoProductManRibbon : ObservableObject
 
     /// <summary>Ô chọn tài khoản check đơn.</summary>
     public RibbonComboItem TaiKhoan { get; }
+
+    /// <summary>Dòng chữ trạng thái của nhóm (cuối nhóm): câu tiến độ / tổng kết của lượt, và trạng thái của làn Xem (<see cref="NhanTrangThaiLanXem"/>).</summary>
+    public RibbonTextItem TrangThaiItem { get; }
 
     public IAsyncRelayCommand MoListShopCommand { get; }
     public IAsyncRelayCommand DongBoCommand { get; }
@@ -83,6 +88,21 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     [ObservableProperty] private string _trangThai = string.Empty;
 
     partial void OnDangChayChanged(bool value) => NotifyCanExecute();
+
+    partial void OnTrangThaiChanged(string value)
+    {
+        TrangThaiItem.Text = value;
+        TrangThaiItem.ToolTip = string.IsNullOrWhiteSpace(value) ? "Trạng thái của cửa sổ list shop (mở list shop / đăng nhập / từng shop)" : value;
+    }
+
+    /// <summary>
+    /// Nhận câu trạng thái của làn Xem (<c>XemLaneHost.TrangThaiDoi</c>: đăng nhập / chờ mã / captcha / kết cục Mở list shop · Mở shop) — Shell chuyển về UI thread rồi gọi.
+    /// Câu rỗng bị bỏ (không xoá câu đang có).
+    /// </summary>
+    public void NhanTrangThaiLanXem(string? cau)
+    {
+        if (!string.IsNullOrWhiteSpace(cau)) TrangThai = cau!;
+    }
 
     private bool CoTheBam() => !DangChay && TaiKhoan.SelectedValue is long;
 
@@ -187,8 +207,9 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     /// Icon theo bảng ánh xạ ở <c>Themes/Icons.xaml</c>: Mở list shop = IconOpenExternal, Đồng bộ = IconSync, Gắn video = IconPlay, Xoá bản nháp = IconDelete, Dừng = IconStop, Đóng list shop = IconClose.
     /// </summary>
     internal static RibbonGroup TaoNhomTuDong(RibbonComboItem taiKhoan, ICommand moListShop, ICommand dongBo, ICommand ganVideo,
-        ICommand xoaNhap, ICommand dung, ICommand dongListShop)
-        => new(TenNhom, new object[]
+        ICommand xoaNhap, ICommand dung, ICommand dongListShop, RibbonTextItem? trangThai = null)
+    {
+        var items = new List<object>
         {
             taiKhoan,
             new RibbonActionItem("Mở list shop", "IconOpenExternal", moListShop,
@@ -203,8 +224,11 @@ public sealed partial class AutoProductManRibbon : ObservableObject
                 "Dừng lượt đang chạy và đóng cửa sổ xem"),
             new RibbonActionItem("Đóng list shop", "IconClose", dongListShop,
                 "Đóng cửa sổ Brave của list shop (cửa sổ xem)"),
-        });
+        };
+        if (trangThai is not null) items.Add(trangThai);
+        return new RibbonGroup(TenNhom, items);
+    }
 
     private static RibbonGroup TaoNhomTuDong(AutoProductManRibbon r)
-        => TaoNhomTuDong(r.TaiKhoan, r.MoListShopCommand, r.DongBoCommand, r.GanVideoCommand, r.XoaNhapCommand, r.DungCommand, r.DongListShopCommand);
+        => TaoNhomTuDong(r.TaiKhoan, r.MoListShopCommand, r.DongBoCommand, r.GanVideoCommand, r.XoaNhapCommand, r.DungCommand, r.DongListShopCommand, r.TrangThaiItem);
 }

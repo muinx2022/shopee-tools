@@ -19,8 +19,10 @@ public sealed class XemLaneServices : IXemLaneServices
     private readonly Func<long?> _taiKhoanDangChon;
 
     /// <param name="taiKhoanDangChon">Tài khoản đang chọn ở màn Tài khoản của check đơn (<c>AccountsViewModel.TaiKhoanDangChon</c>) — chỉ làm gợi ý mặc định.</param>
-    public XemLaneServices(AppServices services, Func<long?> taiKhoanDangChon)
+    /// <param name="thuMucNhatKy">Thư mục nhật ký bền; null = <c>&lt;Workspace&gt;\logs</c> (test truyền thư mục tạm).</param>
+    public XemLaneServices(AppServices services, Func<long?> taiKhoanDangChon, string? thuMucNhatKy = null)
     {
+        _thuMucNhatKy = thuMucNhatKy;
         _services = services;
         _taiKhoanDangChon = taiKhoanDangChon;
     }
@@ -48,11 +50,18 @@ public sealed class XemLaneServices : IXemLaneServices
     public void OnProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log)
         => _services.GhiSoSpShopDocDuoc(accountId, shopLogin, tongSp, gioiHanSp, log);
 
-    public void OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop)
+    public string? OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop, bool khopTheoTenThoi = false)
     {
-        if (string.IsNullOrWhiteSpace(spShopId)) { return; }   // không bao giờ ghi đè bằng rỗng
-        _services.Results.GhiSpShopId(accountId, shopLogin, spShopId, tenShop);
+        if (string.IsNullOrWhiteSpace(spShopId)) { return null; }   // không bao giờ ghi đè bằng rỗng
+        // Luật an toàn của XacMinhShop cũ (không ghi đè id khác / id của dòng khác / tên không duy nhất) nằm TRONG GhiSpShopId.
+        _services.Results.GhiSpShopId(accountId, shopLogin, spShopId, tenShop, khopTheoTenThoi, out var lyDo);
+        return lyDo;
     }
+
+    /// <summary>Nhật ký bền của làn Xem nằm cạnh log của Harvest: <c>&lt;Workspace&gt;\logs\xem-lane-yyyy-MM-dd.log</c> (cùng gốc dữ liệu với Product Man).</summary>
+    public string? ThuMucNhatKy => _thuMucNhatKy ?? Shopee.Core.Infrastructure.SuitePaths.WorkspaceModuleDir("logs");
+
+    private readonly string? _thuMucNhatKy;
 
     public HubExtensionConfig? LayCauHinhHub() => _services.LayCauHinhHubChoExtension?.Invoke();
 }

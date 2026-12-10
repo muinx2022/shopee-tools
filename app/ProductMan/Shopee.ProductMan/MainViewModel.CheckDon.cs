@@ -30,10 +30,41 @@ public sealed partial class MainViewModel
         try
         {
             await RefreshShopeeShopsAsync();                 // đọc cả hai danh sách (shop Shopee + shop check đơn); chỉ khi cả hai thành công mới tự thêm
+            await TuGhepShopBanAsync();                      // tự ghép shop bán ↔ shop check đơn trên Hub (luật cũ của vòng đồng bộ SP check đơn)
             await LamMoiTrangThaiXoaNenAsync();              // khối trạng thái yêu cầu xoá: check đơn xoá / xác nhận xong sau khi người dùng chọn shop thì khối vẫn tự cập nhật
         }
         catch (Exception ex) { Log($"Đồng bộ nền với Hub lỗi: {ex.Message}"); }
         finally { _tickBusy = false; }
+    }
+
+    /// <summary>
+    /// <b>Tự ghép shop bán (Hub) ↔ shop check đơn</b> — việc mà bước "Đồng bộ SP" của check đơn từng làm (<c>DongBoSanPhamVong.Ghep</c>, bỏ 10/12/2026 cùng đồng bộ SP; không còn ai ghi <c>seller_shops.orders_shop_id</c> tự động).
+    /// Chạy ở nhịp nền SAU khi vừa đọc cả hai danh sách từ Hub thành công; luật ở <see cref="GhepShopCheckDon.KeHoachTuGhepShopBan"/> (khớp username duy nhất, KHÔNG ghi đè ghép có sẵn, không giành, không ghép lại sau khi người dùng bỏ ghép).
+    /// Mỗi cặp một PUT (giống nút "Ghép"); lỗi PUT thì log, nhịp sau thử lại. Nút "Ghép" / "Dùng gợi ý" thủ công giữ nguyên. Không ném.
+    /// </summary>
+    internal async Task TuGhepShopBanAsync()
+    {
+        if (!_autoThemShopCheckDon || LoadFailed || !_docShopsHubOk || _ordersShopsLoadFailed || OrdersShops.Count == 0 || HubShops.Count == 0 || IsSavingOrdersShop) return;
+        try
+        {
+            var daTuGhep = _uiState.LoadAutoLinkedSellerShopIds();
+            var plan = GhepShopCheckDon.KeHoachTuGhepShopBan(HubShops.Select(h => h.Info with { OrdersShopId = h.OrdersShopId }), OrdersShops.Select(o => o.Shop), daTuGhep);
+            if (plan.DanhDau.Count > 0) _uiState.AddAutoLinkedSellerShopIds(plan.DanhDau);
+            foreach (var (sellerId, ordersId) in plan.Ghep)
+            {
+                var hang = HubShops.FirstOrDefault(h => h.ShopId == sellerId);
+                var dich = OrdersShops.FirstOrDefault(o => o.Id == ordersId);
+                if (hang is null || dich is null || hang.OrdersShopId is not null) continue;
+                try { await _shopee.SetOrdersShopAsync(sellerId, ordersId); }
+                catch (Exception ex) { Log($"Tự ghép \"{hang.Name}\" với shop check đơn \"{dich.Display}\" chưa được ({ex.Message}) — nhịp sau thử lại."); continue; }
+                hang.OrdersShopId = ordersId;
+                ApDungSoShopeeBao(hang);
+                _uiState.AddAutoLinkedSellerShopIds([sellerId]);
+                Log($"Tự ghép shop \"{hang.Name}\" với shop check đơn \"{dich.Display}\" (tên trùng username) — bỏ ghép được nếu sai.");
+                if (ReferenceEquals(hang, SelectedHubShop)) SyncOrdersPick();
+            }
+        }
+        catch (Exception ex) { Log($"Tự ghép shop bán với shop check đơn lỗi: {ex.Message}"); }
     }
 
     /// <summary>Đọc lại (MỘT GET <c>current</c>) khối trạng thái yêu cầu xoá của shop đang xem khi nó còn dang dở (pending / unconfirmed) — check đơn hay extension có thể đã đổi trạng thái trên Hub.

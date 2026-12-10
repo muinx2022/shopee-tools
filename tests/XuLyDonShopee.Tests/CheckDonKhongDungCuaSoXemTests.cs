@@ -286,7 +286,8 @@ public class CheckDonKhongDungCuaSoXemTests
 
         rig.Vm.EditKieuDangNhap = KieuDangNhap.VaoThang;
         rig.Vm.SaveCommand.Execute(null);
-        Assert.Contains("Dừng phiên", rig.Vm.ErrorMessage);
+        Assert.Contains("Cửa sổ list shop của tài khoản này đang mở bên Product Man", rig.Vm.ErrorMessage);   // chỉ cửa sổ Xem giữ ⇒ chỉ đường sang Product Man
+        Assert.Contains("Đóng list shop", rig.Vm.ErrorMessage);
         Assert.Empty(daDon);
         Assert.Equal(KieuDangNhap.Subaccount, rig.Services.Accounts.GetById(a)!.KieuDangNhap);
         Assert.Empty(rig.Guard.DaDong);                       // check đơn chỉ HỎI, không tự đóng cửa sổ Xem

@@ -58,7 +58,20 @@ internal sealed class FakeHub : IShopeeShopsService
     public Task<IReadOnlyList<SellerShopOrdersShop>> ListOrdersShopsAsync(CancellationToken ct = default) =>
         OrdersShopsError is not null ? throw OrdersShopsError : Task.FromResult<IReadOnlyList<SellerShopOrdersShop>>(OrdersShops.ToList());
 
-    public Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>Mỗi lần PUT ghép (theo thứ tự). Hub thật lưu ⇒ lần đọc sau trả đúng giá trị: bản giả cập nhật <see cref="Shops"/>.</summary>
+    public List<(long Shop, long? OrdersShop)> SetCalls { get; } = [];
+
+    /// <summary>Đặt thì PUT ghép ném lỗi này.</summary>
+    public Exception? SetError { get; set; }
+
+    public Task SetOrdersShopAsync(long shopId, long? ordersShopId, CancellationToken ct = default)
+    {
+        if (SetError is not null) throw SetError;
+        SetCalls.Add((shopId, ordersShopId));
+        var i = Shops.FindIndex(s => s.ShopId == shopId);
+        if (i >= 0) Shops[i] = Shops[i] with { OrdersShopId = ordersShopId };
+        return Task.CompletedTask;
+    }
 
     public Task<SellerShopSalesResponse?> GetSalesAsync(long shopId, int? days, CancellationToken ct = default) =>
         Task.FromResult<SellerShopSalesResponse?>(null);

@@ -195,7 +195,14 @@ public sealed partial class XemLaneHost
                     : login;
 
                 phien.MoTrangXoaSp = yeuCau.YDinh == MoShopYeuCau.YDinhXoaSp;   // "Mở shop để xoá": sau khi mở đúng shop, phiên chuyển cửa sổ sang danh sách SP + cờ cho extension
-                var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDo, c);
+                // Tiến độ "Mở shop" (đăng nhập / chuyển shop...) vừa về Product Man vừa vào nhật ký + trạng thái của làn Xem.
+                Action<string> tienDoGhi = m =>
+                {
+                    Log(tim.Account, $"[Mở shop {idShop}] {m}");
+                    DatTrangThai($"Mở shop {idShop}: {m}");
+                    try { tienDo?.Invoke(m); } catch { /* tiến độ là phụ */ }
+                };
+                var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDoGhi, c);
                 ketQuaThan = MoShopTraLoi.Tao(kq.Code, kq.Message, tim.Entry, tim.Account, stopsCheck: false, closes);
                 if (MoShopMa.LaThanhCong(kq.Code)) { _xemSellerShopId = idShop; }   // cửa sổ xem đang ở đúng shop này (Product Man mở link SP dựa vào đây)
                 return KetLuan.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");

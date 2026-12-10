@@ -42,6 +42,7 @@ public sealed partial class XemLaneHost
         if (acc is null)
         {
             // Tài khoản đã chọn ở ô chọn không còn (bị xoá sau khi chọn): TỪ CHỐI rõ ràng.
+            Log(null, "[Tự động Product Man] " + KhongConTaiKhoan);
             DatTrangThai(KhongConTaiKhoan);
             return KhongConTaiKhoan;
         }
@@ -53,6 +54,7 @@ public sealed partial class XemLaneHost
             if (dangChay.AccountId != accountId)
             {
                 var cau = $"Tự động Product Man đang chạy cho tài khoản {dangChay.TenTaiKhoan} — cửa sổ đó được đưa lên trước; đợi xong hoặc bấm Dừng.";
+                Log(null, "[Tự động Product Man] " + cau);
                 DatTrangThai(cau);
                 return cau;
             }
@@ -88,6 +90,7 @@ public sealed partial class XemLaneHost
         {
             HienFormQuanLySp(dang);
             var cau = $"Đang chạy {(dang.ViecHienTai?.TenViec() ?? "một việc tự động")} cho tài khoản {dang.TenTaiKhoan} — chỉ chạy một lượt một lúc; đợi xong hoặc bấm Dừng.";
+            Log(null, "[Tự động Product Man] " + cau);
             DatTrangThai(cau);
             return (false, cau);
         }
@@ -123,6 +126,10 @@ public sealed partial class XemLaneHost
 
     /// <summary>Nơi nhận câu tiến độ THẬT của lượt đang chạy (ribbon Product Man); null = không ai nghe.</summary>
     private Action<string>? _tienDoTuDong;
+
+    /// <summary>PURE — dòng picker được xác minh CHỈ theo tên (shop_id của dòng khác shop_id đọc từ shop_info) ⇒ ghi sp_shop_id phải kiểm tên duy nhất.</summary>
+    internal static bool KhopChiTheoTen(ShopListItem dong, string spShopId)
+        => !string.Equals(dong.ShopId?.Trim(), spShopId?.Trim(), StringComparison.Ordinal);
 
     /// <summary>PURE — một câu tiến độ ngắn cho ribbon từ <see cref="TienDoQuanLySp"/>.</summary>
     internal static string ChuTienDoTuDong(TienDoQuanLySp p) => $"[{p.ShopSo}/{p.TongShop}] {p.ShopName}: {p.Text}";
@@ -167,6 +174,7 @@ public sealed partial class XemLaneHost
         var acc = _svc.GetAccount(accountId);
         if (acc is null)
         {
+            Log(null, "[Tự động Product Man] " + KhongConTaiKhoan);
             DatTrangThai(KhongConTaiKhoan);
             return KhongConTaiKhoan;
         }
@@ -227,7 +235,11 @@ public sealed partial class XemLaneHost
                             Log(email, $"[Tự động Product Man] {mot.ShopName}: " + (mot.Ok ? "xong — " : "LỖI — ") + mot.TomTat);
                         },
                         // Đã đọc chắc shop_info của shop vừa mở ⇒ ghi account_shops.sp_shop_id (cho đúng dòng picker; không bao giờ rỗng).
-                        (dong, spShopId, tenShop) => _svc.OnShopVerified(accountId, OrdersBridgeSession.KhoaShop(dong), spShopId, tenShop),
+                        (dong, spShopId, tenShop) =>
+                        {
+                            var lyDo = _svc.OnShopVerified(accountId, OrdersBridgeSession.KhoaShop(dong), spShopId, tenShop, KhopChiTheoTen(dong, spShopId));
+                            if (lyDo is not null) { Log(email, $"[Tự động Product Man] {dong.ShopName}: KHÔNG ghi sp_shop_id — {lyDo}"); }
+                        },
                         ct);
                     cauCuoi = kq.CauTongKet(viec);
                     return KetLuan.Chung("[Tự động Product Man] " + cauCuoi + (kq.Captcha ? " Xác minh xong thì chạy lại." : string.Empty));

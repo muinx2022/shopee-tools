@@ -43,6 +43,8 @@ internal sealed class DichVuGia : IXemLaneServices
     public string InvoiceDir => Path.Combine(BaseDir, "invoices");
     public long? MacDinh { get; set; }
     public HubExtensionConfig? CauHinhHub { get; set; }
+    /// <summary>Thư mục nhật ký bền; null (mặc định) = host KHÔNG ghi file. Test nhật ký đặt thư mục dưới thư mục tạm của DB.</summary>
+    public string? ThuMucNhatKy { get; set; }
 
     public List<(long AccountId, IReadOnlyList<ShopListItem> Shops)> DocShop { get; } = new();
     public List<(long AccountId, string ShopLogin, int? Tong, int? GioiHan)> DemSp { get; } = new();
@@ -71,10 +73,14 @@ internal sealed class DichVuGia : IXemLaneServices
     public void OnProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log)
         => DemSp.Add((accountId, shopLogin, tongSp, gioiHanSp));
 
-    public void OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop)
+    public List<bool> KhopTheoTen { get; } = new();
+
+    public string? OnShopVerified(long accountId, string shopLogin, string spShopId, string? tenShop, bool khopTheoTenThoi = false)
     {
         DaXacMinh.Add((accountId, shopLogin, spShopId, tenShop));
-        Results.GhiSpShopId(accountId, shopLogin, spShopId, tenShop);
+        KhopTheoTen.Add(khopTheoTenThoi);
+        Results.GhiSpShopId(accountId, shopLogin, spShopId, tenShop, khopTheoTenThoi, out var lyDo);
+        return lyDo;
     }
 
     public HubExtensionConfig? LayCauHinhHub() { SoLanHoiHub++; return CauHinhHub; }

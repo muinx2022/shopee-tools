@@ -233,3 +233,23 @@ public sealed partial class RibbonComboItem : ObservableObject
     }
 }
 
+/// <summary>
+/// Dòng CHỮ trạng thái trên ribbon (chỉ đọc, không phải nút): hiện câu tiến độ đang đổi — vd trạng thái của làn Xem (đăng nhập / chờ mã / từng shop) trong nhóm "Tự động" của Product Man.
+/// <see cref="Text"/> phát INPC; <see cref="Title"/> là nhãn nhỏ phía trên.
+/// </summary>
+public sealed partial class RibbonTextItem : ObservableObject
+{
+    public RibbonTextItem(string title, string? toolTip = null)
+    {
+        Title = title;
+        _toolTip = toolTip;
+    }
+
+    public string Title { get; }
+
+    /// <summary>Câu hiện tại (rỗng = chưa có gì).</summary>
+    [ObservableProperty] private string _text = string.Empty;
+
+    /// <summary>Tooltip: mặc định là mô tả; khi có <see cref="Text"/> thì Shell/ribbon gán lại bằng cả câu (câu dài bị cắt ở ô).</summary>
+    [ObservableProperty] private string? _toolTip;
+}

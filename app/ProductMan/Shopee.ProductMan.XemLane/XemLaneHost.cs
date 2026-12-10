@@ -26,7 +26,14 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     public XemLaneHost(IXemLaneServices services)
     {
         _svc = services ?? throw new ArgumentNullException(nameof(services));
+        _tepNhatKy = new XemLaneFileLog(_svc.ThuMucNhatKy);
     }
+
+    /// <summary>Nhật ký bền theo ngày của làn Xem (<see cref="IXemLaneServices.ThuMucNhatKy"/>); không có thư mục = không ghi.</summary>
+    private readonly XemLaneFileLog _tepNhatKy;
+
+    /// <summary>Email của dòng log có tài khoản gần nhất — dòng không gắn tài khoản (Đóng list shop...) mượn để file log vẫn có email.</summary>
+    private string _emailLogGanNhat = string.Empty;
 
     // ═════════ Nhật ký / trạng thái phía PRODUCT MAN (không vào ActivityLog check đơn) ═════════
 
@@ -51,7 +58,9 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     private void Log(string? taiKhoan, string cau)
     {
         var dong = string.IsNullOrWhiteSpace(taiKhoan) ? cau : $"[{taiKhoan}] {cau}";
+        if (!string.IsNullOrWhiteSpace(taiKhoan)) { _emailLogGanNhat = taiKhoan!; }
         Trace.WriteLine("[XemLane] " + dong);
+        _tepNhatKy.Ghi(string.IsNullOrWhiteSpace(taiKhoan) ? _emailLogGanNhat : taiKhoan, cau);
         try { _quanLySpVm?.GhiNhatKy(dong); } catch { /* nhật ký là phụ */ }
         try { NhatKyMoi?.Invoke(dong); } catch { /* người nghe hỏng không được làm vỡ khung */ }
     }
@@ -183,6 +192,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         if (acc is null)
         {
             // Tài khoản được chọn mà không còn trong danh sách (đã xoá sau khi chọn): TỪ CHỐI, không mở nhầm tài khoản khác.
+            Log(null, KhongConTaiKhoan);
             DatTrangThai(KhongConTaiKhoan);
             BaoKetCuc(baoKetCuc, new KetCuc(KieuKetCuc.KhongCoTaiKhoan, KhongConTaiKhoan));
             return;
@@ -382,7 +392,12 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     {
         var userDataDir = BrowserProfilePaths.ForAccountXem(_svc.BaseDir, accountId, BrowserLocator.LoaiHoSo);
         var phien = new OrdersBridgeSession(userDataDir,
-            m => Log(email, "[Cửa sổ xem] " + m), _svc.InvoiceDir, province,
+            m =>
+            {
+                Log(email, "[Cửa sổ xem] " + m);
+                // Đăng nhập / mã OTP / captcha có thể kéo dài vài phút: dòng mới nhất hiện ở trạng thái (ribbon Product Man) — chỉ khi lượt còn chạy, kẻo đè câu kết cục.
+                if (_xemDangMo) { DatTrangThai("[Cửa sổ xem] " + m); }
+            }, _svc.InvoiceDir, province,
             onShopListRead: shops => _svc.OnShopListRead(accountId, shops),
             // Cấu hình Hub cấp cho extension Product Man (phiên làn Xem nạp Product Man) — hỏi TƯƠI mỗi lần phóng.
             layCauHinhHub: () => _svc.LayCauHinhHub(),

@@ -143,7 +143,11 @@ public class MoShopTimTaiKhoanTests
         Assert.True(iGhep >= 0 && iCheck > iGhep, "phải nêu ghép shop trong Product Man TRƯỚC câu chạy check đơn");
         Assert.Contains("VÀO THẲNG", kq.Message);
         Assert.Contains("PHỤ", kq.Message);
-        Assert.Contains("đồng bộ SP", kq.Message);
+        // Nút "Đồng bộ SP ngay" của check đơn đã bỏ (10/12/2026): câu hướng dẫn phải trỏ sang Product Man, không nhắc nút không còn.
+        Assert.DoesNotContain("Đồng bộ SP ngay", kq.Message);
+        Assert.Contains("Product Man → Tự động → Đồng bộ", kq.Message);
+        Assert.Contains("\"Ghép\"", kq.Message);
+        Assert.Contains("Đồng bộ một lần", kq.Message);
         Assert.Equal("not-found", Tim(null).Code);                                  // danh sách rỗng, không username
         Assert.Equal("not-found", Tim("   ", D(1, "A", KieuDangNhap.Subaccount, "   ")).Code);   // username trắng KHÔNG khớp login trắng
     }

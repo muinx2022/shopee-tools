@@ -439,7 +439,7 @@ CREATE TABLE IF NOT EXISTS km_config (
         //  · sp_sync_loi      lý do lần thử gần nhất thất bại (NULL = lần gần nhất ổn / chưa thử). Hiện ở tooltip cột "Đồng bộ SP".
         //  · sp_shop_id       shop_id Shopee ĐÃ XÁC MINH qua đường này. KHÔNG ghi đè account_shops.shop_id: cột đó chỉ có với kiểu "vào thẳng"
         //                     và đang dùng để CHẶN đăng nhập nhầm shop.
-        //  · sp_yeu_cau       mã yêu cầu của nút "Đồng bộ SP ngay" (NULL = không có). Xoá CHỈ KHI vẫn bằng mã đã đọc lúc bắt đầu lượt.
+        //  · sp_yeu_cau       mã yêu cầu của nút "Đồng bộ SP ngay" cũ (ĐÃ BỎ cùng đồng bộ SP của check đơn 10/12/2026; cột giữ lại để không đổi schema, không còn ai ghi / đọc).
         //  · sp_yeu_cau_lan   số lần đã thử cho yêu cầu đó (quá 3 thì bỏ yêu cầu).
         //  · sp_da_tu_ghep    đã TỰ GHÉP shop với shop check đơn trên Hub một lần (người dùng bỏ ghép thì không ghép lại).
         //  · sp_ghep_thu_at   lần thử ghép gần nhất (chặn thử ghép lại quá một lần mỗi 24 giờ).

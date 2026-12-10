@@ -137,6 +137,15 @@
                                           SelectedItem="{Binding Selected, Mode=TwoWay}" DisplayMemberPath="Label" />
                             </StackPanel>
                         </DataTemplate>
+
+                        <!-- Dòng CHỮ trạng thái (vd trạng thái cửa sổ list shop trong nhóm "Tự động"): nhãn nhỏ + câu đổi theo thời gian, cắt đuôi, tooltip = cả câu. -->
+                        <DataTemplate DataType="{x:Type vm:RibbonTextItem}">
+                            <StackPanel Margin="6,0" VerticalAlignment="Center" Width="230" ToolTip="{Binding ToolTip}">
+                                <TextBlock Style="{StaticResource ribbonLabel}" Text="{Binding Title}" Margin="0,0,0,4" />
+                                <TextBlock Text="{Binding Text}" FontSize="11.5" TextWrapping="Wrap" MaxHeight="46"
+                                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextMutedBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
                     </ItemsControl.Resources>
 
                     <ItemsControl.ItemsPanel>

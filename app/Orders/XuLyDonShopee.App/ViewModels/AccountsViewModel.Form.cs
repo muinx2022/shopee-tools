@@ -235,7 +235,8 @@ public partial class AccountsViewModel
                 var tuChoi = CauTuChoiDoiKieuDangNhap(
                     existing.KieuDangNhap, EditKieuDangNhap,
                     phienDangChay: _services.Sessions.IsRunning(existing.Id),
-                    dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id));
+                    dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id),
+                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id));
                 if (tuChoi is not null)
                 {
                     ErrorMessage = tuChoi;
@@ -262,7 +263,8 @@ public partial class AccountsViewModel
                 // (tên cũ) và vẫn ghi dòng shop / mốc trả hàng / banner dưới nhãn cũ ⇒ nhãn tách đôi, cờ tra_hang_con_sot rơi về 0,
                 // có thể mất mã trả hàng. Chưa ghi gì xuống DB ở thời điểm này.
                 var tuChoiTen = CauTuChoiDoiTenDangNhap(
-                    phienDangChay: _services.Sessions.IsRunning(existing.Id), dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id));
+                    phienDangChay: _services.Sessions.IsRunning(existing.Id), dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id),
+                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id));
                 if (tuChoiTen is not null)
                 {
                     ErrorMessage = tuChoiTen;
@@ -332,24 +334,29 @@ public partial class AccountsViewModel
     /// đang chạy — và nếu dọn hỏng thì kiểu mới đã lưu mà cookie cũ còn nguyên, đúng cái việc dọn sinh ra để tránh.</para>
     /// </summary>
     internal static string? CauTuChoiDoiKieuDangNhap(
-        KieuDangNhap cu, KieuDangNhap moi, bool phienDangChay, bool dangGiuHoSo)
+        KieuDangNhap cu, KieuDangNhap moi, bool phienDangChay, bool dangGiuHoSo, bool chiCuaSoListShopGiu = false)
         => cu != moi && (phienDangChay || dangGiuHoSo)
-            ? "Dừng phiên của tài khoản này trước khi đổi kiểu đăng nhập."
+            ? (!phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi kiểu đăng nhập") : "Dừng phiên của tài khoản này trước khi đổi kiểu đăng nhập.")
             : null;
+
+    /// <summary>PURE — câu từ chối khi người giữ hồ sơ DUY NHẤT là cửa sổ list shop (làn Xem) của Product Man: nút "Đóng cửa sổ" / Dừng của check đơn KHÔNG đóng được nó (chốt 2026-12-10), phải đóng bên Product Man.</summary>
+    internal static string CauCuaSoListShopDangGiu(string viecDinhLam)
+        => $"Cửa sổ list shop của tài khoản này đang mở bên Product Man — bấm 'Đóng list shop' ở ribbon Product Man rồi thử lại ({viecDinhLam}).";
 
     /// <summary>PURE — từ chối đổi TÊN ĐĂNG NHẬP (= nhãn shop) của tài khoản vào thẳng khi phiên hoặc lát cắt/cửa sổ của nó đang giữ
     /// hồ sơ (cùng điều kiện với <see cref="CauTuChoiDoiKieuDangNhap"/>). <c>null</c> = cho đổi.</summary>
-    internal static string? CauTuChoiDoiTenDangNhap(bool phienDangChay, bool dangGiuHoSo)
+    internal static string? CauTuChoiDoiTenDangNhap(bool phienDangChay, bool dangGiuHoSo, bool chiCuaSoListShopGiu = false)
         => phienDangChay || dangGiuHoSo
-            ? "Dừng phiên của tài khoản này trước khi đổi tên đăng nhập."
+            ? (!phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi tên đăng nhập") : "Dừng phiên của tài khoản này trước khi đổi tên đăng nhập.")
             : null;
 
     /// <summary>PURE — từ chối "Quên shop đã lưu". Câu NÓI ĐÚNG việc phải làm: phiên đang chạy thì dừng phiên; cửa sổ "Mở list
     /// shop" còn để lại thì ĐÓNG cửa sổ; lát cắt đang chạy thì đợi xong. <c>null</c> = cho quên.</summary>
-    internal static string? CauTuChoiQuenShop(bool phienDangChay, bool latCatDangChay, bool cuaSoXemDangMo)
+    internal static string? CauTuChoiQuenShop(bool phienDangChay, bool latCatDangChay, bool cuaSoXemDangMo, bool cuaSoListShopDangMo = false)
         => phienDangChay ? "Dừng phiên của tài khoản này trước khi quên shop đã lưu."
-            : cuaSoXemDangMo && !latCatDangChay ? "Đóng cửa sổ 'Mở list shop' của tài khoản này trước khi quên shop đã lưu."
-            : latCatDangChay ? "Lát cắt (Chạy thử / Mở list shop) của tài khoản này đang chạy — đợi xong hoặc bấm 'Đóng cửa sổ' rồi quên shop đã lưu."
+            : cuaSoXemDangMo && !latCatDangChay ? "Đóng cửa sổ lát cắt của tài khoản này (nút 'Đóng cửa sổ') trước khi quên shop đã lưu."
+            : latCatDangChay ? "Lát cắt (Chạy thử) của tài khoản này đang chạy — đợi xong hoặc bấm 'Đóng cửa sổ' rồi quên shop đã lưu."
+            : cuaSoListShopDangMo ? CauCuaSoListShopDangGiu("quên shop đã lưu")
             : null;
 
     /// <summary>Tài khoản đang chọn ở màn Tài khoản (shell đưa cho Product Man làm mặc định của ô chọn tài khoản ở nhóm "Tự động"); null = chưa chọn / đang thêm mới.</summary>
@@ -367,7 +374,14 @@ public partial class AccountsViewModel
         => CauTuChoiQuenShop(
             _services.Sessions.IsRunning(accountId),
             LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId),
-            (CuaSoXemDangMo && _pocAccountId == accountId) || CuaSoListShopDangGiu(accountId));
+            CuaSoXemDangMo && _pocAccountId == accountId,
+            CuaSoListShopDangGiu(accountId));
+
+    /// <summary>Người giữ hồ sơ của <paramref name="accountId"/> CHỈ là cửa sổ list shop của Product Man (không phiên / lát cắt / cửa sổ lát cắt chính)? Khi đó nút của check đơn không đóng được nó.</summary>
+    private bool ChiCuaSoListShopDangGiu(long accountId)
+        => CuaSoListShopDangGiu(accountId)
+           && !LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
+           && !(CuaSoXemDangMo && _pocAccountId == accountId);
 
     /// <summary>Lát cắt cầu nối, cửa sổ lát cắt để lại (hồ sơ chính) hoặc cửa sổ xem "Mở list shop" / "Mở shop" (hồ sơ xem) của
     /// <paramref name="accountId"/> đang giữ hồ sơ Brave.</summary>

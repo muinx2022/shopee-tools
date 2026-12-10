@@ -232,6 +232,9 @@ public sealed partial class MainViewModel
     /// <summary>Bộ đếm lượt làm mới danh sách shop Hub: lượt cũ về muộn bị bỏ.</summary>
     private int _hubListLoad;
 
+    /// <summary>Lần đọc danh sách shop bán (Hub) GẦN NHẤT thành công? (<see cref="TuGhepShopBanAsync"/> chỉ ghép trên dữ liệu vừa đọc được.)</summary>
+    private bool _docShopsHubOk;
+
     /// <summary>Shop (Id) app đã TỰ gắn shop_id trong phiên chạy này — không tự gắn lại lần nữa (user xoá trắng thì để trắng).</summary>
     private readonly HashSet<string> _autoLinked = new(StringComparer.OrdinalIgnoreCase);
 
@@ -682,9 +685,10 @@ public sealed partial class MainViewModel
     {
         var ticket = ++_hubListLoad;
         IReadOnlyList<SellerShopInfo> shops;
-        try { shops = await _shopee.ListShopsAsync(); }
+        try { shops = await _shopee.ListShopsAsync(); _docShopsHubOk = true; }
         catch (Exception ex)
         {
+            _docShopsHubOk = false;
             if (ticket == _hubListLoad) ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
             return;
         }
