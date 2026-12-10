@@ -1,0 +1,75 @@
+# Tự xoá SP đang bán theo yêu cầu (không bắt user bấm trên extension) + sửa tab Vi phạm rỗng
+
+Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: ĐANG LÀM
+
+## 1. Yêu cầu (nguyên văn)
+
+> thế này cũng dở, có thể check nếu không có lệnh auto nào chạy, mở list shop, vào shop và thực hiện xóa luôn. nếu có
+> lệnh auto, sau khi auto xong, sẽ xóa luôn, bỏ chế độ 24h đi vì nếu gắn vid thì sẽ mất khá nhiều thời gian
+>
+> vừa mới sync lại shop alina99.store, vi phạm 72, nhưng bấm vào thì list rỗng
+
+## 2. Hiện trạng
+
+- Product Man "Xoá N SP đã chọn khỏi Shopee" (`MainViewModel.ShopeeDelete.cs`) chỉ tạo YÊU CẦU XOÁ trên Hub (user gõ đúng số SP
+  → `confirmedCount`), hết hạn sau 24 giờ. Xoá thật chỉ khi user mở list shop (lane Xem), vào đúng shop, bấm "Xoá các SP đã
+  chọn" rồi "Xác nhận" trên extension seller-sync (`content.js` ~:646-:1564: đọc yêu cầu, claim, xoá theo lô qua cầu nối).
+- Auto ribbon Product Man (Đồng bộ / Gắn video / Xoá bản nháp): `OrdersBridgeSession.ChayQuanLySpMoiShopAsync`
+  (`app/Orders/XuLyDonShopee.Core/Services/OrdersBridgeSession.QuanLySp.cs`, enum `ViecQuanLySp`), lệnh `__ssApp` →
+  `app-drive.js`; host `app/ProductMan/Shopee.ProductMan.XemLane/XemLaneHost*.cs` (IAutoProductMan). Xoá bản nháp có cờ
+  launch `deleteDrafts` + xác minh shop trước xoá (`XacMinhShopTruocXoaAsync` / `DoiChieuShopTruocXoa`), nghỉ 1–2 phút giữa
+  shop, luật 429/403.
+- Hub thật (2026-12-11) — alina99.store = "Alina Store1" (1843718137): violation banned 35 + deleted 36 + live-deboosted 1 = 72,
+  reviewing 8 — dữ liệu ĐÚNG. Tab "Vi phạm (72)" hiện đúng số nhưng lưới rỗng ⇒ lỗi ở Product Man: số trên tab đếm trước bộ lọc
+  phụ, còn lưới áp thêm "Lọc SP trùng SKU" / "Lọc SP không bán được" (chỉ chứa SP live) / ô tìm / lọc con… → rỗng mà không nói vì sao.
+- Hub thật: `violation_reason` của banned/deleted phần lớn là SỐ ("3847" ×36, "4935" ×33) — trình đọc nhặt nhầm mã lý do thay
+  vì chữ; `violation_kind` / `deadline` trống; giá / tồn của banned+deleted trống (danh sách Shopee không trả). Chờ mẫu JSON từ user.
+
+## 3. Thiết kế
+
+### A. Tự xoá SP đang bán theo yêu cầu
+1. Việc mới trong auto: `ViecQuanLySp.XoaSpDangBan` — chỉ chạy cho các shop CÓ yêu cầu xoá `pending` có `confirmedCount > 0`
+   (yêu cầu cũ thiếu số xác nhận: KHÔNG tự xoá, giữ đường bấm tay). Mỗi shop: mở shop → xác minh shop như Xoá bản nháp →
+   lệnh app-drive mới (vd `deleteLiveStart` / `deleteLiveStatus` / `deleteLiveStop`) làm ĐÚNG những gì panel extension làm khi
+   user bấm "Xoá các SP đã chọn" + "Xác nhận" (đọc yêu cầu từ Hub, đọc SP đang bán, lập kế hoạch, claim, xoá theo lô, kiểm
+   trạng thái yêu cầu trước MỖI lô, báo kết quả về Hub) — tái dùng code panel, không viết luồng xoá thứ hai. Chỉ nhận lệnh
+   trên lane Xem có `appDriveKey` VÀ cờ launch riêng (vd `deleteLive: true`, như `deleteDrafts`); cửa sổ chạy xoá đóng sau lượt,
+   không tái dùng. Lệnh mang shopId; extension từ chối nếu shop của tab khác.
+2. Kích hoạt:
+   - Ngay sau khi user tạo yêu cầu (đã gõ số xác nhận ở Product Man): nếu KHÔNG có auto nào chạy → tự chạy XoaSpDangBan (đóng
+     Brave "Mở list shop" đang mở như các auto khác). Nếu ĐANG có auto → xếp hàng; auto đó xong thì tự chạy XoaSpDangBan.
+   - Nhịp nền 5 phút của Product Man: nếu không có auto nào chạy và Hub còn yêu cầu pending (đã xác nhận) của shop nào thì tự chạy
+     (bù trường hợp app tắt giữa chừng / yêu cầu tạo từ máy khác) — chỉ shop gắn được tài khoản/list shop trên máy này.
+   - Hiện trạng thái rõ ràng ở ribbon / khối yêu cầu xoá: "Chờ auto … xong rồi xoá", "Đang xoá shop X (n/N)", kết quả.
+3. Bỏ hạn 24 giờ: yêu cầu pending không tự hết hạn (Hub + Product Man + extension: chữ, kiểm hạn). Vẫn huỷ được bằng nút "Huỷ yêu cầu".
+   Kiểm tra mọi chỗ dùng hạn (Hub expire job / query, extension `expires`, test).
+4. Bảo toàn chốt an toàn hiện có: Hub lọc lại SP còn xoá được; extension kiểm SP còn live + đúng shop + claim; số xác nhận.
+   429/403 + nghỉ 1–2 phút giữa shop như các auto khác; UpdateGate hoãn cập nhật khi đang chạy.
+5. Sửa chữ cũ "Mở list shop trên app check đơn" → nút ribbon Product Man / tự xoá.
+
+### B. Tab Vi phạm (và các tab khác) rỗng vì bộ lọc phụ
+- "Lọc SP không bán được" chỉ có nghĩa với SP đang hoạt động: ở tab Vi phạm / Chờ duyệt / Bản nháp / Không còn thì KHÔNG áp
+  (hoặc cách khác hợp lý — giữ đúng chốt chọn-xoá của chế độ không-bán-được). Lưới rỗng mà tab có SP ⇒ hiện dòng giải thích
+  "N SP bị ẩn do: Lọc SP trùng SKU / ô tìm tên / …". Test VM.
+
+### C. (chờ mẫu JSON) Lý do vi phạm đang là mã số — sửa sau khi có Response thật.
+
+## 4. Nghiệm thu
+Build 0 lỗi; test từng project không đỏ thêm; node seller-sync + orders xanh (byte-copy); test mới: kích hoạt (rảnh / đang auto /
+nhịp nền), chỉ yêu cầu có confirmedCount, xác minh shop, cờ launch, lệnh app-drive xoá (fake), không hết hạn, tab Vi phạm + bộ lọc.
+
+## 5. Báo cáo thực thi (3A + 3B; 3C chưa làm)
+
+**3A — tự xoá SP đang bán**
+- Kích hoạt: sau khi tạo / gộp yêu cầu có `confirmedCount` > 0, `MainViewModel.TuXoaSauKhiTaoYeuCau` gọi `IAutoProductMan.RequestAutoDeleteLive(targets, userInitiated: true)`; nhịp nền 5 phút (`TickDongBoNenAsync` → `TuXoaTheoNhipNenAsync`) hỏi route Hub MỚI `GET /api/seller-shops/pending-delete-requests` rồi gọi với `userInitiated: false`. Hub cũ trả 404 ⇒ `HubClient` trả null ⇒ im lặng.
+- Host `XemLaneHost.XoaLive.cs`: tìm tài khoản giữ shop (`TimTaiKhoanMoShop`), hàng `_hangXoaLive`; rảnh ⇒ chạy ngay, đang có việc tự động ⇒ xếp hàng và chạy ngay sau việc đó (`TiepTucHangXoaLiveSauViec` ở cuối `ChayQuanLySpAsync`); việc bị Dừng ⇒ bỏ hàng + tạm dừng nhịp nền 30'; nhịp nền bỏ qua shop vừa thử trong 30'.
+- Lệnh / cờ mới: `ViecQuanLySp.XoaSpDangBan` (`deleteLive`), cờ `deleteLive` trong `app-config.json` (riêng với `deleteDrafts`, chỉ ghi cho lượt này), app-drive `deleteLiveStart/Status/Stop` tái dùng `prepareDeleteLive` + `confirmDeleteLive` của content.js (không có đường xoá thứ hai).
+- Chuỗi an toàn: chỉ làn Xem + `appDriveKey`; xác minh shop trước khi xoá (`XacMinhShopTruocXoaAsync` + `DoiChieuShopTruocXoa` + `KhopMucTieuXoaLive`); lệnh mang `shopId` (extension đối chiếu `cnsc_shop_id`); chỉ kế hoạch `oneClick` (đã có `confirmedCount`, `count <= confirmedCount`) mới tự xoá, yêu cầu cũ vẫn xoá tay; cửa sổ đóng sau lượt; nghỉ 1–2' giữa shop, quy tắc 429/403 giữ nguyên; Shell hoãn cập nhật tự động khi `DangXoaSpTuDong`.
+- Bỏ hạn 24 giờ: Hub (`ExpireSellerShopDeleteRequestsAsync` thành no-op, giữ chỗ gọi), `SellerShopLimits.DeleteRequestTtlHours` xoá, chữ trong Product Man (`DeleteRouteText` / `DuongXoaTrongCuaSoXem`, cũng sửa câu "Mở list shop trên app check đơn"), extension không có kiểm hạn riêng.
+- Tương thích: extension / client cũ không bị ảnh hưởng (route mới chỉ thêm; client cũ không gọi). Cần deploy Hub để (a) route `pending-delete-requests` (nhịp nền tự xoá), (b) bỏ hạn 24 giờ phía server. Chưa deploy Hub thì tự xoá khi vừa tạo yêu cầu vẫn chạy, chỉ nhịp nền im lặng và yêu cầu cũ vẫn bị Hub huỷ sau 24 giờ.
+
+**3B — tab Vi phạm (72) nhưng lưới rỗng**
+- Nguyên nhân: lọc "không bán được" (chỉ chứa SP live) chồng lên MỌI tab ⇒ tab Vi phạm / Bản nháp / Chờ duyệt rỗng; các bộ lọc phụ khác ẩn âm thầm.
+- Sửa `MainViewModel.Shopee.cs`: lọc "không bán được" chỉ ẩn dòng ở tab Đang hoạt động / Tất cả; ở tab khác dòng KHÔNG tick được nếu ngoài kết quả lọc (`ShopeeProductRow.NgoaiKetQuaLoc`) nên luật chọn xoá giữ nguyên; thêm `LuoiTrongText` (dòng "Tab này có N SP nhưng đang bị ẩn hết do: …") hiện khi lưới rỗng mà tab còn SP.
+
+**Kiểm thử**: xem commit; node seller-sync 538, orders 112; PM 617; XemLane 106; Core / Hub / Suite / Orders ghi ở báo cáo cuối.

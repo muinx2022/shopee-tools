@@ -399,6 +399,12 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// <summary>"Tự động Product Man" — TRẦN tổng một shop khi xoá bản nháp (vài nghìn bản nháp cũng chỉ vài chục phút).</summary>
         internal static readonly TimeSpan SellerAppTranXoaNhap = TimeSpan.FromHours(2);
 
+        /// <summary>"Tự động Product Man" — hạn im lặng khi XOÁ SP ĐANG BÁN theo yêu cầu (đọc hết SP + xoá theo lô 20 có nghỉ; extension báo tiến độ theo lô).</summary>
+        internal static readonly TimeSpan SellerAppImXoaLive = TimeSpan.FromMinutes(10);
+
+        /// <summary>"Tự động Product Man" — TRẦN tổng một shop khi xoá SP đang bán (tối đa 1.000 SP / yêu cầu, vài chục phút là cùng).</summary>
+        internal static readonly TimeSpan SellerAppTranXoaLive = TimeSpan.FromHours(2);
+
         /// <summary>"Quản lý SP" — mỗi vòng chờ không dài hơn chừng này (rồi đối chiếu lại hạn im lặng / trần). Cũng là độ trễ tối đa để thấy cờ huỷ.</summary>
         internal static readonly TimeSpan SellerAppNhipCho = TimeSpan.FromSeconds(30);
 

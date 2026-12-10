@@ -15,19 +15,9 @@ public enum SellerShopDeleteCancelOutcome { Cancelled, NotFound, NotPending }
 /// </summary>
 public sealed partial class ProductDb
 {
-    /// <summary>Yêu cầu <c>pending</c> của shop quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ (tính từ lần báo tiến độ cuối <c>progress_at</c>, không có thì từ lúc tạo) → <c>cancelled</c> kèm message "hết hạn sau 24 giờ" (R1c).
-    /// Gọi đầu mọi đường đọc / tạo / huỷ để trạng thái luôn nhất quán; một UPDATE rẻ, dùng index <c>(shop_id, created_at)</c>.</summary>
-    public async Task ExpireSellerShopDeleteRequestsAsync(long shopId, CancellationToken ct)
-    {
-        const string sql = @"
-UPDATE seller_shop_delete_requests SET status = 'cancelled', finished_at = now(), message = 'hết hạn sau 24 giờ'
-WHERE shop_id = $1 AND status = 'pending' AND COALESCE(progress_at, created_at) < now() - make_interval(hours => $2);";
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue(shopId);
-        cmd.Parameters.AddWithValue(SellerShopLimits.DeleteRequestTtlHours);
-        await cmd.ExecuteNonQueryAsync(ct);
-    }
+    /// <summary>KHÔNG CÒN hạn 24 giờ (2026-12-11, plans/2026-12-11-tu-xoa-sp-theo-yeu-cau.md): yêu cầu <c>pending</c> chỉ kết thúc khi xong / huỷ / bị thay bằng yêu cầu mới (gắn video có thể mất hàng giờ nên không được tự huỷ ngầm).
+    /// Giữ hàm (các đường đọc / tạo / huỷ vẫn gọi) nhưng là no-op để không phải sửa chữ ký; yêu cầu CŨ đã bị huỷ "hết hạn sau 24 giờ" trước đây vẫn nằm nguyên ở trạng thái <c>cancelled</c>.</summary>
+    public Task ExpireSellerShopDeleteRequestsAsync(long shopId, CancellationToken ct) => Task.CompletedTask;
 
     private const string DeleteRequestCols =
         "r.id, r.shop_id, r.status, r.created_at, r.days, (SELECT count(*) FROM seller_shop_delete_request_items i WHERE i.request_id = r.id), " +
@@ -174,6 +164,18 @@ SELECT $1, item_id, sku, name, 'attempted' FROM seller_shop_delete_request_items
         return await rd.ReadAsync(ct) ? ReadDeleteRequest(rd) : null;
     }
 
+    /// <summary>Mọi yêu cầu <c>pending</c> của MỌI shop (không lọc lại, rẻ) — Product Man tự xoá ở nhịp nền hỏi để biết shop nào có việc (chỉ yêu cầu có <c>ConfirmedCount</c> &gt; 0 mới được tự xoá — client lọc).</summary>
+    public async Task<List<SellerShopDeleteRequestInfo>> GetSellerShopPendingDeleteRequestsAsync(CancellationToken ct)
+    {
+        const string sql = "SELECT " + DeleteRequestCols + " FROM seller_shop_delete_requests r WHERE r.status = 'pending' ORDER BY r.created_at, r.id;";
+        var list = new List<SellerShopDeleteRequestInfo>();
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        await using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) list.Add(ReadDeleteRequest(rd));
+        return list;
+    }
+
     /// <summary>Yêu cầu MỚI NHẤT của shop (mọi trạng thái); null = chưa có.</summary>
     public async Task<SellerShopDeleteRequestInfo?> GetSellerShopDeleteCurrentAsync(long shopId, CancellationToken ct)
     {
@@ -190,7 +192,7 @@ SELECT $1, item_id, sku, name, 'attempted' FROM seller_shop_delete_request_items
     /// <c>OrdersShopId</c> null = không rõ (yêu cầu cũ).</summary>
     public sealed record SellerShopDeletePendingRow(SellerShopDeleteRequestInfo Info, List<SellerShopDeleteItem> Items, long? OrdersShopId);
 
-    /// <summary>Yêu cầu <c>pending</c> còn hạn của shop (quá hạn thì đã tự <c>cancelled</c> — <see cref="ExpireSellerShopDeleteRequestsAsync"/>); null = không có.</summary>
+    /// <summary>Yêu cầu <c>pending</c> của shop (không còn hạn 24 giờ); null = không có.</summary>
     public async Task<SellerShopDeletePendingRow?> GetSellerShopDeletePendingAsync(long shopId, CancellationToken ct)
     {
         await ExpireSellerShopDeleteRequestsAsync(shopId, ct);
@@ -325,7 +327,7 @@ WHERE shop_id = $1 AND id = $2 AND status = 'pending' AND claimed_by = $3;";
     /// <summary>
     /// Ghi kết quả MỘT LÔ xoá theo phần (<c>POST …/progress</c>) — xem <see cref="SellerShopDeleteProgressRequest"/>. Một transaction, khoá dòng yêu cầu. Yêu cầu không phải <c>pending</c> (kể cả vừa hết hạn) ⇒ <see cref="SellerShopDeleteProgressOutcome.NotPending"/>;
     /// bên KHÁC đang giữ chỗ ⇒ ném <see cref="SellerShopDeleteClaimedException"/> (409 <c>delete-request-claimed</c>), không ghi gì. <c>deleted</c> → outcome <c>deleted</c> + <c>removed_at</c> + gỡ cứng dòng SP; <c>notDeleted</c> → <c>not-deleted</c>
-    /// (cả hai chỉ ghi lên SP chưa có kết quả hoặc đang <c>attempted</c>, không đè kết quả cuối); <c>attempted</c> → <c>attempted</c> chỉ cho SP chưa có kết quả. Luôn đặt <c>progress_at</c> (gia hạn 24 giờ). Khi KHÔNG còn SP nào chưa có kết quả:
+    /// (cả hai chỉ ghi lên SP chưa có kết quả hoặc đang <c>attempted</c>, không đè kết quả cuối); <c>attempted</c> → <c>attempted</c> chỉ cho SP chưa có kết quả. Luôn đặt <c>progress_at</c> (mốc báo tiến độ gần nhất — không còn hạn 24 giờ). Khi KHÔNG còn SP nào chưa có kết quả:
     /// tự chốt <c>done</c> (không còn <c>attempted</c>) hoặc <c>unconfirmed</c> (còn), xoá giữ chỗ, tính lại số đếm.
     /// </summary>
     public async Task<(SellerShopDeleteProgressOutcome Outcome, SellerShopDeleteProgressResponse? Response)> ApplySellerShopDeleteProgressAsync(long shopId, long requestId,

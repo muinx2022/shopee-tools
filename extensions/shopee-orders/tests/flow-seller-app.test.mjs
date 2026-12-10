@@ -489,3 +489,54 @@ test("deleteDrafts: sellerAppStop gửi deleteDraftsStop + dừng hỏi, KHÔNG 
   assert.ok(l.log.some((x) => x.cmd === "deleteDraftsStop"));
   assert.equal(ketQua().length, 0);
 });
+
+// ───────────────────────────── Xoá SP đang bán theo yêu cầu (tự xoá, plan 2026-12-11) ─────────────────────────────
+
+test("deleteLive: ping → deleteLiveStart (mang shopId) → deleteLiveStatus tới khi xong → ĐÚNG MỘT gói ok; tiến độ 'Đang xoá SP đang bán: …'", async () => {
+  datLai();
+  const { log } = lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "deleteLiveStart") return { ok: true, started: true };
+    if (lan === 1) return { ok: true, running: true, done: false, phase: "preparing", text: null };
+    if (lan === 2) return { ok: true, running: true, done: false, phase: "deleting", text: "Đang xoá lô 1/3", count: 50 };
+    return { ok: true, running: false, done: true, success: true, nothing: false, count: 50, text: "✓ Đã xoá 50/50 SP của Shop A" };
+  });
+  await sa.doSellerApp({ token: "l1", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.deepEqual(log.map((x) => x.cmd), ["ping", "deleteLiveStart", "deleteLiveStatus", "deleteLiveStatus", "deleteLiveStatus"]);
+  assert.deepEqual(log.filter((x) => x.cmd === "deleteLiveStart").map((x) => x.shopId), ["777"]);
+  assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteLive", tomTat: "✓ Đã xoá 50/50 SP của Shop A" }]);
+  assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang đọc yêu cầu xoá + SP đang bán để lập kế hoạch…", "Đang xoá SP đang bán: Đang xoá lô 1/3"]);
+  assert.ok(!log.some((x) => x.cmd === "deleteLiveStop"));
+});
+
+test("deleteLive: thiếu shopId / tab không báo shop / tab ở shop khác ⇒ KHÔNG gửi start, một gói lỗi", async () => {
+  for (const [i, [cmd, pong]] of [[{ shopId: undefined }, { ok: true, shopId: "777" }], [{ shopId: "777" }, { ok: true }], [{ shopId: "777" }, { ok: true, shopId: "778" }]].entries()) {
+    datLai();
+    const k = lapTrang((c) => (c === "ping" ? pong : { ok: true, started: true }));
+    await sa.doSellerApp({ token: "ml" + i, viec: "deleteLive", khoa: KHOA, ...cmd });
+    assert.ok(!k.log.some((x) => x.cmd === "deleteLiveStart"), "ml" + i);
+    assert.deepEqual(ketQua().map((g) => g.data.ok), [false], "ml" + i);
+  }
+});
+
+test("deleteLive: không có yêu cầu ⇒ ok 'nothing'; thất bại ⇒ ok:false giữ loai + gửi deleteLiveStop (trừ khi Product Man đã báo xong); sellerAppStop gửi deleteLiveStop, không có gói kết quả", async () => {
+  datLai();
+  lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "Hub không có yêu cầu xoá nào" }));
+  await sa.doSellerApp({ token: "l2", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteLive", tomTat: "Hub không có yêu cầu xoá nào" }]);
+
+  datLai();
+  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: false, reason: "Shopee trả HTTP 429", loai: "rate-limit" }));
+  await sa.doSellerApp({ token: "l3", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.deepEqual(ketQua().map((g) => [g.data.ok, g.data.loai]), [[false, "rate-limit"]]);
+  assert.ok(!l.log.some((x) => x.cmd === "deleteLiveStop"));
+
+  datLai();
+  const k = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : cmd === "deleteLiveStop" ? { ok: true } : { ok: true, running: true, done: false, phase: "deleting", text: "x" }));
+  const chay = sa.doSellerApp({ token: "l4", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  await cho(80);
+  await sa.doSellerAppStop({ token: "l4" });
+  await chay;
+  assert.ok(k.log.some((x) => x.cmd === "deleteLiveStop"));
+  assert.equal(ketQua().length, 0);
+});

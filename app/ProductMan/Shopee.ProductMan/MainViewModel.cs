@@ -91,6 +91,7 @@ public sealed partial class MainViewModel : ObservableObject
         InitExport(export, exportPrompts);
         Load();
         InitShopee(shopeeShops, uiState, now, delay);
+        NoiTuXoaLive();
     }
 
     /// <summary>Hiện phần proxy / Brave / đăng nhập Shopee / nhập mật khẩu / nhịp chạy (GĐ5a–5d). App GĐ8: false

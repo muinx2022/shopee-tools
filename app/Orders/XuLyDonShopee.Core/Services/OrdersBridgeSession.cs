@@ -536,6 +536,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
     private string? _appDriveKey;
     // Cờ XOÁ bản nháp ghi vào app-config.json CÙNG khoá điều khiển: CHỈ khi phiên này chạy việc Xoá bản nháp (ChayQuanLySpMoiShopAsync đặt). Mọi phiên khác = false ⇒ extension từ chối deleteDraftsStart.
     private bool _choPhepXoaNhap;
+    // Cờ XOÁ SP ĐANG BÁN (tự xoá theo yêu cầu) — cờ RIÊNG, CHỈ khi phiên này chạy việc XoaSpDangBan. Mọi phiên khác = false ⇒ extension từ chối deleteLiveStart.
+    private bool _choPhepXoaLive;
+    /// <summary>Mỗi lần phóng trình duyệt ghi lại cờ deleteLive đã truyền xuống (production + test).</summary>
+    internal readonly List<bool> LanPhongXoaLive = new();
     /// <summary>Mỗi lần phóng trình duyệt ghi lại cờ deleteDrafts đã truyền xuống (production + test).</summary>
     internal readonly List<bool> LanPhongXoaNhap = new();
     /// <summary>Mỗi lần phóng trình duyệt của phiên ghi lại khoá điều khiển đã truyền xuống (production + test) — để test khoá được "chỉ có khi Quản lý SP".</summary>
@@ -721,9 +725,11 @@ public sealed partial class OrdersBridgeSession : IDisposable
         LanPhongAppDriveKey.Add(khoaDieuKhien);
         var choXoaNhap = nap && khoaDieuKhien is not null && _choPhepXoaNhap;
         LanPhongXoaNhap.Add(choXoaNhap);
+        var choXoaLive = nap && khoaDieuKhien is not null && _choPhepXoaLive;
+        LanPhongXoaLive.Add(choXoaLive);
         Process = _launcherChoTest is not null
             ? _launcherChoTest(startUrl)
-            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap);
+            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap, choXoaLive);
         TheoDoiTrinhDuyetThoat(Process);
     }
 

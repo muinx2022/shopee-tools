@@ -32,6 +32,12 @@ public sealed partial class XemLaneHost
         = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) => phien.ChayQuanLySpMoiShopAsync(login, viec, khoa, tienDo, ct, khiXong, khiXacMinh);
 
     /// <summary>
+    /// CHỖ NỐI TEST: thân việc "Xoá SP đang bán" (có thêm bảng mục tiêu: nhãn shop picker → shop_id Shopee của yêu cầu xoá). Tách riêng khỏi <see cref="ThanQuanLySp"/> để không đổi chữ ký cũ.
+    /// </summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, string, Action<TienDoQuanLySp>, Action<KetQuaQuanLySpMotShop>, Action<ShopListItem, string, string?>, IReadOnlyDictionary<string, string>, CancellationToken, Task<KetQuaQuanLySp>> ThanXoaSpDangBan { get; set; }
+        = (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) => phien.ChayQuanLySpMoiShopAsync(login, ViecQuanLySp.XoaSpDangBan, khoa, tienDo, ct, khiXong, khiXacMinh, mucTieu);
+
+    /// <summary>
     /// Mở cửa sổ tiến độ KHÔNG modal cho tài khoản <paramref name="accountId"/> (ribbon Product Man chọn tài khoản trong ô chọn). Đang có lượt chạy (của tài khoản nào cũng được) ⇒ đưa cửa sổ của lượt đó
     /// lên trước; không chạy mà cùng tài khoản ⇒ dùng lại (giữ bảng kết quả cũ). Trả <c>null</c> = đã hiện cửa sổ; khác null = lý do KHÔNG mở (tài khoản "vào thẳng banhang" chỉ có MỘT shop, chưa hỗ trợ — như KM / Combo / Flash;
     /// hoặc lượt đang chạy của tài khoản khác).
@@ -155,7 +161,7 @@ public sealed partial class XemLaneHost
     /// <summary>
     /// Chạy MỘT việc Quản lý SP cho tài khoản <paramref name="accountId"/> (form phải đã mở: <see cref="FormQuanLySp"/>). Không ném.
     /// </summary>
-    internal async Task<string?> ChayQuanLySpAsync(long accountId, ViecQuanLySp viec)
+    internal async Task<string?> ChayQuanLySpAsync(long accountId, ViecQuanLySp viec, IReadOnlyDictionary<string, string>? mucTieuXoaLive = null)
     {
         var vm = _quanLySpVm;
         if (vm is null || vm.AccountId != accountId)
@@ -184,7 +190,7 @@ public sealed partial class XemLaneHost
         Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.");
 
         string? cauCuoi = null;
-        var moChoXoaNhap = false;       // đã gọi khung xem cho lượt Xoá bản nháp (cửa sổ sinh ra mang cờ xoá ⇒ phải đóng khi xong)
+        var moChoXoaNhap = false;       // đã gọi khung xem cho lượt Xoá bản nháp / Xoá SP đang bán (cửa sổ sinh ra mang cờ xoá ⇒ phải đóng khi xong)
         var khungDangBan = false;       // khung từ chối vì lượt xem KHÁC đang chạy / không có tài khoản (cửa sổ đó không phải của ta ⇒ không đóng)
         using var cts = new CancellationTokenSource();
         _quanLySpCts = cts;
@@ -210,7 +216,7 @@ public sealed partial class XemLaneHost
 
             var khoa = OrdersBridgeSession.SinhKhoaDieuKhien();
             KetCuc? ketCuc = null;
-            moChoXoaNhap = viec == ViecQuanLySp.XoaNhap;
+            moChoXoaNhap = viec is ViecQuanLySp.XoaNhap or ViecQuanLySp.XoaSpDangBan;
             await MoTrenHoSoXemAsync(
                 tenViec: $"Tự động Product Man — {ten}",
                 cauBatDau: $"[Tự động Product Man] {ten}: mở list shop trên hồ sơ riêng cho xem (song song với check đơn, không dừng gì) rồi chạy từng shop.",
@@ -218,29 +224,34 @@ public sealed partial class XemLaneHost
                 than: async (phien, login, ctKhung) =>
                 {
                     // Cửa sổ xem này được mở RIÊNG cho lượt Xoá bản nháp (launcher ghi cờ deleteDrafts): đánh dấu để không dùng lại cho việc khác + để đóng khi xong.
-                    _xemChoXoaNhap = viec == ViecQuanLySp.XoaNhap;
+                    _xemChoXoaNhap = viec is ViecQuanLySp.XoaNhap or ViecQuanLySp.XoaSpDangBan;
                     // Token của khung xem (đóng cửa sổ / Dừng của khung) VÀ token riêng của lượt Quản lý SP (mọi nút Dừng).
                     using var lienKet = CancellationTokenSource.CreateLinkedTokenSource(ctKhung, cts.Token);
                     var ct = lienKet.Token;
                     ct.ThrowIfCancellationRequested();   // Dừng đúng lúc khung đang dựng: không phóng Brave
-                    var kq = await ThanQuanLySp(phien, login, viec, khoa,
+                    Action<TienDoQuanLySp> baoTienDo =
                         p =>
                         {
                             vm.CapNhatTienDo(p);
                             try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
-                        },
+                            if (viec == ViecQuanLySp.XoaSpDangBan) { BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false); }
+                        };
+                    Action<KetQuaQuanLySpMotShop> baoShop =
                         mot =>
                         {
                             vm.GhiKetQuaShop(viec, mot);
                             Log(email, $"[Tự động Product Man] {mot.ShopName}: " + (mot.Ok ? "xong — " : "LỖI — ") + mot.TomTat);
-                        },
-                        // Đã đọc chắc shop_info của shop vừa mở ⇒ ghi account_shops.sp_shop_id (cho đúng dòng picker; không bao giờ rỗng).
+                        };
+                    // Đã đọc chắc shop_info của shop vừa mở ⇒ ghi account_shops.sp_shop_id (cho đúng dòng picker; không bao giờ rỗng).
+                    Action<ShopListItem, string, string?> baoXacMinh =
                         (dong, spShopId, tenShop) =>
                         {
                             var lyDo = _svc.OnShopVerified(accountId, OrdersBridgeSession.KhoaShop(dong), spShopId, tenShop, KhopChiTheoTen(dong, spShopId));
                             if (lyDo is not null) { Log(email, $"[Tự động Product Man] {dong.ShopName}: KHÔNG ghi sp_shop_id — {lyDo}"); }
-                        },
-                        ct);
+                        };
+                    var kq = viec == ViecQuanLySp.XoaSpDangBan && mucTieuXoaLive is { Count: > 0 }
+                        ? await ThanXoaSpDangBan(phien, login, khoa, baoTienDo, baoShop, baoXacMinh, mucTieuXoaLive, ct)
+                        : await ThanQuanLySp(phien, login, viec, khoa, baoTienDo, baoShop, baoXacMinh, ct);
                     cauCuoi = kq.CauTongKet(viec);
                     return KetLuan.Chung("[Tự động Product Man] " + cauCuoi + (kq.Captcha ? " Xác minh xong thì chạy lại." : string.Empty));
                 },
@@ -264,12 +275,15 @@ public sealed partial class XemLaneHost
         finally
         {
             // XOÁ BẢN NHÁP xong (thành công / lỗi / dừng): ĐÓNG cửa sổ xem — cửa sổ mang quyền xoá không được nằm lại cho người dùng duyệt tay hay cho "Mở list shop" dùng lại. Lượt kế mở cửa sổ mới (không cờ).
-            if (moChoXoaNhap && !khungDangBan)
+            if (moChoXoaNhap && !khungDangBan)   // Xoá bản nháp / Xoá SP đang bán
             {
                 try { DongCuaSoHoSoXem(); } catch { /* đóng là best-effort */ }
             }
             if (ReferenceEquals(_quanLySpCts, cts)) { _quanLySpCts = null; _quanLySpAccountId = null; }
+            var biDung = cts.IsCancellationRequested;
+            _luotCuoiBiDung = biDung;
             vm.KetThuc(cauCuoi);
+            if (viec != ViecQuanLySp.XoaSpDangBan) { TiepTucHangXoaLiveSauViec(biDung); }
         }
         return cauCuoi;
     }

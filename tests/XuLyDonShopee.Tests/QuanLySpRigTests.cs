@@ -311,6 +311,101 @@ public class QuanLySpRigTests
         Assert.Empty(b.GoiSellerApp);
     }
 
+    // ═════════════ 1c. Xoá SP đang bán theo yêu cầu (plan 2026-12-11) ═════════════
+
+    private static IReadOnlyDictionary<string, string> MucTieu(params (string Login, string Id)[] d) => d.ToDictionary(x => x.Login, x => x.Id);
+
+    [Fact]
+    public async Task XoaSpDangBan_ChiChayShopCoYeuCau_GuiViecDeleteLive_MangShopIdDaXacMinh_CoCuaSoXoa()
+    {
+        await using var b = await Ban.DungAsync();
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteLive", tomTat = "✓ Đã xoá 5/5 SP" } });
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, mucTieuXoaLive: MucTieu(("shop.hai", "222"), ("shop.ba", "333"))));
+
+        Assert.Null(kq.Loi);
+        Assert.Equal(new[] { "shop.hai", "shop.ba" }, kq.Shops.Select(s => s.ShopLogin).ToArray());   // shop.mot không có yêu cầu ⇒ không ghé
+        var goi = b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement).ToList();
+        Assert.All(goi, g => Assert.Equal("deleteLive", g.GetProperty("viec").GetString()));
+        Assert.Equal(new[] { "222", "333" }, goi.Select(g => g.GetProperty("shopId").GetString()).ToArray());
+        Assert.Equal("deleteLive", ViecQuanLySp.XoaSpDangBan.TenLenh());
+        Assert.Equal("Xoá SP đang bán", ViecQuanLySp.XoaSpDangBan.TenViec());
+        Assert.NotEmpty(b.Phien.LanPhongXoaLive);
+        Assert.All(b.Phien.LanPhongXoaLive, x => Assert.True(x));
+        Assert.All(b.Phien.LanPhongXoaNhap, x => Assert.False(x));        // cờ xoá bản nháp KHÔNG bật theo
+        var thanShop = b.HanhDong.Skip(2).ToList();
+        Assert.True(thanShop.IndexOf("readSyncShop") < thanShop.IndexOf("sellerApp"), "xác minh shop phải TRƯỚC lệnh xoá");
+    }
+
+    [Fact]
+    public async Task XoaSpDangBan_ShopMoRaKhacShopCuaYeuCau_KhongXoa_GhiLoi()
+    {
+        await using var b = await Ban.DungAsync();
+        // Dòng picker "shop.hai" mở ra đúng shop 222 nhưng yêu cầu xoá nhắm tới shop 777 ⇒ KHÔNG xoá.
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteLive", tomTat = "ok" } });
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, mucTieuXoaLive: MucTieu(("shop.hai", "777"), ("shop.ba", "333"))));
+
+        Assert.Equal(new[] { false, true }, kq.Shops.Select(s => s.Ok).ToArray());
+        Assert.Contains("KHÁC shop của yêu cầu xoá", kq.Shops[0].TomTat);
+        Assert.Equal(new[] { "333" }, b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement.GetProperty("shopId").GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task XoaSpDangBan_ThieuBangMucTieu_KhongChayGi_KhongPhongBrave()
+    {
+        await using var b = await Ban.DungAsync();
+        foreach (var mt in new IReadOnlyDictionary<string, string>?[] { null, MucTieu(), MucTieu(("khong.co", "1")) })
+        {
+            var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, mucTieuXoaLive: mt));
+            Assert.NotNull(kq.Loi);
+            Assert.Empty(kq.Shops);
+        }
+        Assert.Empty(b.GoiSellerApp);
+    }
+
+    [Fact]
+    public async Task XoaSpDangBan_Huy_GuiSellerAppStopMangViecDeleteLive()
+    {
+        await using var b = await Ban.DungAsync();
+        var batDau = new TaskCompletionSource();
+        b.TraLoi = (n, token, rig) => { batDau.TrySetResult(); return Task.CompletedTask; };   // không trả lời ⇒ chờ
+        using var cts = new CancellationTokenSource();
+
+        var chay = b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, cts.Token, mucTieuXoaLive: MucTieu(("shop.mot", "111")));
+        await batDau.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChoAsync(chay));
+        var dl = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < dl && b.GoiSellerAppStop.Count == 0) { await Task.Delay(20); }
+
+        Assert.Contains(b.GoiSellerAppStop, g => JsonDocument.Parse(g).RootElement.GetProperty("viec").GetString() == "deleteLive");
+    }
+
+    [Fact]
+    public async Task CacViecKhac_KhongXinCoXoaLive()
+    {
+        await using var b = await Ban.DungAsync();
+        await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaNhap, Khoa, null));
+        Assert.All(b.Phien.LanPhongXoaLive, x => Assert.False(x));
+        await using var v = await Ban.DungAsync();
+        await ChoAsync(v.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null));
+        Assert.All(v.Phien.LanPhongXoaLive, x => Assert.False(x));
+    }
+
+    [Fact]
+    public void KhopMucTieuXoaLive_CacCa()
+    {
+        var mt = MucTieu(("shop.mot", "111"));
+        Assert.True(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.mot", "111"));
+        Assert.True(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.mot", " 111 "));
+        Assert.False(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.mot", "112"));
+        Assert.False(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.hai", "111"));
+        Assert.False(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.mot", null));
+        Assert.False(OrdersBridgeSession.KhopMucTieuXoaLive(mt, "shop.mot", ""));
+        Assert.False(OrdersBridgeSession.KhopMucTieuXoaLive(null, "shop.mot", "111"));
+    }
+
     [Fact]
     public void DoiChieuShopTruocXoa_CacCa()
     {

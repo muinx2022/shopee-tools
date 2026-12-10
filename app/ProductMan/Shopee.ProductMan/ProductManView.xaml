@@ -740,6 +740,8 @@
                             </Border>
                             <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding DeleteRouteLine}"
                                        Visibility="{Binding DeleteRouteLine, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}" AutomationProperties.Name="Cách xoá yêu cầu" />
+                            <TextBlock Style="{StaticResource caption}" TextWrapping="Wrap" Margin="0,4,0,0" Text="{Binding AutoXoaText}"
+                                       Visibility="{Binding HasAutoXoaText, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Trạng thái tự xoá" />
                             <Button HorizontalAlignment="Left" Margin="0,4,0,0" Padding="10,2" Content="Mở shop để xoá" Command="{Binding OpenShopForDeleteCommand}"
                                     Visibility="{Binding ShowOpenShopForDelete, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Mở shop để xoá"
                                     ToolTip="Nhờ app check đơn mở shop rồi chuyển tới danh sách SP đang bán; extension tự kiểm và chuẩn bị xoá — bạn tự bấm xoá." />
@@ -837,6 +839,10 @@
                             </GridView>
                         </ListView.View>
                     </ListView>
+                    <!-- Lưới rỗng nhưng tab vẫn có SP: nói bộ lọc nào đang ẩn (tab "Vi phạm (72)" mà lưới trống). -->
+                    <TextBlock Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,16,12,0" TextWrapping="Wrap" MaxWidth="560"
+                               Foreground="{StaticResource TextSecondaryBrush}" Text="{Binding LuoiTrongText}"
+                               Visibility="{Binding HasLuoiTrongText, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Lưới trống do bộ lọc" />
                     <!-- Lớp phủ trên lưới theo TrangThaiTaiSp: đang tải (vòng quay) / lỗi (+ Thử lại) / shop chưa có SP. Che cả lưới rỗng để không nhầm "0 SP" với mất dữ liệu. -->
                     <Border Grid.Row="2" Background="{StaticResource CardBackgroundBrush}" Opacity="0.97"
                             Visibility="{Binding SpHienLopPhu, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Trạng thái tải SP">

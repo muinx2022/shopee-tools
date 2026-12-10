@@ -32,6 +32,7 @@ public sealed partial class MainViewModel
             await RefreshShopeeShopsAsync(nen: true);        // không nạp lại SP của shop đang xem khi dữ liệu Hub của nó không đổi; đọc cả hai danh sách (shop Shopee + shop check đơn); chỉ khi cả hai thành công mới tự thêm
             await TuGhepShopBanAsync();                      // tự ghép shop bán ↔ shop check đơn trên Hub (luật cũ của vòng đồng bộ SP check đơn)
             await LamMoiTrangThaiXoaNenAsync();              // khối trạng thái yêu cầu xoá: check đơn xoá / xác nhận xong sau khi người dùng chọn shop thì khối vẫn tự cập nhật
+            await TuXoaTheoNhipNenAsync();                   // yêu cầu xoá đã có số xác nhận mà chưa ai xoá ⇒ nhờ app tự xoá (xếp hàng nếu đang có việc tự động)
         }
         catch (Exception ex) { Log($"Đồng bộ nền với Hub lỗi: {ex.Message}"); }
         finally { _tickBusy = false; }

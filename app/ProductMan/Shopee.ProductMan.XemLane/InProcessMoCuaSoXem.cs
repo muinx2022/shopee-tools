@@ -56,6 +56,17 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default)
         => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoAsync(accountId, job, onProgress, ct);
 
+    public AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated)
+        => _auto?.RequestAutoDeleteLive(targets, userInitiated) ?? AutoDeleteLiveAck.Unsupported;
+
+    public bool DangXoaSpTuDong => _auto?.DangXoaSpTuDong ?? false;
+
+    public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged
+    {
+        add { if (_auto is not null) _auto.AutoDeleteLiveStatusChanged += value; }
+        remove { if (_auto is not null) _auto.AutoDeleteLiveStatusChanged -= value; }
+    }
+
     public void CloseListShop() => _auto?.CloseListShop();
 
     public bool CoCuaSoListShop => _auto?.CoCuaSoListShop ?? false;

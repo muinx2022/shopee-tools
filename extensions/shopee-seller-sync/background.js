@@ -211,7 +211,8 @@ const handle = async (msg, sender) => {
         try { queued = await resultQueue.count(); } catch (_) { /* giữ null */ }
         const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;   // khoá "Quản lý SP" (app Suite điều khiển qua window.postMessage) — CHỈ cửa sổ xem của app có; nơi khác null
         const deleteDrafts = appDriveKey ? await appConfig.isDeleteDrafts() : false;      // cờ "cửa sổ này mở RIÊNG cho lượt Xoá bản nháp" — thiếu ⇒ app-drive.js từ chối deleteDraftsStart
-        return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts };
+        const deleteLive = appDriveKey ? await appConfig.isDeleteLive() : false;          // cờ RIÊNG "cửa sổ này mở cho lượt Xoá SP đang bán theo yêu cầu" — thiếu ⇒ app-drive.js từ chối deleteLiveStart
+        return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts, deleteLive };
       }
     // Popup / trang Cài đặt: cấu hình Hub đang dùng có phải do app cấp không (không có token).
     case "HUB_INFO":

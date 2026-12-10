@@ -15,6 +15,10 @@ public enum ViecQuanLySp
 
     /// <summary>Xoá TOÀN BỘ bản nháp của shop (không hoàn tác) — lõi <c>prepareDelete</c> + <c>confirmDelete</c> của extension Product Man, tự xác nhận bằng chính số đếm + planId của kế hoạch. App phải hỏi người dùng MỘT lần trước khi chạy.</summary>
     XoaNhap,
+
+    /// <summary>Xoá SP ĐANG BÁN theo YÊU CẦU XOÁ đã xác nhận (số gõ ở Product Man, <c>confirmedCount</c> &gt; 0) — dùng ĐÚNG lõi xoá của panel extension Product Man (đọc yêu cầu Hub + SP đang bán → kế hoạch → claim → xoá theo lô, kiểm lại yêu cầu trước MỖI lô → báo Hub).
+    /// Chỉ chạy shop có yêu cầu (tham số <c>mucTieuXoaLive</c> của <see cref="OrdersBridgeSession.ChayQuanLySpMoiShopAsync"/>); không cần hỏi xác nhận lần nữa (người dùng đã gõ số khi tạo yêu cầu).</summary>
+    XoaSpDangBan,
 }
 
 /// <summary>Tên hiển thị / tên gọi lệnh của <see cref="ViecQuanLySp"/>.</summary>
@@ -26,6 +30,7 @@ public static class ViecQuanLySpExt
         ViecQuanLySp.DongBo => "Đồng bộ SP",
         ViecQuanLySp.Video => "Gắn video",
         ViecQuanLySp.XoaNhap => "Xoá bản nháp",
+        ViecQuanLySp.XoaSpDangBan => "Xoá SP đang bán",
         _ => v.ToString(),
     };
 
@@ -35,6 +40,7 @@ public static class ViecQuanLySpExt
         ViecQuanLySp.DongBo => "sync",
         ViecQuanLySp.Video => "video",
         ViecQuanLySp.XoaNhap => "deleteDrafts",
+        ViecQuanLySp.XoaSpDangBan => "deleteLive",
         _ => "sync",
     };
 }
@@ -108,10 +114,12 @@ public sealed partial class OrdersBridgeSession
     /// <param name="khoa">Khoá điều khiển (16–128 ký tự [0-9a-f]) — ghi vào app-config.json của bản chép Product Man và gửi kèm lệnh xuống extension Đơn hàng.</param>
     /// <param name="tienDo">Nhận chữ tiến độ (gọi từ mọi luồng; lỗi trong callback bị nuốt).</param>
     /// <param name="khiXongShop">Gọi NGAY khi mỗi shop có kết quả (xong / lỗi) — để form hiện bảng kết quả dần, không đợi hết lượt. Lỗi trong callback bị nuốt.</param>
+    /// <param name="mucTieuXoaLive">CHỈ cho <see cref="ViecQuanLySp.XoaSpDangBan"/>: nhãn shop trên picker (<see cref="KhoaShop"/>) → shop_id Shopee mà yêu cầu xoá nhắm tới. Vòng CHỈ đi qua các shop có trong bảng này; shop_id đọc được từ <c>shop_info</c> sau khi mở shop PHẢI bằng giá trị trong bảng, không thì shop bị ghi lỗi và KHÔNG xoá gì. Thiếu / rỗng ⇒ việc này không chạy.</param>
     /// <param name="khiXacMinhShop">Gọi khi đã XÁC MINH CHẮC shop vừa mở: (dòng picker, shop_id đọc từ <c>shop_info</c>, tên shop_info). Khác null ⇒ MỖI shop (mọi việc) đọc <c>shop_info</c> lặp tới khi chắc (cùng luật xác minh của lượt Xoá bản nháp); không chắc ⇒ KHÔNG gọi (việc vẫn chạy). Null ⇒ không đọc thêm (hành vi cũ). Lỗi trong callback bị nuốt.</param>
     public async Task<KetQuaQuanLySp> ChayQuanLySpMoiShopAsync(
         OrdersLoginParams login, ViecQuanLySp viec, string khoa, Action<TienDoQuanLySp>? tienDo, CancellationToken ct = default,
-        Action<KetQuaQuanLySpMotShop>? khiXongShop = null, Action<ShopListItem, string, string?>? khiXacMinhShop = null)
+        Action<KetQuaQuanLySpMotShop>? khiXongShop = null, Action<ShopListItem, string, string?>? khiXacMinhShop = null,
+        IReadOnlyDictionary<string, string>? mucTieuXoaLive = null)
     {
         var ketQua = new List<KetQuaQuanLySpMotShop>();
         // Chặn SỚM, trước mọi việc (không đặt khoá, không phóng trình duyệt, không nhả debugger của một cầu nối chưa dùng).
@@ -123,6 +131,11 @@ public sealed partial class OrdersBridgeSession
         _napProductMan = true;
         _appDriveKey = khoa;
         _choPhepXoaNhap = viec == ViecQuanLySp.XoaNhap;   // chỉ cửa sổ mở cho lượt Xoá bản nháp mới có cờ xoá
+        _choPhepXoaLive = viec == ViecQuanLySp.XoaSpDangBan;   // cờ RIÊNG của lượt xoá SP đang bán (không dùng chung cờ xoá nháp)
+        if (viec == ViecQuanLySp.XoaSpDangBan && (mucTieuXoaLive is null || mucTieuXoaLive.Count == 0))
+        {
+            return new KetQuaQuanLySp(ketQua, 0, false, null, "Không có shop nào có yêu cầu xoá để chạy.");
+        }
         var tong = 0;
         var huy = false;
         try
@@ -139,6 +152,15 @@ public sealed partial class OrdersBridgeSession
             }
 
             var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            if (viec == ViecQuanLySp.XoaSpDangBan && mucTieuXoaLive is not null)
+            {
+                // Chỉ các shop CÓ yêu cầu xoá (nhãn picker khớp bảng đích); shop khác không mở, không xác minh, không nghỉ chờ.
+                shops = shops.Where(s => mucTieuXoaLive.ContainsKey(KhoaShop(s))).ToList();
+                if (shops.Count == 0)
+                {
+                    return new KetQuaQuanLySp(ketQua, 0, false, null, "Không thấy shop nào có yêu cầu xoá trong list shop của tài khoản này.");
+                }
+            }
             tong = shops.Count;
             if (shops.Count == 0)
             {
@@ -147,7 +169,7 @@ public sealed partial class OrdersBridgeSession
 
             var nhan = viec.TenViec();
             L($"[Quản lý SP — {nhan}] {shops.Count} shop — bắt đầu.");
-            var lyDoDung = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, khiXacMinhShop, ct).ConfigureAwait(false);
+            var lyDoDung = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
             return new KetQuaQuanLySp(ketQua, tong, _channel.CaptchaSeen && lyDoDung is not null && lyDoDung.StartsWith("captcha", StringComparison.OrdinalIgnoreCase), lyDoDung, null);
         }
         catch (OperationCanceledException) { huy = true; throw; }
@@ -182,7 +204,7 @@ public sealed partial class OrdersBridgeSession
     private async Task<string?> ChayCacShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, ViecQuanLySp viec, string khoa, string nhan,
         List<KetQuaQuanLySpMotShop> ketQua, Action<TienDoQuanLySp>? tienDo, Action<KetQuaQuanLySpMotShop>? khiXongShop,
-        Action<ShopListItem, string, string?>? khiXacMinhShop, CancellationToken ct)
+        Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive, CancellationToken ct)
     {
         void BaoKetQua(KetQuaQuanLySpMotShop mot)
         {
@@ -202,7 +224,7 @@ public sealed partial class OrdersBridgeSession
         {
             ct.ThrowIfCancellationRequested();
             var shop = shops[i];
-            var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+            var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
             ThemKetQua(kc.Mot);
             var viTriKq = ketQua.Count - 1;
             var daThuLaiSauCho = false;
@@ -234,7 +256,7 @@ public sealed partial class OrdersBridgeSession
                 BaoTienDo(i, shop.ShopName, cauCho);
                 await ChoQuanLySpAsync(ChoSauRateLimit, ct).ConfigureAwait(false);
 
-                kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+                kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
                 daThuLaiSauCho = true;
                 ThayKetQua(viTriKq, kc.Mot);
             }
@@ -275,7 +297,7 @@ public sealed partial class OrdersBridgeSession
                 var (viTriShop, viTriKq) = shopCan403[k];
                 var shop = shops[viTriShop];
                 if (k > 0) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
-                var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+                var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
                 ThayKetQua(viTriKq, kc.Mot);
 
                 string? dung = kc.DungCaLuot;
@@ -308,12 +330,13 @@ public sealed partial class OrdersBridgeSession
     /// </summary>
     private async Task<KetCucMotShopQlsp> ChayMotShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, int i, bool laThuLai, ViecQuanLySp viec, string khoa, string nhan,
-        Action<TienDoQuanLySp>? tienDo, Action<ShopListItem, string, string?>? khiXacMinhShop, CancellationToken ct)
+        Action<TienDoQuanLySp>? tienDo, Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive, CancellationToken ct)
     {
         var (hanIm, hanTran) = viec switch
         {
             ViecQuanLySp.DongBo => (OrdersBridgeChannel.ChoChang.SellerAppImDongBo, OrdersBridgeChannel.ChoChang.SellerAppTranDongBo),
             ViecQuanLySp.XoaNhap => (OrdersBridgeChannel.ChoChang.SellerAppImXoaNhap, OrdersBridgeChannel.ChoChang.SellerAppTranXoaNhap),
+            ViecQuanLySp.XoaSpDangBan => (OrdersBridgeChannel.ChoChang.SellerAppImXoaLive, OrdersBridgeChannel.ChoChang.SellerAppTranXoaLive),
             _ => (OrdersBridgeChannel.ChoChang.SellerAppImVideo, OrdersBridgeChannel.ChoChang.SellerAppTranVideo),
         };
         var viecGoi = viec.TenLenh();
@@ -351,12 +374,12 @@ public sealed partial class OrdersBridgeSession
                 return Captcha("rơi captcha khi mở Chi tiết shop", $"captcha khi mở Chi tiết shop {shop.ShopName}");
             }
 
-            // XOÁ BẢN NHÁP không hoàn tác: TRƯỚC khi gửi lệnh phải chắc tab vừa mở ĐÚNG shop của dòng picker (shop_info đọc lặp khớp dòng đó); sai / không chắc ⇒ ghi shop lỗi, KHÔNG xoá, sang shop kế.
+            // XOÁ (bản nháp / SP đang bán) không hoàn tác: TRƯỚC khi gửi lệnh phải chắc tab vừa mở ĐÚNG shop của dòng picker (shop_info đọc lặp khớp dòng đó); sai / không chắc ⇒ ghi shop lỗi, KHÔNG xoá, sang shop kế.
             string? shopIdDaXacMinh = null;
             var boQuaShop = false;
-            if (viec == ViecQuanLySp.XoaNhap)
+            if (viec is ViecQuanLySp.XoaNhap or ViecQuanLySp.XoaSpDangBan)
             {
-                L($"{dem}: xác minh shop trước khi xoá bản nháp...");
+                L($"{dem}: xác minh shop trước khi xoá" + (viec == ViecQuanLySp.XoaNhap ? " bản nháp" : " SP đang bán") + "...");
                 var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
                 if (xm.Captcha || _channel.CaptchaSeen)
                 {
@@ -366,6 +389,14 @@ public sealed partial class OrdersBridgeSession
                 {
                     mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, xm.LyDo ?? "sai shop — không xoá");
                     L($"{dem}: HỎNG — {xm.LyDo}. Không xoá gì, đi tiếp.");
+                    boQuaShop = true;
+                }
+                else if (viec == ViecQuanLySp.XoaSpDangBan && !KhopMucTieuXoaLive(mucTieuXoaLive, shopLogin, xm.ShopId))
+                {
+                    // Shop mở ra ĐÚNG dòng picker nhưng KHÔNG phải shop mà yêu cầu xoá nhắm tới (ghép account_shops lệch): tuyệt đối không xoá.
+                    xm.GhiNhanShop(khiXacMinhShop, shop);
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, $"shop mở ra là {xm.ShopId}, KHÁC shop của yêu cầu xoá — không xoá");
+                    L($"{dem}: HỎNG — {mot.TomTat}. Không xoá gì, đi tiếp.");
                     boQuaShop = true;
                 }
                 else { shopIdDaXacMinh = xm.ShopId; xm.GhiNhanShop(khiXacMinhShop, shop); }
@@ -427,6 +458,12 @@ public sealed partial class OrdersBridgeSession
         if (laThuLai && mot is not null) { mot = mot with { TomTat = "thử lại: " + mot.TomTat }; }
         return Xong();
     }
+
+    /// <summary>PURE — shop_id đã xác minh (<paramref name="shopIdDaXacMinh"/>) có đúng là shop mà yêu cầu xoá nhắm tới cho dòng picker <paramref name="shopLogin"/> không. Bảng thiếu / không có dòng / lệch ⇒ false (không xoá).</summary>
+    internal static bool KhopMucTieuXoaLive(IReadOnlyDictionary<string, string>? mucTieu, string shopLogin, string? shopIdDaXacMinh)
+        => mucTieu is not null && !string.IsNullOrWhiteSpace(shopIdDaXacMinh)
+           && mucTieu.TryGetValue(shopLogin, out var dich)
+           && string.Equals(dich?.Trim(), shopIdDaXacMinh.Trim(), StringComparison.Ordinal);
 
     // ═════════ Nghỉ / chờ nguội / thử lại (Shopee 429, 403) ═════════
 

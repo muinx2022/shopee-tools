@@ -110,7 +110,10 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
     public long ItemId => Product.ItemId;
 
     /// <summary>Đợt 2b — dòng này tick được không: SP đang hoạt động và chưa mất (<see cref="MainViewModel.LaSpXoaDuoc"/>). Bản nháp, đã mất, trạng thái khác: không tick được (ô mờ).</summary>
-    public bool CanSelect => MainViewModel.LaSpXoaDuoc(Product);
+    public bool CanSelect => MainViewModel.LaSpXoaDuoc(Product) && !NgoaiKetQuaLoc;
+
+    /// <summary>Lọc "không bán được" đang áp được nhưng dòng này KHÔNG nằm trong kết quả lọc (xảy ra ở tab khác Đang hoạt động / Tất cả, nơi lọc không ẩn dòng): không tick được — chế độ xoá "không bán được" chỉ nhận SP trong kết quả lọc.</summary>
+    internal bool NgoaiKetQuaLoc { get; init; }
 
     /// <summary>Ô tick bấm được: <see cref="CanSelect"/> VÀ không đang tạo / huỷ yêu cầu xoá (khoá lúc <c>IsDeleteBusy</c> để lựa chọn không đổi giữa lúc app đọc lại số liệu / chờ xác nhận).</summary>
     public bool CanTick => CanSelect && !_locked;
@@ -1051,15 +1054,18 @@ public sealed partial class MainViewModel
         bool Dup(SellerShopProduct p) => p.GoneAt is null && ChiemSku(p) && !string.IsNullOrWhiteSpace(p.ParentSku) && dupSkus.Contains(SkuKey(p.ParentSku));
         long? Source(SellerShopProduct p) =>
             !string.IsNullOrWhiteSpace(p.ParentSku) && _sourceSkus.TryGetValue(SkuKey(p.ParentSku), out var src) ? src : null;
-        IEnumerable<SellerShopProduct> rows = ShopeeTab switch
+        IEnumerable<SellerShopProduct> tabGoc = ShopeeTab switch
         {
             ShopeeProductTab.Live => active.Where(p => p.Status == SellerShopStatuses.Live),
             ShopeeProductTab.Draft => active.Where(p => p.Status == SellerShopStatuses.Draft),
-            ShopeeProductTab.Violation => active.Where(p => LaViPham(p) && (ShopeeViolationSub.Length == 0 || p.ViolationType == ShopeeViolationSub)),   // gồm SP live bị cờ Hạn chế hiển thị (vẫn nằm cả ở tab Đang hoạt động)
+            ShopeeProductTab.Violation => active.Where(LaViPham),   // gồm SP live bị cờ Hạn chế hiển thị (vẫn nằm cả ở tab Đang hoạt động)
             ShopeeProductTab.Reviewing => active.Where(p => p.Status == SellerShopStatuses.Reviewing),
             ShopeeProductTab.Gone => _shopeeAll.Where(p => p.GoneAt is not null),
             _ => active,
         };
+        var tabGocSo = tabGoc.Count();                       // số SP của tab TRƯỚC mọi bộ lọc phụ — để giải thích lưới rỗng
+        var locConViPham = ShopeeTab == ShopeeProductTab.Violation && ShopeeViolationSub.Length > 0;
+        IEnumerable<SellerShopProduct> rows = locConViPham ? tabGoc.Where(p => p.ViolationType == ShopeeViolationSub) : tabGoc;
         if (ShopeeDuplicatesOnly) rows = rows.Where(Dup);
         if (!string.IsNullOrWhiteSpace(ShopeeNameFilter)) rows = rows.Where(p => PhanTrangSp.KhopTen(p.Name, ShopeeNameFilter));
         if (!string.IsNullOrWhiteSpace(ShopeeSkuFilter)) rows = rows.Where(p => PhanTrangSp.KhopSku(p.ParentSku, p.ItemId, Source(p), ShopeeSkuFilter));
@@ -1067,15 +1073,18 @@ public sealed partial class MainViewModel
         // (chưa ghép, đang đọc, lỗi, ngày sai…) thì lưới RỖNG kèm lý do — không quay về hiện toàn bộ SP.
         KetQuaLocKhongBan? unsold = null;
         var block = UnsoldFilterOn ? UnsoldBlockReason : null;
+        // "Không bán được" chỉ có nghĩa với SP đang hoạt động ⇒ CHỈ ẩn dòng ở tab Đang hoạt động / Tất cả; tab khác (Vi phạm, Bản nháp, Chờ duyệt, Không còn) KHÔNG bị lọc này làm rỗng.
+        var locAnDong = UnsoldFilterOn && ShopeeTab is ShopeeProductTab.Live or ShopeeProductTab.All;
+        HashSet<long>? unsoldIds = null;
         if (UnsoldFilterOn)
         {
             if (block is null)
             {
                 unsold = LocSpKhongBanDuoc.Loc(_shopeeAll, _sales, UnsoldDays!.Value, _now());
-                var ids = unsold.KhongBanDuoc.Select(p => p.ItemId).ToHashSet();
-                rows = rows.Where(p => ids.Contains(p.ItemId));
+                unsoldIds = unsold.KhongBanDuoc.Select(p => p.ItemId).ToHashSet();
+                if (locAnDong) rows = rows.Where(p => unsoldIds.Contains(p.ItemId));
             }
-            else rows = [];
+            else if (locAnDong) rows = [];
         }
         UpdateUnsoldTexts(unsold, block);
         // GĐ15 đợt 2: tập chọn xoá chỉ có nghĩa khi lọc đang áp được; SP không còn trong lưới (hết đạt / bị ô tìm, tab che) tự bỏ khỏi tập.
@@ -1095,7 +1104,9 @@ public sealed partial class MainViewModel
             else shown = _shopeeAll.Where(p => _selectedUnsold.Contains(p.ItemId)).ToList();
         }
         _filteredIds = shown.Select(p => p.ItemId).ToHashSet();
-        _filteredRows = shown.Select(p => new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy)).ToList();
+        _filteredRows = shown.Select(p => new ShopeeProductRow(p, Source(p), Dup(p), _sales.GetValueOrDefault(p.ItemId), _selectedUnsold.Contains(p.ItemId), OnRowSelectChanged, IsDeleteBusy)
+            { NgoaiKetQuaLoc = unsoldIds is not null && !unsoldIds.Contains(p.ItemId) }).ToList();
+        CapNhatChuLuoiTrong(shown.Count, tabGocSo, locConViPham, locAnDong, block);
         ShowPage();                                          // lưới chỉ giữ trang hiện tại; lựa chọn nằm ở _selectedUnsold nên không mất khi sang trang
         var dang = SpDangTai;                                // đang đọc: chưa biết số → "…" chứ không phải 0
         ShopeeTabAllText = $"Tất cả ({(dang ? "…" : active.Count.ToString())})";
@@ -1106,6 +1117,25 @@ public sealed partial class MainViewModel
         ShopeeTabReviewingText = $"Chờ duyệt ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Reviewing).ToString())})";
         CapNhatViolationSubTexts(active, dang);
         CapNhatCotHienThi(shown, _chiXemDaChon);
+    }
+
+    /// <summary>Dòng giải thích khi lưới RỖNG mà tab vẫn có SP (ví dụ tab "Vi phạm (72)" nhưng lưới trống): nói bộ lọc nào đang ẩn. Rỗng = không cần giải thích.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLuoiTrongText))]
+    private string _luoiTrongText = "";
+
+    public bool HasLuoiTrongText => LuoiTrongText.Length > 0;
+
+    private void CapNhatChuLuoiTrong(int dangHien, int tabGocSo, bool locConViPham, bool locAnDong, string? block)
+    {
+        if (dangHien > 0 || tabGocSo == 0 || SpDangTai || _chiXemDaChon) { LuoiTrongText = ""; return; }
+        var an = new List<string>();
+        if (locConViPham) an.Add($"lọc loại vi phạm \"{SellerShopViolationTypes.Ten(ShopeeViolationSub)}\"");
+        if (ShopeeDuplicatesOnly) an.Add("Lọc SP trùng SKU");
+        if (!string.IsNullOrWhiteSpace(ShopeeNameFilter)) an.Add($"ô tìm Tên \"{ShopeeNameFilter.Trim()}\"");
+        if (!string.IsNullOrWhiteSpace(ShopeeSkuFilter)) an.Add($"ô tìm SKU \"{ShopeeSkuFilter.Trim()}\"");
+        if (locAnDong) an.Add(block is null ? "Lọc SP không bán được" : "Lọc SP không bán được (chưa áp được: " + block + ")");
+        LuoiTrongText = an.Count == 0 ? "" : $"Tab này có {tabGocSo:N0} SP nhưng đang bị ẩn hết do: {string.Join("; ", an)}. Tắt bộ lọc đó để xem.";
     }
 
     /// <summary>Đổ trang hiện tại (đã kẹp) từ <see cref="_filteredRows"/> vào <see cref="ShopeeProducts"/> + cập nhật chữ trang / tổng / nút.</summary>

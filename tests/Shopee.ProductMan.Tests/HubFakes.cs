@@ -114,6 +114,17 @@ internal sealed class FakeHub : IShopeeShopsService
         return Current = Current! with { Status = "cancelled", FinishedAt = DateTimeOffset.Now };
     }
 
+    /// <summary>Danh sách yêu cầu pending của mọi shop (nhịp nền tự xoá). null = Hub cũ (không có route).</summary>
+    public List<SellerShopDeleteRequestInfo>? PendingList { get; set; }
+
+    public int PendingListCalls { get; private set; }
+
+    public Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> ListPendingDeleteRequestsAsync(CancellationToken ct = default)
+    {
+        PendingListCalls++;
+        return Task.FromResult<IReadOnlyList<SellerShopDeleteRequestInfo>?>(PendingList?.ToList());
+    }
+
     public void OpenUrl(string url) { }
 }
 

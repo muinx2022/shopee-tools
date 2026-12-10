@@ -132,6 +132,9 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         });
     }
 
+    /// <summary>Host đang tự xoá SP đang bán theo yêu cầu (không phải lượt của ribbon) — Shell hoãn cập nhật tự động.</summary>
+    public bool XoaTuDongDangChay { get { try { return _auto.DangXoaSpTuDong; } catch { return false; } } }
+
     private bool CoTheDongListShopThoDuoc()
     {
         try { return _auto.CoCuaSoListShop; }

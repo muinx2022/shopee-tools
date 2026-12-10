@@ -46,6 +46,9 @@ public interface IShopeeShopsService
     /// <summary>Huỷ yêu cầu xoá đang pending. Ném khi yêu cầu không còn pending (extension đã xong / bị thay) hay không có.</summary>
     Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default);
 
+    /// <summary>Mọi yêu cầu xoá <c>pending</c> của mọi shop (nhịp nền tự xoá). <b>null</b> = không biết (Hub cũ chưa có route / bản giả không hỗ trợ) — người gọi bỏ qua.</summary>
+    Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> ListPendingDeleteRequestsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<SellerShopDeleteRequestInfo>?>(null);
+
     /// <summary>Mở link SP bằng trình duyệt mặc định (không biết shop nào).</summary>
     void OpenUrl(string url);
 
@@ -97,6 +100,9 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null, IMoCuaSoXem
 
     public async Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
         await Client.CancelSellerShopDeleteRequestAsync(shopId, requestId, ct).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> ListPendingDeleteRequestsAsync(CancellationToken ct = default) =>
+        await Client.GetSellerShopPendingDeleteRequestsAsync(ct).ConfigureAwait(false);
 
     /// <summary>Mở link SP: ưu tiên tab mới trong cửa sổ Xem của check đơn (<see cref="IMoCuaSoXem.MoTrangAsync"/>); không có cửa sổ Xem / lỗi thì
     /// ghi log rồi dự phòng bằng trình duyệt mặc định của hệ thống. Không chờ (gọi từ luồng UI).</summary>

@@ -117,7 +117,7 @@ public static partial class HubRoutes
     /// <c>pending</c> mỗi shop (tạo mới thì yêu cầu <c>pending</c> cũ thành <c>cancelled</c>; <c>unconfirmed</c> không tính là pending). Luật "còn đủ điều kiện xoá"
     /// (Hub tính lại bằng <c>sales</c> với <c>Days</c> của yêu cầu, ở thời điểm gọi): <see cref="SellerShopDeleteReasons"/>. Hub còn TỰ CHẶN khi dữ liệu đơn xấu
     /// (<see cref="SellerShopDeleteWarningKinds"/>; MỌI cảnh báo đều chặn, không có ngoại lệ): 409 <c>sales-data-warning</c> body <c>{error, warnings:[{kind, text}]}</c>.
-    /// Yêu cầu <c>pending</c> tạo quá <see cref="SellerShopLimits.DeleteRequestTtlHours"/> giờ tự thành <c>cancelled</c> (message "hết hạn sau 24 giờ").
+    /// Yêu cầu <c>pending</c> KHÔNG còn hạn 24 giờ (2026-12-11): giữ tới khi xong / huỷ / bị thay bằng yêu cầu mới. <c>GET pending-delete-requests</c> (ở gốc) liệt kê các yêu cầu <c>pending</c> của MỌI shop (Product Man tự xoá ở nhịp nền).
     /// Đợt 2b: <c>mode</c> = <see cref="SellerShopDeleteModes"/> (<c>unsold</c> mặc định / <c>manual</c> = xoá thủ công không qua lọc: không cần ghép shop, không đọc sales, không cảnh báo dữ liệu, không kiểm Days;
     /// mode lạ → 400 <c>mode</c>); <see cref="SellerShopDeleteRequestInfo"/> và <see cref="SellerShopDeletePending"/> trả thêm <c>mode</c>.
     /// <c>POST {shopId}/delete-requests</c> body <see cref="SellerShopDeleteCreateRequest"/> → <see cref="SellerShopDeleteRequestInfo"/>
@@ -146,6 +146,9 @@ public static partial class HubRoutes
     /// Hub) để app Product Man cho user ghép (<see cref="SellerShops"/>/{shopId}/orders-shop). Route mới thay vì dùng <see cref="Shops"/>
     /// (đã đánh dấu legacy, đang soak để gỡ). Auth Client.</summary>
     public const string SellerShopOrdersShops = "/api/seller-shops/orders-shops";
+
+    /// <summary>GET → <see cref="SellerShopPendingDeleteListResponse"/>: mọi yêu cầu xoá <c>pending</c> của mọi shop (2026-12-11, Product Man tự xoá SP đang bán). Hub cũ không có route → 404. Auth Client.</summary>
+    public const string SellerShopPendingDeleteRequests = "/api/seller-shops/pending-delete-requests";
 
     // ── Cấu hình DÙNG CHUNG của module Đơn hàng (khối GSheet) ──
     /// <summary>GET = client kéo cấu hình GSheet dùng chung về; POST = client đẩy bản vừa sửa ở Cài đặt lên.

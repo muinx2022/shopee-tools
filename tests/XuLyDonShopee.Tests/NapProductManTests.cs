@@ -392,6 +392,34 @@ public class NapProductManTests : IDisposable
     }
 
     [Fact]
+    public void DungNoiDungCauHinh_DeleteLive_CoCoRiengVaKhopTestNodeCuaExtension()
+    {
+        const string Khoa = "0123456789abcdef0123456789abcdef";
+        // Chép NGUYÊN VĂN sang tests/app-drive.test.mjs — cờ deleteLive CHỈ khi có khoá + deleteCheck; deleteDrafts một mình không mở xoá SP đang bán.
+        Assert.Equal("{\"source\":\"orders-app\",\"quietAuto\":true,\"deleteCheck\":true,\"appDriveKey\":\"" + Khoa + "\",\"deleteLive\":true}",
+            ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: true, appDriveKey: Khoa, deleteLive: true));
+        Assert.Equal("{\"source\":\"orders-app\",\"quietAuto\":true,\"deleteCheck\":true,\"appDriveKey\":\"" + Khoa + "\",\"deleteDrafts\":true}",
+            ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: true, appDriveKey: Khoa, deleteDrafts: true));
+        // thiếu khoá / thiếu deleteCheck ⇒ cờ không được ghi
+        Assert.DoesNotContain("deleteLive", ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: true, appDriveKey: null, deleteLive: true));
+        Assert.DoesNotContain("deleteLive", ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: false, appDriveKey: Khoa, deleteLive: true));
+        Assert.DoesNotContain("deleteLive", ProductManExtension.DungNoiDungCauHinh(null, null, deleteCheck: true, appDriveKey: Khoa));
+    }
+
+    [Fact]
+    public void ChepBanMoi_DeleteLive_GhiVaoFileCauHinhChiKhiDuocBat()
+    {
+        const string Khoa = "0123456789abcdef0123456789abcdef";
+        var src = DungNguon();
+        var co = ProductManExtension.ChepBanMoi(src, null, Log, Tam, deleteCheck: true, appDriveKey: Khoa, deleteLive: true)!;
+        var cfg = JsonDocument.Parse(File.ReadAllText(Path.Combine(co, ProductManExtension.TenFileCauHinh))).RootElement;
+        Assert.True(cfg.GetProperty("deleteLive").GetBoolean());
+        Assert.False(cfg.TryGetProperty("deleteDrafts", out _));
+        var khong = ProductManExtension.ChepBanMoi(src, null, Log, Tam, deleteCheck: true, appDriveKey: Khoa)!;
+        Assert.False(JsonDocument.Parse(File.ReadAllText(Path.Combine(khong, ProductManExtension.TenFileCauHinh))).RootElement.TryGetProperty("deleteLive", out _));
+    }
+
+    [Fact]
     public void ChepBanMoi_DeleteCheck_GhiVaoFileCauHinhChiKhiDuocBat()
     {
         var src = DungNguon();
@@ -516,11 +544,11 @@ public class NapProductManTests : IDisposable
         // Phiên truyền cấu hình Hub (hook của App) xuống Launch — thiếu là Brave nạp Product Man nhưng không có cấu hình.
         var phien = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs"));
         // (+ khoá điều khiển "Quản lý SP": chỉ truyền khi nạp Product Man; launcher chỉ ghi nó ở làn Xem — xem QuanLySpRigTests.)
-        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap)", phien);
+        Assert.Contains("OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap, choXoaLive)", phien);
 
         // Và Launch thật sự nạp cả hai: gọi ChuanBiExtension rồi Open với danh sách đó.
         var launcher = File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.Core", "Services", "OrdersBridgeLauncher.cs"));
-        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null,\s*lan:\s*lan,\s*appDriveKey:\s*appDriveKey,\s*deleteDrafts:\s*deleteDrafts\)", launcher);
+        Assert.Matches(@"ChuanBiExtension\(srcExt,\s*napProductMan,\s*hub,\s*log,\s*napProductMan \? BraveLaunchArgs\.ResolveProductManExtension\(\) : null,\s*lan:\s*lan,\s*appDriveKey:\s*appDriveKey,\s*deleteDrafts:\s*deleteDrafts,\s*deleteLive:\s*deleteLive\)", launcher);
         Assert.Contains("PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt)", launcher);
     }
 

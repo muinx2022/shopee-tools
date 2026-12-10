@@ -4,9 +4,9 @@
 // và chờ `{__ssAppReply:true, id, …}` do content script của Product Man (app-drive.js) trả. DOM/`window` của trang dùng chung giữa hai world ISOLATED nên hai content script nghe được tin của nhau.
 // `khoa` = `appDriveKey` do C# sinh mỗi lần mở cửa sổ xem và ghi vào app-config.json của bản chép Product Man (chỉ làn Xem) — không có khoá khớp thì Product Man im lặng.
 //
-// Lệnh: {action:"sellerApp", token, viec:"sync"|"video"|"deleteDrafts", khoa, shopId?}  — chạy cho tab shop HIỆN TẠI (orderTabIdStrict), không bao giờ mở tab.
+// Lệnh: {action:"sellerApp", token, viec:"sync"|"video"|"deleteDrafts"|"deleteLive", khoa, shopId?}  — chạy cho tab shop HIỆN TẠI (orderTabIdStrict), không bao giờ mở tab.
 //       {action:"sellerAppStop", token, viec?, khoa?}                    — huỷ: gửi `videoStop` (nếu là video) và dừng hỏi; KHÔNG trả lời gì.
-// Các bước của `sellerApp`: ping (thử lại tới HAN.choPingMs chờ content Product Man nạp) → `syncStart` | `videoStart` | `deleteDraftsStart` (trả NGAY, việc dài chạy nền trong trang) → hỏi `…Status` mỗi HAN.nhipHoiMs (mỗi lần MỘT
+// Các bước của `sellerApp`: ping (thử lại tới HAN.choPingMs chờ content Product Man nạp) → `syncStart` | `videoStart` | `deleteDraftsStart` | `deleteLiveStart` (trả NGAY, việc dài chạy nền trong trang) → hỏi `…Status` mỗi HAN.nhipHoiMs (mỗi lần MỘT
 // executeScript mới: tab có thể đang chuyển trang — gắn video chuyển trang liên tục; không trả lời = tạm thời, im quá HAN.imLangToiDaMs liền ⇒ kết thúc lỗi).
 //
 // Gói gửi về C# (đều kèm `token`, đúng khuôn các gói pageData khác):
@@ -66,16 +66,27 @@ export function tomTatXoaNhap(r) {
   return cat(r.text || `Đã xoá ${r.count ?? "các"} bản nháp.`);
 }
 
+/** Chữ tóm tắt kết quả xoá SP ĐANG BÁN theo yêu cầu từ câu trả lời `deleteLiveStatus` đã xong (thành công). */
+export function tomTatXoaLive(r) {
+  if (r.nothing === true) return cat(r.text || "Shop không có yêu cầu xoá SP nào cần làm.");
+  return cat(r.text || `Đã xoá ${r.count ?? "các"} SP đang bán.`);
+}
+
+/** Việc KHÔNG HOÀN TÁC: bắt buộc có shopId đã xác minh ở phía app và tab phải báo ĐÚNG shop đó. */
+const VIEC_XOA = new Set(["deleteDrafts", "deleteLive"]);
+
 /** Lệnh Product Man ứng với từng việc: [start, status, stop|null]. */
 const LENH_THEO_VIEC = {
   sync: ["syncStart", "syncStatus", null],
   video: ["videoStart", "videoStatus", "videoStop"],
   deleteDrafts: ["deleteDraftsStart", "deleteDraftsStatus", "deleteDraftsStop"],
+  deleteLive: ["deleteLiveStart", "deleteLiveStatus", "deleteLiveStop"],
 };
 
 /** Chữ tiến độ từ câu trả lời `…Status` đang chạy. */
 export function chuTienDo(viec, r) {
   if (viec === "deleteDrafts") return cat(r.phase === "preparing" ? "Đang đọc bản nháp để lập kế hoạch xoá…" : `Đang xoá bản nháp${r.text ? ": " + r.text : "…"}`, 200);
+  if (viec === "deleteLive") return cat(r.phase === "preparing" ? "Đang đọc yêu cầu xoá + SP đang bán để lập kế hoạch…" : `Đang xoá SP đang bán${r.text ? ": " + r.text : "…"}`, 200);
   if (viec === "sync") return cat(r.text || "Đang đồng bộ SP…", 200);
   const dau = r.phase === "preparing" ? "Đang lập kế hoạch gắn video" : r.phase === "starting" ? "Đang bắt đầu gắn video" : "Đang gắn video";
   const dot = r.batch > 1 ? ` (đợt ${r.batch})` : "";
@@ -140,7 +151,7 @@ async function kiemTab(tabId) {
 export async function doSellerApp(cmd) {
   const token = String((cmd && cmd.token) || "");
   if (!token) { send({ action: "progress", message: "Quản lý SP: lệnh không có token — bỏ." }); return; }
-  const viec = cmd.viec === "video" ? "video" : cmd.viec === "sync" ? "sync" : cmd.viec === "deleteDrafts" ? "deleteDrafts" : null;
+  const viec = cmd.viec === "video" ? "video" : cmd.viec === "sync" ? "sync" : cmd.viec === "deleteDrafts" ? "deleteDrafts" : cmd.viec === "deleteLive" ? "deleteLive" : null;
   const khoa = String(cmd.khoa || "");
   if (luot.has(token)) { send({ action: "progress", message: "Quản lý SP: lượt token này đang chạy — bỏ lệnh trùng." }); return; }
 
@@ -183,8 +194,8 @@ export async function doSellerApp(cmd) {
     }
     if (run.huy) return;
     // XOÁ BẢN NHÁP là việc không hoàn tác: BẮT BUỘC có shopId đã xác minh phía app VÀ tab báo đúng shop đó (không "im lặng cho qua" khi tab không báo shop).
-    if (viec === "deleteDrafts" && (!shopYeuCau || !pong.shopId || String(pong.shopId) !== shopYeuCau)) {
-      await chot(false, !shopYeuCau ? "xoá bản nháp thiếu shopId đã xác minh — không xoá gì." : `sai shop — không xoá (tab ở shop ${pong.shopId || "không rõ"}, yêu cầu ${shopYeuCau}).`, "other");
+    if (VIEC_XOA.has(viec) && (!shopYeuCau || !pong.shopId || String(pong.shopId) !== shopYeuCau)) {
+      await chot(false, !shopYeuCau ? (viec === "deleteLive" ? "xoá SP đang bán thiếu shopId đã xác minh — không xoá gì." : "xoá bản nháp thiếu shopId đã xác minh — không xoá gì.") : `sai shop — không xoá (tab ở shop ${pong.shopId || "không rõ"}, yêu cầu ${shopYeuCau}).`, "other");
       return;
     }
     if (shopYeuCau && pong.shopId && String(pong.shopId) !== shopYeuCau) {
@@ -198,7 +209,7 @@ export async function doSellerApp(cmd) {
     let batDau = null;
     daGuiStart = true;
     for (let lan = 0; lan < 3 && !run.huy; lan++) {
-      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, viec === "deleteDrafts" ? shopYeuCau : null);
+      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, VIEC_XOA.has(viec) ? shopYeuCau : null);
       soLanGuiStart++;
       if (r) { batDau = r; break; }
       await ngu(HAN_SELLER_APP.nhipPingMs);
@@ -232,6 +243,13 @@ export async function doSellerApp(cmd) {
           if (viec === "sync") {
             if (r.result && r.result.ok === true) await chot(true, r.result.text || "Đã đồng bộ SP.");
             else { const ly = String(r.error || (r.result && r.result.text) || "đồng bộ không thành công"); await chot(false, ly, phanLoaiLoi(ly)); }
+          } else if (viec === "deleteLive") {
+            if (r.success === true) await chot(true, tomTatXoaLive(r));
+            else {
+              daGuiStart = false;                                  // Product Man đã báo xong (thất bại): không còn lượt nào để dừng
+              const ly = String(r.reason || "xoá SP đang bán không thành công");
+              await chot(false, ly, LOAI_KET_QUA.includes(r.loai) && r.loai !== "other" ? r.loai : phanLoaiLoi(ly));
+            }
           } else if (viec === "deleteDrafts") {
             if (r.success === true) await chot(true, tomTatXoaNhap(r));
             else {
@@ -273,7 +291,7 @@ export async function doSellerAppStop(cmd) {
     const run = luot.get(token);
     let tabId = null;
     let khoa = String((cmd && cmd.khoa) || "");
-    let viec = cmd && cmd.viec === "video" ? "video" : cmd && cmd.viec === "deleteDrafts" ? "deleteDrafts" : null;
+    let viec = cmd && cmd.viec === "video" ? "video" : cmd && cmd.viec === "deleteDrafts" ? "deleteDrafts" : cmd && cmd.viec === "deleteLive" ? "deleteLive" : null;
     if (run) {
       run.huy = true;
       tabId = run.tabId;

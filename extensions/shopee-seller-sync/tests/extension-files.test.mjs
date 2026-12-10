@@ -201,7 +201,9 @@ test("đợt 2c — MỌI nút nổi chạy thao tác đều đi qua floatAction
   // ngoài mount, floatAction / afterAction chỉ có ở các chỗ dự kiến; thao tác confirm* không được gọi thẳng ở đâu khác ngoài listener (respond) và floatAction
   const stray = content.split("\n").filter((l) => /(?<!core\.)\b(confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive)\(/.test(l) && !/const (confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive) =/.test(l) && !/floatAction\(|respond\(/.test(l) && !/^\s*(\/\/|\*|\/\*\*)/.test(l)
     // NGOẠI LỆ DUY NHẤT (plan 2026-12-10): ống nối "Xoá bản nháp tự động" của app (app-drive.js) — người dùng đã đồng ý MỘT lần ở hộp xác nhận phía app; ops.confirmDelete là dây nối, có test riêng ở app-drive.test.mjs
-    && !/^\s*confirmDelete: \(typed, planId\) => confirmDelete\(typed, planId\),\s*$/.test(l));
+    && !/^\s*confirmDelete: \(typed, planId\) => confirmDelete\(typed, planId\),\s*$/.test(l)
+    // NGOẠI LỆ THỨ HAI (plan 2026-12-11): ống nối "Tự xoá SP đang bán theo yêu cầu" (app-drive.js deleteLiveStart) — yêu cầu ĐÃ có số xác nhận gõ ở Product Man (kế hoạch oneClick bắt buộc, kiểm lại ở app-drive.js), cờ deleteLive riêng; có test ở app-drive.test.mjs
+    && !/^\s*confirmDeleteLive: \(planId, typed\) => confirmDeleteLive\(planId, typed\),\s*$/.test(l));
   assert.deepEqual(stray, []);
 });
 

@@ -116,6 +116,34 @@ public enum AutoJob
     DeleteDrafts,
 }
 
+/// <summary>Một shop có yêu cầu xoá SP đang bán đã xác nhận số. <paramref name="OrdersUsername"/> / <paramref name="OrdersName"/> = shop check đơn đã ghép trên Hub (để host tìm tài khoản giữ shop như "Mở shop"); null = không ghép.</summary>
+public sealed record AutoDeleteLiveTarget(long SellerShopId, string? OrdersUsername, string? OrdersName, string? ShopName);
+
+/// <summary>Trạng thái trả lời của <see cref="IAutoProductMan.RequestAutoDeleteLive"/>.</summary>
+public enum AutoDeleteLiveState
+{
+    /// <summary>Không có việc tự động nào đang chạy ⇒ đã bắt đầu tự xoá ngay.</summary>
+    Started,
+
+    /// <summary>Đang có việc tự động (hoặc cửa sổ xem đang bận) ⇒ đã xếp hàng, tự chạy ngay sau khi nó xong.</summary>
+    Queued,
+
+    /// <summary>Không shop nào nhận được (không tìm ra tài khoản check đơn giữ shop / tạm dừng / vừa thử) — không làm gì.</summary>
+    Nothing,
+
+    /// <summary>Module check đơn không có (bản giả).</summary>
+    Unsupported,
+}
+
+/// <summary>Kết quả <see cref="IAutoProductMan.RequestAutoDeleteLive"/>. <paramref name="Message"/> = câu cho người dùng; <paramref name="Accepted"/> = id shop (Product Man) đã nhận vào việc tự xoá.</summary>
+public sealed record AutoDeleteLiveAck(AutoDeleteLiveState State, string Message, IReadOnlyList<long> Accepted)
+{
+    public static readonly AutoDeleteLiveAck Unsupported = new(AutoDeleteLiveState.Unsupported, AutoRunResult.NoCheckOrders, Array.Empty<long>());
+}
+
+/// <summary>Câu trạng thái của việc tự xoá; <paramref name="Finished"/> = lượt tự xoá vừa kết thúc (Product Man đọc lại khối trạng thái yêu cầu xoá).</summary>
+public sealed record AutoDeleteLiveStatus(string Text, bool Finished);
+
 /// <summary>Tài khoản check đơn đã lưu (ô chọn ở ribbon). <paramref name="Name"/> = tên đăng nhập.</summary>
 public sealed record AutoAccount(long Id, string Name);
 
@@ -150,6 +178,21 @@ public interface IAutoProductMan
 
     /// <summary>Có cửa sổ list shop (cửa sổ Xem) đang mở HOẶC đang mở dở (Mở list shop / Mở shop / việc tự động đang chạy) — nút "Đóng list shop" chỉ bật khi true. Đọc từ luồng bất kỳ, không ném.</summary>
     bool CoCuaSoListShop { get; }
+
+    /// <summary>
+    /// <b>Tự xoá SP đang bán theo yêu cầu</b> (plans/2026-12-11-tu-xoa-sp-theo-yeu-cau.md): Product Man báo "các shop này có yêu cầu xoá ĐÃ xác nhận số (<c>confirmedCount</c> &gt; 0)". Host tìm tài khoản check đơn giữ từng shop (không tìm ra ⇒ bỏ qua shop đó, người dùng xoá tay),
+    /// rồi: không có việc tự động nào đang chạy ⇒ tự chạy ngay (đóng list shop đang mở → mở lại → vào từng shop có yêu cầu → xoá); đang có ⇒ XẾP HÀNG, chạy ngay sau khi việc đó xong. Gọi trên UI thread; không ném; không chặn.
+    /// Mặc định (bản giả / module check đơn không dựng được) = <see cref="AutoDeleteLiveAck.Unsupported"/>.
+    /// </summary>
+    /// <param name="targets">Shop có yêu cầu đã xác nhận (id shop Product Man + username / tên shop check đơn đã ghép nếu có — để tìm tài khoản).</param>
+    /// <param name="userInitiated">true = người dùng vừa tạo yêu cầu (bỏ "tạm dừng" do bấm Dừng trước đó); false = nhịp nền 5 phút (bỏ qua shop vừa thử trong vòng 30 phút, và không chạy khi đang tạm dừng sau một lần Dừng).</param>
+    AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated) => AutoDeleteLiveAck.Unsupported;
+
+    /// <summary>Việc tự xoá SP đang bán đang chạy (kể cả lúc còn đợi cửa sổ xem) — Shell dùng để HOÃN cập nhật tự động. Mặc định false.</summary>
+    bool DangXoaSpTuDong => false;
+
+    /// <summary>Câu trạng thái của việc tự xoá (xếp hàng / đang xoá shop X n/N / kết quả). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread. Mặc định: không phát gì.</summary>
+    event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged { add { } remove { } }
 
     /// <summary>Phát mỗi khi <see cref="CoCuaSoListShop"/> có thể đã đổi (mở / đóng / người dùng tự đóng Brave). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread.</summary>
     event Action? CuaSoListShopDoi;

@@ -108,10 +108,11 @@ public sealed class MainViewModelXoaTuDongTests : IDisposable
 
         await vm.RequestDeleteAsync();
 
-        Assert.Contains("Mở list shop trên app check đơn (hoặc bấm \"Mở shop để xoá\")", vm.DeleteRouteLine);
-        Assert.Contains("bấm \"Xoá các SP đã chọn\" trên extension", vm.DeleteRouteLine);
-        Assert.DoesNotContain("tự xoá", vm.DeleteRouteLine);
-        Assert.DoesNotContain("tự xoá", vm.DeleteMessage);
+        Assert.Contains("App tự xoá: tự mở list shop", vm.DeleteRouteLine);
+        Assert.Contains("không tự hết hạn", vm.DeleteRouteLine);
+        Assert.Contains("Xoá các SP đã chọn\" và \"Xác nhận\" trên extension", vm.DeleteRouteLine);   // đường xoá tay vẫn được nhắc
+        Assert.DoesNotContain("app check đơn", vm.DeleteRouteLine);
+        Assert.DoesNotContain("24 giờ", vm.DeleteRouteLine);
         Assert.Contains("Xoá các SP đã chọn", vm.DeleteMessage);
         Assert.True(vm.ShowOpenShopForDelete);
         Assert.True(vm.OpenShopForDeleteCommand.CanExecute(null));

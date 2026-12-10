@@ -222,7 +222,7 @@ public sealed partial class ShellViewModel : ObservableObject
         ProductMan = new ProductManModule(new ProductManModuleOptions { MoCuaSoXem = moCuaSoXem });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
         // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
-        UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay) : null, Harvest!.UpdateBlockReason);
+        UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay) : null, Harvest!.UpdateBlockReason);
         UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {

@@ -176,27 +176,26 @@ public sealed class SellerShopDeleteProgressHttpTests : IClassFixture<HarvestHub
         Assert.Contains(await DocHet(c, shop), p => p.ItemId == 9);                                // SP ngoài yêu cầu không bị gỡ
     }
 
-    // ─────────────── hạn 24 giờ theo progress_at ───────────────
+    // ─────────────── không còn hạn 24 giờ (2026-12-11) ───────────────
 
     [PgFact]
-    public async Task Han_TinhTuLanTienDoCuoi_KhongTienDoThiTuLucTao()
+    public async Task KhongHetHan_DuTaoHayTienDoCuaRaTuLauLam_VanPending()
     {
         var (c, shop, req) = await TaoYeuCau();
         await Tien(c, shop, req.RequestId, null, deleted: [1]);
         await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '30 hours', progress_at = now() - interval '2 hours' WHERE id = $1;", req.RequestId);
 
         var cur = (await Cur(c, shop))!;
-        Assert.Equal("pending", cur.Status);                                                       // tạo 30 giờ trước nhưng tiến độ mới 2 giờ trước ⇒ còn hạn
+        Assert.Equal("pending", cur.Status);
 
         await Sql("UPDATE seller_shop_delete_requests SET progress_at = now() - interval '25 hours' WHERE id = $1;", req.RequestId);
         cur = (await Cur(c, shop))!;
-        Assert.Equal("cancelled", cur.Status);
-        Assert.Equal("hết hạn sau 24 giờ", cur.Message);
+        Assert.Equal("pending", cur.Status);                                                       // tiến độ cuối 25 giờ trước: KHÔNG tự huỷ nữa
         Assert.Equal(1, cur.DoneCount);                                                            // số đã xoá vẫn hiện
 
         var (c2, shop2, req2) = await TaoYeuCau();
         await Sql("UPDATE seller_shop_delete_requests SET created_at = now() - interval '25 hours' WHERE id = $1;", req2.RequestId);
-        Assert.Equal("cancelled", (await Cur(c2, shop2))!.Status);                                 // không tiến độ ⇒ vẫn hết hạn từ lúc tạo
+        Assert.Equal("pending", (await Cur(c2, shop2))!.Status);                                   // không tiến độ, tạo 25 giờ trước ⇒ vẫn pending
     }
 
     // ─────────────── gộp ───────────────

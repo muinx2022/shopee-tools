@@ -581,8 +581,9 @@ public sealed class MainViewModelProductManTests : IDisposable
         vm.ShopeeNameFilter = "SP 3";
         Assert.Equal([3L], vm.ShopeeProducts.Select(r => r.ItemId));
         vm.ShopeeNameFilter = "";
-        vm.IsShopeeTabDraft = true;                                                  // nháp không bao giờ nằm trong kết quả lọc
-        Assert.Empty(vm.ShopeeProducts);
+        vm.IsShopeeTabDraft = true;                                                  // 2026-12-11: lọc "không bán được" CHỈ áp ở tab Đang hoạt động / Tất cả — tab Bản nháp vẫn hiện nháp
+        Assert.NotEmpty(vm.ShopeeProducts);
+        Assert.All(vm.ShopeeProducts, r => Assert.False(r.CanSelect));              // và nháp không bao giờ tick xoá được
         vm.IsShopeeTabLive = true;
         Assert.Equal([1L, 3], vm.ShopeeProducts.Select(r => r.ItemId));
     }
@@ -1599,7 +1600,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         await vm.RequestDeleteCommand.ExecuteAsync(null);
 
         var hoi = Assert.Single(_confirms);
-        Assert.Contains("hết hạn sau 24 giờ", hoi);
+        Assert.Contains("không tự hết hạn", hoi);
         Assert.DoesNotContain("Hub sẽ lọc lại lần nữa", hoi);
         Assert.Contains("không hoàn tác được", hoi);
     }
@@ -1934,7 +1935,7 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.Contains("B2, B4", hoi);
         Assert.Contains("Xoá thủ công — KHÔNG kiểm số liệu bán, SP đang bán chạy cũng bị xoá", hoi);
         Assert.Contains("không hoàn tác được", hoi);
-        Assert.Contains("hết hạn sau 24 giờ", hoi);
+        Assert.Contains("không tự hết hạn", hoi);
         Assert.Contains("Xoá các SP đã chọn", hoi);
         var tao = Assert.Single(f.CreateCalls);
         Assert.Equal((7L, 0, "manual"), (tao.Shop, tao.Days, tao.Mode));
@@ -2472,9 +2473,10 @@ public sealed class MainViewModelProductManTests : IDisposable
         vm.ShopeeDuplicatesOnly = true;                                               // SP 1 (live) trùng SKU với SP 10 (vi phạm): vẫn tính là trùng
         Assert.Equal([1L, 10], vm.ShopeeProducts.Select(r => r.ItemId));
         vm.ShopeeDuplicatesOnly = false;
-        vm.UnsoldFilterOn = true;                                                     // "không bán được" chỉ áp cho SP đang hoạt động
+        vm.UnsoldFilterOn = true;                                                     // "không bán được" chỉ áp cho SP đang hoạt động ⇒ tab Vi phạm KHÔNG bị lọc này làm rỗng (2026-12-11)
         vm.IsShopeeTabViolation = true;
-        Assert.Empty(vm.ShopeeProducts);
+        Assert.Equal([10L], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal("", vm.LuoiTrongText);
         vm.IsShopeeTabAll = true;
         vm.UnsoldFilterOn = false;
         Assert.False(vm.ShopeeProducts.Single(r => r.ItemId == 10).CanSelect);      // vi phạm không tick xoá được

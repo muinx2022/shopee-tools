@@ -448,7 +448,7 @@ public class RibbonTuDongTests
         Assert.Equal("hv", ShellViewModel.GopLyDoHoanCapNhat(null, null, "hv"));
         Assert.Null(ShellViewModel.GopLyDoHoanCapNhat(null, null, null));
         var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
-        Assert.Contains("UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay) : null, Harvest!.UpdateBlockReason);", shell);
+        Assert.Contains("UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay) : null, Harvest!.UpdateBlockReason);", shell);
     }
 
     [Fact]

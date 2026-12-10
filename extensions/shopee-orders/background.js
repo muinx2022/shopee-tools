@@ -25,7 +25,7 @@
 //                {action:"chayKm", thamSo:{…}, token}                              ("KM của Shop": tạo CT thật cho shop đang mở)
 //                {action:"readSyncShop", token}                                     ("Mở shop" / xác minh shop trước khi xoá nháp: chỉ đọc `shop_info` của shop đang mở; trả `pageData` kind=productShop)
 //                {action:"openProductList"}                                          ("Mở shop để xoá": chuyển tab shop sang danh sách SP đang bán + cờ #shopee-tools=xoa-sp cho extension Product Man — KHÔNG trả lời; việc xoá do extension đó làm ở cửa sổ xem)
-//                {action:"sellerApp", token, viec:"sync"|"video"|"deleteDrafts", khoa, shopId?}      ("Tự động Product Man": nhờ extension Product Man trong CỬA SỔ XEM chạy Đồng bộ SP / gắn video / xoá bản nháp cho shop đang mở qua window.postMessage có khoá — xem flow-seller-app.js)
+//                {action:"sellerApp", token, viec:"sync"|"video"|"deleteDrafts"|"deleteLive", khoa, shopId?}      ("Tự động Product Man": nhờ extension Product Man trong CỬA SỔ XEM chạy Đồng bộ SP / gắn video / xoá bản nháp cho shop đang mở qua window.postMessage có khoá — xem flow-seller-app.js)
 //                {action:"sellerAppStop", token, viec?, khoa?}                       (huỷ lượt sellerApp: dừng hỏi + videoStop — KHÔNG trả lời)
 //                {action:"dumpFlashSale", shop:{viTri,shopId,ten}}                   ("Flash Sale Của Shop": DÒ DOM, CHỈ ĐỌC — không tạo gì)
 //                {action:"chayFlashSale", thamSo:{ngay,thang,nam,soKhungToiDa}, token}  ("Flash Sale Của Shop": TẠO THẬT mọi khung của NGÀY ĐÍCH)

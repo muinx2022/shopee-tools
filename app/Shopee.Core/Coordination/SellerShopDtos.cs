@@ -47,9 +47,6 @@ public static class SellerShopLimits
     /// Dưới mức này: <c>POST delete-requests</c> → 400 <c>days-too-short</c>; <c>GET pending</c> của yêu cầu cũ → 409 <c>days-too-short</c>. Màn lọc của app vẫn nhận mọi số ngày 1..<see cref="MaxSalesWindowDays"/>.</summary>
     public const int MinDeleteDays = 30;
 
-    /// <summary>Yêu cầu xoá <c>pending</c> tạo quá chừng này giờ thì Hub tự chuyển <c>cancelled</c> (message "hết hạn sau 24 giờ").</summary>
-    public const int DeleteRequestTtlHours = 24;
-
     /// <summary>Thời hạn "giữ chỗ" (lease) mặc định của một lần nhận yêu cầu xoá (<c>POST delete-requests/{id}/claim</c>) — phút. Hết hạn mà chưa báo kết quả thì bên khác nhận được.</summary>
     public const int DeleteClaimMinutes = 30;
 
@@ -59,7 +56,7 @@ public static class SellerShopLimits
     /// <summary>Độ dài tối đa của tên bên thực thi (<c>executor</c>) khi nhận / báo kết quả xoá.</summary>
     public const int MaxExecutorLength = 80;
 
-    /// <summary>Shop check đơn được coi là "đang trong vòng" nếu app check đơn ghé nó trong chừng này giờ gần đây (<see cref="SellerShopOrdersShop.LastVisitAt"/>) — vừa quá 24 giờ hạn yêu cầu xoá một nhịp.</summary>
+    /// <summary>Shop check đơn được coi là "đang trong vòng" nếu app check đơn ghé nó trong chừng này giờ gần đây (<see cref="SellerShopOrdersShop.LastVisitAt"/>) — (hằng cũ, từ lúc yêu cầu xoá còn hạn 24 giờ).</summary>
     public const int OrdersShopActiveHours = 30;
 
     /// <summary>Độ dài tối đa của <see cref="SellerShopSyncRequest.SyncId"/>.</summary>
@@ -382,11 +379,14 @@ public static class SellerShopDeleteMerge
 /// <see cref="NotDeletedCount"/> / <see cref="Stopped"/> / <see cref="Message"/> có khi yêu cầu đã huỷ hoặc extension đã báo kết quả; null khi chưa.
 /// <see cref="AttemptedCount"/> = số SP extension đã GỬI lệnh xoá mà chưa xác nhận được (outcome <c>attempted</c>; chỉ có nghĩa với trạng thái <c>unconfirmed</c>).
 /// <see cref="Mode"/> = <see cref="SellerShopDeleteModes"/> của yêu cầu (hàng cũ = <c>unsold</c>). Xoá theo phần (check đơn báo <c>/progress</c> từng lô): <see cref="DoneCount"/> = số SP đã có kết quả <c>deleted</c>,
-/// <see cref="RemainingCount"/> = số SP CHƯA có kết quả nào (còn phải xoá), <see cref="ProgressAt"/> = lần báo tiến độ gần nhất (hạn 24 giờ tính từ đây nếu có, không thì từ lúc tạo).</summary>
+/// <see cref="RemainingCount"/> = số SP CHƯA có kết quả nào (còn phải xoá), <see cref="ProgressAt"/> = lần báo tiến độ gần nhất (không còn hạn 24 giờ).</summary>
 public sealed record SellerShopDeleteRequestInfo(long RequestId, long ShopId, string Status, DateTimeOffset CreatedAt, int Days,
     int RequestedCount, int ExcludedCount, DateTimeOffset? FinishedAt, int? DeletedCount, int? NotDeletedCount, bool? Stopped, string? Message,
     int? AttemptedCount = null, string Mode = SellerShopDeleteModes.Unsold, int? ConfirmedCount = null, string? ClaimedBy = null, DateTimeOffset? ClaimUntil = null,
     int? DoneCount = null, int? RemainingCount = null, DateTimeOffset? ProgressAt = null);
+
+/// <summary>Body <c>GET pending-delete-requests</c> (<see cref="HubRoutes.SellerShopPendingDeleteRequests"/>, 2026-12-11): mọi yêu cầu xoá <c>pending</c> của mọi shop, cũ nhất trước. Product Man tự xoá chỉ lấy yêu cầu có <see cref="SellerShopDeleteRequestInfo.ConfirmedCount"/> &gt; 0.</summary>
+public sealed record SellerShopPendingDeleteListResponse(List<SellerShopDeleteRequestInfo> Requests);
 
 /// <summary>Luật thuần quanh số người dùng ĐÃ GÕ xác nhận (<c>ConfirmedCount</c>) và lease (claim) của yêu cầu xoá.</summary>
 public static class SellerShopDeleteConfirm

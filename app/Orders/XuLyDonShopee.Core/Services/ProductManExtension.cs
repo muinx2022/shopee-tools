@@ -95,9 +95,10 @@ internal static class ProductManExtension
     /// <param name="thuMucGoc">Tên thư mục gốc chứa bản chép theo làn (<see cref="LanCauNoi.GocTamProductMan"/>); null = gốc của làn Chính.</param>
     /// <param name="appDriveKey">Khoá "Quản lý SP" (16–128 ký tự [0-9a-f]) cho phép app điều khiển extension qua <c>window.postMessage</c> — CHỈ cửa sổ xem (cùng <paramref name="deleteCheck"/>); null / sai dạng ⇒ không ghi (làn Chính KHÔNG BAO GIỜ có khoá).</param>
     /// <param name="deleteDrafts">Ghi thêm <c>deleteDrafts: true</c> — CHỈ cửa sổ xem được mở RIÊNG cho một lượt "Xoá bản nháp" (cùng khoá điều khiển hợp lệ): extension chỉ nhận lệnh <c>deleteDraftsStart</c> khi có cờ này. Mọi việc khác (Mở list shop / Mở shop / Đồng bộ / Gắn video) KHÔNG ghi.</param>
+    /// <param name="deleteLive">Ghi thêm <c>deleteLive: true</c> — CHỈ cửa sổ xem được mở RIÊNG cho lượt "Xoá SP đang bán theo yêu cầu" (tự xoá): extension chỉ nhận <c>deleteLiveStart</c> khi có cờ này. Khác cờ <paramref name="deleteDrafts"/>; mọi việc khác KHÔNG ghi.</param>
     /// <param name="deleteCheck">Ghi thêm <c>deleteCheck: true</c> — CHỈ cho cửa sổ xem (làn <see cref="LanCauNoi.Xem"/>): extension được tự hỏi Hub "shop này có yêu cầu xoá SP đang chờ không" khi vào shop dù đang im lặng.</param>
     internal static string? ChepBanMoi(string? srcDir, HubExtensionConfig? hub, Action<string>? log, string? gocTam = null,
-        string? thuMucGoc = null, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false)
+        string? thuMucGoc = null, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false, bool deleteLive = false)
     {
         if (string.IsNullOrWhiteSpace(srcDir))
         {
@@ -114,7 +115,7 @@ internal static class ProductManExtension
             // đường dẫn) trong hồ sơ bền — đường dẫn mới ⇒ ID mới ⇒ SW mới tinh + chrome.storage.local rỗng.
             var dest = Path.Combine(baseDir, "sync-" + Guid.NewGuid().ToString("N"));
             OrdersBridgeLauncher.CopyDirectory(srcDir, dest, LaThuMucKhongCanChay);
-            if (!GhiCauHinh(dest, hub, log, deleteCheck, appDriveKey, deleteDrafts))
+            if (!GhiCauHinh(dest, hub, log, deleteCheck, appDriveKey, deleteDrafts, deleteLive))
             {
                 return null;
             }
@@ -161,7 +162,7 @@ internal static class ProductManExtension
     /// có cấu hình Hub hợp lệ VÀ URL nằm trong host_permissions của manifest bản chép. Trả <c>false</c> nếu không ghi nổi file: lúc đó phía gọi KHÔNG
     /// nạp Product Man (thiếu công tắc thì nó tự gọi Shopee + Hub ở mỗi lần nạp trang — rủi ro captcha cho luồng check đơn đang chạy thật). Không ném; nhật ký chỉ có URL.
     /// </summary>
-    private static bool GhiCauHinh(string dest, HubExtensionConfig? hub, Action<string>? log, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false)
+    private static bool GhiCauHinh(string dest, HubExtensionConfig? hub, Action<string>? log, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false, bool deleteLive = false)
     {
         string? url = null;
         string? token = null;
@@ -188,7 +189,7 @@ internal static class ProductManExtension
 
         try
         {
-            File.WriteAllText(Path.Combine(dest, TenFileCauHinh), DungNoiDungCauHinh(url, token, deleteCheck, appDriveKey, deleteDrafts), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(dest, TenFileCauHinh), DungNoiDungCauHinh(url, token, deleteCheck, appDriveKey, deleteDrafts, deleteLive), new UTF8Encoding(false));
         }
         catch (Exception ex)
         {
@@ -209,16 +210,22 @@ internal static class ProductManExtension
     /// <para><paramref name="deleteCheck"/> = true (CHỈ cửa sổ xem): thêm <c>deleteCheck: true</c> ngay sau <c>quietAuto</c> — cho phép extension tự hỏi Hub yêu cầu xoá SP của shop khi vào shop (check đơn không còn tự xoá;
     /// việc xoá chỉ làm ở cửa sổ xem). false ⇒ KHÔNG ghi khoá này (bản byte-y-hệt cũ — extension coi vắng = im lặng hoàn toàn).</para>
     /// </summary>
-    internal static string DungNoiDungCauHinh(string? url, string? token, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false)
+    internal static string DungNoiDungCauHinh(string? url, string? token, bool deleteCheck = false, string? appDriveKey = null, bool deleteDrafts = false, bool deleteLive = false)
     {
         // Khoá chỉ đi cùng deleteCheck (cửa sổ xem) và phải đúng dạng extension chấp nhận (khớp APP_DRIVE_KEY_RE) — khác ⇒ bản byte-y-hệt cũ.
         if (deleteCheck && KhoaDieuKhienHopLe(appDriveKey))
         {
-            if (deleteDrafts)
+            if (deleteDrafts || deleteLive)
             {
-                return url is null || token is null
-                    ? JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true, appDriveKey, deleteDrafts = true })
-                    : JsonSerializer.Serialize(new { source = NguonCauHinh, quietAuto = true, deleteCheck = true, appDriveKey, deleteDrafts = true, url, token });
+                // Thứ tự khoá cố định: source, quietAuto, deleteCheck, appDriveKey, deleteDrafts?, deleteLive?, url?, token? (cờ xoá nháp và cờ xoá SP đang bán là HAI cờ riêng; lượt nào chỉ có cờ của lượt đó).
+                var d = new System.Collections.Generic.Dictionary<string, object>
+                {
+                    ["source"] = NguonCauHinh, ["quietAuto"] = true, ["deleteCheck"] = true, ["appDriveKey"] = appDriveKey!,
+                };
+                if (deleteDrafts) { d["deleteDrafts"] = true; }
+                if (deleteLive) { d["deleteLive"] = true; }
+                if (url is not null && token is not null) { d["url"] = url; d["token"] = token; }
+                return JsonSerializer.Serialize(d);
             }
 
             return url is null || token is null

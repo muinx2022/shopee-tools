@@ -211,6 +211,10 @@ public static class SellerShopEndpoints
                 }
             }));
 
+        // Mọi yêu cầu xoá đang chờ của MỌI shop (Product Man tự xoá ở nhịp nền 5 phút). Route cũ KHÔNG có ⇒ client nhận 404 và coi như Hub cũ.
+        api.MapGet("pending-delete-requests", (IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb => Results.Json(new SellerShopPendingDeleteListResponse(await pdb.GetSellerShopPendingDeleteRequestsAsync(ct)))));
+
         // Yêu cầu mới nhất của shop (mọi trạng thái, kể cả unconfirmed) — app hiện khối trạng thái; extension kiểm requestId + status trước MỖI lô. RẺ: không lọc lại.
         api.MapGet("{shopId}/delete-requests/current", (string shopId, IServiceProvider sp, CancellationToken ct) =>
             ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
@@ -232,7 +236,7 @@ public static class SellerShopEndpoints
             }));
 
         // Extension lấy yêu cầu pending: Hub lọc lại NGAY LÚC GỌI (SP vừa có đơn mới bị loại, kèm lý do). Items = SP còn đủ điều kiện.
-        // R1c: pending quá 24 giờ đã tự cancelled (→ 404). R1b: ghép shop đổi so với lúc tạo → 409 orders-shop-changed. R1: dữ liệu đơn xấu → 409 sales-data-warning.
+        // Không còn hạn 24 giờ (pending giữ tới khi xong / huỷ). R1b: ghép shop đổi so với lúc tạo → 409 orders-shop-changed. R1: dữ liệu đơn xấu → 409 sales-data-warning.
         // Cả hai 409 sau KHÔNG trả Items.
         api.MapGet("{shopId}/delete-requests/pending", (string shopId, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>
             ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
@@ -242,7 +246,7 @@ public static class SellerShopEndpoints
                     return Results.Json(new { error = "no-pending-delete-request" }, statusCode: StatusCodes.Status404NotFound);
                 if (pending.Info.Mode == SellerShopDeleteModes.Manual)
                 {
-                    // Đợt 2b — thủ công: không ghép shop / sales / cảnh báo / Days / orders-shop-changed; chỉ lọc lại not-found / gone / not-live (hết hạn 24 giờ đã xử lý ở GetSellerShopDeletePendingAsync).
+                    // Đợt 2b — thủ công: không ghép shop / sales / cảnh báo / Days / orders-shop-changed; chỉ lọc lại not-found / gone / not-live.
                     var idsTc = pending.Items.Select(i => i.ItemId).ToList();
                     var rowsTc = await pdb.GetSellerShopDeleteProductsAsync(id, idsTc, ct);
                     var duyetTc = SellerShopDeleteRules.LocThuCong(idsTc, rowsTc);

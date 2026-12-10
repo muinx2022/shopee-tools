@@ -709,6 +709,16 @@ public sealed partial class HubClient : IDisposable
                ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops delete-requests/current.");
     }
 
+    /// <summary>Mọi yêu cầu xoá <c>pending</c> của mọi shop (<c>GET seller-shops/pending-delete-requests</c>). <b>null</b> = Hub CŨ chưa có route (404 không có mã lỗi) — người gọi coi như "không biết". Lỗi khác ném. Dùng _http.</summary>
+    public async Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> GetSellerShopPendingDeleteRequestsAsync(CancellationToken ct = default)
+    {
+        using var r = await _http.GetAsync(HubRoutes.SellerShopPendingDeleteRequests, ct);
+        if (r.StatusCode == HttpStatusCode.NotFound) return null;
+        r.EnsureSuccessStatusCode();
+        var body = await r.Content.ReadFromJsonAsync<SellerShopPendingDeleteListResponse>(ct);
+        return body?.Requests ?? [];
+    }
+
     /// <summary>Yêu cầu <c>unconfirmed</c> gần nhất của shop + id đã gửi lệnh xoá (<c>GET delete-requests/unconfirmed</c>); null = không có (404). Lỗi khác ném. Dùng _http.</summary>
     public async Task<SellerShopDeleteUnconfirmed?> GetSellerShopDeleteUnconfirmedAsync(long shopId, CancellationToken ct = default)
     {

@@ -63,7 +63,8 @@ test("background.js: SELLER_APP_MODE chỉ trả appDriveKey khi im lặng + del
   const bg = read("background.js");
   const mode = bg.slice(bg.indexOf('case "SELLER_APP_MODE"'), bg.indexOf('case "HUB_TEST"'));
   assert.ok(mode.includes("const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;"));
-  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts };"));
+  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts, deleteLive };"));
+  assert.ok(mode.includes("const deleteLive = appDriveKey ? await appConfig.isDeleteLive() : false;"));
   assert.ok(mode.includes("const deleteDrafts = appDriveKey ? await appConfig.isDeleteDrafts() : false;"));
 });
 
@@ -87,7 +88,7 @@ const dungWin = () => {
 };
 const memStore = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); }, m }; };
 
-const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(), now, canDelete = true } = {}) => {
+const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(), now, canDelete = true, canDeleteLive = true } = {}) => {
   const calls = [];
   const o = {
     url: () => "https://banhang.shopee.vn/portal/product/list/live/all?cnsc_shop_id=777",
@@ -105,9 +106,15 @@ const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(),
     cancelDelete: () => { calls.push("cancelDelete"); return { ok: true }; },
     stopDelete: () => { calls.push("stopDelete"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
     deleteGet: () => ({ running: true, progress: "Đang xoá lô 2/5" }),
+    prepareDeleteLive: async () => { calls.push("prepareDeleteLive"); return { ok: true, empty: false, summary: { planId: "lp-1", count: 30, shopId: "777", requestId: 9 } }; },
+    liveDeleteLivePlan: () => ({ planId: "lp-1", count: 30, shopId: "777", requestId: 9, oneClick: true, confirmedCount: 30, oneClickWhy: null }),
+    confirmDeleteLive: async (planId, typed) => { calls.push(["confirmDeleteLive", planId, typed]); return { ok: true, stopped: false, text: "✓ Đã xoá 30/30 SP của Shop A (shop_id 777); 0 còn trên Shopee." }; },
+    cancelDeleteLive: () => { calls.push("cancelDeleteLive"); return { ok: true }; },
+    stopDeleteLive: () => { calls.push("stopDeleteLive"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
+    deleteLiveGet: () => ({ running: true, progress: "Đang xoá lô 1/2" }),
     ...ops,
   };
-  const drive = Drive.create({ win, getKey: async () => key, canDelete: async () => canDelete, ops: o, storage, ...(now ? { now } : {}) });
+  const drive = Drive.create({ win, getKey: async () => key, canDelete: async () => canDelete, canDeleteLive: async () => canDeleteLive, ops: o, storage, ...(now ? { now } : {}) });
   return { drive, win, calls, storage, ops: o };
 };
 const lenh = (cmd, extra = {}) => ({ __ssApp: true, id: "r" + Math.random().toString(36).slice(2), khoa: KEY, cmd, ...extra });
@@ -319,7 +326,7 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
   const ban = async (data) => { for (const f of state.msgListeners) f({ data, source: g }); await settle(); };
   return { state, ban };
 };
-const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey(), deleteDrafts: await c.isDeleteDrafts() }; };
+const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey(), deleteDrafts: await c.isDeleteDrafts(), deleteLive: await c.isDeleteLive() }; };
 
 test("content.js: deleteDraftsStart chỉ chạy khi file cấu hình có cờ deleteDrafts VÀ shopId khớp tab; cửa sổ xem thường (FILE_XEM) từ chối", async () => {
   const FILE_XOA = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteDrafts: true });
@@ -473,7 +480,7 @@ test("L2: cờ dừng-trước hết hạn sau 30 giây (videoStart muộn khôn
 
 // ───────────────────────────── Xoá bản nháp tự động (plan 2026-12-10) ─────────────────────────────
 
-const hoi = async (t, cmd, extra) => { const m = lenh(cmd, cmd === "deleteDraftsStart" ? { shopId: "777", ...extra } : extra); await t.win.ban(m); return traLoi(t.win, m.id); };
+const hoi = async (t, cmd, extra) => { const m = lenh(cmd, cmd === "deleteDraftsStart" || cmd === "deleteLiveStart" ? { shopId: "777", ...extra } : extra); await t.win.ban(m); return traLoi(t.win, m.id); };
 
 test("deleteDraftsStart: tái dùng prepareDelete + confirmDelete, tự xác nhận bằng CHÍNH số đếm + planId của kế hoạch (không ai gõ số); trả ngay started; status xong ⇒ success + số đếm", async () => {
   const t = dungDrive();
@@ -598,4 +605,165 @@ test("content.js nối ops xoá bản nháp vào ĐÚNG hàm của nút bấm ta
   assert.ok(nho.includes("cancelDelete: () => cancelDelete()"));
   assert.ok(nho.includes("stopDelete: () => stopDelete()"));
   assert.ok(!/postJson|deleteDrafts\(/.test(DRIVE), "app-drive.js không được tự gọi lõi xoá / POST");
+});
+
+// ───────────────────────────── Tự xoá SP đang bán theo yêu cầu (plan 2026-12-11) ─────────────────────────────
+
+test("deleteLive (app-config): cờ RIÊNG, chỉ có nghĩa khi CÙNG im lặng + deleteCheck + khoá; deleteDrafts KHÔNG mở được xoá SP đang bán và ngược lại", async () => {
+  const base = { source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY };
+  const f = (o) => JSON.stringify({ ...base, ...o });
+  assert.equal(await cfgOf(f({ deleteLive: true })).isDeleteLive(), true);
+  assert.equal(await cfgOf(f({ deleteLive: true })).isDeleteDrafts(), false);
+  assert.equal(await cfgOf(f({ deleteDrafts: true })).isDeleteLive(), false);
+  for (const v of ["true", 1, null, false, [], {}]) assert.equal(await cfgOf(f({ deleteLive: v })).isDeleteLive(), false, JSON.stringify(v));
+  for (const o of [{ quietAuto: false }, { deleteCheck: false }, { appDriveKey: undefined }]) assert.equal(await cfgOf(f({ deleteLive: true, ...o })).isDeleteLive(), false, JSON.stringify(o));
+  // PHẢI bằng NGUYÊN VĂN C# (NapProductManTests.DungNoiDungCauHinh_DeleteLive_...).
+  assert.equal(JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteLive: true }),
+    '{"source":"orders-app","quietAuto":true,"deleteCheck":true,"appDriveKey":"0123456789abcdef0123456789abcdef","deleteLive":true}');
+  assert.equal("deleteLive" in parseAppConfig(FILE_XEM), false);
+  assert.equal(await cfgOf(FILE_XEM).isDeleteLive(), false);
+  assert.equal(await cfgOf(null).isDeleteLive(), false);
+});
+
+test("deleteLiveStart: dùng ĐÚNG hàm panel (prepareDeleteLive rồi confirmDeleteLive với planId + số SP của kế hoạch), trả ngay started, status xong ⇒ success + số đếm", async () => {
+  const t = dungDrive();
+  const s = await hoi(t, "deleteLiveStart");
+  assert.deepEqual([s.ok, s.started], [true, true]);
+  await settle();
+  assert.deepEqual(t.calls, ["prepareDeleteLive", ["confirmDeleteLive", "lp-1", "30"]]);
+  const r = await hoi(t, "deleteLiveStatus");
+  assert.deepEqual([r.done, r.running, r.success, r.nothing, r.count], [true, false, true, false, 30]);
+  assert.match(r.text, /Đã xoá 30\/30/);
+});
+
+test("deleteLiveStart: không có cờ deleteLive (canDeleteLive false / không khai) ⇒ delete-not-enabled, KHÔNG đọc / xoá; cờ deleteDrafts một mình không đủ", async () => {
+  const t = dungDrive({ canDeleteLive: false });
+  const r = await hoi(t, "deleteLiveStart");
+  assert.deepEqual([r.ok, r.reason], [false, "delete-not-enabled"]);
+  assert.deepEqual(t.calls, []);
+  const t2 = dungDrive({ canDelete: true, canDeleteLive: false });
+  assert.equal((await hoi(t2, "deleteLiveStart")).reason, "delete-not-enabled");
+  const win = dungWin(); const calls = [];
+  Drive.create({ win, getKey: async () => KEY, canDelete: async () => true, storage: memStore(), ops: { url: () => "https://banhang.shopee.vn/x?cnsc_shop_id=777", text: () => "", prepareDeleteLive: async () => { calls.push("p"); return { ok: true }; } } });
+  const m = lenh("deleteLiveStart", { shopId: "777" }); await win.ban(m);
+  assert.equal(traLoi(win, m.id).reason, "delete-not-enabled");
+  assert.deepEqual(calls, []);
+});
+
+test("deleteLiveStart: thiếu shopId / lệch shop của tab / tab không có shop ⇒ shop-mismatch, không đọc không xoá", async () => {
+  for (const [ten, extra, ops] of [
+    ["thiếu shopId", { shopId: undefined }, {}], ["rỗng", { shopId: "" }, {}], ["không phải số", { shopId: "77a" }, {}], ["lệch shop", { shopId: "778" }, {}],
+    ["tab ở trang chọn shop", {}, { url: () => "https://banhang.shopee.vn/portal/product/list/live/all" }],
+  ]) {
+    const t = dungDrive({ ops });
+    const r = await hoi(t, "deleteLiveStart", extra);
+    assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"], ten);
+    assert.deepEqual(t.calls, [], ten);
+  }
+});
+
+test("deleteLiveStart: shop KHÔNG có yêu cầu / không còn SP đang bán ⇒ nothing (không confirmDeleteLive)", async () => {
+  for (const prep of [{ ok: true, none: true, text: "Hub không có yêu cầu xoá SP nào đang chờ cho shop A" }, { ok: true, empty: true, text: "không còn SP nào đang bán để xoá" }]) {
+    const t = dungDrive({ ops: { prepareDeleteLive: async () => prep } });
+    await hoi(t, "deleteLiveStart"); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDeleteLive"));
+    const r = await hoi(t, "deleteLiveStatus");
+    assert.deepEqual([r.done, r.success, r.nothing, r.count], [true, true, true, 0]);
+  }
+});
+
+test("deleteLiveStart: yêu cầu CHƯA có số xác nhận (oneClick false / confirmedCount thiếu hoặc nhỏ hơn số SP) ⇒ KHÔNG tự xoá, huỷ kế hoạch, failed kèm lý do", async () => {
+  for (const live of [
+    { planId: "lp-1", count: 30, shopId: "777", oneClick: false, confirmedCount: null, oneClickWhy: "Yêu cầu chưa được gõ xác nhận số lượng ở Product Man" },
+    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: null },
+    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: 29 },
+    { planId: "lp-1", count: 30, shopId: "777", oneClick: true, confirmedCount: 0 },
+  ]) {
+    const t = dungDrive({ ops: { liveDeleteLivePlan: () => live } });
+    await hoi(t, "deleteLiveStart"); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDeleteLive"), JSON.stringify(live));
+    assert.ok(t.calls.includes("cancelDeleteLive"));
+    const r = await hoi(t, "deleteLiveStatus");
+    assert.deepEqual([r.done, r.success], [true, false]);
+    assert.match(r.reason, /chưa được xác nhận số lượng/);
+  }
+});
+
+test("deleteLiveStart: kế hoạch thuộc shop KHÁC lệnh / bị thay / hết hạn giữa prepare và confirm ⇒ KHÔNG xoá", async () => {
+  for (const [ten, live] of [["shop khác", () => ({ planId: "lp-1", count: 30, shopId: "888", oneClick: true, confirmedCount: 30 })], ["không còn", () => null],
+    ["planId lệch", () => ({ planId: "lp-KHAC", count: 30, shopId: "777", oneClick: true, confirmedCount: 30 })], ["count 0", () => ({ planId: "lp-1", count: 0, shopId: "777", oneClick: true, confirmedCount: 30 })]]) {
+    const t = dungDrive({ ops: { liveDeleteLivePlan: live } });
+    await hoi(t, "deleteLiveStart"); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDeleteLive"), ten);
+    const r = await hoi(t, "deleteLiveStatus");
+    assert.deepEqual([r.done, r.success], [true, false], ten);
+  }
+});
+
+test("deleteLiveStart: lỗi lập kế hoạch ⇒ failed + loai; confirmDeleteLive từ chối / đã dừng ⇒ failed, KHÔNG thành công giả", async () => {
+  for (const [error, loai] of [["Shopee trả HTTP 429 quá nhiều yêu cầu", "rate-limit"], ["rơi trang /verify/traffic", "captcha"], ["lỗi lạ", "other"]]) {
+    const t = dungDrive({ ops: { prepareDeleteLive: async () => ({ ok: false, error }) } });
+    await hoi(t, "deleteLiveStart"); await settle();
+    const r = await hoi(t, "deleteLiveStatus");
+    assert.deepEqual([r.done, r.success, r.reason, r.loai], [true, false, error, loai], error);
+  }
+  const tc = dungDrive({ ops: { confirmDeleteLive: async () => ({ ok: false, error: "yêu cầu đã bị huỷ trên Hub", text: "✗ yêu cầu đã bị huỷ trên Hub" }) } });
+  await hoi(tc, "deleteLiveStart"); await settle();
+  assert.deepEqual([(await hoi(tc, "deleteLiveStatus")).success], [false]);
+  const td = dungDrive({ ops: { confirmDeleteLive: async () => ({ ok: true, stopped: true, text: "Đã dừng: đã xoá 10/30" }) } });
+  await hoi(td, "deleteLiveStart"); await settle();
+  assert.equal((await hoi(td, "deleteLiveStatus")).success, false);
+});
+
+test("deleteLiveStatus: đang xoá ⇒ running + tiến độ; start gửi lại ⇒ already (không chạy hai đường ống); trang tải lại giữa chừng ⇒ bị ngắt; deleteLiveStop theo giai đoạn", async () => {
+  let tha; const cho = new Promise((r) => { tha = r; });
+  const t = dungDrive({ ops: { confirmDeleteLive: async () => { await cho; return { ok: true, text: "xong" }; } } });
+  await hoi(t, "deleteLiveStart"); await settle();
+  const r = await hoi(t, "deleteLiveStatus");
+  assert.deepEqual([r.running, r.done, r.phase, r.text, r.count], [true, false, "deleting", "Đang xoá lô 1/2", 30]);
+  const lai = await hoi(t, "deleteLiveStart");
+  assert.deepEqual([lai.ok, lai.started, lai.already], [true, true, true]);
+  assert.equal(t.calls.filter((c) => c === "prepareDeleteLive").length, 1);
+  const sau = dungDrive({ storage: t.storage });
+  const q = await hoi(sau, "deleteLiveStatus");
+  assert.deepEqual([q.done, q.success], [true, false]);
+  assert.match(q.reason, /tải lại giữa lúc xoá/);
+  const stop = await hoi(t, "deleteLiveStop");
+  assert.ok(t.calls.includes("stopDeleteLive"));
+  assert.equal(stop.ok, true);
+  tha(); await settle();
+  // lúc lập kế hoạch ⇒ cancelDeleteLive + failed
+  let tha2; const cho2 = new Promise((r2) => { tha2 = r2; });
+  const t2 = dungDrive({ ops: { prepareDeleteLive: async () => { await cho2; return { ok: false, error: "đã huỷ trong lúc đọc" }; } } });
+  await hoi(t2, "deleteLiveStart");
+  await hoi(t2, "deleteLiveStop");
+  assert.ok(t2.calls.includes("cancelDeleteLive"));
+  tha2(); await settle();
+});
+
+test("content.js: deleteLiveStart chỉ chạy khi file cấu hình có cờ deleteLive (không phải deleteDrafts) VÀ shopId khớp tab", async () => {
+  const FILE_LIVE = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteLive: true });
+  const FILE_NHAP = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteDrafts: true });
+  for (const f of [FILE_XEM, FILE_NHAP]) {
+    const c = loadContent({ mode: modeFile(f) });
+    await settle();
+    await c.ban({ __ssApp: true, id: "l0", khoa: KEY, cmd: "deleteLiveStart", shopId: "7" });
+    assert.equal(plain(c.state.posted.at(-1)?.m).reason, "delete-not-enabled");
+  }
+  const live = loadContent({ mode: modeFile(FILE_LIVE) });
+  await settle();
+  await live.ban({ __ssApp: true, id: "l1", khoa: KEY, cmd: "deleteLiveStart", shopId: "8" });
+  assert.equal(plain(live.state.posted.at(-1)?.m).reason, "shop-mismatch");
+  await live.ban({ __ssApp: true, id: "l2", khoa: KEY, cmd: "deleteDraftsStart", shopId: "7" });
+  assert.equal(plain(live.state.posted.at(-1)?.m).reason, "delete-not-enabled");   // cờ deleteLive không mở được xoá bản nháp
+});
+
+test("nguồn: app-drive.js xoá SP đang bán chỉ qua ops của panel (prepareDeleteLive / confirmDeleteLive), không tự POST; content.js nối đúng hàm; background trả cờ deleteLive", () => {
+  assert.ok(/ops\.prepareDeleteLive\(\)/.test(DRIVE) && /ops\.confirmDeleteLive\(live\.planId, String\(live\.count\)\)/.test(DRIVE));
+  assert.ok(/live\.oneClick !== true/.test(DRIVE), "bắt buộc kế hoạch oneClick (có số xác nhận) mới tự xoá");
+  const nho = CONTENT.slice(CONTENT.indexOf("globalThis.__shopeeSellerAppDrive?.create"));
+  assert.ok(nho.includes("prepareDeleteLive: () => prepareDeleteLive()"));
+  assert.ok(nho.includes("confirmDeleteLive: (planId, typed) => confirmDeleteLive(planId, typed)"));
+  assert.ok(nho.includes("canDeleteLive: async () => { await quietReady; return deleteLiveNow === true && appDriveKeyNow !== null; }"));
+  assert.ok(CONTENT.includes("r.deleteCheck === true && r.deleteLive === true"));
 });

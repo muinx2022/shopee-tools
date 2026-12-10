@@ -689,6 +689,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     if (r.quiet === true && typeof r.queued === "number" && r.queued > 0) lastQueued = r.queued;   // cảnh báo hàng đợi hiện ngay cả khi im lặng chưa kiểm Hub
     deleteCheckNow = r.quiet === true && r.deleteCheck === true;   // cờ riêng cho cửa sổ xem — xem autoDeleteCheckAllowed
     deleteDraftsNow = r.quiet === true && r.deleteCheck === true && r.deleteDrafts === true;   // chỉ cửa sổ xem mở RIÊNG cho lượt Xoá bản nháp (app-drive.js canDelete)
+    deleteLiveNow = r.quiet === true && r.deleteCheck === true && r.deleteLive === true;   // chỉ cửa sổ xem mở RIÊNG cho lượt "Xoá SP đang bán theo yêu cầu" (tự xoá; app-drive.js canDeleteLive) — cờ RIÊNG, khác deleteDrafts
     appDriveKeyNow = r.quiet === true && r.deleteCheck === true && typeof r.appDriveKey === "string" && r.appDriveKey !== "" ? r.appDriveKey : null;   // khoá "Quản lý SP" — chỉ cửa sổ xem của app (xem app-drive.js)
     return r.quiet === true;
   };
@@ -699,6 +700,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   /** Khoá để app Suite điều khiển trang này qua window.postMessage ("Quản lý SP", app-drive.js): chỉ có ở cửa sổ xem của app; null = không nhận lệnh nào. */
   let appDriveKeyNow = null;
   let deleteDraftsNow = false;
+  let deleteLiveNow = false;
   const quietReady = loadQuiet().then((q) => { quietNow = q; try { render(); } catch (_) { /* nút nổi chưa dựng */ } return q; });
 
   /** Khoá "shop" của URL cho giới hạn tự hỏi: `cnsc_shop_id` nếu có, không thì "?" (trang trong shop nhưng URL không mang id — tài khoản đăng nhập thẳng một shop). Trang chọn shop → "picker". */
@@ -1778,6 +1780,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     win: globalThis,
     getKey: async () => { await quietReady; return appDriveKeyNow; },
     canDelete: async () => { await quietReady; return deleteDraftsNow === true && appDriveKeyNow !== null; },
+    canDeleteLive: async () => { await quietReady; return deleteLiveNow === true && appDriveKeyNow !== null; },
     storage: {
       get: (k) => { try { return globalThis.sessionStorage?.getItem(k) ?? null; } catch (_) { return null; } },
       set: (k, v) => { try { globalThis.sessionStorage?.setItem(k, v); } catch (_) { /* bỏ */ } },
@@ -1797,6 +1800,18 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       cancelDelete: () => cancelDelete(),
       stopDelete: () => stopDelete(),
       deleteGet: () => ({ running: deleteSession.running, progress: deleteSession.progress ? progressText(deleteSession.progress) : null }),
+      // Xoá SP ĐANG BÁN theo yêu cầu (tự xoá): CHÍNH các hàm của panel ("Xoá các SP đã chọn" = prepareDeleteLive, "Xác nhận" = confirmDeleteLive) — không có đường xoá thứ hai.
+      prepareDeleteLive: () => prepareDeleteLive(),
+      liveDeleteLivePlan: () => {
+        const p = livePending();
+        return p?.kind === "deleteLive"
+          ? { planId: p.plan.planId, count: p.plan.items.length, shopId: p.plan.shopId, requestId: p.plan.requestId, oneClick: p.plan.oneClick === true, confirmedCount: p.plan.confirmedCount ?? null, oneClickWhy: p.plan.oneClickWhy ?? null }
+          : null;
+      },
+      confirmDeleteLive: (planId, typed) => confirmDeleteLive(planId, typed),
+      cancelDeleteLive: () => cancelDeleteLive(),
+      stopDeleteLive: () => stopDeleteLive(),
+      deleteLiveGet: () => ({ running: deleteLiveSession.running, progress: deleteLiveSession.progress ? progressText(deleteLiveSession.progress) : null }),
       videoGet: async () => { try { const r = await send({ type: "SELLER_VIDEO_GET" }); return r && typeof r === "object" ? r : null; } catch (_) { return null; } },
     },
   });

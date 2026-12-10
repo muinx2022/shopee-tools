@@ -276,11 +276,11 @@ public sealed partial class MainViewModel
     /// <summary>Câu cách xoá của yêu cầu đang pending: luôn xoá ở cửa sổ xem bằng extension (check đơn không tự xoá nữa).
     /// Yêu cầu thiếu số xác nhận (ConfirmedCount không dương — client cũ) thì extension KHÔNG cho xác nhận một chạm, bắt gõ lại số SP — nói rõ để người dùng khỏi ngạc nhiên.</summary>
     internal string DeleteRouteText(SellerShopDeleteRequestInfo r) =>
-        r.ConfirmedCount is not > 0 ? "Yêu cầu này chưa có số xác nhận ở Product Man: mở list shop trên app check đơn (hoặc bấm \"Mở shop để xoá\"), vào đúng shop, bấm \"Xoá các SP đã chọn\" trên extension, gõ lại số SP rồi \"Xác nhận\" (yêu cầu hết hạn sau 24 giờ)."
+        r.ConfirmedCount is not > 0 ? "Yêu cầu này chưa có số xác nhận ở Product Man nên app KHÔNG tự xoá: bấm \"Mở shop để xoá\" (hoặc ribbon Product Man → Mở list shop), vào đúng shop, bấm \"Xoá các SP đã chọn\" trên extension, gõ lại số SP rồi \"Xác nhận\" (yêu cầu không tự hết hạn)."
         : DuongXoaTrongCuaSoXem;
 
     /// <summary>Hướng dẫn chung: xoá chỉ làm ở cửa sổ xem (hồ sơ Brave riêng của app check đơn), người dùng bấm hai lần trên extension (không gõ lại số SP — đã gõ ở đây).</summary>
-    private const string DuongXoaTrongCuaSoXem = "Mở list shop trên app check đơn (hoặc bấm \"Mở shop để xoá\"), vào đúng shop, bấm \"Xoá các SP đã chọn\" trên extension rồi \"Xác nhận\" (yêu cầu hết hạn sau 24 giờ).";
+    private const string DuongXoaTrongCuaSoXem = "App tự xoá: tự mở list shop và vào đúng shop để xoá (đang có việc tự động khác thì chờ nó xong); yêu cầu không tự hết hạn — bấm \"Huỷ yêu cầu\" để dừng. Muốn xoá tay thì bấm \"Mở shop để xoá\", rồi \"Xoá các SP đã chọn\" và \"Xác nhận\" trên extension.";
 
     // ─────────────── tạo yêu cầu xoá ───────────────
 
@@ -429,6 +429,7 @@ public sealed partial class MainViewModel
             SetDeleteStatus(tao);
             await LoadDeleteStatusAsync(shop);
         }
+        TuXoaSauKhiTaoYeuCau(shop, tao);
     }
 
     private static string LoiYeuCauXoa(Exception ex, string? mode = null) =>

@@ -32,7 +32,7 @@ export function parseAppConfig(text) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const hub = isHubConfigured(raw) ? { url: normalizeHubUrl(raw.url), token: raw.token.trim(), source: APP_CONFIG_SOURCE } : null;
   const appDriveKey = typeof raw.appDriveKey === "string" && APP_DRIVE_KEY_RE.test(raw.appDriveKey) ? raw.appDriveKey : null;
-  return { hub, quietAuto: raw.quietAuto === true, deleteCheck: raw.deleteCheck === true, ...(appDriveKey ? { appDriveKey } : {}), ...(raw.deleteDrafts === true ? { deleteDrafts: true } : {}) };   // khoá CHỈ có mặt khi hợp lệ (kết quả cũ không đổi hình dạng)
+  return { hub, quietAuto: raw.quietAuto === true, deleteCheck: raw.deleteCheck === true, ...(appDriveKey ? { appDriveKey } : {}), ...(raw.deleteDrafts === true ? { deleteDrafts: true } : {}), ...(raw.deleteLive === true ? { deleteLive: true } : {}) };   // khoá CHỈ có mặt khi hợp lệ (kết quả cũ không đổi hình dạng)
 }
 
 /** Chọn cấu hình Hub dùng: storage đủ url + token → nó; không thì phần `hub` của app cấp; không có cả hai → như trước (storage dở dang hoặc {}). */
@@ -65,6 +65,8 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
   const appDriveKey = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true ? (a.appDriveKey ?? null) : null; };
   /** Cờ `deleteDrafts: true`: app CHỈ ghi cho cửa sổ xem mở RIÊNG cho một lượt "Xoá bản nháp" (app đã hỏi xác nhận). Chỉ có nghĩa khi cùng im lặng + deleteCheck + có khoá; thiếu một trong đó ⇒ false. Không có cờ ⇒ app-drive.js từ chối deleteDraftsStart. */
   const isDeleteDrafts = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true && !!a?.appDriveKey && a?.deleteDrafts === true; };
+  /** Cờ `deleteLive: true`: app CHỈ ghi cho cửa sổ xem mở RIÊNG cho lượt "Xoá SP đang bán theo yêu cầu" (tự xoá, yêu cầu đã có số xác nhận ở Product Man). CỜ RIÊNG, không dùng chung `deleteDrafts`. Cùng điều kiện: im lặng + deleteCheck + có khoá. Không có cờ ⇒ app-drive.js từ chối deleteLiveStart. */
+  const isDeleteLive = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true && !!a?.appDriveKey && a?.deleteLive === true; };
   const info = async () => {
     const cfg = await hubSettings();
     const quiet = await isQuiet();
@@ -72,7 +74,7 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
     const out = { source, url: source === "none" ? null : normalizeHubUrl(cfg.url), quiet };
     return { ...out, text: describeHubSource(out) };
   };
-  return { hubSettings, isQuiet, isDeleteCheck, appDriveKey, isDeleteDrafts, info };
+  return { hubSettings, isQuiet, isDeleteCheck, appDriveKey, isDeleteDrafts, isDeleteLive, info };
 }
 
 /** Chữ hiện ở popup / trang Cài đặt: cấu hình Hub do app cấp (để người dùng khỏi tưởng chưa cấu hình) + chế độ im lặng. Không có gì đáng nói → "" (ẩn). */
