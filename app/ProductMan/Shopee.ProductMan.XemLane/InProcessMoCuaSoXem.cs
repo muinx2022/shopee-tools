@@ -58,6 +58,14 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
 
     public void CloseListShop() => _auto?.CloseListShop();
 
+    public bool CoCuaSoListShop => _auto?.CoCuaSoListShop ?? false;
+
+    public event Action? CuaSoListShopDoi
+    {
+        add { if (_auto is not null) _auto.CuaSoListShopDoi += value; }
+        remove { if (_auto is not null) _auto.CuaSoListShopDoi -= value; }
+    }
+
     /// <summary>PURE — ánh xạ yêu cầu; null + lý do khi sai (giống <c>bad-request</c> của pipe).</summary>
     internal static (MoShopYeuCau? YeuCau, string? Loi) AnhXaYeuCau(MoShopRequest r)
     {

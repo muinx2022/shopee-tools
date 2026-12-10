@@ -254,7 +254,8 @@ public sealed partial class ShellViewModel : ObservableObject
             (IAutoProductMan?)moCuaSoXem ?? DisabledMoShopClient.Instance,
             xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy,
             kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
-            thongBao: cau => Dialogs.Notify(cau, "Tự động Product Man", DialogIcon.Warning));
+            thongBao: cau => Dialogs.Notify(cau, "Tự động Product Man", DialogIcon.Warning),
+            veUi: viec => { var d = System.Windows.Application.Current?.Dispatcher; if (d is null || d.CheckAccess()) viec(); else d.BeginInvoke(viec); });
         // Trạng thái của làn Xem (đăng nhập / chờ mã / từng shop) hiện ở ô "Trạng thái" của nhóm "Tự động" (Product Man): host phát từ luồng bất kỳ ⇒ về UI thread.
         if (XemLane is { } xemLane)
             xemLane.TrangThaiDoi += cau => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => _autoRibbon?.NhanTrangThaiLanXem(cau));

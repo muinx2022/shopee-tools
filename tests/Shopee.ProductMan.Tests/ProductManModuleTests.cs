@@ -528,6 +528,8 @@ public sealed class ProductManModuleTests
         public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) => throw new NotSupportedException();
         public void CloseListShop() { }
+        public bool CoCuaSoListShop => false;
+        public event Action? CuaSoListShopDoi { add { } remove { } }
 
         public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
         {

@@ -48,6 +48,10 @@ public class RibbonTuDongTests
             return Cho?.Task ?? Task.FromResult(new AutoRunResult(true, "xong"));
         }
         public void CloseListShop() => Dong++;
+        public bool Co { get; set; }
+        public bool CoCuaSoListShop => Co;
+        public event Action? CuaSoListShopDoi;
+        public void Phat() => CuaSoListShopDoi?.Invoke();
     }
 
     private static (AutoProductManRibbon R, AutoGia A, List<string> Hoi, List<string> Bao) Dung(bool dongY = true, Func<AutoJob, string?>? kiem = null)
@@ -153,7 +157,7 @@ public class RibbonTuDongTests
         Assert.Equal(2, r.TaiKhoan.Options.Count);
         Assert.True(r.DongBoCommand.CanExecute(null));
         Assert.True(r.MoListShopCommand.CanExecute(null));
-        Assert.True(r.DongListShopCommand.CanExecute(null));
+        Assert.False(r.DongListShopCommand.CanExecute(null));   // chưa có cửa sổ list shop ⇒ nút tắt
         Assert.False(r.DungCommand.CanExecute(null));   // chưa chạy
     }
 
@@ -181,6 +185,57 @@ public class RibbonTuDongTests
         Assert.Equal([(1L, AutoJob.Sync)], a.Chay);
         Assert.Empty(hoi);
         Assert.False(r.DangChay);
+    }
+
+    [Fact]
+    public void DongListShop_ChiBatKhiCoCuaSo_TheoSuKienCuaSoDoi_KeCaNguoiDungTuDongBrave()
+    {
+        var (r, a, _, _) = Dung();
+        var doi = 0;
+        r.DongListShopCommand.CanExecuteChanged += (_, _) => doi++;
+        Assert.False(r.DongListShopCommand.CanExecute(null));
+
+        a.Co = true; a.Phat();                         // cửa sổ mở
+        Assert.True(r.DongListShopCommand.CanExecute(null));
+        Assert.True(doi >= 1);
+
+        var truoc = doi;
+        a.Co = false; a.Phat();                        // người dùng tự đóng Brave (process exit) hoặc sau CloseListShop
+        Assert.False(r.DongListShopCommand.CanExecute(null));
+        Assert.True(doi > truoc);
+        Assert.Contains("đóng", r.TrangThai, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SuKienCuaSoDoi_TuLuongNen_DuocChuyenVeUiThread()
+    {
+        var a = new AutoGia();
+        var hang = new List<Action>();
+        var r = new AutoProductManRibbon(a, (_, _) => Task.FromResult(true), veUi: hang.Add);
+        var doi = 0;
+        r.DongListShopCommand.CanExecuteChanged += (_, _) => doi++;
+
+        a.Co = true;
+        a.Phat();
+        Assert.Equal(0, doi);          // chưa chạy trên UI thread thì chưa notify
+        Assert.Single(hang);
+        hang[0]();
+        Assert.Equal(1, doi);
+        Assert.True(r.DongListShopCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task DongListShop_SauKhiBam_NutTatKhiHostBaoDong()
+    {
+        var (r, a, _, _) = Dung();
+        a.Co = true; a.Phat();
+        Assert.True(r.DongListShopCommand.CanExecute(null));
+        r.DongListShopCommand.Execute(null);
+        Assert.Equal(1, a.Dong);
+        a.Co = false; a.Phat();                        // host phát sự kiện sau khi giết Brave
+        Assert.False(r.DongListShopCommand.CanExecute(null));
+        await r.MoListShopCommand.ExecuteAsync(null);  // vẫn mở lại được
+        Assert.Equal([2L], a.Mo);
     }
 
     [Fact]
@@ -295,6 +350,8 @@ public class RibbonTuDongTests
         public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct) { Goi.Add("open" + accountId); return Task.FromResult(new AutoRunResult(true, "m")); }
         public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) { Goi.Add($"run{accountId}:{job}"); return Task.FromResult(new AutoRunResult(true, "r")); }
         public void CloseListShop() => Goi.Add("close");
+        public bool CoCuaSoListShop => false;
+        public event Action? CuaSoListShopDoi { add { } remove { } }
     }
 
     [Fact]

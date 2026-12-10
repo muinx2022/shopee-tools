@@ -1,3 +1,4 @@
+using Shopee.Upload.Services;
 using System.Reflection;
 using Shopee.ProductMan.XemLane;
 using XuLyDonShopee.Core.Models;
@@ -208,6 +209,45 @@ public class XemLaneHostTests
         await XemRig.ChoAsync(() => !rig.Host.CuaSoHoSoXemDangMo && rig.Host.TaiKhoanCuaSoHoSoXem is null && rig.SoLanDonTam > 0);
         Assert.False(rig.Host.DangMoHoSoXem);
         Assert.True(soBaoDoi > 0);
+    }
+
+    [StaFact]
+    public async Task I_CoCuaSoListShop_PhatSuKien_KhiMoDangMoDo_KhiCuaSoSong_VaKhiNguoiDungTuDong()
+    {
+        using var rig = new XemRig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        IAutoProductMan auto = rig.Host;
+        var traCuu = new List<bool>();
+        auto.CuaSoListShopDoi += () => { lock (traCuu) traCuu.Add(auto.CoCuaSoListShop); };
+        Assert.False(auto.CoCuaSoListShop);
+
+        var xem = await rig.MoXemAsync(a, giuSuKienThoat: true);
+        Assert.True(auto.CoCuaSoListShop);                     // cửa sổ Brave đang sống
+        lock (traCuu) Assert.Contains(true, traCuu);
+
+        xem.TienTrinh.Kill(entireProcessTree: true);           // người dùng tự bấm X
+        await XemRig.ChoAsync(() => !auto.CoCuaSoListShop);
+        await XemRig.ChoAsync(() => { lock (traCuu) return traCuu.Count > 0 && !traCuu[^1]; });   // sự kiện cuối báo "không còn cửa sổ"
+    }
+
+    [StaFact]
+    public async Task I_CoCuaSoListShop_TrueTrongLuotMoDo_VaFalseSauKhiDongListShop()
+    {
+        using var rig = new XemRig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var cho = new TaskCompletionSource<OrdersBridgeSliceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Host.ThanMoListShop = async (_, _, ct) => await cho.Task.WaitAsync(ct);
+        IAutoProductMan auto = rig.Host;
+        var soBao = 0;
+        auto.CuaSoListShopDoi += () => Interlocked.Increment(ref soBao);
+
+        var luot = rig.Host.MoListShopChoTaiKhoanAsync(a, null);
+        Assert.True(auto.CoCuaSoListShop);                     // mở dở (chưa có Brave) vẫn tính là có cửa sổ
+        Assert.True(soBao > 0);
+
+        auto.CloseListShop();
+        try { await luot; } catch { }
+        Assert.False(auto.CoCuaSoListShop);
     }
 
     // ═════════════ mở đúp / đổi tài khoản ═════════════

@@ -49,6 +49,10 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
 
     public void CloseListShop() => DongListShop();
 
+    public bool CoCuaSoListShop => NganXemDangDung;
+
+    public event Action? CuaSoListShopDoi { add => CuaSoDoi += value; remove => CuaSoDoi -= value; }
+
     /// <summary>PURE — việc của hợp đồng (Product Man) → việc của Core.</summary>
     internal static ViecQuanLySp ViecCuaModule(AutoJob job) => job switch
     {

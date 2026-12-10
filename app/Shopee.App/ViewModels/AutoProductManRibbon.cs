@@ -32,16 +32,21 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     private readonly Action<string> _thongBao;
 
     private readonly IAutoProductMan _auto;
+
+    /// <summary>Đưa một việc về UI thread (Shell rót Dispatcher). Mặc định chạy ngay tại chỗ (test).</summary>
+    private readonly Action<Action> _veUi;
     private CancellationTokenSource? _cts;
 
     /// <param name="auto">Cầu sang module check đơn.</param>
     /// <param name="xacNhan">Hộp xác nhận (Shell rót <c>Dialogs.ConfirmAsync</c>).</param>
     /// <param name="kiemTruoc">Điều kiện trước khi chạy (vd Gắn video cần Product Man + máy chủ video sẵn sàng).</param>
     /// <param name="thongBao">Báo lý do từ chối cho người dùng.</param>
+    /// <param name="veUi">Chuyển một việc về UI thread (sự kiện cửa sổ list shop đổi phát từ luồng bất kỳ); null = chạy ngay.</param>
     public AutoProductManRibbon(IAutoProductMan auto, Func<string, string, Task<bool>> xacNhan,
-        Func<AutoJob, string?>? kiemTruoc = null, Action<string>? thongBao = null)
+        Func<AutoJob, string?>? kiemTruoc = null, Action<string>? thongBao = null, Action<Action>? veUi = null)
     {
         _auto = auto;
+        _veUi = veUi ?? (a => a());
         _xacNhan = xacNhan;
         _kiemTruoc = kiemTruoc ?? (_ => null);
         _thongBao = thongBao ?? (_ => { });
@@ -57,7 +62,8 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         GanVideoCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.Video), CoTheBam);
         XoaNhapCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.DeleteDrafts), CoTheBam);
         DungCommand = new RelayCommand(Dung, () => DangChay);
-        DongListShopCommand = new RelayCommand(() => _auto.CloseListShop(), () => !DangChay);
+        DongListShopCommand = new RelayCommand(() => _auto.CloseListShop(), CoTheDongListShop);
+        _auto.CuaSoListShopDoi += KhiCuaSoListShopDoi;
 
         TrangThaiItem = new RibbonTextItem("Trạng thái", "Trạng thái của cửa sổ list shop (mở list shop / đăng nhập / từng shop)");
 
@@ -102,6 +108,34 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     public void NhanTrangThaiLanXem(string? cau)
     {
         if (!string.IsNullOrWhiteSpace(cau)) TrangThai = cau!;
+    }
+
+    /// <summary>Nút "Đóng list shop": chỉ bật khi có cửa sổ list shop (đang mở / mở dở) và không có lượt do ribbon chạy (lượt đó dừng bằng nút Dừng).</summary>
+    private bool CoTheDongListShop()
+    {
+        if (DangChay) return false;
+        try { return _auto.CoCuaSoListShop; }
+        catch { return false; }
+    }
+
+    private bool _daCoCuaSo;
+
+    /// <summary>Cửa sổ list shop mở / đóng / người dùng tự đóng Brave ⇒ làm mới nút trên UI thread. Cửa sổ vừa đóng khi rảnh ⇒ cập nhật dòng trạng thái cho khớp nút.</summary>
+    private void KhiCuaSoListShopDoi()
+    {
+        _veUi(() =>
+        {
+            var co = CoTheDongListShopThoDuoc();
+            if (_daCoCuaSo && !co && !DangChay) TrangThai = "Đã đóng cửa sổ list shop.";
+            _daCoCuaSo = co;
+            NotifyCanExecute();
+        });
+    }
+
+    private bool CoTheDongListShopThoDuoc()
+    {
+        try { return _auto.CoCuaSoListShop; }
+        catch { return false; }
     }
 
     private bool CoTheBam() => !DangChay && TaiKhoan.SelectedValue is long;

@@ -70,6 +70,8 @@ public sealed record KetQuaQuanLySp(
             cau += $", lỗi {hong.Count}: " + string.Join("; ", hong.Take(3).Select(s => $"{s.ShopName} ({s.TomTat})"))
                 + (hong.Count > 3 ? $"; … (+{hong.Count - 3})" : string.Empty);
         }
+        // ≤ 3 shop lỗi: tên đã nằm trong phần chi tiết; nhiều hơn thì liệt kê ĐỦ tên để người dùng chạy lại.
+        if (hong.Count > 3) { cau += ". Cần chạy lại: " + string.Join(", ", hong.Select(h => h.ShopName)); }
         if (LyDoDung is not null) { cau += $". DỪNG SỚM: {LyDoDung}"; }
         else if (Loi is not null) { cau += $". Lỗi: {Loi}"; }
         return cau;
@@ -80,11 +82,11 @@ public sealed record KetQuaQuanLySp(
 // Khung (đóng cửa sổ cũ, mượn hồ sơ xem, để cửa sổ lại) là của `AccountsViewModel.MoTrenHoSoXemAsync`; file này chỉ là THÂN lệnh.
 public sealed partial class OrdersBridgeSession
 {
-    /// <summary>Nghỉ giữa hai shop của Quản lý SP — cận DƯỚI. Ngắn hơn nhiều so với check đơn (3–5 phút): mỗi shop ĐÃ tốn từ vài phút tới vài giờ, và không có đơn nào để tránh dồn dập.</summary>
-    internal static readonly TimeSpan NghiQuanLySpToiThieu = TimeSpan.FromSeconds(10);
+    /// <summary>Nghỉ giữa hai shop của MỌI việc tự động (Đồng bộ / Gắn video / Xoá bản nháp) — cận DƯỚI: 1 phút. Từng để 10–20s thì check đơn của CÙNG tài khoản gọi Shopee song song làm Shopee trả 403 rồi 429 ở shop thứ 13–15.</summary>
+    internal static readonly TimeSpan NghiQuanLySpToiThieu = TimeSpan.FromSeconds(60);
 
-    /// <summary>Nghỉ giữa hai shop của Quản lý SP — cận TRÊN.</summary>
-    internal static readonly TimeSpan NghiQuanLySpToiDa = TimeSpan.FromSeconds(20);
+    /// <summary>Nghỉ giữa hai shop của mọi việc tự động — cận TRÊN: 2 phút.</summary>
+    internal static readonly TimeSpan NghiQuanLySpToiDa = TimeSpan.FromSeconds(120);
 
     /// <summary>Hạn extension Đơn hàng phải báo NHẬN lệnh <c>sellerApp</c> ở shop ĐẦU TIÊN — bản extension cũ không biết lệnh thì im lặng; quá hạn ⇒ dừng cả lượt (no-ext) thay vì chờ 10–15 phút mỗi shop. Test chỉnh được.</summary>
     internal static TimeSpan HanNhanLenhQuanLySp = TimeSpan.FromSeconds(60);
@@ -169,18 +171,145 @@ public sealed partial class OrdersBridgeSession
         }
     }
 
+    /// <summary>Kết cục MỘT lần chạy một shop (chưa ghi vào danh sách kết quả — người gọi quyết định ghi / thay).</summary>
+    /// <param name="Mot">Kết quả của shop (luôn có).</param>
+    /// <param name="Loai"><c>loai</c> lỗi extension báo (hoặc suy từ chữ, vd "forbidden"); null khi OK.</param>
+    /// <param name="DungCaLuot">Lý do dừng cả lượt đã rõ ngay tại shop (captcha, extension không nhận lệnh); null = để người gọi xét theo <paramref name="Loai"/>.</param>
+    /// <param name="BoQuaDongTab">Đừng đóng tab shop (captcha: người dùng cần thấy trang).</param>
+    private sealed record KetCucMotShopQlsp(KetQuaQuanLySpMotShop Mot, string? Loai, string? DungCaLuot, bool BoQuaDongTab);
+
     /// <summary>Vòng shop của <see cref="ChayQuanLySpMoiShopAsync"/>. Trả lý do dừng sớm (null = chạy hết).</summary>
     private async Task<string?> ChayCacShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, ViecQuanLySp viec, string khoa, string nhan,
         List<KetQuaQuanLySpMotShop> ketQua, Action<TienDoQuanLySp>? tienDo, Action<KetQuaQuanLySpMotShop>? khiXongShop,
         Action<ShopListItem, string, string?>? khiXacMinhShop, CancellationToken ct)
     {
-        void ThemKetQua(KetQuaQuanLySpMotShop mot)
+        void BaoKetQua(KetQuaQuanLySpMotShop mot)
         {
-            ketQua.Add(mot);
             try { khiXongShop?.Invoke(mot); } catch { /* bảng kết quả là phụ */ }
         }
+        void ThemKetQua(KetQuaQuanLySpMotShop mot) { ketQua.Add(mot); BaoKetQua(mot); }
+        void ThayKetQua(int viTri, KetQuaQuanLySpMotShop mot) { ketQua[viTri] = mot; BaoKetQua(mot); }
+        void BaoTienDo(int i, string tenShop, string text)
+        {
+            try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, tenShop, text)); } catch { /* tiến độ là phụ */ }
+        }
 
+        var soLanCho429 = 0;
+        var shopCan403 = new List<(int ViTriShop, int ViTriKetQua)>();
+
+        for (var i = 0; i < shops.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var shop = shops[i];
+            var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+            ThemKetQua(kc.Mot);
+            var viTriKq = ketQua.Count - 1;
+            var daThuLaiSauCho = false;
+            string? dungCaLuot = null;
+
+            while (true)
+            {
+                if (kc.DungCaLuot is not null) { dungCaLuot = kc.DungCaLuot; break; }
+                var hanhDong = QuyetDinhSauLoaiLoi(kc.Loai, soLanCho429, daThuLaiSauCho);
+                if (hanhDong == HanhDongSauLoi.DungCaLuot)
+                {
+                    dungCaLuot = LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat);
+                    if (kc.Loai == "rate-limit" && soLanCho429 > 0)
+                    {
+                        dungCaLuot += $" (đã chờ {soLanCho429} lần x {ChoSauRateLimit.TotalMinutes:0} phút mà Shopee vẫn giới hạn)";
+                    }
+                    break;
+                }
+                if (hanhDong == HanhDongSauLoi.ThuLaiCuoiLuot) { shopCan403.Add((i, viTriKq)); break; }
+                if (hanhDong == HanhDongSauLoi.DiTiep) { break; }
+
+                // ChoRoiThuLai (429): về picker, chờ nguội, rồi thử lại ĐÚNG shop này một lần.
+                var veTruoc = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+                if (veTruoc != KetQuaVePicker.VeDuoc) { return $"không về được trang chọn shop sau shop {shop.ShopName}"; }
+                soLanCho429++;
+                var den = GioHienTaiQuanLySp().Add(ChoSauRateLimit);
+                var cauCho = CauChoRateLimit(den);
+                L($"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}: {cauCho} (lần chờ {soLanCho429}/{SoLanChoRateLimitToiDa}).");
+                BaoTienDo(i, shop.ShopName, cauCho);
+                await ChoQuanLySpAsync(ChoSauRateLimit, ct).ConfigureAwait(false);
+
+                kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+                daThuLaiSauCho = true;
+                ThayKetQua(viTriKq, kc.Mot);
+            }
+
+            if (dungCaLuot is not null)
+            {
+                // Dừng cả lượt: cố đưa cửa sổ về picker cho gọn (best-effort, không đổi lý do dừng) — trừ captcha (người dùng cần thấy trang).
+                if (!kc.BoQuaDongTab)
+                {
+                    try { await _flow.DongTabShopAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch { /* bỏ qua */ }
+                }
+                return dungCaLuot;
+            }
+            if (kc.BoQuaDongTab) { return $"captcha khi chạy shop {shop.ShopName}"; }
+
+            var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+            if (ve != KetQuaVePicker.VeDuoc)
+            {
+                return $"không về được trang chọn shop sau shop {shop.ShopName}";
+            }
+
+            if (i < shops.Count - 1) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+        }
+
+        // Cuối lượt: các shop bị Shopee chặn 403 được thử lại MỘT lần sau một quãng nguội.
+        if (shopCan403.Count > 0)
+        {
+            var cau = $"{shopCan403.Count} shop bị Shopee chặn (403) — chờ {ChoThuLai403.TotalMinutes:0} phút rồi thử lại";
+            L($"[Quản lý SP — {nhan}] {cau}: {string.Join(", ", shopCan403.Select(x => shops[x.ViTriShop].ShopName))}.");
+            BaoTienDo(shopCan403[0].ViTriShop, shops[shopCan403[0].ViTriShop].ShopName, cau);
+            await ChoQuanLySpAsync(ChoThuLai403, ct).ConfigureAwait(false);
+
+            for (var k = 0; k < shopCan403.Count; k++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (viTriShop, viTriKq) = shopCan403[k];
+                var shop = shops[viTriShop];
+                if (k > 0) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+                var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, ct).ConfigureAwait(false);
+                ThayKetQua(viTriKq, kc.Mot);
+
+                string? dung = kc.DungCaLuot;
+                if (dung is null && QuyetDinhSauLoaiLoi(kc.Loai, soLanCho429, daThuLaiSauCho: true) == HanhDongSauLoi.DungCaLuot)
+                {
+                    dung = LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat);
+                }
+                if (dung is not null)
+                {
+                    if (!kc.BoQuaDongTab)
+                    {
+                        try { await _flow.DongTabShopAsync(ct).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { throw; }
+                        catch { /* bỏ qua */ }
+                    }
+                    return dung;
+                }
+                if (kc.BoQuaDongTab) { return $"captcha khi chạy shop {shop.ShopName}"; }
+
+                var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+                if (ve != KetQuaVePicker.VeDuoc) { return $"không về được trang chọn shop sau shop {shop.ShopName}"; }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Chạy MỘT shop: mở Chi tiết → (xác minh) → <c>sellerApp</c> → chờ kết quả. Không ghi vào danh sách kết quả, không đóng tab, không nghỉ — người gọi lo. Không ném (trừ huỷ).
+    /// </summary>
+    private async Task<KetCucMotShopQlsp> ChayMotShopQuanLySpAsync(
+        IReadOnlyList<ShopListItem> shops, int i, bool laThuLai, ViecQuanLySp viec, string khoa, string nhan,
+        Action<TienDoQuanLySp>? tienDo, Action<ShopListItem, string, string?>? khiXacMinhShop, CancellationToken ct)
+    {
         var (hanIm, hanTran) = viec switch
         {
             ViecQuanLySp.DongBo => (OrdersBridgeChannel.ChoChang.SellerAppImDongBo, OrdersBridgeChannel.ChoChang.SellerAppTranDongBo),
@@ -189,135 +318,184 @@ public sealed partial class OrdersBridgeSession
         };
         var viecGoi = viec.TenLenh();
 
-        for (var i = 0; i < shops.Count; i++)
+        var shop = shops[i];
+        var shopLogin = KhoaShop(shop);
+        var token = shop.ShopId;
+        var dem = $"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}" + (laThuLai ? " (thử lại)" : string.Empty);
+        L($"{dem}: mở Chi tiết...");
+        _channel.SellerAppTienDo = text =>
         {
-            ct.ThrowIfCancellationRequested();
-            var shop = shops[i];
-            var shopLogin = KhoaShop(shop);
-            var token = shop.ShopId;
-            var dem = $"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}";
-            L($"{dem}: mở Chi tiết...");
-            _channel.SellerAppTienDo = text =>
-            {
-                try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, text)); } catch { /* tiến độ là phụ */ }
-            };
-            try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, "Đang mở shop...")); } catch { /* tiến độ là phụ */ }
+            try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, text)); } catch { /* tiến độ là phụ */ }
+        };
+        try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, laThuLai ? "Thử lại — đang mở shop..." : "Đang mở shop...")); } catch { /* tiến độ là phụ */ }
 
-            string? dungCaLuot = null;
-            var daGuiLenh = false;
-            var daCoKetQua = false;
-            try
-            {
-                var d = await MoChiTietShopAsync(_channel, shop.ShopId, false, ct).ConfigureAwait(false);
-                if (_channel.CaptchaSeen || d == "captcha")
-                {
-                    ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "rơi captcha khi mở Chi tiết shop"));
-                    daCoKetQua = true;
-                    return $"captcha khi mở Chi tiết shop {shop.ShopName}";
-                }
-
-                // XOÁ BẢN NHÁP không hoàn tác: TRƯỚC khi gửi lệnh phải chắc tab vừa mở ĐÚNG shop của dòng picker (shop_info đọc lặp khớp dòng đó); sai / không chắc ⇒ ghi shop lỗi, KHÔNG xoá, sang shop kế.
-                string? shopIdDaXacMinh = null;
-                var boQuaShop = false;
-                if (viec == ViecQuanLySp.XoaNhap)
-                {
-                    L($"{dem}: xác minh shop trước khi xoá bản nháp...");
-                    var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
-                    if (xm.Captcha || _channel.CaptchaSeen)
-                    {
-                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "rơi captcha khi xác minh shop"));
-                        daCoKetQua = true;
-                        return $"captcha khi xác minh shop {shop.ShopName}";
-                    }
-                    if (xm.ShopId is null)
-                    {
-                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, xm.LyDo ?? "sai shop — không xoá"));
-                        daCoKetQua = true;
-                        L($"{dem}: HỎNG — {xm.LyDo}. Không xoá gì, đi tiếp.");
-                        boQuaShop = true;
-                    }
-                    else { shopIdDaXacMinh = xm.ShopId; xm.GhiNhanShop(khiXacMinhShop, shop); }
-                }
-                else if (khiXacMinhShop is not null)
-                {
-                    // Đồng bộ / Gắn video: đọc shop_info chắc chắn để ghi sp_shop_id (map shop Product Man → tài khoản check đơn). KHÔNG chắc ⇒ bỏ qua ghi, việc vẫn chạy.
-                    var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
-                    if (xm.Captcha || _channel.CaptchaSeen)
-                    {
-                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "rơi captcha khi xác minh shop"));
-                        daCoKetQua = true;
-                        return $"captcha khi xác minh shop {shop.ShopName}";
-                    }
-                    if (xm.ShopId is not null) { xm.GhiNhanShop(khiXacMinhShop, shop); }
-                    else { L($"{dem}: không xác minh chắc được shop ({xm.LyDo}) — KHÔNG ghi sp_shop_id, việc vẫn chạy."); }
-                }
-
-                if (!boQuaShop)
-                {
-                    var tcs = _channel.ArmSellerApp(token);
-                    // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với tab (ping) và app-drive.js đối chiếu lần nữa với cnsc_shop_id trước khi xoá (một lần / shop).
-                    object lenh = shopIdDaXacMinh is null
-                        ? new { action = "sellerApp", token, viec = viecGoi, khoa }
-                        : new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };
-                    await _channel.SendAsync(lenh).ConfigureAwait(false);
-                    daGuiLenh = true;
-                    var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: i == 0 ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
-                    daGuiLenh = false;
-                    var mot = DocKetQuaQuanLySpMotShop(json, shopLogin, shop.ShopName, out var loai);
-                    ThemKetQua(mot);
-                    daCoKetQua = true;
-                    L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
-
-                    if (_channel.CaptchaSeen || loai == "captcha")
-                    {
-                        return $"captcha khi chạy shop {shop.ShopName}";
-                    }
-                    dungCaLuot = LyDoDungTheoLoai(loai, shop.ShopName, mot.TomTat);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
-                throw;
-            }
-            catch (ExtensionKhongNhanLenhException ex)
-            {
-                // Shop ĐẦU TIÊN mà extension không nhận lệnh: mọi shop sau cũng vậy — ghi shop này lỗi rồi dừng cả lượt.
-                if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
-                if (!daCoKetQua) { ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message)); }
-                L($"{dem}: HỎNG — {ex.Message}");
-                dungCaLuot = LyDoDungNoExt;
-            }
-            catch (Exception ex)
-            {
-                // Shop này hỏng (hết hạn im lặng / trần, gửi lệnh không được, ...) — GHI rồi đi tiếp: một shop không được giết cả lượt.
-                if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
-                if (!daCoKetQua)
-                {
-                    ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message));
-                }
-                L($"{dem}: HỎNG — {ex.Message}. Bỏ qua shop này, đi tiếp.");
-            }
-
-            if (dungCaLuot is not null)
-            {
-                // Dừng cả lượt: cố đưa cửa sổ về picker cho gọn (best-effort, không đổi lý do dừng).
-                try { await _flow.DongTabShopAsync(ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { throw; }
-                catch { /* bỏ qua */ }
-                return dungCaLuot;
-            }
-
-            var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
-            if (ve != KetQuaVePicker.VeDuoc)
-            {
-                return $"không về được trang chọn shop sau shop {shop.ShopName}";
-            }
-
-            if (i < shops.Count - 1) { await NghiGiuaShopQuanLySpAsync(ct).ConfigureAwait(false); }
+        KetQuaQuanLySpMotShop? mot = null;
+        string? loai = null;
+        string? dungCaLuot = null;
+        var boQuaDongTab = false;
+        var daGuiLenh = false;
+        KetCucMotShopQlsp Xong() => new(mot!, loai, dungCaLuot, boQuaDongTab);
+        KetCucMotShopQlsp Captcha(string tomTat, string lyDo)
+        {
+            mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, tomTat);
+            dungCaLuot = lyDo;
+            boQuaDongTab = true;
+            return Xong();
         }
 
-        return null;
+        try
+        {
+            var d = await MoChiTietShopAsync(_channel, shop.ShopId, false, ct).ConfigureAwait(false);
+            if (_channel.CaptchaSeen || d == "captcha")
+            {
+                return Captcha("rơi captcha khi mở Chi tiết shop", $"captcha khi mở Chi tiết shop {shop.ShopName}");
+            }
+
+            // XOÁ BẢN NHÁP không hoàn tác: TRƯỚC khi gửi lệnh phải chắc tab vừa mở ĐÚNG shop của dòng picker (shop_info đọc lặp khớp dòng đó); sai / không chắc ⇒ ghi shop lỗi, KHÔNG xoá, sang shop kế.
+            string? shopIdDaXacMinh = null;
+            var boQuaShop = false;
+            if (viec == ViecQuanLySp.XoaNhap)
+            {
+                L($"{dem}: xác minh shop trước khi xoá bản nháp...");
+                var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
+                if (xm.Captcha || _channel.CaptchaSeen)
+                {
+                    return Captcha("rơi captcha khi xác minh shop", $"captcha khi xác minh shop {shop.ShopName}");
+                }
+                if (xm.ShopId is null)
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, xm.LyDo ?? "sai shop — không xoá");
+                    L($"{dem}: HỎNG — {xm.LyDo}. Không xoá gì, đi tiếp.");
+                    boQuaShop = true;
+                }
+                else { shopIdDaXacMinh = xm.ShopId; xm.GhiNhanShop(khiXacMinhShop, shop); }
+            }
+            else if (khiXacMinhShop is not null)
+            {
+                // Đồng bộ / Gắn video: đọc shop_info chắc chắn để ghi sp_shop_id (map shop Product Man → tài khoản check đơn). KHÔNG chắc ⇒ bỏ qua ghi, việc vẫn chạy.
+                var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
+                if (xm.Captcha || _channel.CaptchaSeen)
+                {
+                    return Captcha("rơi captcha khi xác minh shop", $"captcha khi xác minh shop {shop.ShopName}");
+                }
+                if (xm.ShopId is not null) { xm.GhiNhanShop(khiXacMinhShop, shop); }
+                else { L($"{dem}: không xác minh chắc được shop ({xm.LyDo}) — KHÔNG ghi sp_shop_id, việc vẫn chạy."); }
+            }
+
+            if (!boQuaShop)
+            {
+                var tcs = _channel.ArmSellerApp(token);
+                // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với tab (ping) và app-drive.js đối chiếu lần nữa với cnsc_shop_id trước khi xoá (một lần / shop).
+                object lenh = shopIdDaXacMinh is null
+                    ? new { action = "sellerApp", token, viec = viecGoi, khoa }
+                    : new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };
+                await _channel.SendAsync(lenh).ConfigureAwait(false);
+                daGuiLenh = true;
+                var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: i == 0 && !laThuLai ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
+                daGuiLenh = false;
+                mot = DocKetQuaQuanLySpMotShop(json, shopLogin, shop.ShopName, out loai);
+                L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
+
+                if (_channel.CaptchaSeen || loai == "captcha")
+                {
+                    dungCaLuot = $"captcha khi chạy shop {shop.ShopName}";
+                    boQuaDongTab = true;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            throw;
+        }
+        catch (ExtensionKhongNhanLenhException ex)
+        {
+            // Shop ĐẦU TIÊN mà extension không nhận lệnh: mọi shop sau cũng vậy — ghi shop này lỗi rồi dừng cả lượt.
+            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message);
+            L($"{dem}: HỎNG — {ex.Message}");
+            dungCaLuot = LyDoDungNoExt;
+        }
+        catch (Exception ex)
+        {
+            // Shop này hỏng (hết hạn im lặng / trần, gửi lệnh không được, ...) — GHI rồi đi tiếp: một shop không được giết cả lượt.
+            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message);
+            L($"{dem}: HỎNG — {ex.Message}. Bỏ qua shop này, đi tiếp.");
+        }
+
+        if (laThuLai && mot is not null) { mot = mot with { TomTat = "thử lại: " + mot.TomTat }; }
+        return Xong();
+    }
+
+    // ═════════ Nghỉ / chờ nguội / thử lại (Shopee 429, 403) ═════════
+
+    /// <summary>Chờ nguội sau khi một shop bị Shopee giới hạn tần suất (429) rồi mới thử lại shop đó.</summary>
+    internal static readonly TimeSpan ChoSauRateLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>Số lần chờ nguội 429 tối đa MỖI LƯỢT; hết lần mà vẫn 429 ⇒ dừng cả lượt. Một shop chỉ được thử lại MỘT lần sau mỗi lần chờ.</summary>
+    internal const int SoLanChoRateLimitToiDa = 2;
+
+    /// <summary>Chờ nguội trước khi thử lại (cuối lượt) các shop bị Shopee chặn 403.</summary>
+    internal static readonly TimeSpan ChoThuLai403 = TimeSpan.FromMinutes(3);
+
+    /// <summary>Hành động sau khi một shop báo lỗi (<see cref="QuyetDinhSauLoaiLoi"/>).</summary>
+    internal enum HanhDongSauLoi
+    {
+        /// <summary>Ghi shop lỗi, sang shop kế.</summary>
+        DiTiep,
+        /// <summary>Dừng cả lượt.</summary>
+        DungCaLuot,
+        /// <summary>429: về picker, chờ nguội rồi thử lại đúng shop này.</summary>
+        ChoRoiThuLai,
+        /// <summary>403: ghi lại, sang shop kế; cuối lượt thử lại một lần.</summary>
+        ThuLaiCuoiLuot,
+    }
+
+    /// <summary>
+    /// PURE — quyết định sau lỗi theo <c>loai</c>. 429 (<c>rate-limit</c>): còn lần chờ (&lt; <see cref="SoLanChoRateLimitToiDa"/>) và đây chưa phải lần thử lại-sau-chờ ⇒ <see cref="HanhDongSauLoi.ChoRoiThuLai"/>; ngược lại dừng cả lượt.
+    /// 403 (<c>forbidden</c>) ⇒ <see cref="HanhDongSauLoi.ThuLaiCuoiLuot"/>. Loại nặng khác (<see cref="LyDoDungTheoLoai"/> khác null) ⇒ dừng; còn lại đi tiếp. null ⇒ đi tiếp.
+    /// </summary>
+    internal static HanhDongSauLoi QuyetDinhSauLoaiLoi(string? loai, int soLanDaChoRateLimit, bool daThuLaiSauCho)
+    {
+        if (loai == "rate-limit")
+        {
+            return !daThuLaiSauCho && soLanDaChoRateLimit < SoLanChoRateLimitToiDa ? HanhDongSauLoi.ChoRoiThuLai : HanhDongSauLoi.DungCaLuot;
+        }
+        if (loai == "forbidden") { return HanhDongSauLoi.ThuLaiCuoiLuot; }
+        return LyDoDungTheoLoai(loai, string.Empty, string.Empty) is not null ? HanhDongSauLoi.DungCaLuot : HanhDongSauLoi.DiTiep;
+    }
+
+    /// <summary>PURE — khoảng nghỉ giữa hai shop: cả ba việc dùng chung <see cref="NghiQuanLySpToiThieu"/>–<see cref="NghiQuanLySpToiDa"/> (1–2 phút).</summary>
+    internal static (TimeSpan ToiThieu, TimeSpan ToiDa) KhoangNghiGiuaShop(ViecQuanLySp viec)
+        => (NghiQuanLySpToiThieu, NghiQuanLySpToiDa);
+
+    /// <summary>PURE — câu trạng thái trong lúc chờ nguội 429.</summary>
+    internal static string CauChoRateLimit(DateTime den) => $"Shopee giới hạn tần suất — chờ đến {den:HH:mm} rồi chạy tiếp";
+
+    /// <summary>PURE — phân loại câu lỗi của shop khi extension chỉ báo "other": HTTP 403 (không phải của Hub / app Shopee Upload) ⇒ "forbidden". Không đổi sync-core.js: câu lỗi của nó chứa "HTTP 403" / "(403)".</summary>
+    internal static string? PhanLoaiTheoTomTat(string? loai, string tomTat)
+    {
+        if (loai is not null && loai != "other") { return loai; }
+        // Câu lỗi của sync-core có đuôi "(chưa gửi gì lên Hub)" — bỏ đuôi đó trước khi xét "Hub" (lỗi của Hub / app Shopee Upload thì KHÔNG phải 403 của Shopee).
+        var chu = tomTat.Replace("chưa gửi gì lên Hub", string.Empty, StringComparison.OrdinalIgnoreCase);
+        var cuaBenKhac = System.Text.RegularExpressions.Regex.IsMatch(chu, @"\bHub\b|Shopee Upload", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return !cuaBenKhac && System.Text.RegularExpressions.Regex.IsMatch(tomTat, @"\b403\b") ? "forbidden" : loai;
+    }
+
+    /// <summary>CHỖ NỐI TEST: thay <c>Task.Delay</c> của các quãng CHỜ NGUỘI (429 / 403) — nhận độ dài chờ. Production để null.</summary>
+    internal Func<TimeSpan, CancellationToken, Task>? ChoNguoiQuanLySpChoTest { get; set; }
+
+    /// <summary>CHỖ NỐI TEST: đồng hồ dùng cho câu "chờ đến HH:mm". Mặc định giờ máy.</summary>
+    internal Func<DateTime> GioHienTaiQuanLySp { get; set; } = () => DateTime.Now;
+
+    /// <summary>Các quãng nghỉ giữa shop đã chọn (để test khoá hằng). Chỉ ghi, không dùng trong luồng thật.</summary>
+    internal List<TimeSpan> LanNghiGiuaShopQuanLySp { get; } = new();
+
+    private async Task ChoQuanLySpAsync(TimeSpan thoiGian, CancellationToken ct)
+    {
+        if (ChoNguoiQuanLySpChoTest is not null) { await ChoNguoiQuanLySpChoTest(thoiGian, ct).ConfigureAwait(false); return; }
+        await Task.Delay(thoiGian, ct).ConfigureAwait(false);
     }
 
     /// <summary>Kết quả <see cref="XacMinhShopTruocXoaAsync"/>: <c>ShopId</c> khác null = ĐÃ xác minh (shop_id dùng cho lệnh xoá); null = không xoá, <c>LyDo</c> là câu ghi cho shop.</summary>
@@ -399,6 +577,7 @@ public sealed partial class OrdersBridgeSession
         "hub" => $"Hub không nhận (token hoặc kết nối Hub) ở shop {tenShop} ({tomTat}) — kiểm tra token Hub trong Cài đặt của Product Man rồi chạy lại",
         "no-ext" => LyDoDungNoExt,
         "rate-limit" => $"Shopee giới hạn tốc độ (429) ở shop {tenShop} — chờ một lúc rồi chạy lại",
+        // "forbidden" (403) KHÔNG dừng cả lượt: shop được thử lại cuối lượt.
         _ => null,
     };
 
@@ -420,6 +599,7 @@ public sealed partial class OrdersBridgeSession
             var tomTat = r.TryGetProperty("tomTat", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? string.Empty : string.Empty;
             if (!ok && r.TryGetProperty("loai", out var l) && l.ValueKind == JsonValueKind.String) { loai = l.GetString(); }
             if (tomTat.Length == 0) { tomTat = ok ? "xong" : "không rõ lý do"; }
+            if (!ok) { loai = PhanLoaiTheoTomTat(loai, tomTat); }
             return new KetQuaQuanLySpMotShop(shopLogin, shopName, ok, tomTat);
         }
         catch (JsonException)
@@ -441,10 +621,12 @@ public sealed partial class OrdersBridgeSession
         }
     }
 
-    /// <summary>Nghỉ ngắn giữa hai shop (<see cref="NghiQuanLySpToiThieu"/>–<see cref="NghiQuanLySpToiDa"/>); dùng chung chỗ nối test <c>_nghiChoTest</c> với nghỉ của vòng check đơn.</summary>
-    private async Task NghiGiuaShopQuanLySpAsync(CancellationToken ct)
+    /// <summary>Nghỉ giữa hai shop theo <see cref="KhoangNghiGiuaShop"/>; dùng chung chỗ nối test <c>_nghiChoTest</c> với nghỉ của vòng check đơn.</summary>
+    private async Task NghiGiuaShopQuanLySpAsync(ViecQuanLySp viec, CancellationToken ct)
     {
-        var ms = _rng.Next((int)NghiQuanLySpToiThieu.TotalMilliseconds, (int)NghiQuanLySpToiDa.TotalMilliseconds + 1);
+        var (min, max) = KhoangNghiGiuaShop(viec);
+        var ms = _rng.Next((int)min.TotalMilliseconds, (int)max.TotalMilliseconds + 1);
+        LanNghiGiuaShopQuanLySp.Add(TimeSpan.FromMilliseconds(ms));
         L($"Nghỉ ~{ms / 1000}s trước shop kế...");
         if (_nghiChoTest is not null)
         {

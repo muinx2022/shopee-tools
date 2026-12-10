@@ -97,6 +97,10 @@ public sealed class DisabledMoShopClient : IMoCuaSoXem
         Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders));
 
     public void CloseListShop() { }
+
+    public bool CoCuaSoListShop => false;
+
+    public event Action? CuaSoListShopDoi { add { } remove { } }
 }
 
 /// <summary>Việc tự động Product Man chạy lần lượt từng shop của một tài khoản check đơn (ribbon Product Man → nhóm "Tự động").</summary>
@@ -143,6 +147,12 @@ public interface IAutoProductMan
 
     /// <summary>"Đóng list shop": đóng cửa sổ xem (đang chạy việc tự động thì dừng luôn lượt đó). Không ném.</summary>
     void CloseListShop();
+
+    /// <summary>Có cửa sổ list shop (cửa sổ Xem) đang mở HOẶC đang mở dở (Mở list shop / Mở shop / việc tự động đang chạy) — nút "Đóng list shop" chỉ bật khi true. Đọc từ luồng bất kỳ, không ném.</summary>
+    bool CoCuaSoListShop { get; }
+
+    /// <summary>Phát mỗi khi <see cref="CoCuaSoListShop"/> có thể đã đổi (mở / đóng / người dùng tự đóng Brave). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread.</summary>
+    event Action? CuaSoListShopDoi;
 }
 
 /// <summary>
