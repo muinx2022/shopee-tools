@@ -29,7 +29,7 @@ public sealed partial class MainViewModel
         _tickBusy = true;
         try
         {
-            await RefreshShopeeShopsAsync();                 // đọc cả hai danh sách (shop Shopee + shop check đơn); chỉ khi cả hai thành công mới tự thêm
+            await RefreshShopeeShopsAsync(nen: true);        // không nạp lại SP của shop đang xem khi dữ liệu Hub của nó không đổi; đọc cả hai danh sách (shop Shopee + shop check đơn); chỉ khi cả hai thành công mới tự thêm
             await TuGhepShopBanAsync();                      // tự ghép shop bán ↔ shop check đơn trên Hub (luật cũ của vòng đồng bộ SP check đơn)
             await LamMoiTrangThaiXoaNenAsync();              // khối trạng thái yêu cầu xoá: check đơn xoá / xác nhận xong sau khi người dùng chọn shop thì khối vẫn tự cập nhật
         }

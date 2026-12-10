@@ -673,15 +673,25 @@ public sealed partial class MainViewModel
     /// <c>ShopeeLogin</c> hoặc nhãn (không phân biệt hoa thường) và chỉ đúng MỘT shop khớp → tự điền + báo (chưa lưu). Mỗi shop chỉ được
     /// tự điền MỘT lần trong một phiên chạy app — user xoá trắng thì không điền lại. Nhiều / không khớp → để user chọn.</summary>
     [RelayCommand]
-    internal async Task RefreshShopeeShopsAsync()
+    internal Task RefreshShopeeShopsAsync() => RefreshShopeeShopsAsync(nen: false);
+
+    /// <summary><paramref name="nen"/> = nhịp nền 5 phút (<see cref="TickDongBoNenAsync"/>): shop Hub đang xem mà dữ liệu trên Hub KHÔNG đổi thì GIỮ NGUYÊN đối tượng dòng cũ trong danh sách mới —
+    /// không có "đổi shop Hub" nên lưới SP không bị đọc lại / dựng lại (mất cuộn, trang, dòng tick, lớp phủ "Đang đọc từ Hub…"). Dữ liệu đổi (đồng bộ mới, số đếm, tên, ghép check đơn) thì dựng dòng mới như cũ → đọc lại SP (giữ trang / tab / bộ lọc của cùng shop).</summary>
+    private async Task RefreshShopeeShopsAsync(bool nen)
     {
         _refreshing++;
         DangTaiShops = true;
-        try { await RefreshShopeeShopsCoreAsync(); }
+        try { await RefreshShopeeShopsCoreAsync(nen); }
         finally { _refreshing--; DangTaiShops = _refreshing > 0; }
     }
 
-    private async Task RefreshShopeeShopsCoreAsync()
+    /// <summary>PURE — dữ liệu Hub của shop đang xem còn y như lúc dòng cũ được dựng (lần đồng bộ cuối, số đếm theo trạng thái, SP mất, SKU trùng, tên, shop check đơn đã ghép).</summary>
+    internal static bool DuLieuHubKhongDoi(HubShopRow cu, SellerShopInfo moi) =>
+        cu.Info.LastSyncAt == moi.LastSyncAt && cu.Info.GoneCount == moi.GoneCount && cu.Info.DuplicateSkuCount == moi.DuplicateSkuCount
+        && cu.Info.Name == moi.Name && cu.OrdersShopId == moi.OrdersShopId
+        && cu.Info.Counts.Count == moi.Counts.Count && cu.Info.Counts.All(kv => moi.Counts.TryGetValue(kv.Key, out var v) && v == kv.Value);
+
+    private async Task RefreshShopeeShopsCoreAsync(bool nen)
     {
         var ticket = ++_hubListLoad;
         IReadOnlyList<SellerShopInfo> shops;
@@ -705,8 +715,10 @@ public sealed partial class MainViewModel
         BeginRowsBatch();                                    // dựng danh sách gộp + áp shop Hub của dòng đang chọn MỘT lần khi xong
         try
         {
+            var dangXem = nen ? SelectedHubShop : null;
             HubShops.Clear();
-            foreach (var s in shops.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)) HubShops.Add(new HubShopRow(s, now));
+            foreach (var s in shops.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+                HubShops.Add(dangXem is not null && dangXem.ShopId == s.ShopId && DuLieuHubKhongDoi(dangXem, s) ? dangXem : new HubShopRow(s, now));
             foreach (var h in HubShops) ApDungSoShopeeBao(h);
             foreach (var f in Accounts.Where(a => a.ShopeeShopId.Trim().Length == 0 && !_autoLinked.Contains(a.Id)))
             {
