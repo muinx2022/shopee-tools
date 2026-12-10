@@ -1,5 +1,5 @@
 // GĐ7: gọi Hub (hub-client.js) + hàng đợi gửi lại (hub-queue.js) — fetch / storage / đồng hồ giả.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import {

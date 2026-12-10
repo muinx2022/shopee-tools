@@ -223,7 +223,7 @@ public sealed partial class HarvestMediaPushTests
     [Fact]
     public void V6e_OKiemLai_NoiRoVideoTrenHubHetHan30Ngay_ODayMediaVaHopXacNhan()
     {
-        var xaml = File.ReadAllText(SourceFile("src", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml"));
+        var xaml = File.ReadAllText(SourceFile("app", "Harvest", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml"));
         Assert.Contains("Kiểm lại cả SP đã đẩy (Hub vừa bị dọn / video quá 30 ngày)", xaml);
         Assert.Contains("hết hạn sau 30 ngày", xaml);
         var text = HarvestViewModel.BuildConfirmText(new MediaPushPreview(1, 1, 0, 1, 0), null, new MediaPushOptions(MediaPushMode.KiemLaiTatCa));

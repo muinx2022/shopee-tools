@@ -1520,7 +1520,7 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
     private static string DocExt(string tep)
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
-        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeSuite.sln")))
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln")))
         {
             d = d.Parent;
         }

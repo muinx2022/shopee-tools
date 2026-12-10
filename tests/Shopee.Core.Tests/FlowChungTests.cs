@@ -245,7 +245,7 @@ public class FlowChungTests
         var gocRepo = Path.GetFullPath(Path.Combine(
             Path.GetDirectoryName(FlashSaleDoDomTests.DuongFile(FileChung))!, "..", ".."));
         var nguonCs = File.ReadAllText(Path.Combine(
-            gocRepo, "orders", "XuLyDonShopee.Core", "Services", "KmLichTuDong.cs"));
+            gocRepo, "app", "Orders", "XuLyDonShopee.Core", "Services", "KmLichTuDong.cs"));
         var mCs = Regex.Match(nguonCs, @"public const int SoNgayDatTruoc = (\d+);");
         Assert.True(mCs.Success, "KmLichTuDong.cs không còn hằng SoNgayDatTruoc");
 

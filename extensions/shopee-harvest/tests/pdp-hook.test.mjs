@@ -1,7 +1,7 @@
 // Test pdp-hook.js (world MAIN) + pdp-store.js (world ISOLATED): chạy NGUYÊN hai file trong hai vm context dùng
 // chung một `document` (EventTarget), giống hai world của Chrome chỉ chia sẻ DOM. Trang giả có fetch/XHR định nghĩa
 // TRONG context (để so toString/length/prototype với hàm gốc đúng realm).
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

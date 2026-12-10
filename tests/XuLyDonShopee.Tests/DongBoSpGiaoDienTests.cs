@@ -489,7 +489,7 @@ public class DongBoSpGiaoDienTests
     public void Xaml_CaiDatCoOTickVaOSoNgay_NutShopsCoNutVaCot()
     {
         var goc = GocRepo();
-        var caiDat = File.ReadAllText(Path.Combine(goc, "suite", "Shopee.Suite", "Modules", "Settings", "UnifiedSettingsView.xaml"));
+        var caiDat = File.ReadAllText(Path.Combine(goc, "app", "Shopee.App", "Modules", "Settings", "UnifiedSettingsView.xaml"));
         Assert.Contains("Orders.SpSyncTuDong", caiDat);
         Assert.Contains("Orders.SpSyncNgay", caiDat);
         Assert.Contains("Tự đồng bộ SP sau khi check đơn", caiDat);
@@ -497,7 +497,7 @@ public class DongBoSpGiaoDienTests
         Assert.Contains("Số trang mỗi lượt check", caiDat);
         Assert.Contains("NHIỀU NGÀY", caiDat);                          // câu mô tả nói rõ chạy dần nhiều ngày
 
-        var shops = File.ReadAllText(Path.Combine(goc, "orders", "XuLyDonShopee.App", "Views", "AccountsView.xaml"));
+        var shops = File.ReadAllText(Path.Combine(goc, "app", "Orders", "XuLyDonShopee.App", "Views", "AccountsView.xaml"));
         Assert.Contains("DongBoSpNgayCommand", shops);
         Assert.Contains("Đồng bộ SP ngay", shops);
         Assert.Contains("Content=\"Đồng bộ SP\"", shops);                  // cột tick (ô ở tiêu đề = bật / tắt tất cả)
@@ -514,7 +514,7 @@ public class DongBoSpGiaoDienTests
     private static string GocRepo()
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
-        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeSuite.sln")))
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln")))
         {
             d = d.Parent;
         }
@@ -529,16 +529,11 @@ public class DongBoSpGiaoDienTests
         var goc = GocRepo();
         var ban = Path.Combine(goc, "extensions", "shopee-orders", "shared", "seller-sync-core.js");
         Assert.True(File.Exists(ban), "thiếu extensions/shopee-orders/shared/seller-sync-core.js");
-        var nguon = Path.GetFullPath(Path.Combine(goc, "..", "workspace", "extensions", "shopee-seller-sync", "sync-core.js"));
-        if (!File.Exists(nguon))
-        {
-            // Không thấy workspace/ cạnh suite/ (vd. máy chỉ checkout suite): bỏ qua có ghi lý do — test node cũng vậy.
-            Assert.True(new FileInfo(ban).Length > 10_000, "bản chép nhỏ bất thường");
-            return;
-        }
+        var nguon = Path.Combine(goc, "extensions", "shopee-seller-sync", "sync-core.js");
+        Assert.True(File.Exists(nguon), "thiếu extensions/shopee-seller-sync/sync-core.js (nguồn của bản chép)");
 
         Assert.True(File.ReadAllBytes(nguon).AsSpan().SequenceEqual(File.ReadAllBytes(ban)),
-            "seller-sync-core.js lệch bản nguồn workspace/extensions/shopee-seller-sync/sync-core.js — chép lại NGUYÊN BYTE");
+            "seller-sync-core.js lệch bản nguồn extensions/shopee-seller-sync/sync-core.js — chép lại NGUYÊN BYTE");
     }
 
     [Fact]

@@ -3,7 +3,7 @@
 //   getHarvestClickResult(token);
 // - không có hộp để bấm (trang đăng nhập) → chạy bước tại chỗ, trả đúng loại kết quả;
 // - Hub 503 → hàng đợi + alarm; 401 ở chế độ tự động → failed; bấm tay → không nguồn.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

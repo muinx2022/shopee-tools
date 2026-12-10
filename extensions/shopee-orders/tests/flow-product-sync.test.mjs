@@ -807,9 +807,9 @@ test("nguồn flow-product-sync.js: CHỈ GET — không POST/PUT/DELETE, không
   assert.equal(typeof ps.doSyncProducts, "undefined");
 });
 
-test("lõi seller-sync-core.js là BẢN CHÉP NGUYÊN BYTE của workspace/extensions/shopee-seller-sync/sync-core.js (bỏ qua nếu không thấy workspace/)", (t) => {
-  const nguon = path.resolve(GOC, "..", "..", "..", "workspace", "extensions", "shopee-seller-sync", "sync-core.js");
-  if (!fs.existsSync(nguon)) { t.skip("không thấy workspace/ cạnh suite/ — không so byte được"); return; }
+test("lõi seller-sync-core.js là BẢN CHÉP NGUYÊN BYTE của extensions/shopee-seller-sync/sync-core.js", () => {
+  const nguon = path.resolve(GOC, "..", "shopee-seller-sync", "sync-core.js");
+  assert.ok(fs.existsSync(nguon), "thiếu extensions/shopee-seller-sync/sync-core.js (nguồn của bản chép)");
   const a = fs.readFileSync(nguon);
   const bb = fs.readFileSync(path.join(GOC, "shared", "seller-sync-core.js"));
   assert.ok(a.equals(bb), "shared/seller-sync-core.js lệch bản nguồn — chép lại NGUYÊN BYTE (cp), đừng sửa tay");

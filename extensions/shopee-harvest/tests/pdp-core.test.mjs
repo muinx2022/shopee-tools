@@ -1,4 +1,4 @@
-// Test logic thuần của pdp-core.js. Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Test logic thuần của pdp-core.js. Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { extractProductIds, checkPdpBody, redactPrivate } from "../pdp-core.js";

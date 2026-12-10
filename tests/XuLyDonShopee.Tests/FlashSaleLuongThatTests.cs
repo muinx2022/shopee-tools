@@ -681,7 +681,7 @@ public class FlashSaleLuongThatTests
     [Fact]
     public void KhongLuuConTroTienDoNaoXuongDb()
     {
-        var nguon = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
+        var nguon = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
 
         // Vùng NGUỒN của `ChotLuotFlash` (nằm giữa hai mốc này).
         var vung = CatVung(nguon,
@@ -697,7 +697,7 @@ public class FlashSaleLuongThatTests
         Assert.DoesNotContain("Results.", vung);
 
         // Hồ sơ KM: ĐÚNG BA cột flash (một công tắc + hai mốc lịch), KHÔNG con trỏ tiến độ nào.
-        var db = NguonFile("orders", "XuLyDonShopee.Core", "Data", "Database.cs");
+        var db = NguonFile("app", "Orders", "XuLyDonShopee.Core", "Data", "Database.cs");
         foreach (var cot in new[] { "flash_bat", "flash_lan_chay_cuoi", "flash_lan_thu_tu_dong" })
         {
             Assert.Contains(cot, db);
@@ -710,7 +710,7 @@ public class FlashSaleLuongThatTests
             Assert.DoesNotContain(conTro, db);
         }
 
-        var kmConfig = NguonFile("orders", "XuLyDonShopee.Core", "Data", "KmConfigRepository.cs");
+        var kmConfig = NguonFile("app", "Orders", "XuLyDonShopee.Core", "Data", "KmConfigRepository.cs");
         Assert.Contains("public bool FlashBat", kmConfig);
         Assert.Contains("public DateTime? FlashLanChayCuoi", kmConfig);
         Assert.Contains("public DateTime? FlashLanThuTuDong", kmConfig);
@@ -736,7 +736,7 @@ public class FlashSaleLuongThatTests
     [Fact]
     public void HanChang_FlashChay_RiengVaDuChoTamKhung()
     {
-        var nguon = NguonFile("orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeChannel.cs");
+        var nguon = NguonFile("app", "Orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeChannel.cs");
         Assert.Contains("FlashChay = TimeSpan.FromSeconds(2700)", nguon);
         Assert.Contains("KmChay = TimeSpan.FromSeconds(1800)", nguon);
 
@@ -1009,7 +1009,7 @@ public class FlashSaleLuongThatTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln")))
+            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")))
             {
                 continue;
             }

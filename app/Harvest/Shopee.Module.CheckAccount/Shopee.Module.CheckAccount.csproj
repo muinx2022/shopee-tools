@@ -7,6 +7,6 @@
     <AssemblyName>Shopee.Module.CheckAccount</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\Shopee.Core\Shopee.Core.csproj" />
   </ItemGroup>
 </Project>

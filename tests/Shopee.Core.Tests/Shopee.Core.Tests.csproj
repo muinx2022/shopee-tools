@@ -41,7 +41,7 @@
        ở đây test nằm CÙNG solution với Core nên ref project là rẻ nhất, và cần chính các kiểu thật của store
        (ShopeeAccount…) để đối chiếu byte JSON trên đĩa. -->
   <ItemGroup>
-    <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\app\Shopee.Core\Shopee.Core.csproj" />
   </ItemGroup>
 
 </Project>

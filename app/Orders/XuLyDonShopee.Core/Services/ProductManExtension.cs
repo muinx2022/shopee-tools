@@ -47,7 +47,7 @@ public sealed record HubExtensionConfig(string Url, string Token)
 }
 
 /// <summary>
-/// Chuẩn bị extension <b>Product Man</b> (<c>workspace/extensions/shopee-seller-sync</c>) để nạp THÊM vào Brave do
+/// Chuẩn bị extension <b>Product Man</b> (<c>extensions/shopee-seller-sync</c>) để nạp THÊM vào Brave do
 /// cầu nối mở: chép ra thư mục MỚI (GUID) mỗi lần + ghi file cấu hình Hub do app cấp. Mục đích: khi người dùng bấm "Mở list shop"
 /// (hồ sơ xem riêng, check đơn vẫn chạy), cửa sổ Brave để nguyên và họ bấm "Đồng bộ SP" của extension ngay trong đó.
 /// <para><b>Mọi lỗi ở đây chỉ làm mất extension phụ, KHÔNG BAO GIỜ được làm hỏng check đơn</b>: hàm trả <c>null</c>

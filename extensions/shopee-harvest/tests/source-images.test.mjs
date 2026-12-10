@@ -1,5 +1,5 @@
 // GĐ8: tải ảnh gốc (source-images.js) — extension chỉ gọi CDN và trả bytes base64 cho app; không còn hàng đợi / Hub.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import {

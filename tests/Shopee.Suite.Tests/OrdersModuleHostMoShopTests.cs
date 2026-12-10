@@ -223,5 +223,5 @@ public class OrdersModuleHostMoShopTests : IDisposable
     }
 
     private static string Nguon([CallerFilePath] string? p = null)
-        => Path.Combine(Path.GetDirectoryName(p!)!, "..", "Shopee.Suite", "Infrastructure", "OrdersModuleHost.cs");
+        => Path.Combine(Path.GetDirectoryName(p!)!, "..", "..", "app", "Shopee.App", "Infrastructure", "OrdersModuleHost.cs");
 }

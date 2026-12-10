@@ -571,7 +571,7 @@ public class FlashGoiKheNghiTests
     [Fact]
     public void ThoiDiemVongKe_DatSauHoanVong_TruocDelay_VaXoaOMoiLoiRa()
     {
-        var nguon = NguonFile("orders", "XuLyDonShopee.App", "Services", "AccountSession.cs");
+        var nguon = NguonFile("app", "Orders", "XuLyDonShopee.App", "Services", "AccountSession.cs");
 
         var iHoan = nguon.IndexOf("KmLichTuDong.HoanVongCheckDon(", StringComparison.Ordinal);
         var iDat = nguon.IndexOf("DatThoiDiemVongKe(nextRunAt)", StringComparison.Ordinal);
@@ -600,7 +600,7 @@ public class FlashGoiKheNghiTests
     [Fact]
     public void BoQuaShop_DiHetChuoiTuNhipXuongVongChay()
     {
-        var phien = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
+        var phien = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
 
         // (1) NHỊP truyền tập shop đã xong xuống lượt chạy.
         var nhip = CatVung(phien, "internal async Task NhipLichFlashAsync(", "/// <summary>PURE — mốc SỚM HƠN");
@@ -612,7 +612,7 @@ public class FlashGoiKheNghiTests
         Assert.Contains("login, thamSo, hanChot, boQuaShop, ct, phaiNhuongSauShop)", chay);
 
         // (3) Và tầng Core rót nốt vào vòng lặp shop.
-        var core = NguonFile("orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
+        var core = NguonFile("app", "Orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
         var moiShop = CatVung(core, "public async Task<KetQuaKm> ChayFlashSaleMoiShopAsync(", "internal static Task<KetQuaKm> ChayFlashSaleSauPickerAsync(");
         Assert.Contains("boQuaShop: boQuaShop", moiShop);
         Assert.Contains("phaiNhuongSauShop: phaiNhuongSauShop", moiShop);
@@ -711,7 +711,7 @@ public class FlashGoiKheNghiTests
     [Fact]
     public void CoNhuong_DuocRESET_TruocMoiLuot_OCaHaiDuongChay()
     {
-        var phien = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
+        var phien = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
 
         // (1) Đường NHỊP: reset rồi mới gọi, và truyền cờ xuống.
         var nhip = CatVung(phien, "internal async Task NhipLichFlashAsync(", "/// <summary>PURE — mốc SỚM HƠN");
@@ -745,7 +745,7 @@ public class FlashGoiKheNghiTests
     [Fact]
     public void CoNhuong_DiXuongCaVongKmVaVongCombo()
     {
-        var phien = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
+        var phien = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
 
         foreach (var (ten, tu, den, goi) in new[]
         {
@@ -764,7 +764,7 @@ public class FlashGoiKheNghiTests
         }
 
         // Và tầng Core rót nốt xuống vòng dùng chung — bỏ đối số ở đây thì cả hai mệnh đề trên vẫn xanh.
-        var core = NguonFile("orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
+        var core = NguonFile("app", "Orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
         Assert.Contains("phaiNhuongSauShop: phaiNhuongSauShop",
             CatVung(core, "public async Task<KetQuaKm> ChayKmMoiShopAsync(",
                 "/// <b>\"Combo Khuyến Mãi\" — LUỒNG THẬT.</b>"));
@@ -1107,7 +1107,7 @@ public class FlashGoiKheNghiTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln"))) { continue; }
+            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) { continue; }
             var f = Path.Combine(new[] { dir.FullName }.Concat(duong).ToArray());
             if (File.Exists(f)) { return File.ReadAllText(f); }
         }

@@ -11,7 +11,7 @@ từ Hub để:
 
 ## Cài (một lần, trên Brave / Chrome bạn đang dùng hằng ngày)
 
-1. Lấy thư mục `shopee-seller-sync` (trong repo: `workspace/extensions/shopee-seller-sync`), để ở một chỗ cố định (đừng để trong
+1. Lấy thư mục `shopee-seller-sync` (trong repo: `extensions/shopee-seller-sync`), để ở một chỗ cố định (đừng để trong
    Downloads rồi xoá).
 2. Mở `brave://extensions` (Chrome: `chrome://extensions`).
 3. Bật **Chế độ dành cho nhà phát triển** (Developer mode) ở góc trên bên phải.

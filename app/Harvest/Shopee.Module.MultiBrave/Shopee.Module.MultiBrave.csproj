@@ -7,7 +7,7 @@
     <AssemblyName>Shopee.Module.MultiBrave</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\Shopee.Core\Shopee.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Đọc + giải mã cookie session từ profile Edge đã đăng nhập (import vào Brave → khỏi login form). -->

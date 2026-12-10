@@ -14,7 +14,7 @@
   <ItemGroup>
     <!-- Hạ tầng thuần BCL dùng chung với suite (BraveArgs, BrowserLocator, WebSocketServer, selector đăng nhập
          Microsoft). Vẫn KHÔNG ref Shopee.Core — toolkit không kéo theo Avalonia/ClosedXML/WMI. -->
-    <ProjectReference Include="..\..\shared\Shopee.Toolkit\Shopee.Toolkit.csproj" />
+    <ProjectReference Include="..\..\Shopee.Toolkit\Shopee.Toolkit.csproj" />
   </ItemGroup>
 
   <ItemGroup>

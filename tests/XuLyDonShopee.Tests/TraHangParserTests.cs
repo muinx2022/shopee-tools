@@ -118,11 +118,11 @@ public class TraHangParserTests
         return int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Gốc repo, dò ngược từ thư mục chạy test lên tới chỗ có <c>ShopeeSuite.sln</c>.</summary>
+    /// <summary>Gốc repo, dò ngược từ thư mục chạy test lên tới chỗ có <c>ShopeeTools.sln</c>.</summary>
     private static string GocRepo()
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
-        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeSuite.sln")))
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln")))
         {
             d = d.Parent;
         }

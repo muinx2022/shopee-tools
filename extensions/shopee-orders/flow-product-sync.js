@@ -2,7 +2,7 @@
 //
 // Vì sao nằm ở đây mà không nạp extension Product Man (seller-sync) vào Brave của vòng check đơn: phiên chính đã chốt
 // (plans/2026-11-30-dong-bo-sp-sau-check-don.md) KHÔNG thêm extension thứ hai vào cửa sổ do app lái. Phần ĐỌC dùng lại
-// `shared/seller-sync-core.js` (BẢN CHÉP BYTE-TO-BYTE của workspace/extensions/shopee-seller-sync/sync-core.js — có test so
+// `shared/seller-sync-core.js` (BẢN CHÉP BYTE-TO-BYTE của extensions/shopee-seller-sync/sync-core.js — có test so
 // byte; sửa ở nguồn rồi chép lại, ĐỪNG sửa bản này): `normalizeProduct`, `readShopInfo`, `ORIGIN`, `API`, `STATUS`, `LIMITS`.
 // Phần GỬI HUB do C# lo (HubClient) nên token Hub không bao giờ vào trình duyệt.
 //

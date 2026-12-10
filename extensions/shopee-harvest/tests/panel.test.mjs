@@ -1,6 +1,6 @@
 // GĐ7: hộp nổi — panel-core.js (thuần: nhận diện trang, nội dung hiển thị) + panel.js chạy NGUYÊN trong vm với DOM giả
 // tối thiểu (createElement / appendChild / attachShadow / getBoundingClientRect…) và chrome.runtime giả.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

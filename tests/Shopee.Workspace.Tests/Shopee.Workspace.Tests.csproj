@@ -29,8 +29,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Shopee.Core\Shopee.Core.csproj" />
-    <ProjectReference Include="..\..\src\Shopee.Workspace\Shopee.Workspace.csproj" />
+    <ProjectReference Include="..\..\app\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\app\Harvest\Shopee.Workspace\Shopee.Workspace.csproj" />
   </ItemGroup>
 
+  <!-- Gốc dữ liệu = %AppData%\ShopeeBackend\Workspace (knob đọc bởi SuitePaths.IsWorkspaceRoot). KHÔNG đặt ở Directory.Build.props:
+       mất knob âm thầm = dữ liệu Harvest/Product Man "biến mất". Gỡ ở GĐ5 (chuyển dữ liệu sang %AppData%\ShopeeSuite). -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" />
+  </ItemGroup>
 </Project>

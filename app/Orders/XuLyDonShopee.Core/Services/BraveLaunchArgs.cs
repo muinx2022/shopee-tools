@@ -196,12 +196,11 @@ public static class BraveLaunchArgs
     /// <summary>
     /// Phân giải thư mục extension <b>Product Man</b> ("Shopee Seller Sync") — nạp THÊM vào Brave của cầu nối để người
     /// dùng bấm "Đồng bộ SP". Đi từ thư mục exe ngược lên: ở mỗi cấp thử <c>extensions/shopee-seller-sync</c> (bản Suite
-    /// chép cạnh app) rồi <c>workspace/extensions/shopee-seller-sync</c> (chạy từ repo). Không thấy → <c>null</c> (cầu
+    /// chép cạnh app) rồi <c>extensions/shopee-seller-sync</c> ở gốc repo (chạy từ repo). Không thấy → <c>null</c> (cầu
     /// nối mở Brave chỉ với <c>shopee-orders</c> như cũ).
     /// </summary>
     public static string? ResolveProductManExtension()
-        => ResolveExtensionByName("shopee-seller-sync", AppContext.BaseDirectory,
-            "extensions", Path.Combine("workspace", "extensions"));
+        => ResolveExtensionByName("shopee-seller-sync", AppContext.BaseDirectory, "extensions");
 
     /// <summary>Đi từ <paramref name="startDir"/> ngược lên các cấp cha; ở mỗi cấp thử lần lượt từng thư mục gốc
     /// <paramref name="goc"/> và trả về đường dẫn tuyệt đối <c>&lt;cấp&gt;/&lt;gốc&gt;/&lt;name&gt;</c> đầu tiên có

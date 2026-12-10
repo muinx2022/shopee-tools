@@ -38,7 +38,7 @@
        ⚠ KHÔNG dựng ShellViewModel trong test — ctor của nó khởi động trọn bộ module + database THẬT của người
        dùng. Chỉ gọi các factory `internal static` đã tách sẵn. -->
   <ItemGroup>
-    <ProjectReference Include="..\Shopee.Suite\Shopee.Suite.csproj" />
+    <ProjectReference Include="..\..\app\Shopee.App\Shopee.App.csproj" />
   </ItemGroup>
 
 </Project>

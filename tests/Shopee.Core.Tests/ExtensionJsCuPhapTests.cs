@@ -22,20 +22,20 @@ public class ExtensionJsCuPhapTests
     /// đường dẫn repo hỏng ⇒ danh sách rỗng ⇒ vòng lặp không chạy ⇒ xanh giả. Cây hiện có ~40 file.</summary>
     private const int SoFileJsToiThieu = 20;
 
-    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeSuite.sln</c> + <c>extensions/</c>).</summary>
+    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeTools.sln</c> + <c>extensions/</c>).</summary>
     private static string ThuMucExtensions()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             var ext = Path.Combine(dir.FullName, "extensions");
-            if (File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln")) && Directory.Exists(ext))
+            if (File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")) && Directory.Exists(ext))
             {
                 return ext;
             }
         }
 
         throw new DirectoryNotFoundException(
-            $"Không tìm thấy gốc repo (ShopeeSuite.sln + extensions/) từ {AppContext.BaseDirectory}");
+            $"Không tìm thấy gốc repo (ShopeeTools.sln + extensions/) từ {AppContext.BaseDirectory}");
     }
 
     private static IReadOnlyList<string> MoiFileJs() =>

@@ -166,8 +166,6 @@ public sealed class HarvestLocalMediaTests : IDisposable
         {
             var candidate = Path.Combine(dir.FullName, relative);
             if (File.Exists(candidate)) return candidate;
-            candidate = Path.Combine(dir.FullName, "workspace", relative);
-            if (File.Exists(candidate)) return candidate;
             dir = dir.Parent;
         }
         throw new FileNotFoundException(relative);
@@ -177,7 +175,7 @@ public sealed class HarvestLocalMediaTests : IDisposable
     public void ManCaiDat_CoNhomLuuAnhVideoTrenMay_NamSauKetNoiHub_DuLieuBinding()
     {
         Assert.NotNull(typeof(HarvestSettingsViewModel).GetProperty(nameof(HarvestSettingsViewModel.LocalMedia)));
-        var xaml = File.ReadAllText(SourceFile(Path.Combine("src", "Shopee.Workspace", "Modules", "Harvest", "HarvestSettingsView.xaml")));
+        var xaml = File.ReadAllText(SourceFile(Path.Combine("app", "Harvest", "Shopee.Workspace", "Modules", "Harvest", "HarvestSettingsView.xaml")));
         var hub = xaml.IndexOf("x:Name=\"HubGroup\"", StringComparison.Ordinal);
         var media = xaml.IndexOf("Lưu ảnh &amp; video trên máy", StringComparison.Ordinal);
         var perf = xaml.IndexOf("Text=\"Hiệu năng\"", StringComparison.Ordinal);
@@ -189,7 +187,7 @@ public sealed class HarvestLocalMediaTests : IDisposable
     [Fact]
     public void ManLayDuLieu_HienDongAnhVideoTrenMay_KhongConChuKhoAnhHub()
     {
-        var xaml = File.ReadAllText(SourceFile(Path.Combine("src", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml")));
+        var xaml = File.ReadAllText(SourceFile(Path.Combine("app", "Harvest", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml")));
         Assert.Contains("{Binding MediaLine}", xaml);
         Assert.Contains("{Binding MediaLowDisk}", xaml);
         foreach (var gone in new[] { "SourcePushed", "SourceMissing", "SourceHubFull", "kho ảnh gốc Hub", "Hub hết chỗ" })

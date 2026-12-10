@@ -563,7 +563,7 @@ public class DongBoSanPhamLuatTests
     private static string GocRepo()
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
-        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeSuite.sln")))
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln")))
         {
             d = d.Parent;
         }

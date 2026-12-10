@@ -27,13 +27,13 @@ public class FlashSaleDoDomTests
     private const string FileFlash = "flow-flashsale.js";
     private const string FileKm = "flow-km.js";
 
-    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeSuite.sln</c> + <c>extensions/</c>).</summary>
+    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeTools.sln</c> + <c>extensions/</c>).</summary>
     internal static string DuongFile(string ten)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             var f = Path.Combine(dir.FullName, "extensions", "shopee-orders", ten);
-            if (File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln")) && File.Exists(f))
+            if (File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")) && File.Exists(f))
             {
                 return f;
             }

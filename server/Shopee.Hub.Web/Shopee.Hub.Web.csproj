@@ -25,37 +25,37 @@
 
   <!-- ── Nguồn dùng chung được LINK (file gốc nằm trong suite\Shopee.Core và orders\XuLyDonShopee.Core) ── -->
   <ItemGroup>
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\HubDtos.cs" Link="Shared\Coordination\HubDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\HubDtos.cs" Link="Shared\Coordination\HubDtos.cs" />
     <!-- Suất làm việc (workspace / đơn hàng) + quy ước suy diễn cho client CŨ — hub & client PHẢI cùng một luật. -->
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\MachineSlots.cs" Link="Shared\Coordination\MachineSlots.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\HubDefaults.cs" Link="Shared\Coordination\HubDefaults.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\HubRoutes.cs" Link="Shared\Coordination\HubRoutes.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\MachineSlots.cs" Link="Shared\Coordination\MachineSlots.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\HubDefaults.cs" Link="Shared\Coordination\HubDefaults.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\HubRoutes.cs" Link="Shared\Coordination\HubRoutes.cs" />
     <!-- LUẬT GỘP hồ sơ KM + quy ước múi giờ UTC↔local. BẮT BUỘC dùng chung: hub gộp lúc client đẩy lên, client
          gộp lúc kéo về — hai bản luật trôi lệch nghĩa là chạy KM trùng hoặc nuốt cấu hình người dùng vừa sửa,
          cả hai đều IM LẶNG. Thuần BCL. -->
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\KmHoSoGop.cs" Link="Shared\Coordination\KmHoSoGop.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\ProductDtos.cs" Link="Shared\Coordination\ProductDtos.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\HarvestedProductDtos.cs" Link="Shared\Coordination\HarvestedProductDtos.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\SourceImageDtos.cs" Link="Shared\Coordination\SourceImageDtos.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\SellerShopDtos.cs" Link="Shared\Coordination\SellerShopDtos.cs" />
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\OrderDtos.cs" Link="Shared\Coordination\OrderDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\KmHoSoGop.cs" Link="Shared\Coordination\KmHoSoGop.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\ProductDtos.cs" Link="Shared\Coordination\ProductDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\HarvestedProductDtos.cs" Link="Shared\Coordination\HarvestedProductDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\SourceImageDtos.cs" Link="Shared\Coordination\SourceImageDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\SellerShopDtos.cs" Link="Shared\Coordination\SellerShopDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\OrderDtos.cs" Link="Shared\Coordination\OrderDtos.cs" />
     <!-- DTO ĐỌC đơn về client (GET /api/orders + /api/shops) — màn "Đơn toàn hệ thống" đọc THẲNG từ hub. -->
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\HubOrderDtos.cs" Link="Shared\Coordination\HubOrderDtos.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\HubOrderDtos.cs" Link="Shared\Coordination\HubOrderDtos.cs" />
     <!-- Cấu hình dùng chung của module Đơn hàng (khối GSheet) — hub là nguồn sự thật, client kéo/đẩy qua /orders-config. -->
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\OrdersSharedConfig.cs" Link="Shared\Coordination\OrdersSharedConfig.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\OrdersSharedConfig.cs" Link="Shared\Coordination\OrdersSharedConfig.cs" />
     <!-- Báo "đơn mới" về Slack/Discord/Telegram: helper thuần BCL + POCO đơn — LINK từ module đơn Shopee,
          KHÔNG sửa 2 file gốc (OrderNotifyService cần type SyncedOrder nên link cả hai). -->
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Services\OrderNotifyService.cs" Link="Shared\Notify\OrderNotifyService.cs" />
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Models\SyncedOrder.cs" Link="Shared\Notify\SyncedOrder.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Services\OrderNotifyService.cs" Link="Shared\Notify\OrderNotifyService.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Models\SyncedOrder.cs" Link="Shared\Notify\SyncedOrder.cs" />
     <!-- Luật đồng bộ GSheet (validate URL + quyết định áp bản hub) — LINK để trang /config/orders validate
          ĐÚNG CÙNG luật với client, khỏi hub nhận URL mà client từ chối. Thuần BCL. -->
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Services\GsheetConfigSync.cs" Link="Shared\Notify\GsheetConfigSync.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Services\GsheetConfigSync.cs" Link="Shared\Notify\GsheetConfigSync.cs" />
     <!-- Tách cột "Phân loại" từ items_json — LINK để trang /orders của hub hiện ĐÚNG CÙNG luật với màn Đơn hàng
          của app và với payload Google Sheet (hai nơi tự tính riêng là lệch). Thuần BCL. -->
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Services\PhanLoaiExtractor.cs" Link="Shared\Notify\PhanLoaiExtractor.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Services\PhanLoaiExtractor.cs" Link="Shared\Notify\PhanLoaiExtractor.cs" />
     <!-- Chọn items_json giàu hơn khi upsert — LINK để hub không cho bản nghèo (trang danh sách) đè bản giàu
          (trang chi tiết). SanPhamDonParser phụ thuộc ShopeeShippingNav.ParseVndAmount (thuần BCL). -->
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Services\SanPhamDonParser.cs" Link="Shared\Notify\SanPhamDonParser.cs" />
-    <Compile Include="..\..\orders\XuLyDonShopee.Core\Services\ShopeeShippingNav.cs" Link="Shared\Notify\ShopeeShippingNav.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Services\SanPhamDonParser.cs" Link="Shared\Notify\SanPhamDonParser.cs" />
+    <Compile Include="..\..\app\Orders\XuLyDonShopee.Core\Services\ShopeeShippingNav.cs" Link="Shared\Notify\ShopeeShippingNav.cs" />
   </ItemGroup>
 </Project>

@@ -24,13 +24,13 @@ public class EdsONgayHopLeTests
 {
     private const string TenHamCaiLuat = "pageCaiLuatONgayEds";
 
-    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeSuite.sln</c> + <c>extensions/</c>).</summary>
+    /// <summary>Đi từ thư mục chạy test ngược lên tìm gốc repo (có <c>ShopeeTools.sln</c> + <c>extensions/</c>).</summary>
     private static string FileFlowKm()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             var f = Path.Combine(dir.FullName, "extensions", "shopee-orders", "flow-km.js");
-            if (File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln")) && File.Exists(f))
+            if (File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")) && File.Exists(f))
             {
                 return f;
             }

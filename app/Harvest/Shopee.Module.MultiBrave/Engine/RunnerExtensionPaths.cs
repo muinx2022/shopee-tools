@@ -45,7 +45,7 @@ internal static class RunnerExtensionPaths
         while (dir is not null)
         {
             // Mốc repo root = file solution (Python đã bỏ nên không dùng api/main.py nữa).
-            if (File.Exists(Path.Combine(dir.FullName, "ShopeeWorkspace.sln")))
+            if (File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")))
                 return dir.FullName;
             dir = dir.Parent;
         }

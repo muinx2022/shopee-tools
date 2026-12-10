@@ -2,7 +2,7 @@
 // - mọi file .js parse được (module: `node --input-type=module --check`, script thường: vm.Script) — một lỗi cú pháp là service worker chết ngay lúc nạp;
 // - import tương đối trỏ tới file có thật và tên import có export tương ứng;
 // - manifest trỏ tới file có thật, hook khai đúng world/run_at; không còn dấu vết app cũ / tên extension cũ.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

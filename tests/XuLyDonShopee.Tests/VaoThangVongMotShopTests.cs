@@ -487,7 +487,7 @@ public class VaoThangVongMotShopTests
     {
         // Mốc C# nhận diện PHẢI nằm trong câu lỗi thật của extension (đổi một bên là gãy câm — closeShopTab quay lại bị nuốt thành PickerHong).
         var d = new DirectoryInfo(AppContext.BaseDirectory);
-        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeSuite.sln"))) { d = d.Parent; }
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln"))) { d = d.Parent; }
         var js = File.ReadAllText(Path.Combine(d!.FullName, "extensions", "shopee-orders", "flow-shop.js"));
         Assert.Contains(OrdersBridgeChannel.MocLoiKhacShopKhiDongTab, js, StringComparison.Ordinal);
     }

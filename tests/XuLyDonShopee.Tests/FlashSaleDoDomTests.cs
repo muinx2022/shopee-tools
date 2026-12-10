@@ -222,12 +222,12 @@ public class FlashSaleDoDomTests
     private static string DocXaml()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln")))
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln")))
         {
             dir = dir.Parent;
         }
         Assert.NotNull(dir);
-        var duong = Path.Combine(dir!.FullName, "orders", "XuLyDonShopee.App", "Views", "AccountsView.xaml");
+        var duong = Path.Combine(dir!.FullName, "app", "Orders", "XuLyDonShopee.App", "Views", "AccountsView.xaml");
         Assert.True(File.Exists(duong), "không thấy AccountsView.xaml ở " + duong);
         return File.ReadAllText(duong);
     }

@@ -1,6 +1,6 @@
 // GĐ7: pushCaptured (làm sạch → mục Hub → gửi → hàng đợi) + outcomeOf (trạng thái hộp nổi) — fetch / hàng đợi giả,
 // JSON là fixture get_pc THẬT (có dữ liệu riêng tư chèn thêm để soi việc cắt).
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

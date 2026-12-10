@@ -16,7 +16,7 @@
     <StartupObject>Shopee.Workspace.Program</StartupObject>
     <!-- DPI PerMonitorV2 — WPF chỉ nhận qua manifest. -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\..\assets\app-icon.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\..\assets\workspace-app-icon.ico</ApplicationIcon>
     <!-- WFAC010: analyzer WinForms đòi bỏ dpiAware khỏi manifest và dùng Application.SetHighDpiMode.
          Ở đây KHÔNG có app WinForms nào chạy — WPF bắt buộc khai PerMonitorV2 trong manifest. -->
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
@@ -38,12 +38,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Resource Include="..\..\assets\app-icon.ico" Link="Assets\app-icon.ico" />
-    <Resource Include="..\..\assets\harvest-icon.ico" Link="Assets\harvest-icon.ico" />
+    <Resource Include="..\..\..\assets\workspace-app-icon.ico" Link="Assets\app-icon.ico" />
+    <Resource Include="..\..\..\assets\harvest-icon.ico" Link="Assets\harvest-icon.ico" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\Shopee.Core\Shopee.Core.csproj" />
     <ProjectReference Include="..\Shopee.Module.CheckAccount\Shopee.Module.CheckAccount.csproj" />
     <ProjectReference Include="..\Shopee.Module.MultiBrave\Shopee.Module.MultiBrave.csproj" />
   </ItemGroup>

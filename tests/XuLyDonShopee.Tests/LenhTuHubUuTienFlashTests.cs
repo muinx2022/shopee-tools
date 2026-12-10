@@ -361,7 +361,7 @@ public class LenhTuHubUuTienFlashTests
     public void NhipTuDong_GoiKmTruocComboTruocFlash()
     {
         var nguon = CatVung(
-            NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.KetQua.cs"),
+            NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.KetQua.cs"),
             "internal async Task ChayNhipLichKmAsync", "catch (System.OperationCanceledException)");
 
         var iFlash = nguon.IndexOf("await NhipLichFlashAsync(", StringComparison.Ordinal);
@@ -540,7 +540,7 @@ public class LenhTuHubUuTienFlashTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln"))) { continue; }
+            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) { continue; }
             var f = Path.Combine(new[] { dir.FullName }.Concat(duong).ToArray());
             if (File.Exists(f)) { return File.ReadAllText(f); }
         }

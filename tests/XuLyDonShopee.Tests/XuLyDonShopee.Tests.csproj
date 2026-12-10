@@ -37,17 +37,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\XuLyDonShopee.Core\XuLyDonShopee.Core.csproj" />
-    <ProjectReference Include="..\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
+    <ProjectReference Include="..\..\app\Orders\XuLyDonShopee.Core\XuLyDonShopee.Core.csproj" />
+    <ProjectReference Include="..\..\app\Orders\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
   </ItemGroup>
 
   <!-- Nguồn dùng chung được LINK (khuôn của Shopee.Hub.Web.csproj) — KHÔNG tham chiếu cả Shopee.Core (kéo theo
        Playwright/WMI). MachineSlots là luật SUẤT LÀM VIỆC dùng chung hub↔client, thuần BCL. -->
   <ItemGroup>
-    <Compile Include="..\..\suite\Shopee.Core\Coordination\MachineSlots.cs" Link="Shared\Coordination\MachineSlots.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Coordination\MachineSlots.cs" Link="Shared\Coordination\MachineSlots.cs" />
     <!-- Luật nhận diện key proxy chết: ProxyFailure thuần BCL.
          Bắt nhầm lỗi proxy lẻ thành lỗi toàn cục sẽ giết oan job đang chạy → phải có test cả ca âm tính. -->
-    <Compile Include="..\..\suite\Shopee.Core\Proxy\ProxyFailure.cs" Link="Shared\Proxy\ProxyFailure.cs" />
+    <Compile Include="..\..\app\Shopee.Core\Proxy\ProxyFailure.cs" Link="Shared\Proxy\ProxyFailure.cs" />
   </ItemGroup>
 
 </Project>

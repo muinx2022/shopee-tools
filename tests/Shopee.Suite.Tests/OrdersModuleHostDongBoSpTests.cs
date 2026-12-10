@@ -174,7 +174,7 @@ public class OrdersModuleHostDongBoSpTests : IDisposable
     {
         // Đối chiếu TÊN TRƯỜNG với chính nguồn JS (không tin bản chép tay): buildParts của hub-client.js và item của normalizeProduct trong sync-core.js.
         var goc = TimWorkspace();
-        if (goc is null) { return; }   // máy chỉ có suite/: bỏ qua (test dây trên vẫn chạy)
+        if (goc is null) { return; }   // không thấy gốc repo: bỏ qua (test dây trên vẫn chạy)
         var hubJs = File.ReadAllText(Path.Combine(goc, "extensions", "shopee-seller-sync", "hub-client.js"));
         var a = hubJs.IndexOf("export function buildParts", StringComparison.Ordinal);
         var b = hubJs.IndexOf("export async function pushSnapshot", StringComparison.Ordinal);
@@ -581,20 +581,14 @@ public class OrdersModuleHostDongBoSpTests : IDisposable
         Assert.Null(cu.DaBoQua);
     }
 
+    /// <summary>Gốc repo (nơi có <c>extensions/shopee-seller-sync</c>) — đi ngược từ thư mục chạy test; không thấy → null.</summary>
     private static string? TimWorkspace()
     {
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
         {
-            var ws = Path.Combine(d.FullName, "workspace");
-            if (Directory.Exists(Path.Combine(ws, "extensions", "shopee-seller-sync")))
+            if (Directory.Exists(Path.Combine(d.FullName, "extensions", "shopee-seller-sync")))
             {
-                return ws;
-            }
-
-            var cha = Path.Combine(d.Parent?.FullName ?? string.Empty, "workspace");
-            if (d.Parent is not null && Directory.Exists(Path.Combine(cha, "extensions", "shopee-seller-sync")))
-            {
-                return cha;
+                return d.FullName;
             }
         }
 

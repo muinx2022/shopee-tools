@@ -56,30 +56,30 @@ public class NapProductManTests : IDisposable
     // ══════════════════════════════════════ 1. Resolver ══════════════════════════════════════
 
     [Fact]
-    public void Resolver_TimCanhApp_TruocRoiToiWorkspace_KhongThayThiNull()
+    public void Resolver_TimCanhApp_TruocRoiToiGocRepo_KhongThayThiNull()
     {
         var goc = Path.Combine(_goc, "repo");
-        var appDir = Path.Combine(goc, "suite", "orders", "bin");
+        var appDir = Path.Combine(goc, "app", "Orders", "bin");
         Directory.CreateDirectory(appDir);
 
         // Không có gì → null.
-        Assert.Null(BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions", Path.Combine("workspace", "extensions")));
+        Assert.Null(BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions"));
 
-        // Chỉ có trong workspace/ (cạnh suite/ trong monorepo — chạy từ repo) → thấy.
-        var ws = Path.Combine(goc, "workspace", "extensions", "shopee-seller-sync");
+        // Chỉ có ở extensions/ của gốc repo (chạy từ repo) → thấy.
+        var ws = Path.Combine(goc, "extensions", "shopee-seller-sync");
         Directory.CreateDirectory(ws);
         File.WriteAllText(Path.Combine(ws, "manifest.json"), "{}");
-        Assert.Equal(ws, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions", Path.Combine("workspace", "extensions")));
+        Assert.Equal(ws, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions"));
 
         // Có cả bản CẠNH APP (bản Suite chép ra) → bản cạnh app thắng (gần exe hơn).
         var canhApp = Path.Combine(appDir, "extensions", "shopee-seller-sync");
         Directory.CreateDirectory(canhApp);
         File.WriteAllText(Path.Combine(canhApp, "manifest.json"), "{}");
-        Assert.Equal(canhApp, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions", Path.Combine("workspace", "extensions")));
+        Assert.Equal(canhApp, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions"));
 
         // Thư mục có tên đúng nhưng KHÔNG có manifest.json thì không tính.
         File.Delete(Path.Combine(canhApp, "manifest.json"));
-        Assert.Equal(ws, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions", Path.Combine("workspace", "extensions")));
+        Assert.Equal(ws, BraveLaunchArgs.ResolveExtensionByName("shopee-seller-sync", appDir, "extensions"));
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class NapProductManTests : IDisposable
     [Fact]
     public void Resolver_TrongRepoThat_ThayExtensionProductMan()
     {
-        // Chạy từ thư mục build của Tests (nằm trong repo): đi ngược lên phải gặp workspace/extensions/shopee-seller-sync.
+        // Chạy từ thư mục build của Tests (nằm trong repo): đi ngược lên phải gặp extensions/shopee-seller-sync.
         var thay = BraveLaunchArgs.ResolveProductManExtension();
         Assert.NotNull(thay);
         var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(thay!, "manifest.json")));

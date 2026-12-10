@@ -5,7 +5,7 @@ using Shopee.Core.Infrastructure;
 namespace Shopee.Upload;
 
 /// <summary>
-/// Chặn chạy 2 bản <c>ShopeeUpload.exe</c> trên cùng kho dữ liệu (cùng khuôn <c>HarvestSingleInstance</c> của app Harvest, mutex tên
+/// Chặn chạy 2 bản <c>ShopeeProductMan.exe</c> (trước đây ShopeeUpload.exe) trên cùng kho dữ liệu (cùng khuôn <c>HarvestSingleInstance</c> của app Harvest, mutex tên
 /// RIÊNG nên không đụng Harvest/Scrape/Update). Gắn với thư mục dữ liệu nên user Windows khác (AppData khác) không bị chặn oan.
 /// </summary>
 public static class UploadSingleInstance

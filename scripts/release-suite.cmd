@@ -5,7 +5,7 @@ REM  Chay o MAY DEV. Thay cho publish-suite.cmd khi muon RA BAN MOI cho fleet tu
 REM  Bump phien ban: sua version.txt (vd 1.0.0 -> 1.0.1) roi chay script nay.
 REM ═══════════════════════════════════════════════════════════════════════════════════════════
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 if exist "%LOCALAPPDATA%\Microsoft\dotnet" set "PATH=%LOCALAPPDATA%\Microsoft\dotnet;%PATH%"
 
 REM ── KIEM LOI: dung "|| goto :fail", TUYET DOI KHONG dung "if errorlevel 1" ────────────────────
@@ -47,9 +47,9 @@ goto :bo_qua_kiem_push
 echo [canh bao] Khong kiem duoc git ^(khong phai repo?^) -^> bo qua buoc chan tag-dong-nham-commit.
 :bo_qua_kiem_push
 
-REM 0) Ban copy shared\ cua 3 extension phai con khop extensions\shared\ (nguon chuan). Lech -> DUNG,
+REM 0) Ban copy shared\ cua cac extension phai con khop extensions\shared\ (nguon chuan). Lech -> DUNG,
 REM    vi extension nap thang tu thu muc cua no nen ban dong goi se chay code cu.
-set STAGE=kiem ban copy shared\ cua 3 extension
+set STAGE=kiem ban copy shared\ cua cac extension
 call extensions\sync-shared.cmd --check || goto :fail
 
 REM 1) Keo ban cu ve de tao DELTA (repo public -> khong can token). Lan dau chua co -> di tiep,
@@ -64,7 +64,7 @@ set STAGE=don thu muc publish
 if exist "%PUB%" rmdir /s /q "%PUB%"
 if exist "%PUB%" goto :fail
 set STAGE=publish (dotnet publish)
-dotnet publish suite\Shopee.Suite\Shopee.Suite.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -o "%PUB%" || goto :fail
+dotnet publish app\Shopee.App\Shopee.App.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -o "%PUB%" || goto :fail
 
 REM 3) Dong goi Velopack: Setup.exe + goi full + goi delta.
 REM    KY SO co dieu kien: co signing\trusted-signing.json -> ky qua Azure Trusted Signing (can `az login` truoc).

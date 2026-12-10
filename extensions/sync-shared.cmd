@@ -16,20 +16,13 @@ if /i "%~1"=="--check" set MODE=check
 set DRIFT=0
 
 REM  Bang phan phoi: extension nao dung module nao - them module moi thi them dong o day.
-call :one shopee-search util.js
-call :one shopee-search ws-bridge.js
-call :one shopee-search tab-wait.js
-call :one shopee-search net-detect.js
-call :one shopee-scrape util.js
-call :one shopee-scrape tab-wait.js
-call :one shopee-scrape net-detect.js
 call :one shopee-orders util.js
 call :one shopee-orders ws-bridge.js
 call :one shopee-orders tab-wait.js
 call :one shopee-orders dbg-input.js
 
 if "%MODE%"=="check" goto :verdict
-echo [sync-shared] Da chep xong shared\ cho 3 extension.
+echo [sync-shared] Da chep xong shared\ cho extension.
 goto :eof
 
 :verdict

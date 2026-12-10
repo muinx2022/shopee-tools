@@ -833,7 +833,7 @@ public sealed partial class HarvestMediaPushTests : IDisposable
     [Fact]
     public void ManHarvest_CoNutDayMedia_DungDay_OTuDay_DongTienDo()
     {
-        var xaml = File.ReadAllText(SourceFile("src", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml"));
+        var xaml = File.ReadAllText(SourceFile("app", "Harvest", "Shopee.Workspace", "Modules", "Harvest", "HarvestView.xaml"));
         foreach (var binding in new[] { "{Binding PushMediaCommand}", "{Binding StopPushCommand}", "{Binding AutoPushMedia}", "{Binding PushOnlyChecked}",
                      "{Binding PushRecheckAll}", "{Binding PushLine}", "{Binding PushNote}", "{Binding HubSpaceLine}" })
             Assert.Contains(binding, xaml);

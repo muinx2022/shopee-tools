@@ -11,7 +11,7 @@
     <Version>1.0.0</Version>
     <StartupObject>Shopee.Harvest.Program</StartupObject>
     <ApplicationManifest>..\Shopee.Workspace\app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\..\assets\harvest-icon.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\..\assets\harvest-icon.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
   </PropertyGroup>
 
@@ -23,8 +23,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Resource Include="..\..\assets\harvest-icon.ico" Link="Assets\app-icon.ico" />
-    <Resource Include="..\..\assets\harvest-icon.ico" Link="Assets\harvest-icon.ico" />
+    <Resource Include="..\..\..\assets\harvest-icon.ico" Link="Assets\app-icon.ico" />
+    <Resource Include="..\..\..\assets\harvest-icon.ico" Link="Assets\harvest-icon.ico" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,7 +33,7 @@
 
   <!-- 📦 Gói kèm extension shopee-harvest vào output khi build/publish (app Harvest KHÔNG nạp shopee-scrape) 📦 -->
   <PropertyGroup>
-    <RepoRoot>$(MSBuildProjectDirectory)\..\..</RepoRoot>
+    <RepoRoot>$(MSBuildProjectDirectory)\..\..\..</RepoRoot>
   </PropertyGroup>
   <ItemGroup>
     <HarvestExtFiles Include="$(RepoRoot)\extensions\shopee-harvest\**\*" Exclude="$(RepoRoot)\extensions\shopee-harvest\tests\**" />
@@ -44,4 +44,10 @@
   <Target Name="BundleHarvestAssetsPublish" AfterTargets="Publish">
     <Copy SourceFiles="@(HarvestExtFiles)" DestinationFiles="@(HarvestExtFiles->'$(PublishDir)extensions\shopee-harvest\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
+
+  <!-- Gốc dữ liệu = %AppData%\ShopeeBackend\Workspace (knob đọc bởi SuitePaths.IsWorkspaceRoot). KHÔNG đặt ở Directory.Build.props:
+       mất knob âm thầm = dữ liệu Harvest/Product Man "biến mất". Gỡ ở GĐ5 (chuyển dữ liệu sang %AppData%\ShopeeSuite). -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" />
+  </ItemGroup>
 </Project>

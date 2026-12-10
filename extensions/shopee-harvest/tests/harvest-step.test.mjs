@@ -1,6 +1,6 @@
 // Chạy THẬT background.js với chrome.* giả + đồng hồ ảo, để soi luồng __launcherExecuteHarvestStep và shape
 // object trả về (C# đọc các trường này). Không thay được chốt chặn chạy tay trên Brave — chỉ bắt lỗi logic/shape.
-// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
+// Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 

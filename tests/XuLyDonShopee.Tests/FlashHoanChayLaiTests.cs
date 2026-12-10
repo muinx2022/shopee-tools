@@ -536,8 +536,8 @@ public class FlashHoanChayLaiTests
     [Fact]
     public void BaDuongDung_DeuGoiLuotHuy()
     {
-        var phien = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
-        var vm = NguonFile("orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.cs");
+        var phien = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.Phien.cs");
+        var vm = NguonFile("app", "Orders", "XuLyDonShopee.App", "ViewModels", "AccountsViewModel.cs");
 
         var stopAll = CatVung(phien, "private async Task StopAllAsync()", "/// <summary>Câu báo đã đóng cửa sổ");
         Assert.Contains("HuyLuotHoanChayLaiCheckDon(", stopAll);
@@ -659,7 +659,7 @@ public class FlashHoanChayLaiTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeSuite.sln"))) { continue; }
+            if (!File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) { continue; }
             var f = Path.Combine(new[] { dir.FullName }.Concat(duong).ToArray());
             if (File.Exists(f)) { return File.ReadAllText(f); }
         }

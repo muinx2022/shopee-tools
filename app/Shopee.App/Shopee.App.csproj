@@ -45,17 +45,15 @@
   <ItemGroup>
     <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
     <!-- Module "Xử lý đơn Shopee" (phase 1b): app đơn hàng nay là thư viện, shell nạp MainViewModel qua OrdersModuleHost. -->
-    <ProjectReference Include="..\..\orders\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
+    <ProjectReference Include="..\Orders\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
   </ItemGroup>
 
   <!-- ════ Gói kèm extension vào output để app tự chứa (chạy máy khác không cần repo) ════ -->
   <PropertyGroup>
     <RepoRoot>$(MSBuildProjectDirectory)\..\..</RepoRoot>
-    <!-- Extension Product Man ("Shopee Seller Sync") nằm ở workspace/ (cạnh suite/ trong monorepo), KHÔNG trong
-         suite/extensions. Cầu nối check đơn nạp THÊM nó vào Brave của mình; chép cạnh app để bản phát hành có
-         (app tìm cạnh app trước, rồi tới repo). Checkout chỉ có suite/ (không có workspace/) thì item rỗng, Copy
-         không làm gì, app chạy như cũ. -->
-    <SellerSyncDir>$([System.IO.Path]::GetFullPath('$(RepoRoot)\..\workspace\extensions\shopee-seller-sync'))</SellerSyncDir>
+    <!-- Extension Product Man ("Shopee Seller Sync") nằm ở extensions/shopee-seller-sync. Cầu nối check đơn nạp
+         THÊM nó vào Brave của mình; chép cạnh app để bản phát hành có (app tìm cạnh app trước, rồi tới repo). -->
+    <SellerSyncDir>$([System.IO.Path]::GetFullPath('$(RepoRoot)\extensions\shopee-seller-sync'))</SellerSyncDir>
   </PropertyGroup>
   <ItemGroup>
     <OrdersExtFiles Include="$(RepoRoot)\extensions\shopee-orders\**\*" />

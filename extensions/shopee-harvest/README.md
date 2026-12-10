@@ -74,7 +74,7 @@ không lưu ảnh / video.
 
 ## Cho người phát triển
 
-- Test: `node --test "extensions/shopee-harvest/tests/*.test.mjs"` (chạy từ thư mục `workspace/`).
+- Test: `node --test "extensions/shopee-harvest/tests/*.test.mjs"` (chạy từ gốc repo).
 - Lệnh `fetchSourceImage` phải có CẢ ở bảng handler trong `background.js` LẪN `BuildServiceWorkerMethodExpression` của app (test `HarvestModeEngineTests` đối chiếu).
 - `pdp-clean.js` là bản JS của `Shopee.Core/Harvest/HarvestPayloadCleaner.cs` + `ShopeePdpParser.cs` — phải ra **giống
   hệt** (cùng JSON sạch, cùng `raw_hash`). Cả hai bên đối chiếu file `tests/Shopee.Core.Tests/Fixtures/pdp-clean/expected.json`.

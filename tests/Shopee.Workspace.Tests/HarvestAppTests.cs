@@ -409,7 +409,7 @@ public sealed class HarvestAppTests
     [Fact]
     public void NoiDay_JobHarvest_ChiChayTrongDai_CungHamThuDaiVoiManDem()
     {
-        var job = Src(Path.Combine("src", "Shopee.Workspace", "Modules", "Scrape", "ScrapeViewModel.Harvest.cs"));
+        var job = Src(Path.Combine("app", "Harvest", "Shopee.Workspace", "Modules", "Scrape", "ScrapeViewModel.Harvest.cs"));
         var body = Between(job, "private async Task<HarvestSheetEnd> HarvestSheetBodyAsync", "catch (OperationCanceledException)");
         var restrict = body.IndexOf("range = HarvestRowRange.Restrict(range, job.FromRow, job.ToRow);", StringComparison.Ordinal);
         Assert.True(restrict >= 0, "job phải thu dải trước khi dựng tiến độ");
@@ -420,11 +420,11 @@ public sealed class HarvestAppTests
         Assert.Contains("DisplayRow: showRow", body);
         Assert.Contains("⚠ Dòng {showRow(row)} chưa lấy được", body);
         Assert.Contains("skipped.Take(20).Select(showRow)", body);
-        var loop = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
+        var loop = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
         Assert.Contains("options.Row(BlockStartRow(config, startRow)), options.Row(endRow.Value)", loop);   // "✓ Xong dòng a–b"
-        var runner = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "ScrapeRunner.cs"));
+        var runner = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "ScrapeRunner.cs"));
         Assert.Contains("SlotAssigned?.Invoke(key, spec.Label, $\"{R(from)}–{R(to)}\");", runner);          // cột "Dòng" bảng Tiến trình
-        var vm = Src(Path.Combine("src", "Shopee.Workspace", "Modules", "Harvest", "HarvestViewModel.cs"));
+        var vm = Src(Path.Combine("app", "Harvest", "Shopee.Workspace", "Modules", "Harvest", "HarvestViewModel.cs"));
         Assert.Contains("HarvestRowRange.Restrict(full, row.FromRow, row.ToRow)", vm);
         Assert.Contains("await Scrape.RunHarvestAsync(CheckedJobs(path, rows),", vm);
     }
@@ -506,7 +506,7 @@ public sealed class HarvestAppTests
     private static string Src(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ShopeeWorkspace.sln"))) dir = dir.Parent;
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) dir = dir.Parent;
         Assert.NotNull(dir);
         return File.ReadAllText(Path.Combine(dir!.FullName, relative));
     }
@@ -523,7 +523,7 @@ public sealed class HarvestAppTests
     [Fact]
     public void NoiDay_JobHarvest_DungLaiTuTapToanCucVaHub_GhiDoneLoi_KhongDungTienDoKhiHuySom()
     {
-        var job = Src(Path.Combine("src", "Shopee.Workspace", "Modules", "Scrape", "ScrapeViewModel.Harvest.cs"));
+        var job = Src(Path.Combine("app", "Harvest", "Shopee.Workspace", "Modules", "Scrape", "ScrapeViewModel.Harvest.cs"));
         var body = Between(job, "private async Task<HarvestSheetEnd> HarvestSheetBodyAsync", "catch (OperationCanceledException)");
         Assert.Contains("rt.Outbox.DoneKeys(HarvestPlanning.DoneSince(DateTimeOffset.UtcNow, settings.MaxAgeDays))", body);
         Assert.Contains("HarvestPlanning.AskHubAsync(rt.KnownQuery,", body);
@@ -543,9 +543,9 @@ public sealed class HarvestAppTests
     [Fact]
     public void NoiDay_Engine_GhiDoneTheoCoRecordDone_XaChuoiNotProduct()
     {
-        var proc = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRowProcessor.cs"));
+        var proc = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "Engine", "HarvestRowProcessor.cs"));
         Assert.Contains("_options.RecordDone);", Between(proc, "var harvested = new HarvestedItem(", "var saveError"));
-        var loop = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
+        var loop = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
         var flushLine = System.Text.RegularExpressions.Regex.Match(loop, @"^[ \t]+await processor\.FlushPendingNotProductAsync\(cancellationToken\)",
             System.Text.RegularExpressions.RegexOptions.Multiline);
         Assert.True(flushLine.Success, "phải GỌI (không comment) FlushPendingNotProductAsync");
@@ -556,14 +556,14 @@ public sealed class HarvestAppTests
     [Fact]
     public void NoiDay_HarvestDocLinkQuaBoDocRieng_KhongQuaScrapeWorkbookOpen()
     {
-        var loop = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
+        var loop = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
         Assert.Contains("HarvestWorkbookReader.TotalDataRowsAsync(workbookPath, sheet, ct)", loop);
         Assert.Contains("HarvestWorkbookReader.FetchLinksAsync(workbookPath, sheet, startRow, endRow, ct)", loop);
         Assert.Contains("endRow = useHubData", loop);
         Assert.Contains("var fetch = useHubData", loop);
         Assert.DoesNotContain("ScrapeWorkbook.FetchLinks(", loop);
         Assert.DoesNotContain("ScrapeWorkbook.TotalDataRows(", loop);
-        Assert.DoesNotContain("Thread.Sleep", Src(Path.Combine("src", "Shopee.Core", "Harvest", "HarvestWorkbookReader.cs")));
+        Assert.DoesNotContain("Thread.Sleep", Src(Path.Combine("app", "Shopee.Core", "Harvest", "HarvestWorkbookReader.cs")));
     }
 
     // ── Shell Harvest ──
@@ -1261,13 +1261,13 @@ public sealed class HarvestAppTests
     [Fact]
     public void NoiDay_HarvestChiDungClientHub_KhoCauHinhRieng()
     {
-        var app = Src(Path.Combine("src", "Shopee.Workspace", "App.xaml.cs"));
+        var app = Src(Path.Combine("app", "Harvest", "Shopee.Workspace", "App.xaml.cs"));
         var harvestStart = Between(app, "// Chặn bản thứ hai", "// Kiểm tra Brave");
         Assert.Contains("CoordinationRuntime.ClientOnly = true;", harvestStart);
         Assert.Contains("CoordinationRuntime.ClientStore = Modules.Harvest.HarvestHubPort.Store;", harvestStart);
         Assert.True(app.IndexOf("CoordinationRuntime.ClientStore = ", StringComparison.Ordinal)
                     < app.IndexOf("CoordinationRuntime.InitForCurrentMode();", StringComparison.Ordinal));
-        var rt = Src(Path.Combine("src", "Shopee.Core", "Coordination", "CoordinationRuntime.cs"));
+        var rt = Src(Path.Combine("app", "Shopee.Core", "Coordination", "CoordinationRuntime.cs"));
         Assert.Contains("InitClientOnlyFromConfig();", Between(rt, "public static void Init()", "if (!ClientOnly) InitOrdersSlot();"));   // ClientOnly: chỉ dựng client, bỏ suất đơn hàng
         Assert.Equal(Path.Combine(Shopee.Core.Infrastructure.SuitePaths.ModuleDir("harvest"), "hub-client.json"),
             Modules.Harvest.HarvestHubPort.Store.FilePath);

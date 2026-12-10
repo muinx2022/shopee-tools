@@ -35,13 +35,6 @@ while read -r ext file; do
     cp "$src" "$dst"
   fi
 done <<'MAP'
-shopee-search util.js
-shopee-search ws-bridge.js
-shopee-search tab-wait.js
-shopee-search net-detect.js
-shopee-scrape util.js
-shopee-scrape tab-wait.js
-shopee-scrape net-detect.js
 shopee-orders util.js
 shopee-orders ws-bridge.js
 shopee-orders tab-wait.js
@@ -55,5 +48,5 @@ if [ "$MODE" = "check" ]; then
   fi
   echo "[sync-shared] OK - các bản copy khớp extensions/shared/."
 else
-  echo "[sync-shared] Đã chép xong shared/ cho 3 extension."
+  echo "[sync-shared] Đã chép xong shared/ cho extension."
 fi
