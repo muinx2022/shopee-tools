@@ -5,6 +5,15 @@
              xmlns:c="clr-namespace:Shopee.Workspace.Controls"
              xmlns:b="clr-namespace:Shopee.Workspace.Behaviors"
              x:Name="Root">
+    <!-- Key của HarvestStyles (subtle, primary/danger/success...) PHẢI tra được ngay lúc InitializeComponent của view: StaticResource giải khi view chưa gắn vào cây,
+         nên KHÔNG thấy resource của HarvestTabView cha - view tự merge file styles của module. -->
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/ShopeeWorkspace;component/Themes/HarvestStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
     <!-- Port từ Modules/CheckAccount/CheckAccountView.axaml (bản Avalonia). Quy ước dịch: xem bảng đầu
          Themes/Theme.xaml. Ô log dùng behavior b:LogText.Source (nối dòng + tự cuộn), không xử lý ở code-behind. -->
     <Grid Margin="28,22,28,24">

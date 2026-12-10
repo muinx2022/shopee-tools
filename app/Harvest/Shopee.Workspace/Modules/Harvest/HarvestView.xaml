@@ -7,6 +7,10 @@
     <!-- Màn chính app Harvest: chọn file Excel → danh sách sheet (tick để chạy) → Chạy / Dừng; dưới là tiến trình + log.
          Không có tài khoản / shop đăng bán ở màn này ("shop" gửi Hub = tên sheet). -->
     <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/ShopeeWorkspace;component/Themes/HarvestStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
         <!-- Ô số: KHÔNG đặt Height cố định (theme TextBox có MinHeight 30 + Padding 9,4 → đặt Height nhỏ hơn là xén chữ). Rộng
              đủ 4 chữ số; chiều cao tự theo chữ. -->
         <Style x:Key="numBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource {x:Type TextBox}}">
@@ -59,6 +63,7 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <Grid Margin="18,14,18,14">

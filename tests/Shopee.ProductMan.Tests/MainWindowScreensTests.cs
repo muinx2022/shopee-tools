@@ -13,6 +13,37 @@ namespace Shopee.Upload.Tests;
 /// của nó.</summary>
 public sealed class MainWindowScreensTests
 {
+    /// <summary>Chốt chặn tab Product Man dựng được trong Suite: <see cref="ProductManTabView"/> (kể cả <see cref="ProductManView"/> lồng bên trong, đang ẩn) áp template + layout
+    /// trên Application THẬT của Suite không ném XamlParseException (thiếu key resource…). Xem thêm ProductManSuiteResourceTests (quét tĩnh key).</summary>
+    [Fact]
+    public void TabView_DungTrongSuite_KhongLoiXaml()
+    {
+        Exception? err = null;
+        var t = new Thread(() =>
+        {
+            try
+            {
+                TestHost.EnsureApp();
+                var tab = new ProductManTabView { DataContext = new ProductManTabViewModel(() => { }, () => { }) { BlockedMessage = "x" } };
+                var w = new Window { Content = tab, Width = 1500, Height = 940, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000 };
+                try
+                {
+                    w.Show();
+                    w.ApplyTemplate();
+                    w.Measure(new Size(1500, 940));
+                    w.Arrange(new Rect(0, 0, 1500, 940));
+                    w.UpdateLayout();
+                }
+                finally { w.Close(); }
+            }
+            catch (Exception ex) { err = ex; }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        if (err is not null) throw new AggregateException(err);
+    }
+
     private sealed class BindingErrors : TraceListener
     {
         public List<string> Lines { get; } = [];
@@ -479,19 +510,7 @@ public sealed class MainWindowScreensTests
 /// <summary>Chỗ dựng view Product Man thật trong một cửa sổ thử, với theme của Suite làm tài nguyên Application (đúng môi trường tab trong Suite).</summary>
 internal static class TestHost
 {
-    public static void EnsureApp()
-    {
-        // Test chạy trong testhost: pack://application:,,, phải trỏ về assembly của Suite (nơi có Themes/Theme.xaml).
-        typeof(Application).GetField("_resourceAssembly", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .SetValue(null, typeof(Shopee.Suite.ViewModels.ShellViewModel).Assembly);
-        var app = Application.Current ?? new Application();
-        if (!app.Resources.MergedDictionaries.Any())
-        {
-            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/ShopeeSuite;component/Themes/Theme.xaml") });
-            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/ShopeeSuite;component/Themes/Icons.xaml") });
-            app.Resources["BoolToVis"] = new BooleanToVisibilityConverter();
-        }
-    }
+    public static void EnsureApp() => Shopee.TestSupport.SuiteTestHost.EnsureApp();
 
     public static Window Make(MainViewModel vm) => new()
     {

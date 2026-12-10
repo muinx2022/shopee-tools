@@ -9,9 +9,6 @@ namespace Shopee.Suite;
 
 public partial class App : Application
 {
-    private static readonly string CrashLog =
-        Path.Combine(Path.GetTempPath(), "shopeesuite-crash.log");
-
     /// <summary>Hook đóng app chạy ĐÚNG MỘT LẦN (Closing của cửa sổ chính, Exit và SessionEnding đều gọi).</summary>
     private int _shutdownHooksRan;
 
@@ -20,11 +17,16 @@ public partial class App : Application
 
     private ShellViewModel? _shell;
 
-    /// <summary>Đang trong <see cref="HandleUiCallbackException"/> phía Notify. Lỗi của chính hộp thoại không mở hộp thoại thứ hai.</summary>
-    private static int _uiErrorDepth;
-
-    /// <summary>Shutdown do luồng vẽ chết — đúng một lần. Lần sau bỏ qua, không popup.</summary>
-    private static int _uiShutdownOnce;
+    /// <summary>Xử lý lỗi UI (reentrancy guard, chặn lặp, lỗi layout không popup) — xem <see cref="UiErrorHandler"/>.</summary>
+    private static readonly UiErrorHandler ErrorHandler = new(
+        CrashLog.Shared,
+        notify: (text, caption) => Dialogs.Notify(text, caption, DialogIcon.Error),
+        onLayoutFailure: OnLayoutFailure,
+        shutdown: _ =>
+        {
+            try { (Current as App)?.RunShutdownHooks(); } catch { }
+            Environment.Exit(0);
+        });
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -217,34 +219,17 @@ public partial class App : Application
         HandleUiCallbackException(e.Exception);
     }
 
-    private static void HandleUiCallbackException(Exception ex)
+    private static void HandleUiCallbackException(Exception ex) => ErrorHandler.Handle(ex);
+
+    /// <summary>Lỗi ném trong lượt layout: để cửa sổ chính thay tab hỏng bằng bảng báo lỗi (xếp hàng — không sửa cây hiển thị giữa lượt đo).</summary>
+    private static void OnLayoutFailure(Exception ex)
     {
-        var inHandler = System.Threading.Volatile.Read(ref _uiErrorDepth) != 0
-            || System.Threading.Volatile.Read(ref _uiShutdownOnce) != 0;
-        switch (UiErrorPolicy.Decide(ex, inHandler))
-        {
-            case UiErrorAction.Shutdown:
-                // Đúng một lần. Lần 0x88980406 sau (đang đóng) rơi vào đây rồi bỏ qua: không log thêm, không Shutdown, không popup.
-                if (System.Threading.Interlocked.Exchange(ref _uiShutdownOnce, 1) != 0) return;
-                TryLog("UiThread", ex);
-                try { (Current as App)?.RunShutdownHooks(); } catch { }
-                Environment.Exit(0);
-                return;
-            case UiErrorAction.Ignore:
-                TryLog("UiThread", ex);
-                return;
-            default:
-                TryLog("UiThread", ex);
-                // Bật TRƯỚC Notify, tắt trong finally — ShowDialog ném Win32 thì không mở hộp thoại thứ hai.
-                System.Threading.Interlocked.Increment(ref _uiErrorDepth);
-                try { Dialogs.Notify(Shopee.Core.Infrastructure.ErrorRedaction.Apply(ex.Message), "Lỗi", DialogIcon.Error); }   // Apply: che key/mật khẩu của module (Product Man) như exe cũ
-                finally { System.Threading.Interlocked.Decrement(ref _uiErrorDepth); }
-                return;
-        }
+        if (Current?.MainWindow is not MainWindow main) return;
+        Current.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Normal, new Action(() => main.RecoverFromLayoutFailure(ex)));
     }
 
     private static void TryLog(string source, Exception? ex)
     {
-        try { File.AppendAllText(CrashLog, $"=== {source} @ {DateTimeOffset.Now:o} ===\n{Shopee.Core.Infrastructure.ErrorRedaction.Apply(ex?.ToString())}\n\n"); } catch { }
+        CrashLog.Shared.Write(source, ex);
     }
 }

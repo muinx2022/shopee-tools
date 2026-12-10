@@ -31,5 +31,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\app\Shopee.Core\Shopee.Core.csproj" />
     <ProjectReference Include="..\..\app\Harvest\Shopee.Workspace\Shopee.Workspace.csproj" />
+    <!-- Theme + App.xaml của Suite: test giao diện chạy trên Application THẬT của Suite (bản lỗi key thiếu lọt vì trước đó test dùng theme riêng của Harvest). -->
+    <ProjectReference Include="..\..\app\Shopee.App\Shopee.App.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
 </Project>
