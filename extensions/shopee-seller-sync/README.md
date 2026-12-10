@@ -38,7 +38,11 @@ Ngoại lệ hết trang của Bản nháp: số bản nháp chia hết cỡ tra
 
 **Vi phạm + Chờ duyệt (từ 2026-12-11, TUỲ CHỌN):** sau Đang hoạt động + Bản nháp, đồng bộ còn đọc thêm (chỉ đọc) 4 danh sách: Đã tạm khoá / Đã xoá bởi Shopee (`get_banned_product_list`, `list_type=banned` / `deleted`), Hạn chế hiển thị
 (`search_deboosted_product_list`) và Chờ duyệt bởi Shopee (`get_reviewing_product_list`), gửi Hub với trạng thái `violation` (kèm loại con + lý do / hạn nếu dò được) và `reviewing`. Danh sách nào lỗi / dạng lạ thì bị bỏ kèm cảnh báo trong console (`CẢNH BÁO: bỏ danh sách …`)
-và đồng bộ Đang hoạt động + Bản nháp vẫn thành công như cũ; SP của danh sách bị bỏ không bị Hub đánh "không còn" (trạng thái đó không nằm trong `completeStatuses`). Log trang đầu mỗi danh sách chỉ ghi TÊN khoá để chỉnh lại sau lần chạy thật. HTTP 429 vẫn dừng cả lượt.
+và đồng bộ Đang hoạt động + Bản nháp vẫn thành công như cũ; SP của danh sách bị bỏ không bị Hub đánh "không còn" (trạng thái đó không nằm trong `completeStatuses`). Log trang đầu mỗi danh sách chỉ ghi TÊN khoá để chỉnh lại sau lần chạy thật. HTTP 429 vẫn dừng cả lượt, và HTTP 403 ở danh sách tuỳ chọn cũng dừng cả lượt (như danh sách chính: app nhận ra "HTTP 403" ⇒ thử lại shop cuối lượt).
+
+Vòng sửa phản biện (2026-12-11): (1) một danh sách chỉ được coi là "đọc đủ" (trạng thái vào `completeStatuses`) khi tìm được tổng SỐ (`page_info.total` / `data.total`; khoá `count` không còn dùng làm tổng) VÀ số id khác nhau ≥ tổng; không có tổng / đọc thiếu thì VẪN gửi SP đọc được nhưng Hub không đánh "không còn" theo danh sách đó; mảng dự phòng (khoá lạ) phải không rỗng + phần lớn phần tử có id;
+lật trang tới trang ngắn / không thêm id mới (không dừng chỉ vì "đủ total"). (2) "Hạn chế hiển thị" (`deboosted`) là CỜ trên SP đang bán: SP có ở live giữ nguyên bản live (status `live`, đủ tên / giá / tồn / SKU) và chỉ thêm `violationType = deboosted` + lý do / hạn; SP chỉ có ở danh sách đó (không ở live) mới gửi status `violation`.
+Tạm khoá / đã xoá / chờ duyệt trùng id với live / nháp thì TRỘN lên bản live / nháp (nền = live / nháp, ghi đè status + trường vi phạm + giá trị không null) thay vì thay cả bản ghi. Danh sách deboosted không đọc đủ / bị bỏ / tắt đọc thêm ⇒ snapshot mang `keepDeboostedFlags: true` (gửi ở MỌI phần body) ⇒ Hub GIỮ cờ hạn chế cũ của SP đang bán chưa thấy cờ lượt này (đọc đủ mà SP hết cờ thì Hub xoá cờ).
 
 Extension **dừng và không gửi gì** (dữ liệu cũ trên Hub giữ nguyên) khi:
 

@@ -344,12 +344,18 @@
   // như cũ; riêng HTTP 429 vẫn ném (luật hiện có). Danh sách bỏ thì trạng thái của nó KHÔNG vào completeStatuses ⇒ Hub không đánh "không còn" SP của nó.
 
   const PRODUCT_ARRAY_KEYS = ["products", "list", "product_list", "item_list", "items", "banned_product_list", "deboosted_product_list", "reviewing_product_list", "violation_list"];
-  const TOTAL_KEYS = ["total", "total_count", "count", "total_num"];
+  // KHÔNG có "count": khoá chung chung dễ là số khác (số trang / số dòng của trang) — tổng giả làm "đọc đủ" nên Hub đánh nhầm "không còn".
+  const TOTAL_KEYS = ["total", "total_count", "total_num"];
 
   /** Tìm mảng SP trong data: các tên khoá quen thuộc trước, rồi mảng object đầu tiên bất kỳ. Trả { rows, key } hoặc null (không thấy mảng nào). */
   const locateRows = (data) => {
     for (const k of PRODUCT_ARRAY_KEYS) if (Array.isArray(data[k])) return { rows: data[k], key: k };
-    for (const [k, v] of Object.entries(data)) if (Array.isArray(v) && v.every(isObj)) return { rows: v, key: k };
+    // Mảng dự phòng (tên khoá lạ): phải KHÔNG rỗng và PHẦN LỚN phần tử đọc được id (mảng rỗng / mảng không phải SP không được nhận nhầm là "danh sách rỗng").
+    for (const [k, v] of Object.entries(data)) {
+      if (!Array.isArray(v) || v.length === 0 || !v.every(isObj)) continue;
+      const withId = v.filter((r) => rawId(flattenRow(r)) !== null).length;
+      if (withId * 2 > v.length) return { rows: v, key: k };
+    }
     return null;
   };
   /** Tổng số: page_info.total (…) rồi data.total (…); không thấy → null. */
@@ -478,7 +484,7 @@
     let page = 1;
     let last = all.length;
     while (last > 0 && (cursor !== "" || last >= pageSize)) {
-      if (total !== null && seenIds.size >= total && cursor === "") break;
+      // KHÔNG dừng vì "đủ total": đọc tới trang NGẮN / không thêm id mới (như collectDrafts) — total sai / quá nhỏ không được cắt cụt danh sách.
       if (++page > maxPages) throw new SyncError(`${spec.label}: quá ${maxPages} trang`);
       if (cursor !== "") { if (seenCursors.has(cursor)) throw new SyncError(`${spec.label}: con trỏ trang lặp lại`); seenCursors.add(cursor); }
       await pause(sleep, random);
@@ -498,7 +504,8 @@
     return { rows: all, total, shape: { topKeys, rowKeys } };
   };
 
-  /** Đọc + chuẩn hoá một danh sách tuỳ chọn. Trả { ok:true, spec, items, total, shape, unreadable } hoặc { ok:false, spec, error } (BỎ danh sách). 429 thì ném như luật hiện có. */
+  /** Đọc + chuẩn hoá một danh sách tuỳ chọn. Trả { ok:true, spec, items, total, shape, unreadable, complete } hoặc { ok:false, spec, error } (BỎ danh sách). 429 và 403 thì ném (hỏng cả lượt: 403 để app phân loại "forbidden" và thử lại shop cuối lượt).
+   * `complete` = ĐỌC ĐỦ có bằng chứng: tìm được tổng SỐ (page_info.total / data.total) VÀ số id khác nhau ≥ tổng. Không có tổng / đọc thiếu ⇒ vẫn trả items (SP thật, upsert được) nhưng complete=false ⇒ trạng thái của danh sách KHÔNG vào completeStatuses. */
   const readExtraList = async (spec, deps) => {
     const { log } = deps;
     try {
@@ -506,11 +513,12 @@
       const rows = r.rows.map(flattenRow);
       const n = distinctIds(rows);
       if (r.total !== null && r.total > 0 && n === 0) throw new SyncError(`${spec.label}: Shopee báo ${r.total} SP nhưng không đọc được id của SP nào`);
-      if (r.total !== null && n < r.total) throw new SyncError(`${spec.label}: chỉ đọc được ${n}/${r.total} SP khác nhau`);
       const bad = rows.filter((x) => rawId(x) === null);
       if (bad.length > 0 && (bad.length === rows.length || bad.length > badLimit(rows.length))) {
         throw new SyncError(`${spec.label}: ${bad.length}/${rows.length} dòng không đọc được id (khoá dòng đầu: ${isObj(bad[0]) ? Object.keys(bad[0]).join(", ") : typeof bad[0]})`);
       }
+      const complete = r.total !== null && n >= r.total;
+      if (!complete) log?.(`CẢNH BÁO: ${spec.label} ${r.total === null ? "không thấy tổng số" : `chỉ đọc được ${n}/${r.total} SP`} — vẫn gửi SP đọc được nhưng KHÔNG coi là đọc đủ (Hub không đánh "không còn" theo danh sách này)`);
       const items = [];
       const ids = new Set();
       for (const raw of rows) {
@@ -529,16 +537,19 @@
         }
         items.push(it);
       }
-      return { ok: true, spec, items, total: r.total, shape: r.shape, unreadable: bad.length };
+      return { ok: true, spec, items, total: r.total, shape: r.shape, unreadable: bad.length, complete };
     } catch (e) {
       if (e instanceof Error && e.message === RATE_LIMIT_MSG) throw e;   // 429: như đồng bộ hiện tại — hỏng cả lượt
+      // 403 (HTTP 403 / FORBIDDEN_MSG): như live — hỏng cả lượt, dừng đọc các danh sách còn lại; app (OrdersBridgeSession.PhanLoaiTheoTomTat) nhận ra "HTTP 403" ⇒ shop "forbidden", thử lại cuối lượt.
+      if (e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG)) throw e;
       const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}`;
       log?.(`CẢNH BÁO: bỏ danh sách ${spec.label} (${error}) — live + bản nháp vẫn đồng bộ`);
       return { ok: false, spec, error };
     }
   };
 
-  /** Đọc tuần tự mọi danh sách tuỳ chọn (nghỉ giữa các danh sách). Mỗi trạng thái (violation / reviewing) chỉ "đọc đủ" khi MỌI danh sách của nó đọc được. */
+  /** Đọc tuần tự mọi danh sách tuỳ chọn (nghỉ giữa các danh sách). Mỗi trạng thái (violation / reviewing) chỉ "đọc đủ" (vào completeStatuses) khi MỌI danh sách của nó đọc được VÀ đủ (ok && complete).
+   * `deboostedComplete` = danh sách "Hạn chế hiển thị" đọc đủ — chỉ để Hub biết có được XOÁ cờ hạn chế trên SP đang bán hay không (`keepDeboostedFlags`). */
   const readExtraLists = async (deps) => {
     const results = [];
     for (const spec of EXTRA_LISTS) {
@@ -548,11 +559,20 @@
     const complete = [];
     for (const status of [STATUS.violation, STATUS.reviewing]) {
       const mine = results.filter((r) => r.spec.status === status);
-      if (mine.length > 0 && mine.every((r) => r.ok)) complete.push(status);
+      if (mine.length > 0 && mine.every((r) => r.ok && r.complete)) complete.push(status);
     }
-    return { results, complete };
+    const deb = results.find((r) => r.spec.type === "deboosted");
+    return { results, complete, deboostedComplete: !!deb && deb.ok && deb.complete };
   };
 
+  /** Trộn SP của danh sách phụ lên bản live / nháp cùng id: nền = bản live / nháp (đầy đủ trường), chỉ ghi đè bằng giá trị KHÔNG null của bản phụ (kèm status + trường vi phạm). */
+  const mergeOver = (base, over) => {
+    const out = { ...base };
+    for (const [k, v] of Object.entries(over)) if (v !== null && v !== undefined) out[k] = v;
+    if (over.status !== STATUS.violation) for (const k of ["violationType", "violationKind", "violationReason", "violationDeadline"]) delete out[k];
+    return out;
+  };
+  const VIOLATION_FIELDS = ["violationType", "violationKind", "violationReason", "violationDeadline"];
 
   /** Một lần đọc đủ cả lượt (xem runSync). Ném SyncError / ShortReadError / lỗi mạng. */
   const attempt = async (deps) => {
@@ -567,18 +587,25 @@
     checkComplete("live_all", live);
     checkComplete("bản nháp", drafts);
     // Danh sách tuỳ chọn (Vi phạm / Chờ duyệt): lỗi thì bỏ, không phá lượt (xem readExtraLists).
-    const extra = deps.extraLists === false ? { results: [], complete: [] } : await readExtraLists(deps);
-    // Ưu tiên: vi phạm > chờ duyệt > đang hoạt động > bản nháp (SP trùng giữ bản của trạng thái ưu tiên cao hơn).
+    const extra = deps.extraLists === false ? { results: [], complete: [], deboostedComplete: false } : await readExtraLists(deps);
+    // Ưu tiên khi trùng id: tạm khoá / đã xoá (violation) > chờ duyệt. "Hạn chế hiển thị" (deboosted) là CỜ trên SP đang bán (vẫn bán được): không đổi status live, chỉ gắn violationType = deboosted
+    // (+ lý do / hạn) lên bản live; SP chỉ có ở danh sách deboosted mà không ở live → dự phòng gửi status violation / deboosted. Mọi trùng id khác: TRỘN lên bản live / nháp (mergeOver), không thay cả bản ghi.
     const rank = { [STATUS.violation]: 0, [STATUS.reviewing]: 1 };
     const extraById = new Map();
-    for (const it of extra.results.flatMap((r) => (r.ok ? r.items : []))) {
-      const cur = extraById.get(it.itemId);
-      if (!cur || rank[it.status] < rank[cur.status]) extraById.set(it.itemId, it);
+    const deboostedById = new Map();
+    for (const r of extra.results) {
+      if (!r.ok) continue;
+      for (const it of r.items) {
+        if (r.spec.type === "deboosted") { if (!deboostedById.has(it.itemId)) deboostedById.set(it.itemId, it); continue; }
+        const cur = extraById.get(it.itemId);
+        if (!cur || rank[it.status] < rank[cur.status]) extraById.set(it.itemId, it);
+      }
     }
 
     const items = [];
     const ids = new Set();
-    const stats = { live: 0, draft: 0, violation: 0, reviewing: 0, unreadable: 0, noSku: 0, noSkuKey: 0, duplicate: 0, overridden: 0 };
+    const stats = { live: 0, draft: 0, violation: 0, reviewing: 0, unreadable: 0, noSku: 0, noSkuKey: 0, duplicate: 0, overridden: 0, deboostedFlag: 0 };
+    const used = new Set();
     for (const [list, status] of [[live.products, STATUS.live], [drafts.products, STATUS.draft]]) {
       for (const raw of list) {
         const r = normalizeProduct(raw, status);
@@ -588,20 +615,30 @@
           continue;
         }
         if (ids.has(r.item.itemId)) { stats.duplicate++; continue; }   // cùng id: trang lặp, hoặc ở cả hai tab — giữ bản đầu (live)
-        if (extraById.has(r.item.itemId)) { stats.overridden++; continue; }   // có trong vi phạm / chờ duyệt: bản đó thắng (thêm bên dưới)
         ids.add(r.item.itemId);
         if (r.noSku) stats.noSku++;
         if (r.noSkuKey) stats.noSkuKey++;
-        stats[status]++;
-        items.push(r.item);
+        let item = r.item;
+        const id = item.itemId;
+        if (extraById.has(id)) { item = mergeOver(item, extraById.get(id)); stats.overridden++; used.add(id); }
+        else if (deboostedById.has(id)) {
+          const d = deboostedById.get(id);
+          used.add(id);
+          if (status === STATUS.live) { for (const k of VIOLATION_FIELDS) item[k] = d[k] ?? null; stats.deboostedFlag++; }   // cờ trên SP đang bán: giữ nguyên mọi trường live
+          else { item = mergeOver(item, d); stats.overridden++; }                                                               // bản nháp mà Shopee báo hạn chế: dự phòng như vi phạm (trộn lên nháp)
+        }
+        stats[item.status]++;
+        items.push(item);
       }
     }
-    for (const it of extraById.values()) {
+    for (const it of [...extraById.values(), ...deboostedById.values()]) {
+      if (used.has(it.itemId) || ids.has(it.itemId)) continue;
+      used.add(it.itemId);
       stats[it.status]++;
       items.push(it);
     }
     const extraSummary = extra.results.map((r) => (r.ok
-      ? { key: r.spec.key, ok: true, count: r.items.length, total: r.total, unreadable: r.unreadable, topKeys: r.shape.topKeys, rowKeys: r.shape.rowKeys }
+      ? { key: r.spec.key, ok: true, count: r.items.length, total: r.total, complete: r.complete, unreadable: r.unreadable, topKeys: r.shape.topKeys, rowKeys: r.shape.rowKeys }
       : { key: r.spec.key, ok: false, error: r.error }));
     // Chỉ SP KHÔNG có khoá SKU nào mới tính vào ngưỡng (SKU rỗng = SP thật không có SKU: vẫn gửi, đếm riêng vào noSku).
     if (items.length > 0 && stats.noSkuKey > badLimit(items.length)) {
@@ -613,7 +650,7 @@
     if (end.shopId !== shop.shopId) {
       throw new SyncError(`shop đã đổi giữa lượt (đầu ${shop.shopId}, cuối ${end.shopId}) — huỷ, không chốt`);
     }
-    return { shop, items, stats, completeStatuses: [STATUS.live, STATUS.draft, ...extra.complete], extraLists: extraSummary };
+    return { shop, items, stats, completeStatuses: [STATUS.live, STATUS.draft, ...extra.complete], extraLists: extraSummary, keepDeboostedFlags: !extra.deboostedComplete };
   };
 
   /**
@@ -640,7 +677,7 @@
         ok: true,
         snapshot: {
           shopId: r.shop.shopId, shopName: r.shop.name, shopUserId: toId(deps.shopUserId),
-          completeStatuses: r.completeStatuses, extraLists: r.extraLists, items: r.items, stats: r.stats, startedAt: started, finishedAt: now(),
+          completeStatuses: r.completeStatuses, keepDeboostedFlags: r.keepDeboostedFlags, extraLists: r.extraLists, items: r.items, stats: r.stats, startedAt: started, finishedAt: now(),
         },
       };
     } catch (e) {

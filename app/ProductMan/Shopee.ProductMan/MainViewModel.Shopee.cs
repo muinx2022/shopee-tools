@@ -165,23 +165,23 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
     public string DuplicateText => DuplicateSku ? "TRÙNG" : "";
 
     /// <summary>"Loại" của SP vi phạm: Tạm khoá / Hạn chế hiển thị / Đã xoá bởi Shopee (rỗng nếu không phải SP vi phạm hoặc extension cũ chưa gửi loại con).</summary>
-    public string ViolationTypeText => Product.Status == SellerShopStatuses.Violation ? SellerShopViolationTypes.Ten(Product.ViolationType) : "";
+    public string ViolationTypeText => MainViewModel.LaViPham(Product) ? SellerShopViolationTypes.Ten(Product.ViolationType) : "";
 
     /// <summary>"Loại vi phạm" Shopee ghi (danh mục); rỗng khi không có.</summary>
-    public string ViolationKindText => Product.Status == SellerShopStatuses.Violation ? Product.ViolationKind ?? "" : "";
+    public string ViolationKindText => MainViewModel.LaViPham(Product) ? Product.ViolationKind ?? "" : "";
 
     /// <summary>"Lý do vi phạm"; rỗng khi không có.</summary>
-    public string ViolationReasonText => Product.Status == SellerShopStatuses.Violation ? Product.ViolationReason ?? "" : "";
+    public string ViolationReasonText => MainViewModel.LaViPham(Product) ? Product.ViolationReason ?? "" : "";
 
     /// <summary>"Hạn sửa / khiếu nại" (dd/MM/yyyy); rỗng khi không có.</summary>
-    public string ViolationDeadlineText => Product.Status == SellerShopStatuses.Violation && Product.ViolationDeadline is { } at ? MainViewModel.DayText(at) : "";
+    public string ViolationDeadlineText => MainViewModel.LaViPham(Product) && Product.ViolationDeadline is { } at ? MainViewModel.DayText(at) : "";
 
     /// <summary>Cột "Vi phạm" gọn ở tab Tất cả: "Loại — lý do" (rỗng với SP không vi phạm).</summary>
-    public string ViolationCompact => Product.Status != SellerShopStatuses.Violation ? ""
+    public string ViolationCompact => !MainViewModel.LaViPham(Product) ? ""
         : string.Join(" — ", new[] { ViolationTypeText, ViolationReasonText }.Where(x => x.Length > 0));
 
     /// <summary>Tooltip đầy đủ của cột vi phạm: loại, loại vi phạm, lý do, hạn (mỗi mục một dòng, bỏ mục rỗng).</summary>
-    public string ViolationTooltip => Product.Status != SellerShopStatuses.Violation ? ""
+    public string ViolationTooltip => !MainViewModel.LaViPham(Product) ? ""
         : string.Join("\n", new[]
         {
             ViolationTypeText.Length > 0 ? $"Loại: {ViolationTypeText}" : "",
@@ -1045,16 +1045,17 @@ public sealed partial class MainViewModel
     private void ApplyShopeeFilter()
     {
         var active = _shopeeAll.Where(p => p.GoneAt is null).ToList();
-        var dupSkus = active.Where(p => !string.IsNullOrWhiteSpace(p.ParentSku)).GroupBy(p => SkuKey(p.ParentSku!), StringComparer.Ordinal)
+        // SKU trùng: SP "Đã xoá bởi Shopee" (violation / deleted) đã không còn trên shop nên KHÔNG chiếm SKU; tạm khoá + hạn chế hiển thị vẫn tính.
+        var dupSkus = active.Where(ChiemSku).Where(p => !string.IsNullOrWhiteSpace(p.ParentSku)).GroupBy(p => SkuKey(p.ParentSku!), StringComparer.Ordinal)
             .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
-        bool Dup(SellerShopProduct p) => p.GoneAt is null && !string.IsNullOrWhiteSpace(p.ParentSku) && dupSkus.Contains(SkuKey(p.ParentSku));
+        bool Dup(SellerShopProduct p) => p.GoneAt is null && ChiemSku(p) && !string.IsNullOrWhiteSpace(p.ParentSku) && dupSkus.Contains(SkuKey(p.ParentSku));
         long? Source(SellerShopProduct p) =>
             !string.IsNullOrWhiteSpace(p.ParentSku) && _sourceSkus.TryGetValue(SkuKey(p.ParentSku), out var src) ? src : null;
         IEnumerable<SellerShopProduct> rows = ShopeeTab switch
         {
             ShopeeProductTab.Live => active.Where(p => p.Status == SellerShopStatuses.Live),
             ShopeeProductTab.Draft => active.Where(p => p.Status == SellerShopStatuses.Draft),
-            ShopeeProductTab.Violation => active.Where(p => p.Status == SellerShopStatuses.Violation && (ShopeeViolationSub.Length == 0 || p.ViolationType == ShopeeViolationSub)),
+            ShopeeProductTab.Violation => active.Where(p => LaViPham(p) && (ShopeeViolationSub.Length == 0 || p.ViolationType == ShopeeViolationSub)),   // gồm SP live bị cờ Hạn chế hiển thị (vẫn nằm cả ở tab Đang hoạt động)
             ShopeeProductTab.Reviewing => active.Where(p => p.Status == SellerShopStatuses.Reviewing),
             ShopeeProductTab.Gone => _shopeeAll.Where(p => p.GoneAt is not null),
             _ => active,
@@ -1101,10 +1102,10 @@ public sealed partial class MainViewModel
         ShopeeTabLiveText = $"Đang hoạt động ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Live).ToString())})";
         ShopeeTabDraftText = $"Bản nháp ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Draft).ToString())})";
         ShopeeTabGoneText = $"Không còn ({(dang ? "…" : (_shopeeAll.Count - active.Count).ToString())})";
-        ShopeeTabViolationText = $"Vi phạm ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Violation).ToString())})";
+        ShopeeTabViolationText = $"Vi phạm ({(dang ? "…" : active.Count(LaViPham).ToString())})";
         ShopeeTabReviewingText = $"Chờ duyệt ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Reviewing).ToString())})";
         CapNhatViolationSubTexts(active, dang);
-        CapNhatCotHienThi(shown);
+        CapNhatCotHienThi(shown, _chiXemDaChon);
     }
 
     /// <summary>Đổ trang hiện tại (đã kẹp) từ <see cref="_filteredRows"/> vào <see cref="ShopeeProducts"/> + cập nhật chữ trang / tổng / nút.</summary>

@@ -2480,6 +2480,125 @@ public sealed class MainViewModelProductManTests : IDisposable
         Assert.False(vm.ShopeeProducts.Single(r => r.ItemId == 10).CanSelect);      // vi phạm không tick xoá được
     }
 
+    // ─────────────── Vòng sửa phản biện 2026-12-11 ───────────────
+
+    private static SellerShopProduct Co(long id) => P(id, veApp: Cu) with { ViolationType = SellerShopViolationTypes.Deboosted, ViolationReason = "Giá bất thường" };
+
+    [Fact]
+    public async Task HanCheHienThi_LaCoTrenSpLive_VanLive_ThemVaoTabViPham_VanTickDuoc()
+    {
+        var f = ShopCoViPham();
+        f.Products[7] = [P(1, veApp: Cu), Co(2), V(10, SellerShopViolationTypes.Banned, "R")];
+        var vm = await MoShop(NewVm(f), 7);
+
+        Assert.Equal("Đang hoạt động (2)", vm.ShopeeTabLiveText);                      // SP bị cờ vẫn là live
+        Assert.Equal("Vi phạm (2)", vm.ShopeeTabViolationText);                         // …và cũng nằm ở tab Vi phạm
+        vm.IsShopeeTabLive = true;
+        Assert.Equal([1L, 2], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsShopeeTabViolation = true;
+        Assert.Equal([2L, 10], vm.ShopeeProducts.Select(r => r.ItemId));
+        Assert.Equal("Hạn chế hiển thị (1)", vm.ViolSubDeboostedText);
+        vm.IsViolSubDeboosted = true;
+        var r2 = Assert.Single(vm.ShopeeProducts);
+        Assert.Equal(2, r2.ItemId);
+        Assert.Equal("Hạn chế hiển thị", r2.ViolationTypeText);
+        Assert.Equal("Giá bất thường", r2.ViolationReasonText);
+        Assert.Equal("Hạn chế hiển thị — Giá bất thường", r2.ViolationCompact);
+        Assert.Equal("Đang hoạt động", r2.StatusText);
+        Assert.True(r2.CanSelect);                                                      // SP đang bán: vẫn tick xoá được
+        Assert.False(vm.ShopeeProducts.Count == 0);
+
+        vm.IsViolSubAll = true;
+        Assert.False(vm.ShopeeProducts.Single(r => r.ItemId == 10).CanSelect);          // vi phạm thật: không
+    }
+
+    [Fact]
+    public async Task HanCheHienThi_LocKhongBanDuocVanApDung()
+    {
+        var f = ShopCoViPham();
+        f.Products[7] = [Co(2), P(3, veApp: Cu)];
+        f.Sales[7] = TinCay([new(2, null, 0), new(3, Now.AddDays(-1), 4)]);       // 3 vừa bán; 2 chưa bán
+        var vm = await MoShop(NewVm(f), 7);
+        vm.UnsoldFilterOn = true;
+        vm.IsShopeeTabViolation = true;
+        Assert.Equal([2L], vm.ShopeeProducts.Select(r => r.ItemId));
+    }
+
+    [Fact]
+    public async Task XemDaChon_TrenTabViPham_DungBoCotCuaDangHoatDong()
+    {
+        var f = ShopCoViPham();
+        f.Products[7] = [P(1, veApp: Cu), Co(2), V(10, SellerShopViolationTypes.Banned, "R")];
+        var vm = await MoShop(NewVm(f), 7);
+        vm.IsShopeeTabViolation = true;
+        Assert.True(vm.CotHienThi.ViolationDetail);
+        Assert.Equal(0, vm.CotStatusWidth);
+
+        vm.ShopeeProducts.Single(r => r.ItemId == 2).IsSelected = true;
+        vm.ChiXemDaChon = true;
+
+        Assert.Equal(ShopeeCot.Cho(ShopeeProductTab.Live, true, true), vm.CotHienThi);   // SP đã chọn là SP đang bán: cột như tab Đang hoạt động
+        Assert.True(vm.CotStatusWidth > 0 && vm.CotVeAppWidth > 0 && vm.CotViolReasonWidth == 0);
+        vm.ChiXemDaChon = false;
+        Assert.True(vm.CotHienThi.ViolationDetail);                                      // thoát chế độ xem: về cột của tab Vi phạm
+    }
+
+    [Fact]
+    public async Task SkuTrung_KhongTinhSpDaXoaBoiShopee_VanTinhTamKhoaVaHanChe()
+    {
+        var f = ShopCoViPham();
+        f.Products[7] = [P(1, veApp: Cu), V(13, SellerShopViolationTypes.Deleted) with { ParentSku = "B1" }];
+        var vm = await MoShop(NewVm(f), 7);
+        vm.ShopeeDuplicatesOnly = true;
+        Assert.Empty(vm.ShopeeProducts);                                                 // đã khỏi shop: không chiếm SKU
+
+        f.Products[7] = [P(1, veApp: Cu), V(14, SellerShopViolationTypes.Banned) with { ParentSku = "B1" }, Co(2) with { ParentSku = "B1" }];
+        vm = await MoShop(NewVm(f), 7);
+        vm.ShopeeDuplicatesOnly = true;
+        Assert.Equal([1L, 14, 2], vm.ShopeeProducts.Select(r => r.ItemId));
+    }
+
+    [Fact]
+    public async Task DoRongCot_UserKeoThiNho_CotAnLuon0_HienLaiDungDoRongUser()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+        Assert.True(vm.CotPriceWidth > 0);
+        vm.CotPriceWidth = 222;                                                          // WPF ghi ngược khi user kéo đầu cột (binding TwoWay)
+        vm.CotPriceWidth = double.NaN;                                                   // giá trị rác (cột tự co) bị bỏ qua
+        vm.CotPriceWidth = 0;
+        Assert.Equal(222, vm.CotPriceWidth);
+
+        vm.IsShopeeTabReviewing = true;                                                  // SP chờ duyệt không có giá → cột ẩn
+        Assert.Equal(0, vm.CotPriceWidth);
+        vm.CotPriceWidth = 333;                                                          // ghi khi đang ẩn: vẫn nhớ, nhưng cột ẩn luôn 0
+        Assert.Equal(0, vm.CotPriceWidth);
+        vm.IsShopeeTabLive = true;
+        Assert.Equal(333, vm.CotPriceWidth);
+    }
+
+    [Fact]
+    public async Task DoRongCot_BaoDoiKhiDoiBoLoc_VaXamlBindTwoWay()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+        var doi = new List<string>();
+        vm.PropertyChanged += (_, e) => doi.Add(e.PropertyName ?? "");
+        vm.IsShopeeTabViolation = true;
+        Assert.Contains(nameof(MainViewModel.CotViolReasonWidth), doi);
+        Assert.Contains(nameof(MainViewModel.CotStatusWidth), doi);
+
+        // Guard nguồn XAML: mọi cột Cot*Width bind TwoWay (OneWay sẽ bị THAY mất khi user kéo đầu cột → lần đổi bộ lọc sau cột không ẩn / hiện đúng).
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        var xaml = File.ReadAllText(Path.Combine(dir!.FullName, "app", "ProductMan", "Shopee.ProductMan", "ProductManView.xaml"));
+        var ds = System.Text.RegularExpressions.Regex.Matches(xaml, @"Width=""\{Binding Data\.Cot\w+Width[^}]*\}[^}]*\}""").Select(m => m.Value).ToList();
+        Assert.True(ds.Count >= 14, string.Join("\n", ds));
+        Assert.All(ds, d => Assert.Contains("Mode=TwoWay", d));
+        // …và mọi thuộc tính Cot*Width của VM có setter.
+        foreach (var p in typeof(MainViewModel).GetProperties().Where(p => p.Name.StartsWith("Cot") && p.Name.EndsWith("Width")))
+            Assert.True(p.SetMethod is not null, p.Name);
+    }
+
     [Fact]
     public async Task TomTat_CoViPhamVaChoDuyet_HienSo_KhongCoThiKhongHien()
     {

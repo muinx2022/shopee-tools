@@ -18,7 +18,7 @@ const ok = (data) => ({ code: 0, message: "succ", data });
 const prod = (id, sku, extra = {}) => ({ id, name: `SP ${id}`, parent_sku: sku, cover_image: `c${id}`, ...extra });
 
 /** live (cursor) + nháp + 4 danh sách tuỳ chọn (page_number). lists = { banned, deboosted, deleted, reviewing } mảng SP; hành vi lỗi qua `fail(u)`. */
-const fake = ({ live = [], drafts = [], lists = {}, fail = () => null, rejectSize = null, wrap = (rows) => ({ products: rows }) } = {}) => {
+const fake = ({ live = [], drafts = [], lists = {}, totals = {}, fail = () => null, rejectSize = null, wrap = (rows) => ({ products: rows }) } = {}) => {
   const calls = [];
   const fetchJson = async (url) => {
     calls.push(url);
@@ -39,7 +39,8 @@ const fake = ({ live = [], drafts = [], lists = {}, fail = () => null, rejectSiz
       if (rejectSize && size === rejectSize) return { code: 1000, message: "invalid page_size" };
       const n = Number(u.searchParams.get("page_number"));
       const rows = lists[key].slice((n - 1) * size, n * size);
-      return ok({ ...wrap(rows), page_info: { total: lists[key].length, page_number: n } });
+      const tot = key in totals ? totals[key] : lists[key].length;
+      return ok({ ...wrap(rows), page_info: tot === null ? { page_number: n } : { total: tot, page_number: n } });
     }
     throw new Error("HTTP 404");
   };
@@ -101,9 +102,9 @@ test("log trang đầu: CHỈ tên khoá (data / page_info / dòng SP, kể cả
 
 test("danh sách lỗi (HTTP 4xx / code != 0 / dạng lạ) bị BỎ: live + nháp vẫn thành công, trạng thái của nó KHÔNG vào completeStatuses", async () => {
   const lists = { banned: [prod(10, "B10")], deboosted: [prod(11, "B11")], deleted: [], reviewing: [prod(13, "B13")] };
-  // banned: HTTP 403 → violation không đủ → không có trong completeStatuses; reviewing vẫn đủ.
+  // banned: HTTP 404 (Shopee không có API) → violation không đủ → không có trong completeStatuses; reviewing vẫn đủ. (HTTP 403 thì hỏng cả lượt — test riêng bên dưới.)
   const lines = [];
-  let shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/get_banned_product_list") && u.searchParams.get("list_type") === "banned" ? { throw: "HTTP 403" } : null) });
+  let shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/get_banned_product_list") && u.searchParams.get("list_type") === "banned" ? { throw: "HTTP 404" } : null) });
   let r = await core.runSync(deps(shopee, { log: (l) => lines.push(l) }));
   assert.equal(r.ok, true, r.error);
   assert.deepEqual(plain(r.snapshot.completeStatuses), ["live", "draft", "reviewing"]);
@@ -175,4 +176,130 @@ test("hub-client.buildParts mang completeStatuses + trường vi phạm tới ph
   const parts = buildParts(snapshot, "sync1");
   assert.deepEqual(parts.at(-1).completeStatuses, ["live", "draft", "violation"]);
   assert.equal(parts[0].items[0].violationType, "banned");
+});
+
+// ── Vòng sửa phản biện (2026-12-11) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const by = (snap) => Object.fromEntries(plain(snap).items.map((i) => [i.itemId, i]));
+const full = (id, sku, extra = {}) => prod(id, sku, { price_detail: { price_min: 1000, price_max: 2000 }, stock_detail: { total_seller_stock: 7 }, create_time: 1700000000, ...extra });
+
+test("hình dạng lạ: mảng RỖNG / mảng không phải SP không bị nhận là danh sách rỗng; total > 0 ⇒ danh sách bị bỏ, trạng thái không vào completeStatuses", async () => {
+  const lists = { banned: [], deboosted: [], deleted: [], reviewing: [prod(13, "B13")] };
+  // banned trả { tabs: [], page_info: { total: 5 } } (mảng rỗng khoá lạ) — KHÔNG được coi là "0 SP, đủ".
+  let shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/get_banned_product_list") && u.searchParams.get("list_type") === "banned" ? { json: ok({ tabs: [], page_info: { total: 5 } }) } : null) });
+  let r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(plain(r.snapshot.completeStatuses), ["live", "draft", "reviewing"]);
+  assert.equal(r.snapshot.extraLists.find((l) => l.key === "banned").ok, false);
+  // mảng object không có id (không phải SP) → cũng không nhận
+  shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/get_banned_product_list") && u.searchParams.get("list_type") === "banned" ? { json: ok({ tabs: [{ a: 1 }, { a: 2 }], page_info: { total: 2 } }) } : null) });
+  r = await core.runSync(deps(shopee));
+  assert.deepEqual(plain(r.snapshot.completeStatuses), ["live", "draft", "reviewing"]);
+  // mảng rỗng + total 0 tường minh: vẫn là danh sách rỗng ĐỦ (shop không có SP vi phạm)
+  shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/get_banned_product_list") && u.searchParams.get("list_type") === "banned" ? { json: ok({ tabs: [], page_info: { total: 0 } }) } : null) });
+  r = await core.runSync(deps(shopee));
+  assert.deepEqual(plain(r.snapshot.completeStatuses), ["live", "draft", "violation", "reviewing"]);
+});
+
+test("khoá chung chung `count` KHÔNG phải tổng; thiếu tổng số ⇒ vẫn gửi SP nhưng KHÔNG đọc đủ (trạng thái ngoài completeStatuses)", async () => {
+  const lists = { banned: [prod(10, "B10"), prod(14, "B14"), prod(15, "B15")], deboosted: [], deleted: [], reviewing: [prod(13, "B13")] };
+  // page_info không có total, data có count = 1 (≠ số SP thật): không được dùng làm total.
+  const shopee = fake({ live: [prod(6, "B6")], lists, totals: { banned: null }, wrap: (rows) => ({ products: rows, count: 1 }) });
+  const r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, true, r.error);
+  const b = r.snapshot.extraLists.find((l) => l.key === "banned");
+  assert.equal(b.ok, true);
+  assert.equal(b.total, null);
+  assert.equal(b.complete, false);
+  assert.deepEqual(plain(r.snapshot.items.filter((i) => i.status === "violation").map((i) => i.itemId)).sort(), [10, 14, 15]);   // SP vẫn được gửi
+  assert.ok(!r.snapshot.completeStatuses.includes("violation"));
+  assert.ok(r.snapshot.completeStatuses.includes("reviewing"));
+});
+
+test("đọc thiếu so với total: vẫn gửi SP đọc được, không đủ ⇒ ngoài completeStatuses", async () => {
+  const lists = { banned: [prod(10, "B10")], deboosted: [], deleted: [], reviewing: [] };
+  const shopee = fake({ lists, totals: { banned: 9 } });
+  const r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.snapshot.items.filter((i) => i.status === "violation").length, 1);
+  assert.ok(!r.snapshot.completeStatuses.includes("violation"));
+});
+
+test("lật trang KHÔNG dừng vì đủ total: total khai nhỏ hơn thật (2) mà có 30 SP → đọc hết 30 (tới trang ngắn)", async () => {
+  const many = Array.from({ length: 30 }, (_, i) => prod(100 + i, `S${i}`));
+  const shopee = fake({ lists: { banned: many, deboosted: [], deleted: [], reviewing: [] }, totals: { banned: 2 }, rejectSize: 48 });
+  const r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.snapshot.items.filter((i) => i.status === "violation").length, 30);
+  assert.ok(r.snapshot.completeStatuses.includes("violation"));   // 30 id khác nhau ≥ total 2
+});
+
+test("Hạn chế hiển thị là CỜ: SP có ở live + deboosted giữ nguyên bản live (tên, giá, tồn, SKU), status live, violationType = deboosted + lý do / hạn; completeStatuses không đổi", async () => {
+  const lists = { banned: [], deboosted: [prod(5, "", { violation_info: { reason: "Giá bất thường", deadline: 1796500000 } })], deleted: [], reviewing: [] };
+  const only = await core.runSync(deps(fake({ live: [full(5, "B5"), full(6, "B6")], lists: { banned: [], deboosted: [], deleted: [], reviewing: [] } })));
+  const shopee = fake({ live: [full(5, "B5"), full(6, "B6")], lists });
+  const r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, true, r.error);
+  const m = by(r.snapshot);
+  assert.equal(m[5].status, "live");
+  assert.equal(m[5].violationType, "deboosted");
+  assert.equal(m[5].violationReason, "Giá bất thường");
+  assert.equal(m[5].violationDeadline, new Date(1796500000 * 1000).toISOString());
+  const base = by(only.snapshot)[5];
+  for (const k of ["name", "parentSku", "priceMin", "priceMax", "stock", "coverImage", "createdAt", "modifiedAt"]) assert.deepEqual(m[5][k], base[k], k);
+  assert.equal(m[5].parentSku, "B5");
+  assert.equal(m[6].violationType, undefined);
+  assert.equal(r.snapshot.stats.live, 2);
+  assert.equal(r.snapshot.stats.violation, 0);
+  assert.equal(r.snapshot.stats.deboostedFlag, 1);
+  assert.deepEqual(plain(r.snapshot.completeStatuses), ["live", "draft", "violation", "reviewing"]);
+  assert.equal(r.snapshot.keepDeboostedFlags, false);
+});
+
+test("deboosted chỉ có ở danh sách đó (không ở live) → dự phòng status violation / deboosted; deboosted không đọc đủ / bị bỏ / extraLists:false ⇒ keepDeboostedFlags = true", async () => {
+  const lists = { banned: [], deboosted: [prod(11, "B11", { reason: "R" })], deleted: [], reviewing: [] };
+  let r = await core.runSync(deps(fake({ live: [full(5, "B5")], lists })));
+  assert.equal(by(r.snapshot)[11].status, "violation");
+  assert.equal(by(r.snapshot)[11].violationType, "deboosted");
+  assert.equal(r.snapshot.keepDeboostedFlags, false);
+  // không đọc đủ (thiếu total)
+  r = await core.runSync(deps(fake({ live: [full(5, "B5")], lists, totals: { deboosted: null } })));
+  assert.equal(r.snapshot.keepDeboostedFlags, true);
+  // bị bỏ (404)
+  r = await core.runSync(deps(fake({ live: [full(5, "B5")], lists, fail: (u) => (u.pathname.endsWith("/search_deboosted_product_list") ? { throw: "HTTP 404" } : null) })));
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.snapshot.keepDeboostedFlags, true);
+  // tắt đọc thêm
+  r = await core.runSync(deps(fake({ live: [full(5, "B5")], lists }), { extraLists: false }));
+  assert.equal(r.snapshot.keepDeboostedFlags, true);
+  // hub-client: chỉ gửi trường khi true
+  assert.equal(buildParts({ shopId: 1, completeStatuses: ["live"], items: [], keepDeboostedFlags: true }, "s")[0].keepDeboostedFlags, true);
+  assert.ok(!("keepDeboostedFlags" in buildParts({ shopId: 1, completeStatuses: ["live"], items: [], keepDeboostedFlags: false }, "s")[0]));
+});
+
+test("trùng id: TRỘN lên bản live / nháp (nền = bản live, ghi đè status + trường vi phạm + giá trị không null), không thay cả bản ghi", async () => {
+  const lists = { banned: [prod(5, "", { name: null, violation_reason: "Hàng cấm" })], deboosted: [], deleted: [], reviewing: [prod(7, "")] };
+  const baseLive = by((await core.runSync(deps(fake({ live: [full(5, "B5")], drafts: [full(7, "B7")], lists: { banned: [], deboosted: [], deleted: [], reviewing: [] } })))).snapshot);
+  const r = await core.runSync(deps(fake({ live: [full(5, "B5")], drafts: [full(7, "B7")], lists })));
+  assert.equal(r.ok, true, r.error);
+  const m = by(r.snapshot);
+  assert.equal(m[5].status, "violation");
+  assert.equal(m[5].violationType, "banned");
+  assert.equal(m[5].violationReason, "Hàng cấm");
+  for (const k of ["name", "parentSku", "priceMin", "priceMax", "stock", "coverImage", "createdAt"]) assert.deepEqual(m[5][k], baseLive[5][k], `5.${k}`);
+  assert.equal(m[7].status, "reviewing");
+  for (const k of ["name", "parentSku", "priceMin", "stock", "createdAt"]) assert.deepEqual(m[7][k], baseLive[7][k], `7.${k}`);
+  assert.equal(m[7].violationType, undefined);
+  assert.equal(r.snapshot.items.length, 2);
+  assert.equal(r.snapshot.stats.overridden, 2);
+});
+
+test("HTTP 403 ở danh sách tuỳ chọn: hỏng cả lượt (như live), dừng đọc các danh sách còn lại; 404 vẫn chỉ bỏ danh sách", async () => {
+  const lists = { banned: [prod(10, "B10")], deboosted: [prod(11, "B11")], deleted: [], reviewing: [prod(13, "B13")] };
+  const shopee = fake({ live: [prod(6, "B6")], lists, fail: (u) => (u.pathname.endsWith("/search_deboosted_product_list") ? { throw: "HTTP 403" } : null) });
+  const r = await core.runSync(deps(shopee));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /HTTP 403/);   // app (PhanLoaiTheoTomTat) nhận ra "HTTP 403" ⇒ shop forbidden
+  assert.ok(!shopee.calls.some((u) => u.includes("get_reviewing_product_list")));
+  assert.ok(!shopee.calls.some((u) => u.includes("list_type=deleted")));
 });

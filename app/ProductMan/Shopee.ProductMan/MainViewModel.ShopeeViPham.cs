@@ -27,26 +27,41 @@ public sealed record ShopeeCot(bool Status, bool Price, bool Stock, bool Sales, 
 
 public sealed partial class MainViewModel
 {
+    /// <summary>SP "vi phạm" theo nghĩa màn hình: trạng thái <see cref="SellerShopStatuses.Violation"/>, HOẶC SP đang bán (live) bị cờ <see cref="SellerShopViolationTypes.Deboosted"/> ("Hạn chế hiển thị" — vẫn bán được nên vẫn là live,
+    /// vẫn nằm ở tab Đang hoạt động, vẫn tick xoá / lọc không bán được được).</summary>
+    internal static bool LaViPham(SellerShopProduct p) =>
+        p.Status == SellerShopStatuses.Violation || (p.Status == SellerShopStatuses.Live && p.ViolationType == SellerShopViolationTypes.Deboosted);
+
+    /// <summary>SP còn chiếm SKU trên shop: mọi SP trừ "Đã xoá bởi Shopee" (đã khỏi shop). Dùng cho lọc SKU trùng (cùng luật với đếm SKU trùng ở Hub).</summary>
+    internal static bool ChiemSku(SellerShopProduct p) => !(p.Status == SellerShopStatuses.Violation && p.ViolationType == SellerShopViolationTypes.Deleted);
+
     private ShopeeCot _cot = ShopeeCot.Cho(ShopeeProductTab.Live, true, true);
 
     /// <summary>Cột đang hiện (xem <see cref="ShopeeCot"/>) — cập nhật mỗi lần dựng lại lưới.</summary>
     internal ShopeeCot CotHienThi => _cot;
 
-    // Độ rộng cột (0 = ẩn) — XAML bind qua BindingProxy, cùng kiểu cột ô tick (SelectColumnWidth).
-    public double CotStatusWidth => _cot.Status ? 110 : 0;
-    public double CotPriceWidth => _cot.Price ? 110 : 0;
-    public double CotStockWidth => _cot.Stock ? 60 : 0;
-    public double CotVeAppWidth => _cot.Sales ? 85 : 0;
-    public double CotLastSoldWidth => _cot.Sales ? 100 : 0;
-    public double CotOrderCountWidth => _cot.Sales ? 60 : 0;
-    public double CotCreatedWidth => _cot.Created ? 85 : 0;
-    public double CotModifiedWidth => _cot.Modified ? 85 : 0;
-    public double CotUpdatedWidth => _cot.Updated ? 100 : 0;
-    public double CotViolTypeWidth => _cot.ViolationDetail ? 120 : 0;
-    public double CotViolKindWidth => _cot.ViolationDetail ? 130 : 0;
-    public double CotViolReasonWidth => _cot.ViolationDetail ? 260 : 0;
-    public double CotViolDeadlineWidth => _cot.ViolationDetail ? 110 : 0;
-    public double CotViolCompactWidth => _cot.ViolationCompact ? 220 : 0;
+    // Độ rộng cột (0 = ẩn) — XAML bind qua BindingProxy, Mode=TwoWay: user kéo đầu cột thì WPF ghi ngược vào đây (setter) thay vì THAY mất binding (OneWay bị ghi đè khi ghi tay vào Column.Width, lần đổi bộ lọc sau cột
+    // không còn ẩn / hiện đúng). Chiều rộng user chọn (> 0) được nhớ theo cột và dùng lại mỗi lần cột hiện; cột ẩn luôn 0.
+    private readonly Dictionary<string, double> _cotUser = [];
+
+    private double CotW(string key, bool hien, double macDinh) => !hien ? 0 : _cotUser.TryGetValue(key, out var w) ? w : macDinh;
+
+    private void CotDat(string key, double v) { if (v > 0 && double.IsFinite(v)) _cotUser[key] = v; }
+
+    public double CotStatusWidth { get => CotW(nameof(CotStatusWidth), _cot.Status, 110); set => CotDat(nameof(CotStatusWidth), value); }
+    public double CotPriceWidth { get => CotW(nameof(CotPriceWidth), _cot.Price, 110); set => CotDat(nameof(CotPriceWidth), value); }
+    public double CotStockWidth { get => CotW(nameof(CotStockWidth), _cot.Stock, 60); set => CotDat(nameof(CotStockWidth), value); }
+    public double CotVeAppWidth { get => CotW(nameof(CotVeAppWidth), _cot.Sales, 85); set => CotDat(nameof(CotVeAppWidth), value); }
+    public double CotLastSoldWidth { get => CotW(nameof(CotLastSoldWidth), _cot.Sales, 100); set => CotDat(nameof(CotLastSoldWidth), value); }
+    public double CotOrderCountWidth { get => CotW(nameof(CotOrderCountWidth), _cot.Sales, 60); set => CotDat(nameof(CotOrderCountWidth), value); }
+    public double CotCreatedWidth { get => CotW(nameof(CotCreatedWidth), _cot.Created, 85); set => CotDat(nameof(CotCreatedWidth), value); }
+    public double CotModifiedWidth { get => CotW(nameof(CotModifiedWidth), _cot.Modified, 85); set => CotDat(nameof(CotModifiedWidth), value); }
+    public double CotUpdatedWidth { get => CotW(nameof(CotUpdatedWidth), _cot.Updated, 100); set => CotDat(nameof(CotUpdatedWidth), value); }
+    public double CotViolTypeWidth { get => CotW(nameof(CotViolTypeWidth), _cot.ViolationDetail, 120); set => CotDat(nameof(CotViolTypeWidth), value); }
+    public double CotViolKindWidth { get => CotW(nameof(CotViolKindWidth), _cot.ViolationDetail, 130); set => CotDat(nameof(CotViolKindWidth), value); }
+    public double CotViolReasonWidth { get => CotW(nameof(CotViolReasonWidth), _cot.ViolationDetail, 260); set => CotDat(nameof(CotViolReasonWidth), value); }
+    public double CotViolDeadlineWidth { get => CotW(nameof(CotViolDeadlineWidth), _cot.ViolationDetail, 110); set => CotDat(nameof(CotViolDeadlineWidth), value); }
+    public double CotViolCompactWidth { get => CotW(nameof(CotViolCompactWidth), _cot.ViolationCompact, 220); set => CotDat(nameof(CotViolCompactWidth), value); }
 
     private static readonly string[] CotProps =
     [
@@ -56,9 +71,10 @@ public sealed partial class MainViewModel
     ];
 
     /// <summary>Tính lại cột hiện theo tab + các dòng đang hiện (<paramref name="shown"/>) rồi báo UI.</summary>
-    private void CapNhatCotHienThi(IReadOnlyCollection<SellerShopProduct> shown)
+    private void CapNhatCotHienThi(IReadOnlyCollection<SellerShopProduct> shown, bool xemDaChon = false)
     {
-        var next = ShopeeCot.Cho(ShopeeTab, shown.Any(p => p.PriceMin is not null || p.PriceMax is not null), shown.Any(p => p.Stock is not null));
+        // "Xem đã chọn" hiện SP đã tick (luôn là SP đang bán) bất kể tab: dùng bộ cột của Đang hoạt động, không phải cột riêng của tab Vi phạm / Chờ duyệt (che mất Trạng thái / số liệu bán).
+        var next = ShopeeCot.Cho(xemDaChon ? ShopeeProductTab.Live : ShopeeTab, shown.Any(p => p.PriceMin is not null || p.PriceMax is not null), shown.Any(p => p.Stock is not null));
         if (next == _cot) return;
         _cot = next;
         foreach (var n in CotProps) OnPropertyChanged(n);
@@ -88,7 +104,7 @@ public sealed partial class MainViewModel
 
     private void CapNhatViolationSubTexts(IReadOnlyCollection<SellerShopProduct> active, bool dang)
     {
-        string N(string? type) => dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Violation && (type is null || p.ViolationType == type)).ToString();
+        string N(string? type) => dang ? "…" : active.Count(p => LaViPham(p) && (type is null || p.ViolationType == type)).ToString();
         ViolSubAllText = $"Tất cả loại ({N(null)})";
         ViolSubBannedText = $"Tạm khoá ({N(SellerShopViolationTypes.Banned)})";
         ViolSubDeboostedText = $"Hạn chế hiển thị ({N(SellerShopViolationTypes.Deboosted)})";

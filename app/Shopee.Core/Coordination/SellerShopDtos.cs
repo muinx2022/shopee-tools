@@ -125,9 +125,9 @@ public static class SellerShopViolationTypes
 /// <see cref="ParentSku"/> = SKU sản phẩm (= itemId SP nguồn khi app Upload xuất file; null = SP không có SKU); <see cref="Status"/> = tab
 /// trạng thái (bắt buộc, <see cref="SellerShopLimits.IsValidStatus"/>); giá VND; <see cref="Variations"/> = mảng nhóm phân loại (lấy từ
 /// <c>std_tier_variation_list</c>), lưu nguyên. <see cref="CreatedAt"/> / <see cref="ModifiedAt"/> = mốc tạo / sửa SP trên Shopee nếu extension
-/// đọc được (tên trường Shopee là ĐOÁN: <c>create_time</c> / <c>modify_time</c>…), null nếu không.</summary>
-/// <see cref="ViolationType"/> / <see cref="ViolationKind"/> / <see cref="ViolationReason"/> / <see cref="ViolationDeadline"/> (2026-12-11, chỉ có ở SP trạng thái <see cref="SellerShopStatuses.Violation"/>; null = không có / extension cũ): loại con
-/// (<see cref="SellerShopViolationTypes"/>), loại vi phạm do Shopee ghi (danh mục, chữ), lý do, hạn sửa / khiếu nại. Tên trường Shopee là ĐOÁN (dò theo khoá chứa reason / deadline…) — hiển thị rỗng khi không dò được.</summary>
+/// đọc được (tên trường Shopee là ĐOÁN: <c>create_time</c> / <c>modify_time</c>…), null nếu không.
+/// <para><see cref="ViolationType"/> / <see cref="ViolationKind"/> / <see cref="ViolationReason"/> / <see cref="ViolationDeadline"/> (2026-12-11, chỉ có ở SP trạng thái <see cref="SellerShopStatuses.Violation"/>; null = không có / extension cũ): loại con
+/// (<see cref="SellerShopViolationTypes"/>), loại vi phạm do Shopee ghi (danh mục, chữ), lý do, hạn sửa / khiếu nại. Tên trường Shopee là ĐOÁN (dò theo khoá chứa reason / deadline…) — hiển thị rỗng khi không dò được.</para></summary>
 public sealed record SellerShopProductItem(long ItemId, string? Name, string? ParentSku, string? Status, long? PriceMin, long? PriceMax,
     long? Stock, string? CoverImage, JsonElement? Variations, DateTimeOffset? CreatedAt = null, DateTimeOffset? ModifiedAt = null,
     string? ViolationType = null, string? ViolationKind = null, string? ViolationReason = null, DateTimeOffset? ViolationDeadline = null);
@@ -143,9 +143,12 @@ public sealed record SellerShopProductItem(long ItemId, string? Name, string? Pa
 /// <item><see cref="ObservedAgeMs"/> (đọc dần, tuỳ chọn): TUỔI (mili giây, đồng hồ của client) của lúc client ĐỌC các SP của phần này từ Shopee — Hub tính <c>observedAt = now() − tuổi</c> bằng đồng hồ của Hub.
 /// Có thì Hub BỎ QUA (không upsert) SP mà sau lúc đó đã bị đánh mất (<c>gone_at</c> &gt;= observedAt) hoặc đã bị gỡ cứng (mốc gỡ của TỪNG SP <c>removed_at</c>; không có thì lúc yêu cầu xoá kết thúc) sau lúc đó —
 /// dữ liệu đọc trước khi người dùng xoá không được làm SP sống lại. Tuổi &lt; 0 hoặc &gt; <see cref="SellerShopLimits.MaxDocDanTuoiMs"/> → 400 <c>observed-age</c>. Không có → hành vi cũ y nguyên.</item>
+/// <item><see cref="KeepDeboostedFlags"/> (tuỳ chọn, mọi phần của lượt): <c>true</c> = danh sách "Hạn chế hiển thị" KHÔNG đọc đủ lượt này ⇒ SP đang bán (live) mà lượt này không kèm cờ <c>deboosted</c> thì Hub GIỮ cờ + lý do / hạn cũ (không xoá);
+/// không có / false = danh sách đã đọc đủ (hoặc extension cũ) ⇒ ghi đè như thường: thiếu cờ nghĩa là hết bị hạn chế.</item>
 /// </list></summary>
 public sealed record SellerShopSyncRequest(string? SyncId, int Part, bool Final, string? ShopName, long? ShopUserId,
-    List<string>? CompleteStatuses, List<SellerShopProductItem?>? Items, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ObservedAgeMs = null);   // null ⇒ KHÔNG ghi khoá (body y hệt bản cũ / hub-client.js)
+    List<string>? CompleteStatuses, List<SellerShopProductItem?>? Items, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ObservedAgeMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? KeepDeboostedFlags = null);   // null ⇒ KHÔNG ghi khoá (body y hệt bản cũ / hub-client.js)
 
 /// <summary>Kết quả một phần <c>sync</c>. <see cref="Upserted"/> = số SP đã ghi (sau khử trùng itemId trong phần); <see cref="Finalized"/> =
 /// lượt đã chốt (chỉ phần cuối); <see cref="Gone"/> = số SP vừa bị đánh dấu mất lúc chốt; <see cref="Counts"/> = số SP còn trên shop theo

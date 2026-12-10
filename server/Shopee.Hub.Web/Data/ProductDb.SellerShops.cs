@@ -59,13 +59,23 @@ public sealed partial class ProductDb
         return null;
     }
 
-    /// <summary>Trường vi phạm của một SP trước khi ghi (hàm thuần): chỉ SP trạng thái <see cref="SellerShopStatuses.Violation"/> mới giữ; loại con sai dạng → null (không từ chối cả phần — tương thích extension lạ); chữ bị cắt như tên SP.</summary>
+    /// <summary>Trường vi phạm của một SP trước khi ghi (hàm thuần): giữ cho SP trạng thái <see cref="SellerShopStatuses.Violation"/>, và cho SP <see cref="SellerShopStatuses.Live"/> CHỈ KHI loại con là
+    /// <see cref="SellerShopViolationTypes.Deboosted"/> ("Hạn chế hiển thị" = CỜ trên SP đang bán, vẫn bán được); trạng thái khác → bỏ hết. Loại con sai dạng → null (không từ chối cả phần — tương thích extension lạ); chữ bị cắt như tên SP.</summary>
     internal static (string? Type, string? Kind, string? Reason, DateTimeOffset? Deadline) NormalizeViolation(SellerShopProductItem it)
     {
-        if (it.Status != SellerShopStatuses.Violation) return (null, null, null, null);
+        var coCo = it.Status == SellerShopStatuses.Live && it.ViolationType == SellerShopViolationTypes.Deboosted;
+        if (it.Status != SellerShopStatuses.Violation && !coCo) return (null, null, null, null);
         var type = SellerShopLimits.IsValidStatus(it.ViolationType) ? it.ViolationType : null;
         return (type, Cut(it.ViolationKind), Cut(it.ViolationReason), it.ViolationDeadline);
     }
+
+    /// <summary>Cột của danh sách RÚT GỌN (Vi phạm / Chờ duyệt): incoming null thì GIỮ giá trị đã có; trạng thái khác (live / nháp = danh sách đầy đủ) ghi đè như cũ. Mảnh SQL cho <c>ON CONFLICT DO UPDATE</c>.</summary>
+    internal static string Rut(string col) =>
+        $"CASE WHEN EXCLUDED.status IN ('{SellerShopStatuses.Violation}','{SellerShopStatuses.Reviewing}') THEN COALESCE(EXCLUDED.{col}, seller_shop_products.{col}) ELSE EXCLUDED.{col} END";
+
+    /// <summary>Cột vi phạm: ghi đè theo lượt này, TRỪ khi $20 (KeepDeboostedFlags) = true và lượt này không kèm cờ trên SP đang bán mà dòng cũ là cờ 'deboosted' đang bán — khi đó giữ cờ cũ.</summary>
+    internal static string GiuCo(string col) =>
+        $"CASE WHEN $20::boolean AND EXCLUDED.violation_type IS NULL AND EXCLUDED.status = '{SellerShopStatuses.Live}' AND seller_shop_products.status = '{SellerShopStatuses.Live}' AND seller_shop_products.violation_type = '{SellerShopViolationTypes.Deboosted}' THEN seller_shop_products.{col} ELSE EXCLUDED.{col} END";
 
     /// <summary>Kiểm body lệnh chốt đọc dần (hàm thuần). null = hợp lệ. Mã lỗi: <c>body-required</c> / <c>sync-id</c> / <c>as-of</c> / <c>gone-ids</c> / <c>too-many-gone-ids</c> / <c>complete-statuses</c>.</summary>
     internal static SellerShopSyncError? ValidateSellerShopDocDanChot(SellerShopDocDanChotRequest? r)
@@ -102,7 +112,7 @@ ON CONFLICT (shop_id) DO UPDATE SET
   shop_name = COALESCE(EXCLUDED.shop_name, seller_shops.shop_name),
   shop_user_id = COALESCE(EXCLUDED.shop_user_id, seller_shops.shop_user_id),
   updated_at = now();";
-        const string sqlUpsert = @"
+        var sqlUpsert = @"
 INSERT INTO seller_shop_products (shop_id, item_id, shop_name, shop_user_id, name, parent_sku, status, price_min, price_max, stock,
   cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id, first_seen_at,
   violation_type, violation_kind, violation_reason, violation_deadline)
@@ -116,20 +126,20 @@ FROM unnest($5::bigint[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10:
 ON CONFLICT (shop_id, item_id) DO UPDATE SET
   shop_name = COALESCE(EXCLUDED.shop_name, seller_shop_products.shop_name),
   shop_user_id = COALESCE(EXCLUDED.shop_user_id, seller_shop_products.shop_user_id),
-  name = EXCLUDED.name,
+  -- Danh sách Vi phạm / Chờ duyệt của Shopee là bản GHI RÚT GỌN (thường thiếu tên / ảnh / giá / tồn / phân loại / mốc tạo): thiếu thì GIỮ giá trị đã biết thay vì xoá. Live / nháp là danh sách đầy đủ → ghi đè như cũ (null = Shopee không trả = xoá).
+  name = " + Rut("name") + @",
   -- Lượt đọc thiếu (SKU rỗng) không được xoá SKU đã biết của SP.
   parent_sku = COALESCE(NULLIF(btrim(EXCLUDED.parent_sku), ''), seller_shop_products.parent_sku),
-  status = EXCLUDED.status, price_min = EXCLUDED.price_min,
-  price_max = EXCLUDED.price_max, stock = EXCLUDED.stock, cover_image = EXCLUDED.cover_image, variations = EXCLUDED.variations,
-  shopee_created_at = EXCLUDED.shopee_created_at, shopee_modified_at = EXCLUDED.shopee_modified_at, synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id,
-  -- Trường vi phạm: ghi đè theo lượt này (SP hết vi phạm → NULL).
-  violation_type = EXCLUDED.violation_type, violation_kind = EXCLUDED.violation_kind, violation_reason = EXCLUDED.violation_reason, violation_deadline = EXCLUDED.violation_deadline,
-  -- GĐ15: first_seen_at = mốc BẮT ĐẦU đợt đang hoạt động hiện tại. Đặt lại now() khi SP quay lại hoạt động: dòng cũ đã mất (gone_at) rồi hiện
-  -- lại, hoặc trạng thái cũ khác live mà mới là live. Mọi ca khác giữ mốc cũ. (Vế phải của SET đọc giá trị CŨ của dòng, nên gone_at / status ở
-  -- đây là trước lượt này.)
+  status = EXCLUDED.status, price_min = " + Rut("price_min") + @",
+  price_max = " + Rut("price_max") + @", stock = " + Rut("stock") + @", cover_image = " + Rut("cover_image") + @", variations = " + Rut("variations") + @",
+  shopee_created_at = " + Rut("shopee_created_at") + @", shopee_modified_at = " + Rut("shopee_modified_at") + @", synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id,
+  -- Trường vi phạm: ghi đè theo lượt này (SP hết vi phạm → NULL), TRỪ cờ deboosted của SP đang bán khi danh sách Hạn chế hiển thị lượt này không đọc đủ ($20 = true): giữ cờ cũ.
+  violation_type = " + GiuCo("violation_type") + @", violation_kind = " + GiuCo("violation_kind") + @", violation_reason = " + GiuCo("violation_reason") + @", violation_deadline = " + GiuCo("violation_deadline") + @",
+  -- GĐ15: first_seen_at = mốc BẮT ĐẦU đợt đang hoạt động hiện tại. Đặt lại now() khi SP quay lại: dòng cũ đã mất (gone_at) rồi hiện lại, hoặc SP RỜI bản nháp (nháp → live / chờ duyệt / vi phạm = được đăng).
+  -- Chuyển qua lại giữa live / vi phạm / chờ duyệt KHÔNG đặt lại (vẫn là cùng đợt hoạt động). Mọi ca khác giữ mốc cũ. (Vế phải của SET đọc giá trị CŨ của dòng, nên gone_at / status ở đây là trước lượt này.)
   first_seen_at = CASE
     WHEN seller_shop_products.gone_at IS NOT NULL THEN now()
-    WHEN seller_shop_products.status <> '" + SellerShopStatuses.Live + @"' AND EXCLUDED.status = '" + SellerShopStatuses.Live + @"' THEN now()
+    WHEN seller_shop_products.status = '" + SellerShopStatuses.Draft + @"' AND EXCLUDED.status <> '" + SellerShopStatuses.Draft + @"' THEN now()
     ELSE COALESCE(seller_shop_products.first_seen_at, EXCLUDED.first_seen_at) END;";
         const string sqlGone = @"
 UPDATE seller_shop_products SET gone_at = now()
@@ -214,6 +224,7 @@ DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND start
             cmd.Parameters.Add(Arr(NpgsqlDbType.Text, vi.Select(v => v.Kind).ToArray()));
             cmd.Parameters.Add(Arr(NpgsqlDbType.Text, vi.Select(v => v.Reason).ToArray()));
             cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, vi.Select(v => v.Deadline?.UtcDateTime).ToArray()));
+            cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = r.KeepDeboostedFlags == true });   // $20
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -420,6 +431,7 @@ SELECT s.shop_id, s.shop_name, s.shop_user_id, s.last_sync_at, s.last_complete_s
   (SELECT count(*) FROM seller_shop_products p WHERE p.shop_id = s.shop_id AND p.gone_at IS NOT NULL),
   (SELECT count(*) FROM (SELECT 1 FROM seller_shop_products p
      WHERE p.shop_id = s.shop_id AND p.gone_at IS NULL AND NULLIF(btrim(p.parent_sku), '') IS NOT NULL
+       AND p.violation_type IS DISTINCT FROM '" + SellerShopViolationTypes.Deleted + @"'
      GROUP BY upper(btrim(p.parent_sku)) HAVING count(*) > 1) d),
   s.orders_shop_id
 FROM seller_shops s ORDER BY s.shop_id;";

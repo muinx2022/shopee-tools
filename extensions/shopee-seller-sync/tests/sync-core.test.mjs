@@ -115,7 +115,7 @@ test("runSync: shop_info → live_all theo cursor → bản nháp theo page_numb
   assert.equal(s.shopUserId, 214525799);
   assert.deepEqual(s.completeStatuses, ["live", "draft"]);
   assert.equal(s.items.length, 150);
-  assert.deepEqual(s.stats, { live: 100, draft: 50, violation: 0, reviewing: 0, unreadable: 1, noSku: 0, noSkuKey: 0, duplicate: 1, overridden: 0 });
+  assert.deepEqual(s.stats, { live: 100, draft: 50, violation: 0, reviewing: 0, unreadable: 1, noSku: 0, noSkuKey: 0, duplicate: 1, overridden: 0, deboostedFlag: 0 });
   assert.equal(s.items.find((i) => i.itemId === 5).status, "live");
   // live: 3 trang 48 (cursor), nháp: 2 trang 48 — có cookie SPC_CDS trong query, cursor đúng chỗ.
   const liveCalls = shopee.calls.filter((u) => u.includes("search_product_list"));

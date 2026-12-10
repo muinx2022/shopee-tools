@@ -450,6 +450,98 @@ INSERT INTO seller_shop_products (shop_id, item_id, parent_sku, status, synced_a
         Assert.Equal(("live", null, null), (p.Status, p.ViolationType, p.ViolationReason));
     }
 
+    // ── Vòng sửa phản biện 2026-12-11: Hạn chế hiển thị = CỜ trên SP đang bán; danh sách rút gọn không xoá trường đã biết; first_seen_at ──
+
+    private static SellerShopProductItem Co(long itemId, string? reason = null) =>
+        Sp(itemId, "live") with { ViolationType = "deboosted", ViolationReason = reason };
+
+    private static SellerShopSyncRequest LoCo(bool keep, params SellerShopProductItem[] items) =>
+        new(Guid.NewGuid().ToString("N"), 0, true, "ngxuanmui", 214525799, ["live", "draft", "violation", "reviewing"], [.. items], KeepDeboostedFlags: keep ? true : null);
+
+    [PgFact]
+    public async Task Co_Deboosted_SpVanLive_CoLyDo_DemLaLive_GiuCoKhiDanhSachKhongDocDu_XoaKhiDocDu()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+
+        var r = await Gui(c, shop, LoCo(false, Co(1, "Giá bất thường"), Sp(2, "live")));
+        Assert.Equal(new Dictionary<string, long> { ["live"] = 2 }, r.Counts);                      // vẫn là live
+        var p = (await DocHet(c, shop)).Single(x => x.ItemId == 1);
+        Assert.Equal(("live", "deboosted", "Giá bất thường"), (p.Status, p.ViolationType, p.ViolationReason));
+
+        // Lượt sau KHÔNG đọc đủ danh sách deboosted (keep = true), SP 1 không kèm cờ → GIỮ cờ + lý do cũ.
+        await Gui(c, shop, LoCo(true, Sp(1, "live"), Sp(2, "live")));
+        p = (await DocHet(c, shop)).Single(x => x.ItemId == 1);
+        Assert.Equal(("live", "deboosted", "Giá bất thường"), (p.Status, p.ViolationType, p.ViolationReason));
+
+        // keep = true nhưng lượt này có cờ mới: ghi đè lý do.
+        await Gui(c, shop, LoCo(true, Co(1, "Lý do mới"), Sp(2, "live")));
+        Assert.Equal("Lý do mới", (await DocHet(c, shop)).Single(x => x.ItemId == 1).ViolationReason);
+
+        // Đọc đủ (keep không có) mà SP 1 hết cờ → xoá.
+        await Gui(c, shop, LoCo(false, Sp(1, "live"), Sp(2, "live")));
+        p = (await DocHet(c, shop)).Single(x => x.ItemId == 1);
+        Assert.Equal(("live", null, null), (p.Status, p.ViolationType, p.ViolationReason));
+    }
+
+    [PgFact]
+    public async Task Co_Deboosted_KeepKhongGiuTruongViPhamCuaLoaiKhac()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoCo(false, Vp(1, "banned", "Hàng cấm")));
+        // SP 1 về live; keep = true chỉ giữ cờ deboosted — trường 'banned' cũ KHÔNG được giữ.
+        await Gui(c, shop, LoCo(true, Sp(1, "live")));
+        var p = (await DocHet(c, shop)).Single();
+        Assert.Equal(("live", null, null), (p.Status, p.ViolationType, p.ViolationReason));
+    }
+
+    [PgFact]
+    public async Task DanhSachRutGon_ViPhamChoDuyet_KhongXoaTenAnhGiaTonPhanLoai_LiveNhapGhiDeNhuCu()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoCo(false, Sp(1, "live", name: "Áo thun")));
+        var rut = new SellerShopProductItem(1, null, null, "violation", null, null, null, null, null, ViolationType: "banned", ViolationReason: "Hàng cấm");
+        await Gui(c, shop, LoCo(false, rut));
+        var p = (await DocHet(c, shop)).Single();
+        Assert.Equal(("violation", "Áo thun", "91", 99000L, 10L, "vn-cover-1"), (p.Status, p.Name, p.ParentSku, p.PriceMin!.Value, p.Stock!.Value, p.CoverImage));
+        Assert.NotNull(p.Variations);
+        // Về live với danh sách đầy đủ mà thiếu tên / giá: live LÀ danh sách đầy đủ → ghi đè (xoá) như cũ.
+        await Gui(c, shop, LoCo(false, new SellerShopProductItem(1, null, "91", "live", null, null, null, null, null)));
+        p = (await DocHet(c, shop)).Single();
+        Assert.Equal(("live", null, null), (p.Status, p.Name, p.PriceMin));
+    }
+
+    [PgFact]
+    public async Task FirstSeenAt_LiveQuaLaiViPhamChoDuyet_KhongDatLai_RoiNhapThiDatLai()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoCo(false, Sp(1, "live"), Sp(2, "draft")));
+        var f0 = (await DocHet(c, shop)).ToDictionary(x => x.ItemId, x => x.FirstSeenAt);
+        await Task.Delay(30);
+        await Gui(c, shop, LoCo(false, Vp(1, "banned"), Sp(2, "live")));                  // 1: live → vi phạm (giữ); 2: nháp → live (đặt lại)
+        var f1 = (await DocHet(c, shop)).ToDictionary(x => x.ItemId, x => x.FirstSeenAt);
+        Assert.Equal(f0[1], f1[1]);
+        Assert.True(f1[2] > f0[2]);
+        await Task.Delay(30);
+        await Gui(c, shop, LoCo(false, Sp(1, "live"), Sp(2, "reviewing")));                // 1: vi phạm → live (giữ); 2: live → chờ duyệt (giữ)
+        var f2 = (await DocHet(c, shop)).ToDictionary(x => x.ItemId, x => x.FirstSeenAt);
+        Assert.Equal(f0[1], f2[1]);
+        Assert.Equal(f1[2], f2[2]);
+    }
+
+    [PgFact]
+    public async Task SkuTrung_KhongTinhSpViPhamDaXoaBoiShopee_VanTinhBanned()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoCo(false, Sp(1, "live", "DUP"), Vp(2, "deleted") with { ParentSku = "DUP" }, Sp(3, "live", "X"), Vp(4, "banned") with { ParentSku = "X" }));
+        var info = Assert.Single((await c.GetFromJsonAsync<SellerShopListResponse>(HubRoutes.SellerShops, Web))!.Shops, s => s.ShopId == shop);
+        Assert.Equal(1, info.DuplicateSkuCount);                                              // chỉ "X" (live + banned); "DUP" (live + deleted) không trùng
+    }
+
     [PgFact]
     public async Task ViPham_ExtensionCu_KhongTruongViPham_VanChay_VaGuiViolationKhongTruong()
     {

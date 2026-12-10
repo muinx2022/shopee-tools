@@ -22,9 +22,41 @@ public sealed class SellerShopViolationTests
         var v = ProductDb.NormalizeViolation(It(1, SellerShopStatuses.Violation, "banned", "Hàng cấm", "Lý do", hanh));
         Assert.Equal(("banned", "Hàng cấm", "Lý do", (DateTimeOffset?)hanh), v);
 
-        // Trạng thái khác (live / nháp / chờ duyệt): bỏ hết dù extension lạ gửi kèm.
+        // Trạng thái khác (live / nháp / chờ duyệt): bỏ hết dù extension lạ gửi kèm. Ngoại lệ DUY NHẤT: live + deboosted (cờ "Hạn chế hiển thị" trên SP đang bán) — xem test riêng.
         Assert.Equal((null, null, null, null), ProductDb.NormalizeViolation(It(2, SellerShopStatuses.Live, "banned", "k", "r", hanh)));
+        Assert.Equal((null, null, null, null), ProductDb.NormalizeViolation(It(2, SellerShopStatuses.Draft, "deboosted", "k", "r", hanh)));
         Assert.Equal((null, null, null, null), ProductDb.NormalizeViolation(It(3, SellerShopStatuses.Reviewing, "banned", "k", "r", hanh)));
+    }
+
+    [Fact]
+    public void NormalizeViolation_SpLiveGiuCoDeboosted_CacLoaiKhacBiBo()
+    {
+        var hanh = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        Assert.Equal(("deboosted", "k", "Giá bất thường", (DateTimeOffset?)hanh), ProductDb.NormalizeViolation(It(1, SellerShopStatuses.Live, "deboosted", "k", "Giá bất thường", hanh)));
+        Assert.Equal((null, null, null, null), ProductDb.NormalizeViolation(It(1, SellerShopStatuses.Live, "deleted", "k", "r", hanh)));
+        Assert.Equal((null, null, null, null), ProductDb.NormalizeViolation(It(1, SellerShopStatuses.Live, null, "k", "r", hanh)));
+    }
+
+    [Fact]
+    public void SqlUpsert_RutGonChiChoTrangThaiViPhamVaChoDuyet_GiuCoChiKhiKeepDeboostedFlags()
+    {
+        var rut = ProductDb.Rut("stock");
+        Assert.Contains("COALESCE(EXCLUDED.stock, seller_shop_products.stock)", rut);
+        Assert.Contains("'violation','reviewing'", rut);                      // live / nháp không nằm trong nhánh COALESCE: ghi đè như cũ
+        Assert.DoesNotContain("'live'", rut);
+        var giu = ProductDb.GiuCo("violation_reason");
+        Assert.Contains("$20::boolean", giu);
+        Assert.Contains("seller_shop_products.violation_type = 'deboosted'", giu);
+        Assert.Contains("THEN seller_shop_products.violation_reason ELSE EXCLUDED.violation_reason", giu);
+    }
+
+    [Fact]
+    public void Json_KeepDeboostedFlags_ThieuLaNull_CoThiDoc_VaKhongGhiKhiNull()
+    {
+        var cu = JsonSerializer.Deserialize<SellerShopSyncRequest>("""{"syncId":"s","part":0,"final":true,"items":[]}""", Web)!;
+        Assert.Null(cu.KeepDeboostedFlags);
+        Assert.True(JsonSerializer.Deserialize<SellerShopSyncRequest>("""{"syncId":"s","part":0,"final":true,"items":[],"keepDeboostedFlags":true}""", Web)!.KeepDeboostedFlags);
+        Assert.DoesNotContain("keepDeboostedFlags", JsonSerializer.Serialize(cu, Web));   // body bản cũ y nguyên
     }
 
     [Fact]

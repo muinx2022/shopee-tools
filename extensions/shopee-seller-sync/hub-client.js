@@ -83,6 +83,8 @@ export function buildParts(snapshot, syncId, partSize = PART_SIZE) {
       shopName: snapshot.shopName ?? null,
       shopUserId: snapshot.shopUserId ?? null,
       completeStatuses: final ? snapshot.completeStatuses : null,
+      // Danh sách "Hạn chế hiển thị" không đọc đủ → Hub GIỮ cờ hạn chế đang có trên SP đang bán (không xoá). Chỉ gửi khi true (body y hệt bản cũ nếu không).
+      ...(snapshot.keepDeboostedFlags === true ? { keepDeboostedFlags: true } : {}),
       items: chunk,
     };
   });
