@@ -2,7 +2,7 @@
 // Mỗi lần background chuyển tab = nạp một trang mới (content mới hỏi HELLO). Seller Centre giả có trạng thái (video_list đổi sau khi lưu; bản nháp được hiển thị thành SP mới, id mới), app Shopee Upload giả
 // (plan / file), Hub giả. Kiểm: kế hoạch → xác nhận → từng SP một qua nhiều lần chuyển trang → hết lượt về danh sách + đồng bộ Hub + báo cáo + nhả khoá; trang lạ không bị động vào; token / cổng gọi app đúng;
 // lỗi lưu (code ≠ 0); Dừng; khoá chung chặn việc khác; tab không phải Seller Centre bị từ chối.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";

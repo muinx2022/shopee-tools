@@ -1,6 +1,6 @@
 // Đợt 2c — tải lại trang sau thao tác THÀNH CÔNG: hàm thuần quyết định (ma trận thao tác × kết quả × bối cảnh) và lưu / đọc chữ kết quả (sessionStorage, hạn 2 phút).
 // Phần nối dây (thứ tự nhả khoá → trả lời → lưu → tải lại, nút nổi, popup) nằm ở delete-live-content.test.mjs / content.test.mjs / popup.test.mjs.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

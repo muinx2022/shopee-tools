@@ -5,8 +5,7 @@ using Shopee.Core.Coordination;
 
 namespace Shopee.Core.Tests;
 
-/// <summary>Hàm client đọc SP đã harvest (<see cref="HubClient.GetHarvestedByItemsAsync"/>,
-/// <see cref="HubClient.GetHarvestedRowsAsync"/>) và kho ảnh công khai (<see cref="HubClient.UploadPublicMediaAsync"/>,
+/// <summary>Hàm client đọc SP đã harvest (<see cref="HubClient.GetHarvestedByItemsAsync"/>) và kho ảnh công khai (<see cref="HubClient.UploadPublicMediaAsync"/>,
 /// <see cref="HubClient.DeletePublicMediaAsync"/>) với Hub GIẢ.</summary>
 public sealed class HubClientHarvestRowsMediaTests
 {
@@ -32,10 +31,6 @@ public sealed class HubClientHarvestRowsMediaTests
 
     private static HubClient Client(FakeHub hub) =>
         new(new HubClientConfig { Enabled = true, BaseUrl = "http://hub.test/", ApiToken = "t" }, "may-1", hub);
-
-    private static string Row(int rowNo, long itemId) =>
-        $"{{\"rowNo\":{rowNo},\"url\":\"u{rowNo}\",\"itemId\":{itemId},\"shopId\":9,\"harvestedAt\":\"2026-11-17T00:00:00Z\","
-        + $"\"linkedAt\":\"2026-11-17T00:00:00Z\",\"raw\":{{\"data\":{{\"item\":{{\"item_id\":{itemId}}}}}}}}}";
 
     private static string Item(long itemId) =>
         $"{{\"itemId\":{itemId},\"shopId\":9,\"harvestedAt\":\"2026-11-17T00:00:00Z\",\"raw\":{{\"data\":{{\"item\":{{\"item_id\":{itemId}}}}}}}}}";
@@ -86,61 +81,6 @@ public sealed class HubClientHarvestRowsMediaTests
             : Json("{\"items\":[]}")));
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.GetHarvestedByItemsAsync(Enumerable.Range(1, 60).Select(i => (long)i)));
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
-    }
-
-    // ── rows (chỉ tra cứu) ──
-
-    [Fact]
-    public async Task GetHarvestedRows_LapQuaCacTrang_GuiConTro_DuDongDungThuTu()
-    {
-        var hub = new FakeHub(req =>
-        {
-            var q = req.RequestUri!.Query;
-            if (!q.Contains("afterRow")) return Json($"{{\"rows\":[{Row(3, 11)},{Row(3, 12)}],\"next\":{{\"afterRow\":3,\"afterItemId\":12}}}}");
-            Assert.Contains("afterRow=3&afterItemId=12", q);
-            return Json($"{{\"rows\":[{Row(4, 5)}],\"next\":null}}");
-        });
-        using var c = Client(hub);
-
-        var rows = await c.GetHarvestedRowsAsync("tk 1", "Sheet Á", 3, 9);
-
-        Assert.Equal([11L, 12L, 5L], rows.Select(r => r.ItemId));
-        Assert.Equal(5, rows[2].Raw.GetProperty("data").GetProperty("item").GetProperty("item_id").GetInt64());
-        Assert.Equal(new DateTimeOffset(2026, 11, 17, 0, 0, 0, TimeSpan.Zero), rows[0].LinkedAt);
-        Assert.Equal(2, hub.Urls.Count);
-        Assert.StartsWith(HubRoutes.HarvestedProductsRows + "?account=tk%201&sheet=Sheet%20%C3%81&from=3&to=9", hub.Urls[0]);
-    }
-
-    [Fact]
-    public async Task GetHarvestedRows_TrangChongNhau_KhuTrungTheoRowItem()
-    {
-        var hub = new FakeHub(req => req.RequestUri!.Query.Contains("afterRow")
-            ? Json($"{{\"rows\":[{Row(3, 12)},{Row(4, 5)}],\"next\":null}}")
-            : Json($"{{\"rows\":[{Row(3, 11)},{Row(3, 12)}],\"next\":{{\"afterRow\":3,\"afterItemId\":11}}}}"));
-        using var c = Client(hub);
-
-        var rows = await c.GetHarvestedRowsAsync("a", "s", 1, null);
-
-        Assert.Equal([(3, 11L), (3, 12L), (4, 5L)], rows.Select(r => (r.RowNo, r.ItemId)));
-    }
-
-    [Fact]
-    public async Task GetHarvestedRows_ConTroKhongTien_Nem_KhongLapVoHan()
-    {
-        var hub = new FakeHub(_ => Json($"{{\"rows\":[{Row(3, 11)}],\"next\":{{\"afterRow\":3,\"afterItemId\":11}}}}"));
-        using var c = Client(hub);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => c.GetHarvestedRowsAsync("a", "s", 1, null));
-        Assert.Equal(2, hub.Urls.Count);
-    }
-
-    [Fact]
-    public async Task GetHarvestedRows_Non2xx_NemHttpRequestException()
-    {
-        using var c = Client(new FakeHub(_ => Json("{\"error\":\"pg-not-ready\"}", HttpStatusCode.ServiceUnavailable)));
-
-        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => c.GetHarvestedRowsAsync("a", "s", 1, null));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
     }
 

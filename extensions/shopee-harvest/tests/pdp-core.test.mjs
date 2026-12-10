@@ -155,7 +155,7 @@ test("redactPrivate: body thật (fixture đã cắt) chạy lại vẫn hợp l
   const fs = await import("node:fs");
   const path = await import("node:path");
   const url = await import("node:url");
-  const dir = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../../../tests/Shopee.Core.Tests/Fixtures/pdp");
+  const dir = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../../../tests/Shopee.Core.Workspace.Tests/Fixtures/pdp");
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
   assert.ok(files.length >= 3, `cần ≥3 fixture, thấy ${files.length}`);
   for (const f of files) {

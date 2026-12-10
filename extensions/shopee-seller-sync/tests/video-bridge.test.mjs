@@ -1,6 +1,6 @@
 // page-bridge.js — phần NGHE của "Gắn video" (GĐ11b): chỉ chuyển { path, status, code, product_id } của POST /api/… (trừ path chứa /get_ /search_ /check_), chỉ cùng origin, chỉ khi content bật (watch) — và CHỈ khi bật mới bọc fetch / XHR (tắt thì trả về đúng hàm gốc),
 // không chuyển body / header / cookie, không đổi gì của request / response của trang, và KHÔNG đổi hành vi POST sẵn có của cầu nối (ping / req).
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";

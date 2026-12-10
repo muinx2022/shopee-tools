@@ -1,6 +1,6 @@
 // Shopee Seller Sync — sync-core.js (script thường, nạp qua vm) với API Seller Centre GIẢ: chuẩn hoá SP, phân trang (cursor / page_number),
 // cỡ trang dự phòng, và luật quan trọng nhất: lỗi giữa chừng thì KHÔNG có ảnh chụp, KHÔNG gửi Hub.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

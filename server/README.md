@@ -10,14 +10,14 @@ Hub" cũ. Client (WPF/Avalonia) kết nối **y hệt như trước** — cùng 
 
 ## Vì sao tách khỏi solution chính
 
-Thư mục `server/` có **solution riêng** (`ShopeeHub.sln`), KHÔNG nằm trong `ShopeeSuite.sln`, và lấy code dùng
-chung bằng **link file nguồn** (`<Compile Include="..\..\suite\..." Link="..."/>`) thay vì di chuyển — để
-không giẫm chân agent đang migrate WPF→Avalonia. File gốc trong `suite\` giữ nguyên.
+Hub nằm chung `ShopeeTools.sln` (test ở `tests/Shopee.Hub.Web.Tests`) và lấy code dùng chung từ `app/` bằng
+**link file nguồn** (`<Compile Include="..\..pp\Shopee.Core\..." Link="..."/>`) thay vì tham chiếu project —
+file gốc nằm ở `app\Shopee.Core` và `app\Orders\XuLyDonShopee.Core`; dời/xoá file đó phải sửa `Shopee.Hub.Web.csproj` và build lại Hub.
 
 ## Build & chạy thử (local, Windows)
 
 ```powershell
-dotnet build server\ShopeeHub.sln -c Release
+dotnet build ShopeeTools.sln -c Release   # hoặc chỉ: dotnet build server\Shopee.Hub.Web -c Release
 # chạy thử: tạo admin qua env rồi mở http://127.0.0.1:8088
 $env:HUB_API_TOKEN="test-token"; $env:HUB_ADMIN_USER="admin"; $env:HUB_ADMIN_PASSWORD="admin123"
 dotnet run --project server\Shopee.Hub.Web

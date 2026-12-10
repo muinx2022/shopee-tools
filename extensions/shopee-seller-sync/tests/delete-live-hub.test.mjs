@@ -1,6 +1,6 @@
 // Phía Hub của "Xoá SP theo yêu cầu app" (GĐ15 đợt 2): hub-client.js với fetch GIẢ (GET delete-requests/pending, POST …/{id}/result với thử lại 3 lần + hàng đợi pendingDeleteResults)
 // và background.js nạp thật với chrome / fetch giả (chỉ nhận tin từ tab banhang.shopee.vn; gửi nốt hàng đợi ở lần PENDING / đồng bộ sau).
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import {

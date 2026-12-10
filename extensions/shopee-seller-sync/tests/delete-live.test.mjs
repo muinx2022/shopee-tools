@@ -1,7 +1,7 @@
 // Xoá SP ĐANG BÁN theo yêu cầu của app (GĐ15 đợt 2) — phần thuần trong sync-core.js, với Seller Centre GIẢ có trạng thái (POST xoá thật sự đưa SP khỏi danh sách live,
 // trừ `stubborn`) và Hub GIẢ (deps.getPending). Gồm các BẤT BIẾN: không bao giờ gửi id ngoài Items của Hub (kể cả id đang live); chỉ gửi id ∈ kế hoạch ∩ Items MỚI ∩ live MỚI;
 // shop lệch → từ chối; requestId đổi / yêu cầu mất trước lô 1 → huỷ; đọc lại live lỗi / thiếu → không báo id nào đã xoá; Dừng; lô lỗi; cầu nối chỉ nhận đúng path.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

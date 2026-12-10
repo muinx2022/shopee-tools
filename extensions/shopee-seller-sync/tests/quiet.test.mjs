@@ -1,7 +1,7 @@
 // CHẾ ĐỘ IM LẶNG (app-config.json: quietAuto = true — app check đơn luôn bật): content script KHÔNG tự gọi gì lúc nạp trang (không checkDeleteLive / shop_info / Hub), nhưng mọi thao tác người dùng
 // tự bấm vẫn chạy (Đồng bộ SP, xoá nháp, hiển thị nháp, xoá SP theo yêu cầu, gắn video) và popup có nút "Kiểm yêu cầu xoá". Không có app-config.json (Brave thường, cài tay) ⇒ hành vi Y NHƯ CŨ.
 // content.js + popup.js + options.js chạy NGUYÊN với DOM / chrome / fetch giả; câu trả lời của background (SELLER_APP_MODE / HUB_INFO) lấy từ CHÍNH app-config.js (createAppConfig) — không bịa.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

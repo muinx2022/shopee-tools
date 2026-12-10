@@ -52,105 +52,6 @@ public sealed class HubVideoRetentionTests
         Assert.Equal(new[] { "videos/OLD.mp4" }, names);
     }
 
-    [Fact]
-    public async Task SweepExpired_KhongXoaConfig_IOExceptionVanXoaTenSau()
-    {
-        var called = new List<string>();
-        var n = await HubVideoMaintenance.SweepExpiredAsync(
-            [
-                E("config/accounts.json", Now - TimeSpan.FromDays(40)),
-                E("videos/A.mp4", Now - TimeSpan.FromDays(31)),
-                E("videos/B.mp4", Now - TimeSpan.FromDays(31)),
-                E("images/default-update.jpg", Now - TimeSpan.FromDays(40)),
-            ],
-            Now,
-            (name, _) =>
-            {
-                called.Add(name);
-                if (name == "videos/A.mp4") throw new IOException("đĩa đầy");
-                return Task.FromResult(true);
-            },
-            CancellationToken.None);
-
-        Assert.Equal(new[] { "videos/A.mp4", "videos/B.mp4" }, called);
-        Assert.Equal(1, n);
-    }
-
-    [Fact]
-    public async Task SweepExpired_Huy_NemTiepVaKhongXoaTenSau()
-    {
-        var called = new List<string>();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            HubVideoMaintenance.SweepExpiredAsync(
-                [
-                    E("videos/A.mp4", Now - TimeSpan.FromDays(40)),
-                    E("videos/B.mp4", Now - TimeSpan.FromDays(40)),
-                ],
-                Now,
-                (name, _) =>
-                {
-                    called.Add(name);
-                    throw new OperationCanceledException();
-                },
-                CancellationToken.None));
-
-        Assert.Equal(new[] { "videos/A.mp4" }, called);
-    }
-
-    [Fact]
-    public async Task DeleteAllVideos_ChiXoaVideoKeCaChuaQuaHan()
-    {
-        var called = new List<string>();
-        var n = await HubVideoMaintenance.DeleteAllVideosAsync(
-            [
-                E("videos/ABC.mp4", Now),
-                E("config/accounts.json", Now - TimeSpan.FromDays(40)),
-                E("videos/a_b.mp4", default),
-            ],
-            (name, _) =>
-            {
-                called.Add(name);
-                return Task.FromResult(name != "videos/ABC.mp4");
-            },
-            CancellationToken.None);
-
-        Assert.Equal(new[] { "videos/ABC.mp4", "videos/a_b.mp4" }, called);
-        Assert.Equal(1, n);
-    }
-
-    [Fact]
-    public async Task RunExclusive_VaoTruoc_SweepKhongXoaKhiChuaNhaKhoa()
-    {
-        var order = new List<string>();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var exclusive = HubVideoMaintenance.RunExclusiveAsync(async ct =>
-        {
-            lock (order) order.Add("exclusive");
-            entered.TrySetResult();
-            await Task.Delay(200, ct);
-            lock (order) order.Add("exclusive-xong");
-        }, CancellationToken.None);
-
-        await entered.Task;
-
-        var sweep = HubVideoMaintenance.SweepExpiredAsync(
-            [E("videos/A.mp4", Now - TimeSpan.FromDays(40))],
-            Now,
-            (_, _) =>
-            {
-                lock (order) order.Add("delete");
-                return Task.FromResult(true);
-            },
-            CancellationToken.None);
-
-        await exclusive;
-        var n = await sweep;
-
-        Assert.Equal(1, n);
-        Assert.Equal(new[] { "exclusive", "exclusive-xong", "delete" }, order);
-    }
-
     // ── T9: nút "xoá toàn bộ video trên Hub" chừa video Harvest ─────────────────────────────────────────────────────
 
     private static readonly string Md5 = new('a', 32);
@@ -204,20 +105,6 @@ public sealed class HubVideoRetentionTests
         ], Now);
 
         Assert.Equal(new[] { HarvestMp4, HarvestMeta }, names);
-    }
-
-    [Fact]
-    public async Task T9_DeleteAll_QuaHubVideoMaintenance_ChiGoiXoaVideoKhongPhaiHarvest_DemDungSoDaXoa()
-    {
-        var called = new List<string>();
-        var n = await HubVideoMaintenance.DeleteAllVideosAsync(
-        [
-            E("videos/A.mp4", Now), E(HarvestMp4, Now), E(HarvestMeta, Now), E("videos/hv-1001.mp4", Now), E("config/accounts.json", Now),
-        ],
-        (name, _) => { called.Add(name); return Task.FromResult(true); }, CancellationToken.None);
-
-        Assert.Equal(new[] { "videos/A.mp4", "videos/hv-1001.mp4" }, called);
-        Assert.Equal(2, n);   // số trong log "Đã xóa {n} video" = số đã gọi xoá thật
     }
 
     [Fact]

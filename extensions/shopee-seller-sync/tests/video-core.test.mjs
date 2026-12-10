@@ -1,7 +1,7 @@
 // Gắn video (GĐ11b) — phần THUẦN trong sync-core.js: lập kế hoạch (phân nhóm bản nháp / SP đang bán, hỏi app, kiểm "đã có video"), MỘT bước một SP trên trang sửa với DOM giả
 // (thứ tự gán file → Xác nhận → chờ xử lý → bấm đúng nút theo loại SP → xác nhận bằng tin của cầu nối + get_product_info), timeout từng bước, không gắn đè, SKU lệch, chuyển bytes theo mẩu,
 // tin của page-bridge, báo cáo.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";

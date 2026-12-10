@@ -106,12 +106,6 @@ public sealed class SearchJobPayload
     public string? SourceFile { get; set; }
 }
 
-// ── Gom kết quả Search về Hub (client đẩy sản phẩm cào được → Hub gộp) ─────────
-/// <summary>1 sản phẩm client gửi lên Hub: <see cref="ItemId"/> để dedup (khoá chính), <see cref="Json"/>
-/// là toàn bộ ProductResult serialize (Hub CHỈ lưu blob, không cần biết model engine).</summary>
-public sealed record SearchProductItem(long ItemId, string Json);
-public sealed record SearchProductsPushRequest(string MachineId, string SourceFile, List<SearchProductItem> Products);
-
 // ── Client báo acc Shopee dính captcha/lỗi về Hub (Hub xem + quyết giữ/xóa) ────
 /// <summary>Client báo 1 acc Shopee bị captcha/lỗi. Status: "captcha" (vừa dính, đang tự sửa) | "failed"
 /// (client không sửa được → Hub quyết). Sửa được thì client gọi clear (gỡ báo).</summary>

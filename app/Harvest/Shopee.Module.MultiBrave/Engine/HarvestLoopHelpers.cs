@@ -118,10 +118,6 @@ internal static class HarvestLoopHelpers
             cdpPort, profileRoot, state, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Đẩy đúng file vừa tải. Client hub null → bỏ qua, không lỗi. Giữ khóa video hub suốt PUT để lượt quét
-    /// 30 ngày không đọc manifest cũ rồi xóa file vừa đẩy. Chờ khóa nằm ngoài timeout 90s — 90s chỉ bọc HTTP
-    /// (nối token vòng chạy), không chiếm timeout 5 phút của HttpClient bulk. Hủy của user thì ném tiếp.
     internal static string ExtractSkuFromRow(Dictionary<string, object?> row, int rowNumber)
     {
         foreach (var key in row.Keys)

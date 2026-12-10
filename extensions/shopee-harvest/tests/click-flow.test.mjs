@@ -10,7 +10,7 @@ import { pushCaptured, outcomeOf, HUB_STATUS, canonicalProductUrl } from "../cli
 import { cleanPayload, rawHash } from "../pdp-clean.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE = fs.readFileSync(path.resolve(HERE, "../../../tests/Shopee.Core.Tests/Fixtures/pdp/pdp-2tang-8model.json"), "utf8");
+const FIXTURE = fs.readFileSync(path.resolve(HERE, "../../../tests/Shopee.Core.Workspace.Tests/Fixtures/pdp/pdp-2tang-8model.json"), "utf8");
 const ITEM_ID = String(JSON.parse(FIXTURE).data.item.item_id);
 const SHOP_ID = String(JSON.parse(FIXTURE).data.item.shop_id);
 // Chèn khối riêng tư vào JSON (fixture đã cắt sẵn) — bản gửi Hub phải không còn.

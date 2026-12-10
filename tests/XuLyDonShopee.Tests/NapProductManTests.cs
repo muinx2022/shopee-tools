@@ -544,11 +544,12 @@ public class NapProductManTests : IDisposable
     {
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
         {
-            if (File.Exists(Path.Combine(d.FullName, "XuLyDonShopee.Core", "XuLyDonShopee.Core.csproj")))
+            var orders = Path.Combine(d.FullName, "app", "Orders");
+            if (File.Exists(Path.Combine(orders, "XuLyDonShopee.Core", "XuLyDonShopee.Core.csproj")))
             {
-                return d.FullName;
+                return orders;
             }
         }
-        throw new InvalidOperationException("Không thấy thư mục orders/ từ " + AppContext.BaseDirectory);
+        throw new InvalidOperationException("Không thấy thư mục app/Orders/ từ " + AppContext.BaseDirectory);
     }
 }

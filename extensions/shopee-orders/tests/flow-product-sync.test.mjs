@@ -1,7 +1,7 @@
 // "Đồng bộ SP sau check đơn" ĐỌC DẦN (flow-product-sync.js) — chạy dưới Node với chrome.* giả + một Seller Centre giả (fetch) CÓ PHÂN TRANG THẬT (con trỏ live,
 // page_number draft, get_product_info). Mỗi test khoá một ĐỘT BIẾN có thể xảy ra ở production: gửi `error` (fault chặng của shop kế), POST ra ngoài, đọc nhiều hơn MỘT
 // trang mỗi lệnh, không kẹp hạn, không huỷ request đang chạy, gói của lệnh cũ lọt sang lệnh mới, nuốt mất loại lỗi chặn…
-// Chạy: node --test "extensions/shopee-orders/tests/*.test.mjs" (từ suite/).
+// Chạy: node --test "extensions/shopee-orders/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

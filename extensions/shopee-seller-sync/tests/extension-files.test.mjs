@@ -1,6 +1,6 @@
 // Lưới an toàn cho thư mục extension Seller Sync: mọi file .js parse được đúng loại, manifest trỏ tới file có thật, quyền host tối thiểu,
 // không có token / URL Hub viết cứng, API GHI chỉ có hai: xoá bản nháp (GĐ14) và xoá SP đang bán; hiển thị bản nháp KHÔNG gọi API (lái giao diện). Chỉ POST qua makePostTo.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

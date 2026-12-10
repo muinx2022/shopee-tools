@@ -1,6 +1,6 @@
 // content.js chạy NGUYÊN trong vm (DOM / chrome / fetch / cầu nối giả) cho luồng "Xoá SP theo yêu cầu app" (GĐ15 đợt 2): hỏi Hub → kế hoạch (planId) → gõ số → xoá theo lô QUA CẦU NỐI
 // → đọc lại live → BÁO KẾT QUẢ LÊN HUB TRƯỚC → rồi mới đồng bộ lại; kết quả không báo được thì nói rõ; khoá chung giữa các tab; Dừng / Huỷ; yêu cầu bị thay giữa chừng; shop lệch.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

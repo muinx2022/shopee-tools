@@ -1,6 +1,6 @@
 // popup.js chạy NGUYÊN (module) với DOM / chrome giả: khối "Xoá SP theo yêu cầu app" — chữ hiện khi bấm Huỷ lấy từ TRẢ LỜI của content (không cố định "Đã huỷ — không xoá gì"),
 // nút "Xác nhận lại lần xoá trước" chỉ hiện khi content báo có lần xoá chưa xác nhận.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

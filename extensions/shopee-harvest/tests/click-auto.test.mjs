@@ -28,7 +28,7 @@ const realLog = console.log;
 console.log = (...a) => { if (!String(a[0]).startsWith("[harvest]")) realLog(...a); };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE = fs.readFileSync(path.resolve(HERE, "../../../tests/Shopee.Core.Tests/Fixtures/pdp/pdp-khong-bien-the.json"), "utf8");
+const FIXTURE = fs.readFileSync(path.resolve(HERE, "../../../tests/Shopee.Core.Workspace.Tests/Fixtures/pdp/pdp-khong-bien-the.json"), "utf8");
 const FIX = JSON.parse(FIXTURE).data.item;
 const ITEM = String(FIX.item_id);
 const SHOP = String(FIX.shop_id);

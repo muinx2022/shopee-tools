@@ -292,7 +292,7 @@ public class MoListShopNapProductManTests
         // DocXongThiDungAsync giữ nguyên hành vi cũ (chờ nối lại — Brave còn sống, cầu nối chỉ đứt thoáng).
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
         {
-            var f = Path.Combine(d.FullName, "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
+            var f = Path.Combine(d.FullName, "app", "Orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs");
             if (!File.Exists(f)) { continue; }
             var src = File.ReadAllText(f);
             Assert.Contains("ThuNhaDebuggerAsync(_channel, _log, CancellationToken.None, chiKhiDaNoi: true)", src);

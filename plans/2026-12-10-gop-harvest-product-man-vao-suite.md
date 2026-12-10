@@ -137,6 +137,14 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
 - Một `Shopee.Toolkit`. Dời mọi project vào layout mục 4; một `ShopeeTools.sln`; sửa link file của Hub.
 - `SuitePaths.Root` tạm thời cấu hình theo exe chủ để GĐ2 **không đổi chỗ dữ liệu** của ai.
 - **Nghiệm thu:** cả 3 exe cũ build từ lõi chung, chạy như trước; toàn bộ test (Core, Suite, Orders, Workspace/Harvest, Upload, Hub) xanh.
+- **Trạng thái 10/12 (GĐ2b xong code):** repo đã dọn về `app/ extensions/ server/ tests/ scripts/ plans/ assets/` + `ShopeeTools.sln` (MỘT sln); `suite/` và `workspace/`
+  không còn file nào được track. Bản `Shopee.Core` thừa (suite) và `Shopee.Toolkit` thừa đã `git rm`; `Shopee.Upload` đổi thành `Shopee.ProductMan`
+  (exe `ShopeeProductMan.exe`, namespace `Shopee.Upload.*` / mutex / thư mục `upload\` / pipe giữ nguyên). Knob `Shopee.DataRoot=Workspace` chuyển khỏi
+  `Directory.Build.props` vào csproj từng exe Workspace-root (Shopee.Harvest, Shopee.ProductMan) + test của chúng; có test chốt chặn `DataRootKnobTests`
+  ở Suite/Core/Workspace/ProductMan. Mã chết đã bỏ: `Core/Products/*`, `VideoPreDownloader`, `HubVideoBulkPush`, `HubVideoMaintenance`, `GetHarvestedRowsAsync` + DTO/route,
+  các hàm `HubClient.Legacy` không ai gọi. CÒN GIỮ (xem báo cáo GĐ2b): `HttpCoordinationHub`/`ICoordinationHub`/`AppModeStore` (test còn dùng hàm tĩnh),
+  `ScrapeLinkSource`/`PendingRewriteJournal` + `GetProductSheets/Links/PostProductRewritten` (Harvest còn gọi route Hub đã gỡ — xử ở GĐ4).
+  Script: `scripts/publish-suite.cmd`, `scripts/release-suite.cmd`, `scripts/publish-harvest-productman.cmd` (mới).
 
 ### GĐ3 — Product Man thành module
 - `Shopee.ProductMan` thư viện; MainWindow → UserControl (mục 2.4); composition của `App.xaml.cs` → `ProductManModule.Init/Shutdown`.

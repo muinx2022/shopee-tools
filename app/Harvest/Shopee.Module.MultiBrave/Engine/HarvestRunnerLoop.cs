@@ -91,7 +91,7 @@ internal static class HarvestRunnerLoop
         var restWindow = ScrapeRestWindow.Resolve(config.RestMinSeconds, config.RestMaxSeconds);
         BeginBlockTally(config, startRow);
 
-        // Nguồn link y như Scrape (workbook hoặc kho Hub theo HubAccountId) — xem HarvestLoopHelpers.RunAsync.
+        // Nguồn link: workbook hoặc kho Hub theo HubAccountId.
         var useHubData = config.UseHubData;
         var hubAccountId = config.HubAccountId;
         var workbookPath = config.WorkbookPath;

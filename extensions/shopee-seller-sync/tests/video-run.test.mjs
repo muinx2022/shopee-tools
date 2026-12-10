@@ -1,7 +1,7 @@
 // video-run.js — điều phối lượt "Gắn video" ở background (GĐ11b), với store / khoá / đồng hồ / hẹn giờ / chuyển trang GIẢ:
 // khoá chung do background giữ suốt lượt; content chỉ được giao việc khi tab đúng + URL đúng SP đang chờ; Dừng; 3 SP lỗi liên tiếp; shop đổi; chuyển bytes theo mẩu ≤ 1 MB ghép lại đúng;
 // service worker bị tắt rồi dậy (cùng store) đọc tiếp được hoặc kết thúc "bị ngắt"; tab đóng; báo cáo còn sau khi chuyển trang.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createLockManager, memoryStore, LOCK_TTL_MS, HEARTBEAT_MS } from "../lock.js";

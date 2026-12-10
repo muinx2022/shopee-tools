@@ -1,4 +1,4 @@
-// Lưới an toàn cho cả thư mục extension (workspace/tests không có bản ExtensionJsCuPhapTests như suite):
+// Lưới an toàn cho cả thư mục extension (ExtensionJsCuPhapTests của tests/Shopee.Core.Tests cũng quét mọi extension):
 // - mọi file .js parse được (module: `node --input-type=module --check`, script thường: vm.Script) — một lỗi cú pháp là service worker chết ngay lúc nạp;
 // - import tương đối trỏ tới file có thật và tên import có export tương ứng;
 // - manifest trỏ tới file có thật, hook khai đúng world/run_at; không còn dấu vết app cũ / tên extension cũ.

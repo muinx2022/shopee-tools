@@ -1,5 +1,5 @@
 // Đối chiếu bản JS (pdp-clean.js) với bản C# (HarvestPayloadCleaner + ShopeePdpParser): cùng file kỳ vọng
-// tests/Shopee.Core.Tests/Fixtures/pdp-clean/expected.json do bản C# sinh — test C# PdpCleanGoldenTests kiểm bản C# vẫn ra
+// tests/Shopee.Core.Workspace.Tests/Fixtures/pdp-clean/expected.json do bản C# sinh — test C# PdpCleanGoldenTests kiểm bản C# vẫn ra
 // đúng file đó, test này kiểm bản JS ra đúng từng ký tự / hash / cột tóm tắt. Hai bên cùng khớp một file = khớp nhau.
 // Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ gốc repo).
 import test from "node:test";
@@ -12,7 +12,7 @@ import {
 } from "../pdp-clean.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FIX = path.resolve(HERE, "../../../tests/Shopee.Core.Tests/Fixtures");
+const FIX = path.resolve(HERE, "../../../tests/Shopee.Core.Workspace.Tests/Fixtures");
 const expected = JSON.parse(fs.readFileSync(path.join(FIX, "pdp-clean", "expected.json"), "utf8"));
 const cases = JSON.parse(fs.readFileSync(path.join(FIX, "pdp-clean", "cases.json"), "utf8"));
 

@@ -13,8 +13,8 @@ namespace Shopee.Core.Tests;
 /// test C# nào chạm tới JS nên lỗi kiểu này đi thẳng ra bản phát hành dù 1900+ test xanh (đã xảy ra thật:
 /// bản 1.8.6, <c>flow-returns.js</c> thiếu một dấu <c>}</c> đóng object của <c>send(...)</c>).
 /// </para>
-/// Test này canh CẢ BA extension (<c>shopee-orders</c>, <c>shopee-scrape</c>, <c>shopee-search</c>) vì cả ba
-/// đều được <c>Shopee.Suite.csproj</c> chép vào bản phát hành.
+/// Test này quét MỌI extension dưới <c>extensions/</c> (<c>shopee-orders</c>, <c>shopee-harvest</c>, <c>shopee-seller-sync</c>)
+/// vì cả ba đều được csproj của app chủ chép vào bản phát hành.
 /// </summary>
 public class ExtensionJsCuPhapTests
 {

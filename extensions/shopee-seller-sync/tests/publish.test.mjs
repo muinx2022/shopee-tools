@@ -2,7 +2,7 @@
 //  (A) phần thuần trong sync-core.js trên DOM giả (draft-fake.mjs): tick "Chọn tất cả" → bấm Hiển thị; nút mờ → tick riêng từng dòng; không dòng nào hiển thị được → trang sau / kết thúc kèm lý do của Shopee;
 //      hộp thoại xác nhận / báo kết quả; không tiến triển 2 vòng → dừng; Dừng; chạy tiếp sau khi trang tải lại (trạng thái sessionStorage); KHÔNG BAO GIỜ bấm Xóa / Ẩn.
 //  (B) content.js THẬT trong vm (khoá chung lock.js thật, sessionStorage / location giả): xác nhận kèm planId, chuyển trang, chạy tiếp sau tải lại, Dừng, khoá tab khác, trạng thái hết hạn, đồng bộ Hub cuối lượt.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";

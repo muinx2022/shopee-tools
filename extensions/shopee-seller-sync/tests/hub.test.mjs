@@ -1,6 +1,6 @@
 // Shopee Seller Sync — hub-client.js với fetch GIẢ: chia phần, gửi lần lượt, phần lỗi thì dừng (không gửi phần cuối → Hub không chốt),
 // không gửi cookie lên Hub, phân loại phản hồi.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeHubUrl, hubPermissionPattern, isHubConfigured, classifyHttp, buildParts, pushSnapshot, testHub, SELLER_SHOPS } from "../hub-client.js";

@@ -1,5 +1,5 @@
 // popup.js — khối "Video" (GĐ11b): hiện tiến độ / kế hoạch / báo cáo do content script trả (lượt nằm ở background nên đóng mở popup vẫn thấy), nút Xác nhận / Huỷ / Dừng / Chép, không đè ô kết quả chung khi rảnh.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

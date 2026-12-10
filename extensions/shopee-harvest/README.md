@@ -77,7 +77,7 @@ không lưu ảnh / video.
 - Test: `node --test "extensions/shopee-harvest/tests/*.test.mjs"` (chạy từ gốc repo).
 - Lệnh `fetchSourceImage` phải có CẢ ở bảng handler trong `background.js` LẪN `BuildServiceWorkerMethodExpression` của app (test `HarvestModeEngineTests` đối chiếu).
 - `pdp-clean.js` là bản JS của `Shopee.Core/Harvest/HarvestPayloadCleaner.cs` + `ShopeePdpParser.cs` — phải ra **giống
-  hệt** (cùng JSON sạch, cùng `raw_hash`). Cả hai bên đối chiếu file `tests/Shopee.Core.Tests/Fixtures/pdp-clean/expected.json`.
+  hệt** (cùng JSON sạch, cùng `raw_hash`). Cả hai bên đối chiếu file `tests/Shopee.Core.Workspace.Tests/Fixtures/pdp-clean/expected.json`.
   Cố ý đổi luật làm sạch: sửa CẢ HAI bản, thêm ca vào `cases.json`, sinh lại file kỳ vọng bằng
   `set HARVEST_PDP_GOLDEN_WRITE=1` rồi chạy test `PdpCleanGoldenTests.SinhLaiFileKyVong_ChiKhiDatBienMoiTruong`, xem diff.
 - Đổi phiên bản .NET của app có thể đổi bảng ký tự bị escape (`ESCAPED_BMP_RANGES` trong `pdp-clean.js`) — test đối chiếu

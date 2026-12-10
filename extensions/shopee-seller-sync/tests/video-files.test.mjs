@@ -1,5 +1,5 @@
 // GĐ11b — kiểm TĨNH (manifest / hằng số / nối dây / bố trí) cho "Gắn video", cùng khuôn với extension-files.test.mjs.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";

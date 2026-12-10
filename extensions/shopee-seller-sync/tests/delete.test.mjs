@@ -1,7 +1,7 @@
 // GĐ14: xoá tất cả bản nháp — thao tác GHI duy nhất của extension. Test các chốt an toàn với Seller Centre GIẢ có trạng thái (POST xoá thật sự bớt
 // bản nháp khỏi danh sách), gồm: chia lô, đọc hết nhiều trang, gõ đúng số, shop đổi, lô lỗi dừng ngay, không bao giờ gửi id live, đọc lại sau xoá,
 // nút Dừng (giữa lô, đang nghỉ, khi không chạy).
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

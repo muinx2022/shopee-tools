@@ -1,6 +1,6 @@
 // Shopee Seller Sync — app-config.js: cấu hình Hub do app check đơn cấp (file app-config.json cạnh manifest) so với cấu hình người dùng tự nhập.
 // Phủ: có file / không file / storage có sẵn / JSON hỏng, thứ tự ưu tiên, đọc file một lần, nối dây background.js (mọi chỗ đọc cấu hình đi qua một hàm).
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";

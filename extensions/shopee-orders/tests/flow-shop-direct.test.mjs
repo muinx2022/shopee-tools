@@ -1,7 +1,7 @@
 // Nhánh `direct:true` ("VÀO THẲNG banhang") của flow-shop.js — chạy dưới Node với chrome.* giả (xem moi-truong.mjs).
 // Mỗi test khoá một ĐỘT BIẾN đã thử phá ở phản biện: đóng tab thay vì điều hướng, gửi `error`/`captcha` trong lúc chờ,
 // so shopId, attach debugger sớm, bám một tab duy nhất…
-// Chạy: node --test "extensions/shopee-orders/tests/*.test.mjs" (từ suite/).
+// Chạy: node --test "extensions/shopee-orders/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { dungMoiTruong, batGoi, nap, nghi } from "./moi-truong.mjs";

@@ -3,7 +3,7 @@
 //
 // PHẢI ra GIỐNG HỆT bản C#: cùng chuỗi JSON sạch (từng ký tự), cùng raw_hash, cùng cột tóm tắt — Hub coi hash trùng là
 // "SP không đổi", nên hai client lệch nhau thì cùng một SP cứ bị ghi đè qua lại. Bảo đảm bằng test đối chiếu
-// (tests/pdp-clean.test.mjs) trên file chung tests/Shopee.Core.Tests/Fixtures/pdp-clean/expected.json do bản C# sinh ra,
+// (tests/pdp-clean.test.mjs) trên file chung tests/Shopee.Core.Workspace.Tests/Fixtures/pdp-clean/expected.json do bản C# sinh ra,
 // và test C# PdpCleanGoldenTests kiểm bản C# vẫn ra đúng file đó. Sửa luật ở bên nào thì sửa cả hai rồi sinh lại file.
 //
 // Không đụng chrome.* — dùng ở background (module) và test Node.

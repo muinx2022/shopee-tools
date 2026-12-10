@@ -1,4 +1,4 @@
-# Module Đơn hàng (`orders/`)
+# Module Đơn hàng (`app/Orders/`)
 
 Theo dõi + xử đơn Shopee Seller Centre: đăng nhập Nền tảng tài khoản phụ (`subaccount.shopee.com`) → SSO sang
 Seller Centre → lặp qua từng shop (đọc đơn, đặt địa chỉ lấy hàng, Chuẩn bị hàng, in phiếu, check đơn trả hàng)
@@ -8,7 +8,7 @@ Seller Centre → lặp qua từng shop (đọc đơn, đặt địa chỉ lấy
 
 | Project | Vai trò |
 |---|---|
-| `XuLyDonShopee.Core` | Thư viện lõi: model, `Data/` (SQLite qua `Microsoft.Data.Sqlite`), `Services/` (luồng đăng nhập Playwright, cầu nối extension, parser, GSheet). Ref `shared/Shopee.Toolkit` — **KHÔNG** ref `suite/Shopee.Core`. |
+| `XuLyDonShopee.Core` | Thư viện lõi: model, `Data/` (SQLite qua `Microsoft.Data.Sqlite`), `Services/` (luồng đăng nhập Playwright, cầu nối extension, parser, GSheet). Ref `app/Shopee.Toolkit` — **KHÔNG** ref `app/Shopee.Core`. |
 | `XuLyDonShopee.App` | **WPF** (`net8.0-windows` + `UseWPF`) + `CommunityToolkit.Mvvm`. Build ra **DLL**, không phải exe — shell `Shopee.Suite` nạp làm module. `ViewModels/`, `Views/` (`*.xaml` + `Styles/` + `Controls/`), `Services/` (vòng đời phiên, đẩy hub/GSheet). |
 | `XuLyDonShopee.Tests` | xUnit, cũng `net8.0-windows` + `UseWPF` (có test dựng control WPF thật). `Using Include="Xunit"` sẵn nên file test không cần `using Xunit;`. |
 
@@ -16,16 +16,16 @@ Seller Centre → lặp qua từng shop (đọc đơn, đặt địa chỉ lấy
 `InternalsVisibleTo` cho Tests → **test thẳng được hàm `internal`**, không phải nới `public` chỉ để test.
 
 > Module này TỪNG chạy Avalonia; đã port sang WPF xong ở đợt 6 (31/07/2026). Nhánh `avalonia` chỉ còn cho
-> hướng Ubuntu — đừng lấy nó làm hiện trạng của `orders/`.
+> hướng Ubuntu — đừng lấy nó làm hiện trạng của `app/Orders/`.
 
 ## Build / test
 
 ```
-dotnet build orders/XuLyDonShopee.App/XuLyDonShopee.App.csproj
-dotnet test  orders/XuLyDonShopee.Tests/XuLyDonShopee.Tests.csproj
+dotnet build app/Orders/XuLyDonShopee.App/XuLyDonShopee.App.csproj
+dotnet test  tests/XuLyDonShopee.Tests/XuLyDonShopee.Tests.csproj
 ```
 
-Sửa cả `shared/` hoặc `suite/` thì build cả solution: `dotnet build ShopeeSuite.sln`. Giữ **0 warning** — đó là
+Sửa cả `app/Shopee.Toolkit`, `app/Shopee.Core` hoặc `app/Shopee.App` thì build cả solution: `dotnet build ShopeeTools.sln`. Giữ **0 warning** — đó là
 mốc nghiệm thu, không phải mong muốn.
 
 ## Quy ước code

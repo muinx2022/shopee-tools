@@ -20,7 +20,7 @@ public sealed class HubClientConfig
 }
 
 /// <summary>Kho cấu hình client→Hub (local-only). <see cref="Shared"/> = <c>&lt;SuitePaths.Root&gt;\hub-client.json</c>
-/// (<c>%AppData%\ShopeeBackend\Workspace\hub-client.json</c>, hoặc theo <c>data-dir.txt</c>) — app Scrape / Update dùng. Kho
+/// (<c>&lt;SuitePaths.Root&gt;\hub-client.json</c>: <c>%AppData%\ShopeeSuite\</c> với ShopeeSuite, <c>%AppData%\ShopeeBackend\Workspace\</c> với Harvest / Product Man; hoặc theo <c>data-dir.txt</c>) — cấu hình Hub của app chủ. Kho
 /// khác (vd app Harvest: <c>harvest\hub-client.json</c>) dựng bằng <see cref="HubClientConfigStore(string)"/>.</summary>
 public sealed class HubClientConfigStore
 {

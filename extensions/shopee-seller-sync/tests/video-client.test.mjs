@@ -1,5 +1,5 @@
 // video-client.js — gọi máy chủ video cục bộ của app Shopee Upload (GĐ11a): POST /api/video/plan, GET /api/video/file; đúng cổng (Cài đặt, mặc định 17890), đúng X-Api-Token, phân loại lỗi.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parsePort, effectivePort, postVideoPlan, fetchVideoFile, DEFAULT_APP_PORT, MAX_FILE_BYTES, APP_SETTINGS_KEY } from "../video-client.js";

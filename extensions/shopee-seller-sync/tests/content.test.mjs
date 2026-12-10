@@ -1,7 +1,7 @@
 // content.js chạy NGUYÊN trong vm với DOM / chrome / fetch giả: nút nổi dựng được và bấm được (panel xác nhận, Huỷ, Dừng), luồng xoá bản nháp (prepare →
 // gõ sai → gõ đúng, kèm planId → xoá → đọc lại → tự đồng bộ lên Hub), luồng hiển thị bản nháp (prepare → Xác nhận kèm planId → đăng theo lô → đọc lại →
 // đồng bộ Hub), cờ `busy` trong tab + khoá chung giữa các tab (lock.js thật), Huỷ ngay sau Xoá, kế hoạch quá hạn, shop đổi giữa lượt.
-// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ workspace/).
+// Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
