@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
+    <!-- GĐ2b: thư viện UI của Harvest (exe là Shopee.Harvest → ShopeeHarvest.exe; ShopeeWorkspace.exe không còn). -->
+    <OutputType>Library</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <!-- WinForms CHỈ để dùng System.Windows.Forms.Screen (WorkingArea đa màn hình) trong WindowFit —
@@ -12,11 +13,6 @@
     <AssemblyName>ShopeeWorkspace</AssemblyName>
     <!-- Phiên bản cố định 1.0.0 — không đọc version.txt (đây là fork local). -->
     <Version>1.0.0</Version>
-    <!-- Entry point THẬT là Program.Main — App.xaml vẫn là ApplicationDefinition nhưng Main sinh từ đây. -->
-    <StartupObject>Shopee.Workspace.Program</StartupObject>
-    <!-- DPI PerMonitorV2 — WPF chỉ nhận qua manifest. -->
-    <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\..\..\assets\workspace-app-icon.ico</ApplicationIcon>
     <!-- WFAC010: analyzer WinForms đòi bỏ dpiAware khỏi manifest và dùng Application.SetHighDpiMode.
          Ở đây KHÔNG có app WinForms nào chạy — WPF bắt buộc khai PerMonitorV2 trong manifest. -->
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
@@ -26,6 +22,12 @@
        với WPF ở hàng loạt kiểu (Control / TextBox / Brush / Timer / Application). Gỡ 2 using đó; WindowFit
        gọi System.Windows.Forms.Screen bằng tên đầy đủ. Đồng thời THÊM LẠI System.IO + System.Net.Http:
        danh sách implicit của SDK desktop không có 2 cái này. -->
+  <!-- Thư viện WPF không được có ApplicationDefinition (MC1002): App.xaml là Page; Program.Run vẫn new App().InitializeComponent(). -->
+  <ItemGroup>
+    <ApplicationDefinition Remove="App.xaml" />
+    <Page Include="App.xaml" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
