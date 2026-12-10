@@ -48,6 +48,8 @@
     <ProjectReference Include="..\Orders\XuLyDonShopee.App\XuLyDonShopee.App.csproj" />
     <!-- Module "Product Man" (GĐ3): thư viện, hiện thành tab trong shell. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot). -->
     <ProjectReference Include="..\ProductMan\Shopee.ProductMan\Shopee.ProductMan.csproj" />
+    <!-- Module "Harvest" (GĐ4): thư viện UI + engine (ShopeeWorkspace.dll), hiện thành tab trong shell. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot). -->
+    <ProjectReference Include="..\Harvest\Shopee.Workspace\Shopee.Workspace.csproj" />
   </ItemGroup>
 
   <!-- ════ Gói kèm extension vào output để app tự chứa (chạy máy khác không cần repo) ════ -->
@@ -55,19 +57,24 @@
     <RepoRoot>$(MSBuildProjectDirectory)\..\..</RepoRoot>
     <!-- Extension Product Man ("Shopee Seller Sync") nằm ở extensions/shopee-seller-sync. Cầu nối check đơn nạp
          THÊM nó vào Brave của mình; chép cạnh app để bản phát hành có (app tìm cạnh app trước, rồi tới repo). -->
+    <HarvestExtDir>$([System.IO.Path]::GetFullPath('$(RepoRoot)\extensions\shopee-harvest'))</HarvestExtDir>
     <SellerSyncDir>$([System.IO.Path]::GetFullPath('$(RepoRoot)\extensions\shopee-seller-sync'))</SellerSyncDir>
   </PropertyGroup>
   <ItemGroup>
     <OrdersExtFiles Include="$(RepoRoot)\extensions\shopee-orders\**\*" />
     <!-- Bỏ tests/ và README: không cần để chạy. -->
+    <!-- Extension Harvest (shopee-harvest): Harvest nạp vào Brave của nó (RunnerExtensionPaths tìm cạnh app trước, rồi tới repo). Bỏ tests/. -->
+    <HarvestExtFiles Include="$(HarvestExtDir)\**\*" Exclude="$(HarvestExtDir)\tests\**" />
     <SellerSyncExtFiles Include="$(SellerSyncDir)\**\*" Exclude="$(SellerSyncDir)\tests\**;$(SellerSyncDir)\README.md" />
   </ItemGroup>
   <Target Name="BundleSuiteAssets" AfterTargets="Build">
     <Copy SourceFiles="@(OrdersExtFiles)" DestinationFiles="@(OrdersExtFiles->'$(OutDir)extensions\shopee-orders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(HarvestExtFiles)" DestinationFiles="@(HarvestExtFiles->'$(OutDir)extensions\shopee-harvest\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(SellerSyncExtFiles)" DestinationFiles="@(SellerSyncExtFiles->'$(OutDir)extensions\shopee-seller-sync\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="BundleSuiteAssetsPublish" AfterTargets="Publish">
     <Copy SourceFiles="@(OrdersExtFiles)" DestinationFiles="@(OrdersExtFiles->'$(PublishDir)extensions\shopee-orders\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(HarvestExtFiles)" DestinationFiles="@(HarvestExtFiles->'$(PublishDir)extensions\shopee-harvest\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(SellerSyncExtFiles)" DestinationFiles="@(SellerSyncExtFiles->'$(PublishDir)extensions\shopee-seller-sync\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
   <!-- Test gọi thẳng factory `internal static` (vd ShellViewModel.TaoNhomKhuyenMai) — không phải nới

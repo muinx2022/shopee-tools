@@ -168,6 +168,10 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
 - `Shopee.Harvest.Engine` (MultiBrave chỉ còn Harvest) + `Shopee.Harvest` (UI: phần Harvest của ScrapeViewModel, Modules\Harvest, Accounts, CheckAccount nhẹ, Settings Harvest).
 - `BraveFleet` chỉ quản `harvest-profiles`; sửa tên exe cứng; outbox flush khi thoát.
 - **Nghiệm thu:** chạy cả ba cùng lúc — check đơn 18 shop + Product Man + Harvest N cửa sổ; chuyển tab 10 lần; không Brave nào bị dọn nhầm; tắt app không còn Brave mồ côi, outbox đã đẩy.
+- **Trạng thái GĐ4 (đã code, chưa nghiệm thu tay):** Harvest là tab thứ 3 của ShopeeSuite (`HarvestModule`, Ctrl+3; Cài đặt thành Ctrl+4); exe `Shopee.Harvest` + `publish-harvest.cmd` đã bỏ, extension `shopee-harvest` bundle cạnh `ShopeeSuite.exe`.
+  Dữ liệu **vẫn ở `%AppData%\ShopeeBackend\Workspace`** (`SuitePaths.WorkspaceRoot`, mutex cũ → app Harvest cũ đang mở thì tab báo + "Thử lại"). Kho tài khoản + proxy riêng `harvestccounts.json`
+  (nhập MỘT LẦN, chỉ đọc, từ `shopee_data.db` + `sharedccounts-overlay.json` nếu có; sửa trong tab "Tài khoản & Proxy"). Hub dùng `CoordinationRuntime` của Suite (Hub riêng của Harvest bỏ; file `harvest\hub-client.json` cũ chỉ dùng để báo lệch).
+  `BraveFleet` có phạm vi Harvest riêng (chỉ `persistent-data\harvest-profiles`); chưa chạy thử 3 module cùng lúc trên máy thật.
 
 ### GĐ5 — Chuyển dữ liệu, phát hành, xoá exe cũ
 - Lần chạy đầu (khi exe Harvest/Product Man cũ **không chạy**): chép `harvest\*`, `upload\*`, `shared\{harvest-progress, harvest-targets,

@@ -17,6 +17,7 @@
         <KeyBinding Modifiers="Control" Key="D1" Command="{Binding SelectTabAtCommand}" CommandParameter="0" />
         <KeyBinding Modifiers="Control" Key="D2" Command="{Binding SelectTabAtCommand}" CommandParameter="1" />
         <KeyBinding Modifiers="Control" Key="D3" Command="{Binding SelectTabAtCommand}" CommandParameter="2" />
+        <KeyBinding Modifiers="Control" Key="D4" Command="{Binding SelectTabAtCommand}" CommandParameter="3" />
     </Window.InputBindings>
 
     <Grid>
@@ -167,6 +168,8 @@
         <ContentControl Grid.Row="2" Content="{Binding CurrentScreen}" />
         <!-- Tab Product Man: view dựng MỘT lần (lần đầu mở tab — xem MainWindow.xaml.cs) rồi giữ sống, chuyển tab chỉ ẩn/hiện. -->
         <Grid x:Name="ProductManHost" Grid.Row="2" Visibility="Collapsed" />
+        <!-- Tab Harvest: cùng cách — view dựng MỘT lần khi mở tab lần đầu rồi giữ sống (đang lấy dữ liệu thì đổi tab KHÔNG dừng). -->
+        <Grid x:Name="HarvestHost" Grid.Row="2" Visibility="Collapsed" />
 
         <!-- ══════════ Row 3: THANH TRẠNG THÁI (cao 32, nền trung tính — KHÔNG cam) ══════════
              Các đoạn cao hết thanh, hover sáng nhẹ, ngăn nhau bằng vạch 1×16. Style ở Theme.xaml
@@ -216,6 +219,13 @@
                         ToolTip="Chi tiết ở tab Product Man"
                         Visibility="{Binding ProductMan.Tab.HasFooter, Converter={StaticResource BoolToVis}}">
                     <TextBlock Style="{StaticResource statusText}" Foreground="{StaticResource WarningBrush}" Text="{Binding ProductMan.Tab.FooterText}" />
+                </Border>
+
+                <!-- Harvest (hiện cả khi đang ở tab khác): đang lấy dữ liệu / cập nhật tự động đang hoãn. -->
+                <Border DockPanel.Dock="Left" Style="{StaticResource statusSeg}"
+                        ToolTip="Chi tiết ở tab Harvest"
+                        Visibility="{Binding Harvest.Tab.HasFooter, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{StaticResource statusText}" Foreground="{StaticResource WarningBrush}" Text="{Binding Harvest.Tab.FooterText}" />
                 </Border>
 
                 <!-- Cụm đếm đoạn Shopee (đơn hàng): tài khoản · đơn hàng — ẩn khi hẹp. -->

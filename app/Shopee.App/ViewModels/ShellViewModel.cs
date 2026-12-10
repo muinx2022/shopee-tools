@@ -11,6 +11,9 @@ using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
 using Shopee.Suite.Services;
 using Shopee.Upload;
+using HarvestModule = Shopee.Workspace.HarvestModule;
+using HarvestModuleOptions = Shopee.Workspace.HarvestModuleOptions;
+using HarvestTabViewModel = Shopee.Workspace.ViewModels.HarvestTabViewModel;
 using OrdersMainViewModel = XuLyDonShopee.App.ViewModels.MainViewModel;
 
 namespace Shopee.Suite.ViewModels;
@@ -39,7 +42,7 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly Dictionary<RibbonTab, object> _screenByTab = new();
 
     /// <summary>ViewModel màn đang hiển thị của tab đang chọn (nội dung ContentControl chính).</summary>
-    public object? CurrentScreen => RawScreen is ProductManTabViewModel ? null : RawScreen;
+    public object? CurrentScreen => RawScreen is ProductManTabViewModel or HarvestTabViewModel ? null : RawScreen;
 
     private object? RawScreen =>
         SelectedTab is not null && _screenByTab.TryGetValue(SelectedTab, out var vm) ? vm : null;
@@ -48,6 +51,12 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <see cref="CurrentScreen"/> trả null cho nó — không đi qua ContentControl/DataTemplate.</summary>
     public bool IsProductManActive => RawScreen is ProductManTabViewModel;
 
+    /// <summary>Tab Harvest đang chọn? Cùng cách với Product Man: view giữ SỐNG suốt đời app (việc đang chạy không dừng khi đổi tab).</summary>
+    public bool IsHarvestActive => RawScreen is HarvestTabViewModel;
+
+    /// <summary>Module Harvest (tab "Harvest"). <see cref="HarvestModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
+    public HarvestModule Harvest { get; }
+
     /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public ProductManModule ProductMan { get; }
 
@@ -55,6 +64,7 @@ public sealed partial class ShellViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(CurrentScreen));
         OnPropertyChanged(nameof(IsProductManActive));
+        OnPropertyChanged(nameof(IsHarvestActive));
     }
 
     // ══════════ Footer trạng thái (cấp shell): đoạn Shopee ══════════
@@ -92,6 +102,7 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             await OrdersModuleHost.StopAsync();
             await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
+            await Harvest!.ShutdownAsync();   // dừng runner Harvest + đẩy nốt outbox (chạy trên UI thread, có hạn)
         };
         // Lệnh update từ Hub → cùng đường dừng-êm + restart như nút tay.
         Shopee.Core.Coordination.HubUpdateHook.UpdateRequested =
@@ -166,12 +177,29 @@ public sealed partial class ShellViewModel : ObservableObject
                 : new InProcessMoCuaSoXem(ordersVm.AccountsVm.BoXuLyMoShop, ordersVm.AccountsVm.MoTrangTrenCuaSoXemAsync),
         });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
-        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason;
-        UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate();
-        UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ProductMan.Tab.UpdateNotice = reason);
+        // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
+        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason ?? Harvest.UpdateBlockReason;
+        UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest.ConfirmUpdate();
+        UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            var harvest = reason is not null && reason.StartsWith("Harvest", StringComparison.Ordinal);
+            ProductMan.Tab.UpdateNotice = harvest ? null : reason;
+            Harvest.Tab.UpdateNotice = harvest ? reason : null;
+        });
         // Hub đổi cấu hình / kết nối lại (Cài đặt → Kết nối) → máy chủ video của Product Man chưa chạy thì dựng lại luôn.
         Shopee.Core.Coordination.CoordinationRuntime.Reconnected += () =>
             System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ProductMan.OnHubChanged());
+        // ── Tab: Harvest (GĐ4) — LUÔN có. Chạy chung tiến trình, ĐỘC LẬP với check đơn + Product Man: tab/cài đặt/dữ liệu/Brave riêng; chỉ dùng chung khung shell + Hub client. ──
+        RibbonTab? settingsTabRef = null;
+        Harvest = new HarvestModule(new HarvestModuleOptions
+        {
+            OpenAppSettings = () => { if (settingsTabRef is not null) SelectedTab = settingsTabRef; },
+        });
+        var hvScreen = new RibbonScreenItem("Harvest", AppIcons.CloudDownload, Harvest.Tab, toolTip: "Lấy dữ liệu SP Shopee từ file Excel danh sách link · lưu lên Hub");
+        var harvestTab = new RibbonTab("Harvest", new List<RibbonGroup>
+        {
+            new RibbonGroup("Màn hình", new object[] { hvScreen }),
+        });
         var pmScreen = new RibbonScreenItem("Product Man", AppIcons.Inventory, ProductMan.Tab, toolTip: "Xuất Excel đăng hàng loạt · đồng bộ SP với Shopee · danh sách shop");
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
@@ -208,9 +236,11 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Hành động", new object[] { nutCapNhat }),
         });
 
-        // Thứ tự tab: Shopee → Product Man → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
+        // Thứ tự tab: Shopee → Product Man → Harvest → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
+        settingsTabRef = settingsTab;
         if (ordersTab is not null) Tabs.Add(ordersTab);
         Tabs.Add(productManTab);
+        Tabs.Add(harvestTab);
         Tabs.Add(settingsTab);
 
         // Ráp lệnh điều hướng + trạng thái active cho mọi nút màn (post-wire vì cần tham chiếu tab đã dựng xong).
@@ -258,7 +288,7 @@ public sealed partial class ShellViewModel : ObservableObject
         if (ReferenceEquals(tab, SelectedTab)) OnPropertyChanged(nameof(CurrentScreen));
     }
 
-    /// <summary>Ctrl+1…3 (Shopee, Product Man, Cài đặt): chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
+    /// <summary>Ctrl+1…4 (Shopee, Product Man, Harvest, Cài đặt): chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
     [RelayCommand]
     private void SelectTabAt(string? index)
     {

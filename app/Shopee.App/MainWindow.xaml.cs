@@ -9,6 +9,7 @@ namespace Shopee.Suite;
 public partial class MainWindow : Window
 {
     private ProductManTabView? _productManView;
+    private Shopee.Workspace.HarvestTabView? _harvestView;
 
     public MainWindow()
     {
@@ -27,12 +28,25 @@ public partial class MainWindow : Window
         {
             shell.PropertyChanged += OnShellPropertyChanged;
             ShowProductMan(shell);
+            ShowHarvest(shell);
         }
     }
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ShellViewModel.IsProductManActive) && sender is ShellViewModel shell) ShowProductMan(shell);
+        if (e.PropertyName == nameof(ShellViewModel.IsHarvestActive) && sender is ShellViewModel shell2) ShowHarvest(shell2);
+    }
+
+    /// <summary>Tab Harvest: dựng view đúng MỘT lần khi mở tab lần đầu, rồi chỉ ẩn/hiện.</summary>
+    private void ShowHarvest(ShellViewModel shell)
+    {
+        if (shell.IsHarvestActive && _harvestView is null)
+        {
+            _harvestView = new Shopee.Workspace.HarvestTabView { DataContext = shell.Harvest.Tab };
+            HarvestHost.Children.Add(_harvestView);
+        }
+        HarvestHost.Visibility = shell.IsHarvestActive ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Tab Product Man: dựng view đúng MỘT lần khi tab được mở lần đầu (không tốn gì lúc khởi động), rồi chỉ ẩn/hiện — chuyển tab không dừng/dựng lại gì.</summary>

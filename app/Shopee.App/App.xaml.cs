@@ -55,6 +55,8 @@ public partial class App : Application
 
         // Lưới đỡ lỗi UI: DispatcherUnhandledException (WPF) + callback UiThread + AppDomain + Task.
         UiThread.OnError = HandleUiCallbackException;
+        // Harvest có UiThread riêng (callback ViewModel của nó) — cùng chính sách lỗi của Suite: lỗi Harvest KHÔNG làm sập Suite.
+        Shopee.Workspace.Services.UiThread.OnError = HandleUiCallbackException;
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
@@ -100,6 +102,9 @@ public partial class App : Application
         {
             try { if (!shell.ProductMan.ConfirmClose(window)) { e.Cancel = true; return; } }
             catch (Exception ex) { TryLog("ProductMan.ConfirmClose", ex); }
+            // Harvest đang lấy dữ liệu → hỏi "dừng và thoát?"; Không = KHÔNG đóng Suite.
+            try { if (!shell.Harvest.ConfirmClose(window)) { e.Cancel = true; return; } }
+            catch (Exception ex) { TryLog("Harvest.ConfirmClose", ex); }
             RunShutdownHooks();
         };
         Exit += (_, _) => RunShutdownHooks();
@@ -114,6 +119,12 @@ public partial class App : Application
             try { shell.ProductMan.Init(); }
             catch (Exception ex) { TryLog("ProductMan.Init", ex); }
         }));
+        // Harvest (mutex dữ liệu + Brave quản lý riêng + outbox đẩy Hub): cũng SAU khi cửa sổ hiện, lúc UI rảnh. KHÔNG tự chạy lấy dữ liệu (như exe cũ).
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try { shell.Harvest.Init(); }
+            catch (Exception ex) { TryLog("Harvest.Init", ex); }
+        }));
     }
 
     /// <summary>
@@ -127,6 +138,10 @@ public partial class App : Application
         // Product Man: dừng máy chủ video + việc nền, nhả mutex dữ liệu (đợi tối đa vài giây, không treo thoát).
         try { _shell?.ProductMan.Shutdown(); }
         catch (Exception ex) { TryLog("ProductMan.Shutdown", ex); }
+
+        // Harvest: dừng runner (đóng Brave CỦA HARVEST), đẩy nốt outbox có hạn, nhả mutex dữ liệu.
+        try { _shell?.Harvest.Shutdown(); }
+        catch (Exception ex) { TryLog("Harvest.Shutdown", ex); }
 
         // Module đơn hàng: dừng vòng "Chạy tự động" + kill hết phiên Brave (block như app gốc, tránh Brave mồ côi).
         // KHÔNG chặn UI thread vô hạn: chạy trên thread-pool + chờ có hạn (bản cũ GetResult() thẳng trên UI thread

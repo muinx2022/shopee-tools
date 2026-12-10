@@ -11,12 +11,12 @@ app/
   Shopee.Core/             lõi dùng chung (một bản duy nhất)
   Shopee.Toolkit/          tiện ích dùng chung
   Orders/                  module Check đơn (XuLyDonShopee.Core / .App, gsheet-apps-script) — xem app/Orders/CLAUDE.md
-  Harvest/                 Shopee.Harvest (exe ShopeeHarvest), Shopee.Workspace (thư viện UI Harvest), Module.MultiBrave, Module.CheckAccount
+  Harvest/                 Shopee.Workspace (thư viện UI Harvest — tab "Harvest" trong ShopeeSuite), Module.MultiBrave, Module.CheckAccount
   ProductMan/              Shopee.ProductMan (thư viện — tab "Product Man" trong ShopeeSuite; trước là exe ShopeeUpload)
 extensions/                shared/, shopee-orders/, shopee-harvest/, shopee-seller-sync/, sync-shared.cmd|sh
 server/                    Shopee.Hub.Web (Blazor) + deploy/
 tests/                     Core, Core.Workspace, Suite, Orders, Workspace, ProductMan, Hub
-scripts/                   publish-suite.cmd, release-suite.cmd, publish-harvest.cmd
+scripts/                   publish-suite.cmd, release-suite.cmd
 plans/                     plan hiện hành; plans/cu-workspace/ = plan cũ của app Workspace
 assets/  signing/
 ```
@@ -24,8 +24,7 @@ assets/  signing/
 ## Gốc dữ liệu (đừng làm mất)
 `SuitePaths.IsWorkspaceRoot` đọc knob runtimeconfig `Shopee.DataRoot=Workspace`:
 - **ShopeeSuite.exe** (không knob) → `%AppData%\ShopeeSuite`.
-- **ShopeeHarvest.exe** (knob khai trong csproj + test của nó) → `%AppData%\ShopeeBackend\Workspace`.
-- **Product Man** (tab trong ShopeeSuite, không knob) vẫn dùng `%AppData%\ShopeeBackend\Workspace` qua `SuitePaths.WorkspaceRoot` + `ProductManPaths` (chưa chuyển dữ liệu). Test chốt: `tests/Shopee.ProductMan.Tests/DataRootKnobTests`.
+- **Harvest** và **Product Man** (tab trong ShopeeSuite, không knob) → `%AppData%\ShopeeBackend\Workspace` (`SuitePaths.WorkspaceRoot`).
 Có test chốt chặn `DataRootKnobTests` ở từng project test.
 
 ## Build / test / publish
@@ -33,7 +32,6 @@ Có test chốt chặn `DataRootKnobTests` ở từng project test.
 dotnet build ShopeeTools.sln
 dotnet test tests\Shopee.Core.Tests            :: chạy TỪNG project test một (chạy song song gây chập chờn)
 scripts\publish-suite.cmd                       :: publish\ShopeeSuite\ShopeeSuite.exe (self-contained win-x64, kèm extension)
-scripts\publish-harvest.cmd                      :: publish\ShopeeHarvest
 node --test "extensions/shopee-orders/tests/*.test.mjs"   :: tương tự cho shopee-harvest, shopee-seller-sync
 ```
 

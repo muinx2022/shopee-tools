@@ -18,7 +18,7 @@ Riêng repo này (chốt 2026-08-02, nới phần subagent 2026-08-04):
 
 - .NET/C#: một solution `ShopeeTools.sln`: app desktop WPF trong `app/` (Shopee.App = ShopeeSuite.exe; Orders, Harvest, ProductMan), hub web Blazor trong `server/Shopee.Hub.Web/`, test trong `tests/`, extension trong `extensions/`.
 - Build: `dotnet build` project bị ảnh hưởng; sửa nhiều project thì build cả solution (`dotnet build ShopeeTools.sln`). Chạy test TỪNG project một (song song gây chập chờn).
-- Gốc dữ liệu theo knob runtimeconfig `Shopee.DataRoot=Workspace`: khai trong csproj của Shopee.Harvest / test Workspace (Product Man là tab trong Suite, không knob: dữ liệu ở `SuitePaths.WorkspaceRoot`) — KHÔNG đặt ở `Directory.Build.props` (mất knob = dữ liệu "biến mất"). Xem `DataRootKnobTests`.
+- Gốc dữ liệu theo knob runtimeconfig `Shopee.DataRoot=Workspace`: khai trong csproj test Workspace/Core.Workspace (Product Man và Harvest là tab trong Suite, không knob: dữ liệu ở `SuitePaths.WorkspaceRoot`) — KHÔNG đặt ở `Directory.Build.props` (mất knob = dữ liệu "biến mất"). Xem `DataRootKnobTests`.
 
 # Deploy
 
