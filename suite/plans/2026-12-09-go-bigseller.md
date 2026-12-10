@@ -1,7 +1,7 @@
 # Plan: Gỡ hẳn BigSeller khỏi app desktop Shopee Suite
 
 - **Ngày:** 2026-12-09
-- **Trạng thái:** đang làm — user đã chốt mục 2 (2026-12-10)
+- **Trạng thái:** hoàn thành trên nhánh (chưa merge, Hub CHƯA deploy) — 2026-12-10
 - **Nhánh:** `claude/remove-bigseller-48f0d8` (worktree). Code BigSeller giữ nguyên ở nhánh `archive/bigseller` (`a5d44eb`) — không đụng.
 
 ## 1. Bối cảnh & mục tiêu
@@ -100,4 +100,89 @@ client + suất đơn hàng (`OrdersSlotHeartbeat`), `HubClient` phần đơn/KM
 
 ## Báo cáo thực thi
 
-*(điền sau)*
+**Nhánh** `claude/remove-bigseller-48f0d8`, nền `a5d44eb`. Hai commit: (1) `4270770` gỡ desktop; (2) gỡ Hub + file dùng chung.
+
+**Đã gỡ — Suite:** tab Workspace (Workspace, Dữ liệu, Search, Tài khoản & Proxy + Check TK, Trạng thái), tab Cấu hình
+BigSeller, AppMode, footer Workspace, AssignmentWorker; project MultiBrave / UpdateProduct / CheckAccount / Search
+(+Search.Tests); Shopee.Core: BigSeller, Scrape, Ai, Products, Accounts, Cdp, AppMode, HttpCoordinationHub (thay bằng
+`HubUpdateHook` nhỏ cho lệnh update từ Hub), BigSellerReloginCoordinator, OpLanes, AssignmentConsts, ICoordinationHub;
+HubClient bỏ ~55 hàm BigSeller/giao việc/ledger/kho SP/search. Cài đặt còn: Giao diện (thu phóng), Đồng bộ Hub, Đơn hàng,
+Phiên bản. Ngắt Hub giờ rời suất đơn hàng (`<id>:orders`).
+
+**Đã gỡ — Hub:** route `/leases/*`, `/accounts/home`, `/accounts/errored*`, `/ledger*`, `/roles`, `/assignments*`,
+`/search-products*`, `/bigseller/*`, `/products/*` (trừ mark-sold-by-sku), `harvested-products/rows`,
+`/admin/chromium-test`; service BigSellerLogin/ReloginScheduler/Dispatcher/RewriteJob/SearchBoard/SheetMap; trang Fleet
+cũ, Search, Dữ liệu, ConfigAccounts, ConfigAi, ErroredAccounts; Dispatch chỉ còn tab đơn hàng; package Playwright +
+ClosedXML. Trang chủ `/` mới: đơn chờ hôm nay · máy offline · cảnh báo địa chỉ. `MachineOfflineWatch` đếm khoá tài
+khoản đơn hàng (+ nhớ số lượt quét cuối lúc còn nối, vì khoá hết hạn 5' < ngưỡng 10').
+
+**Giữ:** tab Shopee (khối dựng giữ nguyên văn), các hàm HubClient xoá-SP-theo-yêu-cầu / ghé shop (không phải BigSeller),
+Hub: account lease, `/fleet` (cùng tên trường; Leases/Ledger/Roles/Assignments/Interrupted luôn `[]`), heartbeat/update/
+leave, logs, orders/KM, seller-shops, harvested-products batch/known/by-items/**stats** (Harvest dùng stats để kiểm token —
+lần gỡ đầu cắt nhầm, đã khôi phục + thêm `HarvestStatsRouteTests`), source images, media, files/manifest. Không xoá bảng /
+migration nào (SQLite + Postgres).
+
+**Kiểm (sau cả 2 commit):** Suite sln 0 warning / 0 error; Hub sln 0 error, 1 warning sẵn (xUnit2013). Core.Tests 384 pass /
+0 fail (bỏ test của code đã gỡ); Suite.Tests 142 pass / 1 fail sẵn; XuLyDonShopee.Tests 3719 pass / 3 fail — cả 3 nằm trong
+4 test đỏ sẵn ở baseline a5d44eb (DongBoSpGiaoDien…, CauNoiRotGiuaChang…, MoListShop…PhienRoiLoi…); Hub tests 449 pass /
+0 fail / 177 skip (test cần Postgres bỏ qua khi máy không có PG — phần ProductDb chưa được test chạy thật).
+
+**Việc còn lại:** (1) deploy Hub (user tự làm; app desktop cũ ngoài hiện trường gọi route đã gỡ sẽ chỉ nhận 404 vào log);
+(2) phát hành Suite khi merge; (3) xoá dòng máy suất workspace cũ trên trang Máy client ("Xoá & chặn"); (4) app
+`workspace/` ShopeeWorkspace/Scrape/Update sẽ không chạy với Hub mới (user đã chấp nhận); (5) thử Hub thật với Postgres
+trước khi deploy.
+
+---
+
+## Phụ lục A — Bản đồ gỡ Hub (khảo sát tại a5d44eb)
+
+Client còn dùng Hub: **check đơn** (Suite), **Product Man** (`workspace/src/Shopee.Upload`, ClientOnly), **Harvest**
+(`workspace/src/Shopee.Harvest`, ClientOnly — không heartbeat, không /fleet, không lease/ledger/assignment), extension
+`shopee-seller-sync`, `shopee-harvest`.
+
+**GIỮ route:** `/health`, `/manifest`, `/files` GET/PUT/DELETE (Harvest, Product Man, Settings ping); `/accounts/reserve|
+release|heartbeat` (account lease của check đơn, khoá `orders:<login>`); `/machines/heartbeat|update-ack|leave`; `/fleet`
+(check đơn đọc `AccountLeases` + `Machines` — GIỮ nguyên shape `FleetSnapshot`, các list khác trả rỗng); POST `/logs`
+(+ GET/clear rẻ, giữ được); `/orders-config`; `/orders/*` (accounts, directory, km, xin-khung, tra-khung, commands/ack,
+shop-visit); `/api/orders/*` (push, shop-product-count, stats, app-alert, pickup-alerts, slip, prepare-stats);
+`harvested-products` batch/known/by-items; `/products/mark-sold-by-sku` (404 làm client thử lại mãi); toàn bộ
+`MapSellerShopApi`, `MapSourceImageApi`, `MapPublicMediaApi`, `MapOrdersZip`, `/slips/...`; `/login`, `/setup`,
+`/logout`, `/dl`.
+
+**BỎ route:** `/leases/*` (khoá việc), `/accounts/home`, `/ledger*`, `/roles`, `/assignments*`, `/search-products*`,
+`/accounts/errored*`, `/bigseller/upsert`, `/bigseller/relogin`, mọi `/products/*` khác (kho SP theo sheet BigSeller),
+`harvested-products/stats|rows` (không ai gọi, khoá theo acc/sheet BigSeller), `/admin/chromium-test`.
+
+**Service:** BỎ `BigSellerLoginService`, `BigSellerReloginScheduler`, `DispatcherService`, `RewriteJobService`,
+`SearchBoardService`, `SheetMapService`, `ImageMd5Changer` (kiểm còn ai dùng). TRỘN: `FileStoreConfigService` (giữ
+VersionOf/ReadList/Save/NoBom/OrdersFile/Orders/MergeOrdersConfig; bỏ mọi phần BigSeller, ShopeeAccounts, KiotProxies,
+Ai), `FleetStateService` (bỏ OpCell/LeaseFresh/RoleChoices, đơn giản Status), `MaintenanceService` (bỏ sweep
+ListAssignments + CleanupImportTemp), `MachineOfflineWatch.SoViecDangGiu` (đang đếm assignments/leases — đổi sang đếm
+AccountLeases của máy hoặc bỏ tính năng; chốt: đổi sang AccountLeases + sửa test).
+
+**Trang:** GIỮ Shops, Orders, Machines (bỏ cột vai trò/việc đang giữ/Brave max, nút Resume/Reset việc, SetRole),
+ConfigOrders, Settings, Files, Logs. Dispatch → chỉ còn tab đơn hàng (`DispatchOrdersTab`). BỎ Fleet (`/` hiện là
+dashboard BigSeller — cần trang chủ mới, giữ thẻ `HomeOverview` "đơn chờ hôm nay"), Search, AllData (`/data`),
+ConfigAccounts, ConfigAi, ErroredAccounts. `MainLayout`: bỏ link tương ứng; tiêu đề mặc định không còn "BigSeller".
+Shared component BỎ: AccountConfigPanel, DispatchKpiPanel, DispatchShopsGrid, ImportExcelWizard, ProductGrid*,
+ProductRowModal, RowMapModal, ShopConfigPanel, (kiểm) WorkspaceShopList, DataStorePanel, AcctDashboard.
+
+**HubDatabase (SQLite):** BỎ partial Assignments, Ledger, AccountHome, Search; Leases chỉ giữ account lease
+(Reserve/Release/HeartbeatAccounts, ActiveAccountLeases, ReadAccountLeaseLocked); Machines bỏ SetRole/AllRoles/RoleOfLocked,
+ResetMachineWork chỉ xoá account_leases (+account_home); LogsErrors bỏ phần account error; `HubDatabase.cs` bỏ
+StaleLease/HomeTakeoverAfter/AccountScopedLease, `Fleet()` trả list rỗng cho Leases/Ledger/Roles/Assignments/Interrupted.
+**KHÔNG xoá CREATE TABLE nào** (giữ schema).
+
+**ProductDb (Postgres):** GIỮ core + migrations (không đánh số lại), Harvest, HarvestRows.GetHarvestedByItemsAsync,
+SellerShops, SellerShopDeletes, AllData.MarkSoldBySkuAsync. BỎ phần còn lại của AllData, Rows, ImportExport, Sku (kiểm
+`Friendly`, `TryEnsureSkuIndexAsync`), ProductDbDataOps, ProductXlsxCodec, RowRanges (kiểm DTO còn cần).
+
+**csproj link:** GIỮ HubDtos, MachineSlots, HubDefaults, HubRoutes, KmHoSoGop, ProductDtos, HarvestedProductDtos,
+SourceImageDtos, SellerShopDtos, OrderDtos, HubOrderDtos, OrdersSharedConfig + 6 file orders; AssignmentConsts/
+ICoordinationHub giữ nếu HubDtos còn cần. BỎ link BigSeller*, ScrapeRestWindow, ShopeeAccount, Ai*, MsLoginSelectors,
+ProductResult, ExcelExporter, BigSellerText, IProductDataOps, ProductStoreNotReadyException, ProductGridEngine (kiểm).
+Package: bỏ Microsoft.Playwright (chỉ BigSellerLoginService dùng), ClosedXML (+ global using) nếu không còn ai dùng.
+
+**Test Hub:** BỎ DispatchRunParamsTests, FleetRowsBuilderStateTests, LedgerSkippedTests, ca ConfiguredShops trong
+FleetViewProjectionTests, HarvestedRowsHttpTests (nếu bỏ route rows/stats). Viết lại MachineOfflineWatchTests.
+GIỮ HarvestedProductsHttpTests (fixture dùng chung) và mọi test orders/KM/seller-shop/media/machines.

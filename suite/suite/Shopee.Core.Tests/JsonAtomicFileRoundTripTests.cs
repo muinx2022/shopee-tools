@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Shopee.Core.Accounts;
 using Shopee.Core.Infrastructure;
 
 namespace Shopee.Core.Tests;
@@ -50,34 +49,6 @@ public sealed class JsonAtomicFileRoundTripTests : IDisposable
         Assert.True(JsonAtomicFile.Save(lai, doc!, writeOpts));
 
         Assert.Equal(File.ReadAllBytes(mau), File.ReadAllBytes(lai));
-    }
-
-    [Fact]
-    public void AccountStore_RoundTrip_BangByte()
-    {
-        var accounts = new List<ShopeeAccount>
-        {
-            new()
-            {
-                Id = "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-                Label = "Máy chị Bảy — tài khoản #1",
-                ShopeeAccountLogin = "user01|mật khẩu có dấu|.shopee.vn=SPC_F=abc",
-                KiotProxyKey = "kiot-key-01",
-                ProfileRelativePath = "profiles/a1b2c3d4e5f60718293a4b5c6d7e8f90",
-                LastUsedTick = 1234567890,
-                LastError = "Lỗi: \"captcha\" ở trang chủ\nDòng 2",
-                CaptchaUrl = "https://shopee.vn/verify/traffic?next=%2F",
-                HubOwned = true,
-            },
-            new()
-            {
-                Id = "0000000000000000000000000000ffff",
-                Disabled = true,
-                LastError = null,
-            },
-        };
-
-        BangByteVoiKhuonCu("accounts", accounts, Indented);
     }
 
     /// <summary>DTO mẫu (kiểu của store "app-mode" cũ đã gỡ) — ca DUY NHẤT dùng options

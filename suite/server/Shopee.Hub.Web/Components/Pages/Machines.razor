@@ -4,10 +4,10 @@
 @inject HubDatabase Db
 @inject LatestReleaseService Releases
 
-<p class="hint m-hide">Máy tự đăng ký bằng token. Ở đây bạn ra lệnh cập nhật app, reset việc (huỷ + bỏ việc gián đoạn, nhả khoá acc ngay), tiếp tục việc gián đoạn của máy, đặt vai trò, hoặc xoá &amp; chặn máy.</p>
+<p class="hint m-hide">Máy tự đăng ký bằng token. Ở đây bạn ra lệnh cập nhật app, reset việc (nhả khoá tài khoản ngay) hoặc xoá &amp; chặn máy.</p>
 
 <div class="bar">
-    <span class="stat">@Snap.Machines.Count máy · @RunningCount đang chạy · @QueuedCount chờ</span>
+    <span class="stat">@Snap.Machines.Count máy · @HoldingCount đang giữ khoá tài khoản</span>
     <span class="stat">bản mới nhất: @(_latest is null ? "?" : $"v{_latest}")</span>
     <button class="btn primary sm" disabled="@(UpdatableCount == 0)" title="Ra lệnh cập nhật app cho các máy online còn bản cũ — máy tự khởi động lại bản mới rồi tự nhận lại việc." @onclick="UpdateAll">⬆ Cập nhật tất cả (@UpdatableCount)</button>
     <span class="action">@_status</span>
@@ -15,17 +15,13 @@
 
 <div class="tablewrap">
 <table class="grid sm stack-sm">
-    <thead><tr><th>Máy</th><th title="Chế độ app máy đang chạy (Cài đặt → Chế độ ứng dụng)">Chế độ</th><th title="Suất làm việc: Workspace = việc BigSeller · Đơn hàng = việc Shopee. Máy chế độ Full chiếm CẢ HAI suất (2 dòng, cùng một PC).">Suất</th><th>Trạng thái</th><th>Phiên bản</th><th title="Trần cửa sổ Brave client tự báo (Settings → Hiệu năng)">Brave max</th><th title="Hàng còn chờ đẩy của module Đơn hàng trên máy (đơn + phiếu + dòng GSheet + lượt Đã bán + mã trả hàng). '—' = máy không báo: bản client cũ, hoặc suất/chế độ không có module Đơn hàng.">⏳ Tồn</th><th>Việc đang giữ</th><th>Vai trò (auto)</th><th>Hành động</th></tr></thead>
+    <thead><tr><th>Máy</th><th title="Chế độ app máy đang chạy (Cài đặt → Chế độ ứng dụng)">Chế độ</th><th title="Suất làm việc: Đơn hàng = việc Shopee; Workspace = suất cũ của client bản trước. Máy chế độ Full (bản cũ) chiếm CẢ HAI suất (2 dòng, cùng một PC).">Suất</th><th>Trạng thái</th><th>Phiên bản</th><th title="Hàng còn chờ đẩy của module Đơn hàng trên máy (đơn + phiếu + dòng GSheet + lượt Đã bán + mã trả hàng). '—' = máy không báo: bản client cũ, hoặc suất/chế độ không có module Đơn hàng.">⏳ Tồn</th><th title="Số khoá tài khoản (orders:&lt;login&gt;) máy đang giữ.">Việc đang giữ</th><th>Hành động</th></tr></thead>
     <tbody>
     @foreach (var m in SortedMachines())
     {
         var pres = FleetStateService.Status(Snap, m);
         var orders = m.Kind == MachineSlots.Orders;
-        var role = Snap.Roles.FirstOrDefault(r => r.MachineId == m.MachineId)?.Role ?? MachineRoles.Off;
-        var held = Snap.Assignments.Count(a => a.Status is AssignmentStatus.Running or AssignmentStatus.Queued && (a.ClaimedByMachineId == m.MachineId || a.TargetMachineId == m.MachineId))
-                   + Snap.Leases.Count(l => l.MachineId == m.MachineId);
-        // Việc gián đoạn của MÁY NÀY: failed có claimed_by (máy đã claim); canceled lúc còn queued chỉ có target.
-        var interrupted = Snap.Interrupted.Count(a => a.ClaimedByMachineId == m.MachineId || a.TargetMachineId == m.MachineId);
+        var held = Snap.AccountLeases.Count(l => l.MachineId == m.MachineId);
         <tr>
             <td data-label="Máy" style="@(orders ? "padding-left:22px" : "")">
                 <b>@(orders ? "↳ " : "")@m.Hostname</b>
@@ -49,7 +45,6 @@
                     <div style="font-size:11px;color:#64748b">@m.UpdateStatus@(OverdueUpdate(m) ? " · ⚠ quá 10' chưa thấy lên bản mới" : "")</div>
                 }
             </td>
-            <td data-label="Brave max">@(m.MaxBrave > 0 ? m.MaxBrave.ToString() : "—")</td>
             <td data-label="⏳ Tồn">
                 @if (m.OutboxPending is { } ton)
                 {
@@ -62,26 +57,10 @@
             </td>
             <td data-label="Việc đang giữ">
                 @(held > 0 ? $"{held}" : "—")
-                @if (interrupted > 0)
-                {
-                    <div><span class="pill warn" title="Việc gián đoạn (dừng/lỗi, chưa xong) của máy này — bấm ▶ Tiếp tục để đưa về hàng chờ.">⏯ @interrupted việc gián đoạn</span></div>
-                }
             </td>
-            <td data-label="Vai trò">
-                <select value="@role" @onchange="e => SetRole(m.MachineId, e.Value?.ToString())">
-                    @foreach (var (key, disp) in FleetStateService.RoleChoices)
-                    {
-                        <option value="@key" selected="@(key == role)">@disp</option>
-                    }
-                </select>
-            </td>
-            @* Chỉ nút CHÍNH (▶ Tiếp tục / ⬆ Cập nhật) đứng ngoài; hai việc phá huỷ nằm trong menu ⋯ để không
+            @* Chỉ nút CHÍNH (⬆ Cập nhật) đứng ngoài; hai việc phá huỷ nằm trong menu ⋯ để không
                bấm nhầm khi đang nhắm nút bên cạnh. *@
             <td data-label="Hành động">
-                @if (interrupted > 0)
-                {
-                    <button class="btn primary sm" title="Đưa mọi việc gián đoạn của máy về hàng chờ (giữ tham số) — dùng sau khi update app máy này." @onclick="() => ResumeMachine(m.MachineId, m.Hostname)">▶ Tiếp tục (@interrupted)</button>
-                }
                 <button class="btn sm" title="Ra lệnh cập nhật app cho máy này — máy tự khởi động lại bản mới rồi tự nhận lại việc." @onclick="() => UpdateMachine(m.MachineId, m.Hostname, pres.Online)">⬆ Cập nhật</button>
                 <span class="menuwrap" @onkeydown="OnMenuKey">
                     @* title có nội suy @m.Hostname ⇒ Razor tự HTML-encode CẢ chuỗi: viết "&" thẳng, gõ "&amp;"
@@ -93,7 +72,7 @@
                     {
                         <button class="menu-backdrop" title="Đóng menu" aria-label="Đóng menu" @onclick="CloseMenu"></button>
                         <div class="menu">
-                            <button class="menu-item" title="Huỷ mọi việc đang giữ + bỏ hẳn việc gián đoạn của máy — máy về trạng thái trắng." @onclick="() => ResetMachine(m.MachineId, m.Hostname)">⟳ Reset việc</button>
+                            <button class="menu-item" title="Nhả mọi khoá tài khoản máy đang giữ." @onclick="() => ResetMachine(m.MachineId, m.Hostname)">⟳ Reset việc</button>
                             <button class="menu-item danger" title="Xoá máy khỏi danh sách và CHẶN nó đăng ký lại." @onclick="() => DeleteMachine(m.MachineId, m.Hostname)">🗑 Xoá &amp; chặn</button>
                         </div>
                     }
@@ -103,7 +82,7 @@
     }
     @if (Snap.Machines.Count == 0)
     {
-        <tr><td colspan="10" class="empty">Chưa có máy nào kết nối.</td></tr>
+        <tr><td colspan="8" class="empty">Chưa có máy nào kết nối.</td></tr>
     }
     </tbody>
 </table>
@@ -140,8 +119,7 @@
     /// <summary>MachineId của dòng đang mở menu ⋯ (rỗng = không dòng nào). Chỉ MỘT menu mở một lúc.</summary>
     private string _menuFor = "";
 
-    private int RunningCount => Snap.Assignments.Count(a => a.Status == AssignmentStatus.Running);
-    private int QueuedCount => Snap.Assignments.Count(a => a.Status == AssignmentStatus.Queued);
+    private int HoldingCount => Snap.AccountLeases.Count;
 
     // Hai SUẤT của cùng một PC (cùng HostId) phải nằm CẠNH NHAU: gom theo HostId, cụm nào có nhịp mới nhất thì
     // lên trước (giữ đúng thói quen "máy vừa hoạt động ở trên" của bảng này), trong cụm thì Workspace rồi Đơn hàng.
@@ -191,12 +169,6 @@
         await InvokeAsync(StateHasChanged);
     }
 
-    private void SetRole(string machineId, string? role)
-    {
-        Db.SetRole(machineId, string.IsNullOrWhiteSpace(role) ? MachineRoles.Off : role);
-        FleetState.Refresh();
-    }
-
     // ── Menu ⋯ per-dòng ──────────────────────────────────────────────────────────────────────
     // Đóng menu TRƯỚC khi mở hộp xác nhận (kẻo menu treo lại sau lưng hộp), rồi mới await.
     private void ToggleMenu(string machineId) => _menuFor = _menuFor == machineId ? "" : machineId;
@@ -208,12 +180,11 @@
         _menuFor = "";
         if (_confirm is null) return;
         if (!await _confirm.AskAsync($"Reset việc của máy {host}?",
-                "Huỷ MỌI việc máy này đang giữ và bỏ hẳn các việc gián đoạn của nó (nút ▶ Tiếp tục biến mất, "
-                + "không chạy lại được). Khoá tài khoản máy đang giữ được nhả ngay.",
+                "Nhả NGAY mọi khoá tài khoản máy này đang giữ — máy khác nhận được tài khoản đó liền.",
                 "⟳ Reset việc", danger: true))
             return;
         var n = Db.ResetMachineWork(machineId);
-        _status = $"⟳ Đã reset {host}: huỷ {n.Canceled} việc, bỏ {n.Dismissed} việc gián đoạn, nhả khoá acc. Máy về trạng thái trắng.";
+        _status = $"⟳ Đã reset {host}: nhả {n} khoá tài khoản.";
         FleetState.Refresh();
     }
 
@@ -239,24 +210,6 @@
         Db.UnrevokeMachine(machineId);
         _revoked = Db.RevokedMachines();
         _status = "✔ Đã bỏ chặn — máy vào lại được.";
-    }
-
-    // Tiếp tục MỌI việc gián đoạn của 1 máy: đưa từng bản về 'queued' (giữ tham số) → thao tác chính sau khi
-    // update app máy đó (mọi việc đang dở của nó quay lại hàng chờ). Không cần confirm — chỉ requeue, không phá gì.
-    private void ResumeMachine(string machineId, string host)
-    {
-        var items = Snap.Interrupted.Where(a => a.ClaimedByMachineId == machineId || a.TargetMachineId == machineId).ToList();
-        if (items.Count == 0) return;
-        var ok = 0; var errs = new List<string>();
-        foreach (var a in items)
-        {
-            var err = Db.ResumeAssignment(a.Id);
-            if (err is null) ok++; else errs.Add(err);
-        }
-        _status = errs.Count == 0
-            ? $"▶ Đã cho {ok} việc của {host} chạy lại (về hàng chờ)."
-            : $"▶ Tiếp tục {ok} việc của {host}; {errs.Count} không được: {string.Join("; ", errs.Distinct())}";
-        FleetState.Refresh();
     }
 
     // Ra lệnh update cho MỌI máy online còn bản cũ: mỗi máy nhận lệnh ở heartbeat kế, tự dừng êm + khởi động lại

@@ -1,4 +1,4 @@
-using Shopee.Core.BigSeller;
+using Shopee.Core.Coordination;
 using Shopee.Hub.Web.Components;
 
 namespace Shopee.Hub.Web.Tests;
@@ -6,40 +6,17 @@ namespace Shopee.Hub.Web.Tests;
 public sealed class FleetViewProjectionTests
 {
     [Fact]
-    public void ConfiguredShops_PreservesAccountShopAndMissingSheet()
+    public void HostName_TraHostnameKhiCo_ConKhongThiTraMachineId()
     {
-        var account = new BigSellerAccount
+        var f = new FleetSnapshot
         {
-            Id = "acct-1",
-            Label = "Account 1",
-            Shops =
+            Machines =
             [
-                new BigSellerShop { Id = "shop-1", Name = "Shop 1", ShopeeDataSheet = "sheet-1" },
-                new BigSellerShop { Id = "shop-2", Name = "Shop 2", ShopeeDataSheet = "" },
+                new MachinePresence { MachineId = "m1", Hostname = "PC-01" },
+                new MachinePresence { MachineId = "m2", Hostname = "" },
             ],
         };
-
-        var rows = FleetViewProjection.ConfiguredShops([account]);
-
-        Assert.Collection(rows,
-            first =>
-            {
-                Assert.Equal("acct-1__shop-1", first.Key);
-                Assert.True(first.HasSheet);
-                Assert.Equal("sheet-1", first.Sheet);
-            },
-            second =>
-            {
-                Assert.Equal("acct-1__shop-2", second.Key);
-                Assert.False(second.HasSheet);
-            });
+        Assert.Equal("PC-01", FleetViewProjection.HostName(f, "m1"));
+        Assert.Equal("m2", FleetViewProjection.HostName(f, "m2"));
     }
-
-    [Theory]
-    [InlineData("scrape", "Scrape")]
-    [InlineData("rewrite", "Tên SP")]
-    [InlineData("orders", "📦 Đơn hàng")]
-    [InlineData("custom", "custom")]
-    public void OperationLabel_UsesOneSharedMapping(string operation, string expected)
-        => Assert.Equal(expected, FleetViewProjection.OperationLabel(operation));
 }

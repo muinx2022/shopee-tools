@@ -2,20 +2,19 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Shopee.Core.Coordination;
-using Shopee.Core.Scrape;
 
 namespace Shopee.Hub;
 
 /// <summary>
-/// Tầng dữ liệu Hub trên SQLite: khoá việc (leases), khoá tài khoản Shopee (account_leases),
-/// sổ hoàn thành (ledger), nhịp máy (machines), manifest file dùng chung (files + blob trên đĩa).
+/// Tầng dữ liệu Hub trên SQLite: khoá tài khoản Shopee (account_leases), nhịp máy (machines), manifest file dùng
+/// chung (files + blob trên đĩa), đơn hàng / KM / seller shop. Các bảng của BigSeller cũ (leases, ledger,
+/// assignments, account_home, machine_roles, search_products, account_errors) VẪN được tạo (schema giữ nguyên)
+/// nhưng không còn code nào đọc/ghi.
 /// Một process duy nhất xử lý ghi → mọi thao tác chạy DƯỚI một lock → nguyên tử, không đua.
 ///
 /// COPY từ suite\Shopee.Hub\HubDatabase.cs (bản nhúng WPF vẫn dùng file gốc tới lúc cutover). Bản web-hub
 /// BỔ SUNG: bảng key/value <c>settings</c> (thay hub-server.json: admin PBKDF2, api token, cờ điều phối),
-/// <see cref="DeleteFile"/>, guard tên file trùng khác hoa-thường (Linux case-sensitive), và khoá theo
-/// TÀI KHOẢN BigSeller trong <see cref="AcquireLease"/> (chống 2 máy cùng dùng 1 acc BigSeller — cookie xoay
-/// theo IP, 2 máy cùng phiên là bay cookie).
+/// <see cref="DeleteFile"/> và guard tên file trùng khác hoa-thường (Linux case-sensitive).
 /// </summary>
 public sealed partial class HubDatabase : IDisposable
 {
@@ -25,19 +24,7 @@ public sealed partial class HubDatabase : IDisposable
     private readonly SqliteConnection _conn;
 
     public string FilesDir { get; }
-    public TimeSpan StaleLease { get; init; } = TimeSpan.FromMinutes(5);
     public TimeSpan StaleAccount { get; init; } = TimeSpan.FromMinutes(5);
-
-    /// <summary>Máy "nhà" (home) của tk Shopee offline quá ngưỡng này → home hết ràng buộc, tk cho máy khác
-    /// tiếp quản (dựng trust lại 1 lần rồi dính máy mới). Điểm đánh đổi throughput↔trust — chỉnh TẠI ĐÂY,
-    /// KHÔNG hardcode rải rác. Ràng buộc dựa vào nhịp sống của MÁY nhà (machines.last_seen), không cần
-    /// heartbeat riêng cho từng tk.</summary>
-    public TimeSpan HomeTakeoverAfter { get; init; } = TimeSpan.FromMinutes(45);
-
-    /// <summary>Bật khoá xuyên-máy theo TÀI KHOẢN BigSeller ở <see cref="AcquireLease"/>: máy KHÁC đang giữ
-    /// lease tươi của cùng bigseller_id (op bất kỳ) → từ chối cấp (Blocked). Chống 2 máy cùng dùng 1 acc
-    /// BigSeller (cookie xoay theo IP — 2 máy cùng phiên là bay cookie). Client cũ xử lý Blocked(...) sẵn nên bật an toàn.</summary>
-    public bool AccountScopedLease { get; init; } = true;
 
     public HubDatabase(string dataDir)
     {
@@ -285,15 +272,13 @@ CREATE TABLE IF NOT EXISTS revoked_machines(
         }
     }
 
+    /// <summary>Ảnh chụp fleet: chỉ <see cref="FleetSnapshot.AccountLeases"/> + <see cref="FleetSnapshot.Machines"/> có dữ
+    /// liệu; các list cũ của BigSeller (leases/ledger/roles/assignments/interrupted) giữ nguyên TÊN trường và luôn rỗng
+    /// để JSON của GET /fleet không đổi hình dạng.</summary>
     public FleetSnapshot Fleet() => new()
     {
-        Leases = ActiveLeases(),
         AccountLeases = ActiveAccountLeases(),
-        Ledger = AllLedger(),
         Machines = AllMachines(),
-        Roles = AllRoles(),
-        Assignments = ListAssignments(),
-        Interrupted = ListInterrupted(),
     };
 
     // ── Tiện ích ────────────────────────────────────────────────────────────────

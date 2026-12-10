@@ -12,8 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Management" Version="10.0.0" />
-    <!-- Playwright cho BigSellerLoginForm (file hợp đồng Hub link, còn biên dịch ở đây). Khớp version Hub (1.60.0). -->
-    <PackageReference Include="Microsoft.Playwright" Version="1.60.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Hạ tầng thuần BCL dùng chung với module Đơn hàng (orders KHÔNG ref Shopee.Core để né dây Avalonia):

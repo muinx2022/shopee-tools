@@ -4,8 +4,8 @@ Hub điều phối fleet đa máy, chạy như **web app độc lập** trên VM
 Hub" cũ. Client (WPF/Avalonia) kết nối **y hệt như trước** — cùng URL `api.schedra.net`, cùng header
 `X-Api-Token`, giao thức REST không đổi.
 
-- **UI**: web có đăng nhập (1 admin), điều khiển tại `https://api.schedra.net/` (Fleet, Config, Search, Files, Logs).
-- **API client**: giữ nguyên các route `/fleet`, `/files`, `/leases`, `/assignments`, `/search-products`, `/logs`…
+- **UI**: web có đăng nhập (1 admin), điều khiển tại `https://api.schedra.net/` (Tổng quan, Giao việc, Đơn, Máy, Files, Logs).
+- **API client**: giữ nguyên các route `/fleet` (chỉ còn khoá tài khoản + máy), `/files`, `/accounts/*`, `/machines/*`, `/logs`, các route đơn hàng/KM/seller-shop…
 - **Lưu trữ**: SQLite `hub.db` + kho file `files/` trong `HUB_DATA_DIR`. Copy thẳng `hub-data/` cũ sang là chạy.
 
 ## Vì sao tách khỏi solution chính

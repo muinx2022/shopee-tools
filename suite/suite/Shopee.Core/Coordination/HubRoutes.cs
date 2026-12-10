@@ -15,69 +15,19 @@ public static class HubRoutes
     public const string MachineHeartbeat = "/machines/heartbeat";
     public const string MachineUpdateAck = "/machines/update-ack";
     public const string Fleet = "/fleet";
-    public const string Roles = "/roles";
-
-    // ── Khoá việc (lease) ──
-    public const string LeasesAcquire = "/leases/acquire";
-    public const string LeasesHeartbeat = "/leases/heartbeat";
-    public const string LeasesRelease = "/leases/release";
 
     // ── Khoá tài khoản ──
     public const string AccountsReserve = "/accounts/reserve";
     public const string AccountsRelease = "/accounts/release";
     public const string AccountsHeartbeat = "/accounts/heartbeat";
-    public const string AccountsErrored = "/accounts/errored";
-    public const string AccountsErroredClear = "/accounts/errored/clear";
-    /// <summary>Affinity tk↔máy (Scrape): POST ghi "nhà" máy này cho các tk; GET đọc danh sách home + cờ binding.</summary>
-    public const string AccountsHome = "/accounts/home";
-
-    // ── Sổ hoàn thành (ledger) ──
-    public const string Ledger = "/ledger";
-    public const string LedgerSet = "/ledger/set";
-    /// <summary>POST: mở lại các dòng ĐÃ BỎ QUA của 1 việc — bỏ chúng khỏi vùng phủ + xoá sổ + status về
-    /// stopped. Route MỚI (08/2026): client cũ không gọi nên hub mới deploy trước là vô hại.</summary>
-    public const string LedgerReopenSkipped = "/ledger/reopen-skipped";
-
-    // ── Vai trò máy + giao việc ──
-    public const string Assignments = "/assignments";
-    public const string AssignmentsClaim = "/assignments/claim";
-    public const string AssignmentsStatus = "/assignments/status";
-    public const string AssignmentsCancel = "/assignments/cancel";
-    public const string AssignmentsResume = "/assignments/resume";
-    public const string AssignmentsResumeMine = "/assignments/resume-mine";
-
-    // ── Kho gộp kết quả Search ──
-    public const string SearchProducts = "/search-products";
-    public const string SearchProductsCount = "/search-products/count";
-    public const string SearchProductsClear = "/search-products/clear";
 
     // ── Log tập trung ──
     public const string Logs = "/logs";
     public const string LogsClear = "/logs/clear";
 
-    // ── Kho sản phẩm (Postgres — thay dần workbook Excel) ──
-    public const string ProductsSheets = "/products/sheets";
-    public const string ProductsLinks = "/products/links";
-    public const string ProductsRecordMap = "/products/record-map";
-    public const string ProductsImportIds = "/products/import-ids";
-    public const string ProductsRewritePending = "/products/rewrite-pending";
-    public const string ProductsRewritten = "/products/rewritten";
-    public const string ProductsAppend = "/products/rows/append";
-    // ── RESUME per-SP (tiến độ Import/Update bền xuyên kill) ──
-    public const string ProductsMarkImported = "/products/mark-imported";
-    public const string ProductsMarkUpdated = "/products/mark-updated";
-    public const string ProductsResetStoreProgress = "/products/reset-store-progress";
-    // ── Trang "📦 Dữ liệu" (mọi shop) — client desktop thao tác qua các route này ──
-    public const string ProductsAllData = "/products/all-data";
-    public const string ProductsMarkSold = "/products/mark-sold";
+    // ── Kho SP Shopee (Postgres) ──
     /// <summary>+1 "Đã bán" theo SKU khớp tuyệt đối (mọi shop) — module Đơn hàng gọi khi đơn chuyển sang đã-giao.</summary>
     public const string ProductsMarkSoldBySku = "/products/mark-sold-by-sku";
-    public const string ProductsResetSold = "/products/reset-sold";
-    public const string ProductsRegenSkus = "/products/regen-skus";
-    public const string ProductsDeleteRows = "/products/rows/delete";
-    public const string ProductsUpdateRow = "/products/rows/update";
-    public const string ProductsInsertRow = "/products/rows/insert";
-    public const string ProductsSkuExists = "/products/sku-exists";
 
     // ── Kho dữ liệu SP Shopee do app Harvest cào (JSON PDP get_pc) ── (prefix /api như nhóm đơn hàng: tránh đụng
     //    route trang Blazor)
@@ -94,17 +44,9 @@ public static class HubRoutes
     /// App Harvest dùng để bỏ qua SP đã có (không mở trang). Thiếu itemIds → 400 <c>item-ids-required</c>; quá trần → 400
     /// <c>too-many-ids</c>; maxAgeDays sai → 400 <c>max-age-days</c>.</summary>
     public const string HarvestedProductsKnown = "/api/harvested-products/known";
-    /// <summary>GET <c>?account=&amp;sheet=</c> → số dòng nguồn đã có dữ liệu + số SP khác nhau.</summary>
+    /// <summary>GET <c>?account=&amp;sheet=</c> → số dòng nguồn đã có dữ liệu + số SP khác nhau. App Harvest gọi KHÔNG tham số
+    /// ở nút "Kiểm tra kết nối" để thử token (2xx = token đúng) — đừng gỡ route này.</summary>
     public const string HarvestedProductsStats = "/api/harvested-products/stats";
-    /// <summary>GET <c>?account=&amp;sheet=&amp;from=&amp;to=&amp;afterRow=&amp;afterItemId=&amp;limit=</c> → 1 trang
-    /// <see cref="HarvestedRowsPage"/>: các liên kết trong dải [from..to] của ĐÚNG (account, sheet) (so khớp CHÍNH XÁC,
-    /// phân biệt hoa thường — như batch đã lưu) đã nối SP có dữ liệu, sắp theo (rowNo, itemId). from/to/rowNo là CHỈ SỐ
-    /// DÒNG NÉN theo Harvest, CÓ THỂ CŨ sau chèn/xoá dòng — chỉ để tra cứu/thống kê, KHÔNG dùng để đăng SP (dùng
-    /// <see cref="HarvestedProductsByItems"/>). Mỗi trang tối đa
-    /// <see cref="HarvestedProductLimits.MaxRowsPage"/>. Trang kế: gửi lại <c>afterRow</c>/<c>afterItemId</c> lấy từ
-    /// <c>next</c>; <c>next</c> null = hết. Thiếu account/sheet → 400 <c>account-sheet-required</c>; to &lt; from → 400
-    /// <c>bad-range</c>. Client: <c>HubClient.GetHarvestedRowsAsync</c> (workspace).</summary>
-    public const string HarvestedProductsRows = "/api/harvested-products/rows";
     /// <summary>POST body <see cref="HarvestedByItemsRequest"/> (≤ <see cref="HarvestedProductLimits.MaxByItems"/> itemId,
     /// trùng thì khử) → <see cref="HarvestedByItemsResponse"/>: SP có dữ liệu kèm raw (JSON lồng); id chưa có thì không
     /// trả. Thiếu itemIds → 400 <c>item-ids-required</c>; quá trần → 400 <c>too-many-ids</c>; mảng rỗng → 200 rỗng.
@@ -203,27 +145,16 @@ public static class HubRoutes
     /// (đã đánh dấu legacy, đang soak để gỡ). Auth Client.</summary>
     public const string SellerShopOrdersShops = "/api/seller-shops/orders-shops";
 
-    // ── Cấu hình BigSeller (client → hub upsert) ──
-    /// <summary>Client đẩy (upsert) acc/shop BigSeller của máy mình lên hub — client giờ là nguồn phát sinh
-    /// acc/shop; hub gộp KHÔNG XÓA (kẻo lượt pull mirror-xoá acc client vừa thêm).</summary>
-    public const string BigSellerUpsert = "/bigseller/upsert";
-
-    /// <summary>POST = client NHỜ hub đăng nhập lại 1 acc BigSeller (gặp verify code / mất phiên) — hub tự login
-    /// (captcha AI + tự đọc mã OTP từ hòm thư) rồi ghi cookie vào kho, client kéo về. GET <c>?accountId=</c> = đọc
-    /// trạng thái phiên login đó. Như <see cref="BigSellerUpsert"/>, CỐ Ý nằm ngoài tiền tố <c>config/</c> nên
-    /// không dính chặn <c>AllowClientConfigPush</c>. Mật khẩu KHÔNG đi qua dây — client chỉ gửi AccountId.</summary>
-    public const string BigSellerRelogin = "/bigseller/relogin";
-
     // ── Cấu hình DÙNG CHUNG của module Đơn hàng (khối GSheet) ──
     /// <summary>GET = client kéo cấu hình GSheet dùng chung về; POST = client đẩy bản vừa sửa ở Cài đặt lên.
     /// CỐ Ý đặt NGOÀI tiền tố <c>config/</c> (đường file) để không dính chặn <c>AllowClientConfigPush</c> —
-    /// đây là đường hợp lệ để client góp cấu hình, như <see cref="BigSellerUpsert"/>.</summary>
+    /// đây là đường hợp lệ để client góp cấu hình.</summary>
     public const string OrdersConfig = "/orders-config";
 
     // ── Gương danh bạ tài khoản Đơn hàng + lệnh hub → suất đơn hàng ──
     /// <summary>Client đẩy GƯƠNG danh bạ tài khoản Đơn hàng của máy mình (login + shop con + trạng thái phiên +
     /// 3 ô đăng nhập từ 11/08/2026; KHÔNG cookie). Hub thay TOÀN BỘ danh bạ của đúng máy đó — trừ 3 ô đăng nhập,
-    /// nơi ô rỗng không xoá giá trị đang giữ. Như <see cref="BigSellerUpsert"/>, CỐ Ý nằm ngoài tiền tố
+    /// nơi ô rỗng không xoá giá trị đang giữ. CỐ Ý nằm ngoài tiền tố
     /// <c>config/</c> nên không dính chặn <c>AllowClientConfigPush</c>.</summary>
     public const string OrdersAccounts = "/orders/accounts";
 

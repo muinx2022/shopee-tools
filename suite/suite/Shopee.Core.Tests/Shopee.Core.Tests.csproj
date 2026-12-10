@@ -37,7 +37,7 @@
     <None Update="data-dir.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- Ref thẳng cả Shopee.Core (khác XuLyDonShopee.Tests vốn LINK từng file để né dây Playwright/ClosedXML):
+  <!-- Ref thẳng cả Shopee.Core (khác XuLyDonShopee.Tests vốn LINK từng file để né dây Playwright):
        ở đây test nằm CÙNG solution với Core nên ref project là rẻ nhất, và cần chính các kiểu thật của store
        (ShopeeAccount…) để đối chiếu byte JSON trên đĩa. -->
   <ItemGroup>

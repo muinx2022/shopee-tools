@@ -1,5 +1,4 @@
 using Shopee.Core.Coordination;
-using Shopee.Hub;
 using Shopee.Hub.Web.Services;
 using XuLyDonShopee.Core.Services;
 
@@ -18,13 +17,8 @@ public sealed class MachineOfflineWatchTests
     private static MachinePresence May(string id, string host, DateTimeOffset lastSeen) =>
         new() { MachineId = id, Hostname = host, LastSeen = lastSeen };
 
-    private static Assignment Viec(string status, string claimedBy = "", string? target = null,
-        string lastError = "", DateTimeOffset updatedAt = default) =>
-        new()
-        {
-            Id = Guid.NewGuid().ToString("N"), Status = status, ClaimedByMachineId = claimedBy,
-            TargetMachineId = target, LastError = lastError, UpdatedAt = updatedAt,
-        };
+    private static AccountLease Khoa(string machineId, string acct = "orders:a") =>
+        new() { AccountId = acct, MachineId = machineId, Hostname = machineId, HeartbeatAt = Now };
 
     // ===== 1. CA CHÍNH: mất nhịp → 1 tin; quét lại → im; nối lại → 1 tin "trở lại"; quét lại → im =====
     [Fact]
@@ -34,7 +28,7 @@ public sealed class MachineOfflineWatchTests
         var chet = new FleetSnapshot
         {
             Machines = [May("m1", "PC-01", Now.AddMinutes(-30))],
-            Assignments = [Viec(AssignmentStatus.Running, claimedBy: "m1")],
+            AccountLeases = [Khoa("m1")],
         };
 
         var lan1 = MachineOfflineWatch.Quet(chet, Now, Nguong, daBao);
@@ -53,7 +47,7 @@ public sealed class MachineOfflineWatchTests
         var song = new FleetSnapshot
         {
             Machines = [May("m1", "PC-01", Now.AddSeconds(-5))],
-            Assignments = [Viec(AssignmentStatus.Running, claimedBy: "m1")],
+            AccountLeases = [Khoa("m1")],
         };
         var tinVe = Assert.Single(MachineOfflineWatch.Quet(song, Now, Nguong, daBao));
         Assert.Equal(LoaiTinMay.TroLai, tinVe.Loai);
@@ -83,58 +77,38 @@ public sealed class MachineOfflineWatchTests
         FleetSnapshot Snap(int phutMatNhip) => new()
         {
             Machines = [May("m1", "PC-01", Now.AddMinutes(-phutMatNhip))],
-            Assignments = [Viec(AssignmentStatus.Queued, target: "m1")],
+            AccountLeases = [Khoa("m1")],
         };
 
         Assert.Empty(MachineOfflineWatch.Quet(Snap(10), Now, Nguong, daBao));   // đúng ngưỡng → CHƯA báo
         Assert.Single(MachineOfflineWatch.Quet(Snap(11), Now, Nguong, daBao));  // quá ngưỡng → báo
     }
 
-    // ===== 4. "Đang giữ việc" phải tính CẢ việc vừa bị sweep đánh rụng vì máy hết nhịp =====
-    // Đây là lý do tồn tại của nhánh đó: hub tự đánh 'failed' việc 'running' của máy mất nhịp sau 5', mà ngưỡng
-    // cảnh báo mặc định là 10' → chỉ đếm queued/running thì ca "máy chết giữa lúc đang chạy" ra 0 việc.
+    // ===== 4. Khoá tài khoản rơi khỏi snapshot (StaleAccount 5') trước ngưỡng cảnh báo (10') → dùng số đã NHỚ =====
     [Fact]
-    public void ViecVuaRungViMatNhip_VanTinhLaDangGiuViec()
+    public void KhoaDaRungKhoiSnapshot_VanBaoNhoSoViecLucConSong()
     {
         var daBao = new Dictionary<string, int>(StringComparer.Ordinal);
-        var snap = new FleetSnapshot
+        var nho = new Dictionary<string, int>(StringComparer.Ordinal);
+        var song = new FleetSnapshot
         {
-            Machines = [May("m1", "PC-01", Now.AddMinutes(-12))],
-            Interrupted =
-            [
-                Viec(AssignmentStatus.Failed, claimedBy: "m1",
-                    lastError: HubDatabase.StaleSweepError, updatedAt: Now.AddMinutes(-7)),
-            ],
+            Machines = [May("m1", "PC-01", Now)],
+            AccountLeases = [Khoa("m1", "orders:a"), Khoa("m1", "orders:b")],
         };
+        Assert.Empty(MachineOfflineWatch.Quet(song, Now, Nguong, daBao, nho));
+        Assert.Equal(2, nho["m1"]);
 
-        var tin = Assert.Single(MachineOfflineWatch.Quet(snap, Now, Nguong, daBao));
-        Assert.Equal(1, tin.SoViec);
+        // 12' sau: máy mất nhịp, khoá đã rơi khỏi snapshot (hub chỉ liệt kê khoá còn tươi).
+        var chet = new FleetSnapshot { Machines = [May("m1", "PC-01", Now)] };
+        var tin = Assert.Single(MachineOfflineWatch.Quet(chet, Now.AddMinutes(12), Nguong, daBao, nho));
+        Assert.Equal(2, tin.SoViec);
     }
 
     [Fact]
-    public void ViecRungQuaCu_KhongTinh_VaViecHongViLyDoKhac_CungKhongTinh()
+    public void KhongCoNho_KhoaDaRung_KhongBaoGi()
     {
-        var quaCu = new FleetSnapshot
-        {
-            Machines = [May("m1", "PC-01", Now.AddDays(-3))],
-            Interrupted =
-            [
-                Viec(AssignmentStatus.Failed, claimedBy: "m1", lastError: HubDatabase.StaleSweepError,
-                    updatedAt: Now - MachineOfflineWatch.TuoiViecRungToiDa.Add(TimeSpan.FromMinutes(1))),
-            ],
-        };
-        var loiKhac = new FleetSnapshot
-        {
-            Machines = [May("m1", "PC-01", Now.AddMinutes(-12))],
-            Interrupted =
-            [
-                Viec(AssignmentStatus.Failed, claimedBy: "m1", lastError: "shop không có dòng nào",
-                    updatedAt: Now.AddMinutes(-7)),
-            ],
-        };
-
-        Assert.Empty(MachineOfflineWatch.Quet(quaCu, Now, Nguong, new Dictionary<string, int>(StringComparer.Ordinal)));
-        Assert.Empty(MachineOfflineWatch.Quet(loiKhac, Now, Nguong, new Dictionary<string, int>(StringComparer.Ordinal)));
+        var snap = new FleetSnapshot { Machines = [May("m1", "PC-01", Now.AddMinutes(-12))] };
+        Assert.Empty(MachineOfflineWatch.Quet(snap, Now, Nguong, new Dictionary<string, int>(StringComparer.Ordinal)));
     }
 
     // ===== 5. Máy bị XOÁ khỏi fleet giữa episode → dọn tập nhưng KHÔNG bắn "đã trở lại" =====
@@ -145,7 +119,7 @@ public sealed class MachineOfflineWatchTests
         var chet = new FleetSnapshot
         {
             Machines = [May("m1", "PC-01", Now.AddMinutes(-30))],
-            Leases = [new LeaseRecord { MachineId = "m1" }],
+            AccountLeases = [Khoa("m1")],
         };
         Assert.Single(MachineOfflineWatch.Quet(chet, Now, Nguong, daBao));
 
@@ -154,30 +128,18 @@ public sealed class MachineOfflineWatchTests
         Assert.Empty(daBao);
     }
 
-    // ===== 6. Đếm việc: gộp việc đang mở + lease + việc vừa rụng, KHÔNG đếm việc của máy khác =====
+    // ===== 6. Đếm việc = số khoá tài khoản của ĐÚNG máy đó =====
     [Fact]
-    public void SoViecDangGiu_GopBaNguon_ChiCuaDungMayDo()
+    public void SoViecDangGiu_DemKhoaCuaDungMayDo()
     {
         var snap = new FleetSnapshot
         {
             Machines = [May("m1", "PC-01", Now), May("m2", "PC-02", Now)],
-            Assignments =
-            [
-                Viec(AssignmentStatus.Running, claimedBy: "m1"),
-                Viec(AssignmentStatus.Queued, target: "m1"),
-                Viec(AssignmentStatus.Done, claimedBy: "m1"),      // đã xong → không tính
-                Viec(AssignmentStatus.Running, claimedBy: "m2"),   // của máy khác → không tính
-            ],
-            Leases = [new LeaseRecord { MachineId = "m1" }, new LeaseRecord { MachineId = "m2" }],
-            Interrupted =
-            [
-                Viec(AssignmentStatus.Failed, claimedBy: "m1", lastError: HubDatabase.StaleSweepError,
-                    updatedAt: Now.AddMinutes(-1)),
-            ],
+            AccountLeases = [Khoa("m1", "orders:a"), Khoa("m1", "orders:b"), Khoa("m2", "orders:c")],
         };
 
-        Assert.Equal(4, MachineOfflineWatch.SoViecDangGiu(snap, "m1", Now));   // 2 việc mở + 1 lease + 1 việc rụng
-        Assert.Equal(2, MachineOfflineWatch.SoViecDangGiu(snap, "m2", Now));
+        Assert.Equal(2, MachineOfflineWatch.SoViecDangGiu(snap, "m1", Now));
+        Assert.Equal(1, MachineOfflineWatch.SoViecDangGiu(snap, "m2", Now));
         Assert.Equal(0, MachineOfflineWatch.SoViecDangGiu(snap, "", Now));
     }
 

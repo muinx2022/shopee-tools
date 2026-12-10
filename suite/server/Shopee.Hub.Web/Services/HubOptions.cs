@@ -55,8 +55,6 @@ public static class SettingKeys
     public const string AdminHash = "admin.hash";
     public const string AdminSalt = "admin.salt";
     public const string AdminIter = "admin.iter";
-    public const string DispatcherEnabled = "dispatcher.enabled";
-    public const string DispatcherAuto = "dispatcher.auto";
     /// <summary>LEGACY: nhiều dòng URL báo đơn mới. Còn đọc để migrate → <see cref="NotifyWebhookDonMoi"/>.</summary>
     public const string NotifyWebhooks = "notify.webhooks";
 

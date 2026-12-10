@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
-using Shopee.Core.BigSeller;
 
 namespace Shopee.Core.Coordination;
 
