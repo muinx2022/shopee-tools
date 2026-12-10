@@ -27,12 +27,13 @@ public static class WindowFit
     /// true (cửa sổ CHÍNH) → màn không chứa nổi kích thước XAML thì sau khi kẹp còn maximize luôn cho dùng
     /// hết chỗ; false (cửa sổ phụ) → chỉ kẹp, giữ dáng cửa sổ thường.
     /// </param>
-    public static void FitOnOpen(this Window window, bool maximizeIfTooSmall = false)
+    public static void FitOnOpen(this Window window, bool maximizeIfTooSmall = false, bool alwaysMaximize = false)
     {
         void OnSourceInitialized(object? sender, EventArgs e)
         {
             window.SourceInitialized -= OnSourceInitialized;   // một lần duy nhất: user tự kéo/khôi phục sau đó thì kệ user
-            window.FitToWorkingArea(maximizeIfTooSmall);
+            window.FitToWorkingArea(maximizeIfTooSmall);       // kẹp kích thước khôi phục trước (chỉ khi đang Normal)
+            if (alwaysMaximize && window.WindowState == WindowState.Normal) window.WindowState = WindowState.Maximized;
         }
 
         window.SourceInitialized += OnSourceInitialized;

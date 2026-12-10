@@ -17,10 +17,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        // Máy màn to mở y như cũ (1500×940). Máy màn nhỏ hơn (1440×900 @100% → WorkingArea ~1440×860) thì
-        // kẹp lại cho gọn trong vùng làm việc + canh giữa, RỒI maximize để dùng hết chỗ — kẹp trước nên bấm
-        // nút khôi phục vẫn ra cửa sổ vừa màn, không bật lại 1500×940.
-        this.FitOnOpen(maximizeIfTooSmall: true);
+        // Mặc định MỞ PHÓNG TO (toàn màn hình, chốt 2026-12-10). Kẹp kích thước "khôi phục" vào vùng làm việc
+        // TRƯỚC rồi mới maximize — bấm nút khôi phục vẫn ra cửa sổ vừa màn, không bật lại 1500×940 tràn màn nhỏ.
+        this.FitOnOpen(maximizeIfTooSmall: true, alwaysMaximize: true);
         DataContextChanged += OnShellChanged;
     }
 
