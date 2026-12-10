@@ -121,6 +121,15 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
 - Xoá Scrape/Update/CheckAccount/UpdateProduct + extension `shopee-scrape`; thêm `Shopee.Upload(+Tests)` vào sln.
 - Dọn rác gốc repo + đưa dữ liệu nhạy cảm ra khỏi git.
 - **Nghiệm thu:** exe Harvest và Product Man cũ vẫn chạy đúng như trước (cào 1 lượt nhỏ; mở shop qua check đơn; sync video).
+- **Trạng thái 10/12:** code xong — `ee403b3` (bỏ `backend/`, `ext/`, `data/` khỏi git; bản sao ở `D:\Projects\shopee-tools-data-backup\2026-12-10`),
+  `77d9741` (gỡ BigSeller, bỏ Scrape/Update/UpdateProduct + extension `shopee-scrape`; CheckAccount GIỮ vì tab "Tài khoản & Proxy" của Harvest dùng),
+  `eabdaec` (sửa `.gitignore` `/data/`). Build workspace/Suite 0 warn, Hub chỉ xUnit2013; test Core 2192+2 skip, Workspace 307, Upload 569,
+  extension harvest 275 — 0 lỗi. Phản biện: không thấy hỏng lúc chạy; đổi `BigsellerId`→`AccountId` không ra dây vì Harvest/Product Man chạy
+  `ClientOnly` (không dựng `HttpCoordinationHub`); mọi route hai app gọi Hub vẫn phục vụ, DTO khớp. **Còn chờ:** người dùng chạy thử exe cũ.
+- **Dồn sang GĐ2 (dọn mã chết):** `ShopeeWorkspace.exe` giờ khởi động thẳng vai Harvest — bỏ hẳn exe này; `HubClient.GetHarvestedRowsAsync`
+  (`/api/harvested-products/rows` Hub đã bỏ), `VideoPreDownloader`, `HubVideoBulkPush`, `HubVideoMaintenance`, `HubApiProductDataOps`/`ProductGridEngine`
+  (gọi `/products/*` Hub đã bỏ), lease/ledger trong `HttpCoordinationHub`; chú thích mồ côi `HarvestLoopHelpers.cs:122-124`, `HarvestRunnerLoop.cs:94`;
+  ~83 chú thích "app cũ" vô nghĩa; icon scrape/update + `IconGenerator.cs`.
 
 ### GĐ2 — Hợp nhất lõi + dời sang cấu trúc mới
 - Một `Shopee.Core`: gốc = bản workspace (đã sạch BigSeller), kéo phần riêng của bản suite (suất `:orders`, `MachineSlots`, `HubRoutes`,
