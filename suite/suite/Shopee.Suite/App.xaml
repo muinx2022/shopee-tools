@@ -1,13 +1,6 @@
 <Application x:Class="Shopee.Suite.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ws="clr-namespace:Shopee.Suite.Modules.Workspace"
-             xmlns:bs="clr-namespace:Shopee.Suite.Modules.BigSeller"
-             xmlns:data="clr-namespace:Shopee.Suite.Modules.Data"
-             xmlns:srch="clr-namespace:Shopee.Suite.Modules.Search"
-             xmlns:acc="clr-namespace:Shopee.Suite.Modules.Accounts"
-             xmlns:ca="clr-namespace:Shopee.Suite.Modules.CheckAccount"
-             xmlns:fleet="clr-namespace:Shopee.Suite.Modules.Fleet"
              xmlns:settings="clr-namespace:Shopee.Suite.Modules.Settings"
              xmlns:conv="clr-namespace:Shopee.Suite.Infrastructure"
              xmlns:orders="clr-namespace:XuLyDonShopee.App.ViewModels;assembly=XuLyDonShopee.App"
@@ -33,33 +26,7 @@
             <conv:WiderThanConverter x:Key="WiderThan" />
 
             <!-- ══════════ ViewModel-first navigation (thay ViewLocator reflection của bản Avalonia) ══════════ -->
-            <!-- ĐÃ PORT HẾT: BigSeller + Data + Accounts (đợt 2); Workspace (đợt 3); Search + CheckAccount +
-                 Fleet (đợt 4); Cài đặt gộp + module Đơn hàng (đợt 5). Màn Chào (Welcome) + màn "Sắp có"
-                 (ComingSoon) đã XOÁ ở đợt dọn 2026-08-06 — không màn nào của shell còn dùng. -->
-            <DataTemplate DataType="{x:Type bs:BigSellerViewModel}">
-                <bs:BigSellerView />
-            </DataTemplate>
-            <DataTemplate DataType="{x:Type data:DataViewModel}">
-                <data:DataView />
-            </DataTemplate>
-            <DataTemplate DataType="{x:Type acc:AccountsViewModel}">
-                <acc:AccountsView />
-            </DataTemplate>
-            <DataTemplate DataType="{x:Type ws:WorkspaceViewModel}">
-                <ws:WorkspaceView />
-            </DataTemplate>
-            <DataTemplate DataType="{x:Type srch:SearchViewModel}">
-                <srch:SearchView />
-            </DataTemplate>
-            <!-- CheckAccount thường mở trong cửa sổ riêng (CheckAccountWindow), nhưng giữ DataTemplate để VM
-                 này hiện đúng view nếu được đặt làm nội dung màn. -->
-            <DataTemplate DataType="{x:Type ca:CheckAccountViewModel}">
-                <ca:CheckAccountView />
-            </DataTemplate>
-            <DataTemplate DataType="{x:Type fleet:FleetViewModel}">
-                <fleet:FleetView />
-            </DataTemplate>
-
+            <!-- Chỉ còn 2 màn của shell: Cài đặt gộp + module Đơn hàng. -->
             <DataTemplate DataType="{x:Type settings:UnifiedSettingsViewModel}">
                 <settings:UnifiedSettingsView />
             </DataTemplate>

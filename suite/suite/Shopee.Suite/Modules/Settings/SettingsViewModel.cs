@@ -1,6 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Shopee.Core.Browser;
 using Shopee.Core.Coordination;
 using Shopee.Core.Infrastructure;
 using Shopee.Suite.Services;
@@ -8,40 +7,18 @@ using Shopee.Suite.Services;
 namespace Shopee.Suite.Modules.Settings;
 
 /// <summary>
-/// Mục "Cài đặt" — hiệu năng (trần cửa sổ Brave theo CPU/RAM), đồng bộ nhiều máy qua Hub, và phiên bản/tự
-/// cập nhật + tên máy. Cấu hình AI + prompt giờ đặt trên Hub (client tự kéo về khi gọi AI).
+/// Mục "Cài đặt" — đồng bộ với Hub (kết nối + tên máy), phiên bản/tự cập nhật. Cấu hình AI + prompt đặt trên
+/// Hub (client tự kéo về khi gọi AI).
 /// </summary>
 public sealed partial class SettingsViewModel : ObservableObject
 {
     [ObservableProperty] private string _status = "";
 
-    // ── Hiệu năng (ngân sách CPU/RAM → trần cửa sổ Brave) ────────────────────────
-    /// <summary>Số nhân CPU cho phép app dùng (mỗi cửa sổ Brave ~1 nhân).</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ComputedMaxInfo))]
-    private int _usableCpu;
-
-    /// <summary>RAM (GB) cho phép app dùng (mỗi cửa sổ Brave ~2GB).</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ComputedMaxInfo))]
-    private int _usableRamGb;
-
-    /// <summary>Trần vật lý để hiển thị gợi ý "tối đa N".</summary>
-    public int CpuCoresMax => BraveFleet.CpuCores;
-    public int RamGbMax => BraveFleet.TotalRamGb;
-
-    /// <summary>Thông tin máy: "Máy: CPU 12 nhân · RAM 32 GB".</summary>
-    public string MachineInfo => $"Máy: CPU {BraveFleet.CpuCores} nhân   ·   RAM {BraveFleet.TotalRamGb} GB";
-
-    /// <summary>Trần cửa sổ TÍNH live từ ngân sách đang nhập.</summary>
-    public string ComputedMaxInfo =>
-        $"→ Tối đa {BraveFleet.WindowsForBudget(UsableCpu, UsableRamGb)} cửa sổ Brave   (= min(CPU dùng, RAM dùng ÷ 2))";
-
     // ── Đồng bộ nhiều máy (kết nối tới Hub) ─────────────────────────────────────
     /// <summary>Nhãn máy này: "TÊN-MÁY (a1b2c3)" — để phân biệt trên bảng trạng thái.</summary>
     public string MachineLabel => MachineIdentity.Shared.Label;
 
-    /// <summary>Tên hiển thị máy này (đặt tuỳ ý; mặc định = tên máy). Dùng để báo "Scraping by …".</summary>
+    /// <summary>Tên hiển thị máy này (đặt tuỳ ý; mặc định = tên máy). Hiện trên bảng máy của Hub.</summary>
     [ObservableProperty] private string _machineDisplayName = "";
 
     [ObservableProperty] private bool _hubEnabled;
@@ -115,7 +92,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _updateReady;
 
     /// <summary>Bật lên để View CHỌN tab "Phiên bản &amp; cập nhật". Bind HAI CHIỀU vào TabItem.IsSelected —
-    /// KHÔNG dùng SelectedIndex vì tab "Đơn hàng"/"Hiệu năng &amp; Đồng bộ" bị ẩn theo chế độ ⇒ chỉ số tab
+    /// KHÔNG dùng SelectedIndex vì tab "Đơn hàng" bị ẩn khi module không chạy ⇒ chỉ số tab
     /// không cố định (xem chú thích ở UnifiedSettingsView.xaml, khối tab "Đơn hàng").</summary>
     [ObservableProperty] private bool _chonTabPhienBan;
 
@@ -139,9 +116,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// LUÔN mở tab "Phiên bản &amp; cập nhật" trước để người dùng thấy dòng trạng thái, rồi:
     /// đã tải xong bản mới → áp dụng + khởi động lại; chưa → kiểm tra (và tải nền) ngay.
     /// <para>Hai nhánh đi ĐÚNG hai hàm cũ của <see cref="UpdateService"/>, không đổi luật cập nhật:
-    /// <c>ApplyAfterPrepareAsync</c> đi CHUNG đường với lệnh update từ Hub — dừng ÊM việc đang chạy (Hub-giao →
-    /// hàng chờ; chạy tay → cancel chuẩn) để bản mới tự nhận lại + nhả lease ngay, tránh Velopack kill giữa
-    /// chừng làm khoá acc treo. Dòng trạng thái đi qua sự kiện Changed (OnUpdateChanged đã subscribe) nên
+    /// <c>ApplyAfterPrepareAsync</c> đi CHUNG đường với lệnh update từ Hub — dừng ÊM module đơn hàng (kill hết
+    /// phiên Brave) trước khi restart, tránh Velopack kill giữa chừng làm Brave mồ côi / khoá tài khoản treo. Dòng trạng thái đi qua sự kiện Changed (OnUpdateChanged đã subscribe) nên
     /// KHÔNG bọc try/catch rỗng ở đây.</para>
     /// <para>KHÔNG đặt CanExecute: bản chạy dev (<see cref="UpdateSupported"/> = false) bấm vào vẫn phải mở
     /// được tab để đọc dòng nhắc "chỉ tự cập nhật khi cài qua Velopack".</para>
@@ -180,25 +156,6 @@ public sealed partial class SettingsViewModel : ObservableObject
         if (MachineIdentity.Shared.Role != "client") MachineIdentity.Shared.SetRole("client");
         HubClientStatus = CoordinationRuntime.Active ? "🔵 Đã bật đồng bộ Hub (bấm \"Kiểm tra\" để chắc nối được)." : "";
 
-        var p = PerformanceSettingsStore.Shared.Current;
-        UsableCpu = p.UsableCpuCores > 0 ? p.UsableCpuCores : System.Math.Max(2, BraveFleet.CpuCores / 2);
-        UsableRamGb = p.UsableRamGb > 0 ? p.UsableRamGb : BraveFleet.TotalRamGb;
-    }
-
-    [RelayCommand]
-    private void SavePerformance()
-    {
-        var cpu = System.Math.Clamp(UsableCpu, 1, BraveFleet.CpuCores);
-        var ram = System.Math.Clamp(UsableRamGb, 1, BraveFleet.TotalRamGb);
-        UsableCpu = cpu; UsableRamGb = ram;   // phản ánh kẹp về UI
-        PerformanceSettingsStore.Shared.Save(new PerformanceSettings { UsableCpuCores = cpu, UsableRamGb = ram });
-        var max = BraveFleet.WindowsForBudget(cpu, ram);
-        BraveFleet.MaxConcurrentWindows = max;   // áp dụng ngay (đầy đủ từ lượt chạy kế tiếp)
-        // Báo Hub NGAY trần Brave mới (khỏi chờ nhịp poll 12s) → Hub chia quỹ giao việc theo số đúng.
-        var reported = false;
-        if (CoordinationRuntime.Hub is { } hub) { _ = hub.NotifyMachineNowAsync(); reported = true; }
-        Status = $"Đã đặt: dùng {cpu} nhân + {ram}GB → tối đa {max} cửa sổ Brave (áp dụng từ lượt chạy kế tiếp)."
-            + (reported ? " · đã báo Hub" : "");
     }
 
     [RelayCommand]
@@ -271,7 +228,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// thì Hub giữ lại), rồi tắt đồng bộ + lưu + Reconnect (Enabled=false → gỡ về NoOp).</summary>
     private async Task Disconnect()
     {
-        try { if (CoordinationRuntime.Hub is { } h) await h.LeaveAsync(); } catch { }   // rời danh sách trước khi gỡ client
+        try { if (CoordinationRuntime.OrdersSlot is { } slot) await slot.LeaveAsync(); } catch { }   // rời danh sách trước khi gỡ client
         HubEnabled = false;
         SaveHubClient();                  // lưu Enabled=false
         CoordinationRuntime.Reconnect();  // gỡ kết nối ngay
@@ -304,14 +261,5 @@ public sealed partial class SettingsViewModel : ObservableObject
         s = s.TrimEnd('/');
         return Uri.TryCreate(s, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps)
             ? s : null;
-    }
-
-    [RelayCommand]
-    private async Task PushConfigToHub()
-    {
-        var sync = CoordinationRuntime.ConfigSync;
-        if (sync is null) { Status = "Chưa kết nối Hub (bật đồng bộ rồi khởi động lại app)."; return; }
-        try { Status = await sync.PushAsync(); }
-        catch (Exception ex) { Status = "✘ Lỗi đẩy cấu hình: " + ex.Message; }
     }
 }

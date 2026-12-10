@@ -7,41 +7,25 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Shopee.Core.Infrastructure;
 using Shopee.Suite.Infrastructure;
-using Shopee.Suite.Modules.Accounts;
-using Shopee.Suite.Modules.BigSeller;
-using Shopee.Suite.Modules.Data;
-using Shopee.Suite.Modules.Fleet;
-using Shopee.Suite.Modules.Scrape;
-using Shopee.Suite.Modules.Search;
 using Shopee.Suite.Modules.Settings;
-using Shopee.Suite.Modules.UpdateProduct;
-using Shopee.Suite.Modules.Workspace;
 using Shopee.Suite.Services;
 using OrdersMainViewModel = XuLyDonShopee.App.ViewModels.MainViewModel;
 
 namespace Shopee.Suite.ViewModels;
 
 /// <summary>
-/// ViewModel gốc của shell: dải RIBBON kiểu Word/Excel gồm tối đa 4 tab (Workspace · Cấu hình BigSeller ·
-/// Shopee · Cài đặt). Tập tab hiển thị tuỳ "Chế độ ứng dụng" (<see cref="AppMode"/>): Full = tất cả;
-/// Workspace = Workspace + Cấu hình BigSeller; Shopee = chỉ đơn hàng; tab Cài đặt LUÔN có. Mọi module
-/// ViewModel được khởi tạo MỘT LẦN và giữ sống suốt vòng đời app; mỗi tab NHỚ màn đang chọn riêng nên quay
-/// lại tab thấy đúng màn cũ. Toàn bộ nút hành động trên ribbon chỉ bind command CÓ SẴN của các ViewModel —
-/// không thêm logic nghiệp vụ mới ở đây.
+/// ViewModel gốc của shell: dải RIBBON kiểu Word/Excel gồm 2 tab (Shopee · Cài đặt). Tab Shopee (module đơn
+/// hàng) chỉ có khi module khởi tạo được; tab Cài đặt LUÔN có. Mọi module ViewModel được khởi tạo MỘT LẦN và
+/// giữ sống suốt vòng đời app; mỗi tab NHỚ màn đang chọn riêng nên quay lại tab thấy đúng màn cũ. Toàn bộ nút
+/// hành động trên ribbon chỉ bind command CÓ SẴN của các ViewModel — không thêm logic nghiệp vụ mới ở đây.
 /// </summary>
 public sealed partial class ShellViewModel : ObservableObject
 {
-    // Giữ tham chiếu các VM có lệnh dừng job của Workspace để nút "Dừng jobs" trên ribbon gọi lại lệnh SẴN CÓ.
-    // Nullable: chế độ KHÔNG có Workspace (vd Shopee) không dựng khối workspace → 3 field này null.
-    private readonly ScrapeViewModel? _scrape;
-    private readonly UpdateProductViewModel? _update;
-    private readonly SearchViewModel? _search;
-
-    /// <summary>Các tab trên dải ribbon (tập phụ thuộc chế độ ứng dụng).</summary>
+    /// <summary>Các tab trên dải ribbon (Shopee nếu module đơn hàng chạy được · Cài đặt).</summary>
     public ObservableCollection<RibbonTab> Tabs { get; } = new();
 
-    /// <summary>Chữ gợi ý phím tắt ở cuối dải tab — theo SỐ TAB THẬT của chế độ đang chạy (chế độ Shopee chỉ
-    /// 2 tab, Workspace 3, Full 4) chứ không ghi cứng "1…4". Tabs dựng xong trong constructor và không đổi
+    /// <summary>Chữ gợi ý phím tắt ở cuối dải tab — theo SỐ TAB THẬT (2 tab; 1 nếu module đơn hàng không
+    /// khởi tạo được) chứ không ghi cứng "1…2". Tabs dựng xong trong constructor và không đổi
     /// nữa nên đọc trực tiếp là đủ, không cần thông báo thay đổi.</summary>
     public string TabShortcutHint => Tabs.Count <= 1
         ? "Ctrl + 1 để chuyển tab"
@@ -52,10 +36,6 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Màn đang chọn RIÊNG cho từng tab (quay lại tab thấy đúng màn cũ).</summary>
     private readonly Dictionary<RibbonTab, object> _screenByTab = new();
 
-    private RibbonTab? _workspaceTab;
-    private RibbonTab? _bigSellerTab;
-    private RibbonScreenItem? _workspaceHomeScreen;
-
     /// <summary>ViewModel màn đang hiển thị của tab đang chọn (nội dung ContentControl chính).</summary>
     public object? CurrentScreen =>
         SelectedTab is not null && _screenByTab.TryGetValue(SelectedTab, out var vm) ? vm : null;
@@ -63,31 +43,17 @@ public sealed partial class ShellViewModel : ObservableObject
     partial void OnSelectedTabChanged(RibbonTab? value)
     {
         OnPropertyChanged(nameof(CurrentScreen));
-        // Catch-all làm mới footer Workspace khi quay lại tab (rẻ) — bù cho counter không có event Changed (vd máy online).
-        WorkspaceStatus?.Refresh();
     }
 
-    // ══════════ Footer trạng thái (cấp shell): 2 đoạn Shopee + Workspace theo chế độ ══════════
-    /// <summary>Hiện đoạn Shopee của footer (chế độ có module đơn hàng).</summary>
+    // ══════════ Footer trạng thái (cấp shell): đoạn Shopee ══════════
+    /// <summary>Hiện đoạn Shopee của footer (module đơn hàng dựng được).</summary>
     public bool ShowShopeeStatus { get; }
-    /// <summary>Hiện đoạn Workspace của footer (chế độ có nhóm Workspace).</summary>
-    public bool ShowWorkspaceStatus { get; }
-    /// <summary>Vạch ngăn giữa 2 đoạn — chỉ khi cả 2 cùng hiện (chế độ Full).</summary>
-    public bool ShowStatusSeparator => ShowShopeeStatus && ShowWorkspaceStatus;
-    /// <summary>Đoạn "Trình duyệt" của thanh trạng thái lấy từ module đơn hàng — CHỈ khi không có Workspace
-    /// (Workspace có counter trình duyệt riêng); tránh hiện 2 đoạn trình duyệt trùng nhau ở chế độ Full.</summary>
-    public bool ShowOrdersBrowserStatus => ShowShopeeStatus && !ShowWorkspaceStatus;
-    /// <summary>Counter đoạn Shopee = MainViewModel đơn hàng (Status*Text). null nếu không có Shopee.</summary>
+    /// <summary>Counter đoạn Shopee = MainViewModel đơn hàng (Status*Text). null nếu module không dựng được.</summary>
     public OrdersMainViewModel? ShopeeStatusVm { get; }
-    /// <summary>Counter đoạn Workspace (6 số từ các kho dùng chung). null nếu không có Workspace.</summary>
-    public WorkspaceStatusViewModel? WorkspaceStatus { get; }
 
     /// <summary>Phiên bản app cho đoạn cuối thanh trạng thái ("v1.2.3") — đọc từ assembly (nướng lúc build
     /// từ <c>version.txt</c>), KHÔNG ghi cứng.</summary>
     public string AppVersionText => $"v{AppInfo.Version}";
-
-    /// <summary>Đoạn đầu thanh trạng thái: "Đang chạy · N job" / "Rảnh · không có job".</summary>
-    [ObservableProperty] private string _jobStatusText = "Rảnh · không có job";
 
     /// <summary>Mức thu phóng giao diện cho thanh trạng thái ("Thu phóng 125%").</summary>
     public string ZoomText => $"Thu phóng {UiZoom.PercentText}";
@@ -97,126 +63,25 @@ public sealed partial class ShellViewModel : ObservableObject
 
     public ShellViewModel()
     {
-        // ══════════ Chế độ ứng dụng: chỉ dựng NHÓM module cần thiết cho gọn ══════════
-        // Đọc 1 lần (đổi chế độ = restart nên không đổi giữa vòng đời). ws = có nhóm Workspace (gồm Cấu hình
-        // BigSeller); sp = có module Shopee (đơn hàng). Tab Cài đặt LUÔN có.
-        var mode = AppModeStore.Shared.Current;
-        bool ws = AppModeStore.ShowsWorkspace(mode);
-        bool sp = AppModeStore.ShowsShopee(mode);
-        ShowWorkspaceStatus = ws;
-        // ShowShopeeStatus set SAU khi biết ordersVm (gate theo module dựng ĐƯỢC, không chỉ theo chế độ) — tránh
-        // đoạn Shopee RỖNG + vạch ngăn thừa nếu OrdersModuleHost.TryCreate() fail ở chế độ Shopee/Full.
-
-        // Khối VM Workspace — CHỈ dựng khi chế độ có Workspace (gọn RAM + không chạy nền thừa). Biến nào còn
-        // được tham chiếu BÊN NGOÀI block (field dừng-êm / closure PrepareShutdown) mới cần để nullable.
-        ScrapeViewModel? scrape = null;
-        UpdateProductViewModel? update = null;
-        SearchViewModel? search = null;
-        AssignmentWorker? worker = null;
-        RibbonTab? workspaceTab = null;
-        RibbonTab? bigSellerTab = null;
-
-        if (ws)
-        {
-            // Màn gộp Workspace DÙNG CHUNG đúng 3 VM BigSeller/Scrape/Update với 3 màn cũ → state luôn đồng bộ.
-            var bigSeller = new BigSellerViewModel();
-            scrape = new ScrapeViewModel();
-            update = new UpdateProductViewModel();
-            search = new SearchViewModel();
-            var workspace = new WorkspaceViewModel(bigSeller, scrape, update);
-
-            // Màn "Dữ liệu sản phẩm" (kho Hub) — ctor không I/O (nạp ở EnsureLoaded).
-            var data = new DataViewModel();
-            var accounts = new AccountsViewModel();
-
-            // Footer trạng thái đoạn Workspace (6 counter đọc từ các kho dùng chung). Dựng cùng nhóm Workspace.
-            WorkspaceStatus = new WorkspaceStatusViewModel();
-
-            // Giao việc đa máy: worker (client tự chạy việc Hub giao).
-            worker = new AssignmentWorker(scrape, update, search);
-            var fleet = new FleetViewModel(worker);
-
-            // ── Tab 1: Workspace (gom toàn bộ 5 màn suite cũ) ──
-            var wsWorkspace = new RibbonScreenItem("Workspace", AppIcons.Dashboard, workspace,
-                toolTip: "BigSeller Workspace — Scrape · Import · Update theo từng shop");
-            var wsData = new RibbonScreenItem("Dữ liệu", AppIcons.Inventory, data,
-                toolTip: "Kho sản phẩm trên Hub — lọc · thêm/sửa · đã bán · SKU · xoá");
-            var wsSearch = new RibbonScreenItem("Search", AppIcons.Search, search,
-                toolTip: "Thống kê tìm kiếm sản phẩm");
-            var wsAccounts = new RibbonScreenItem("Tài khoản & Proxy", AppIcons.People, accounts,
-                toolTip: "Kho tài khoản Shopee dùng chung · Check tài khoản");
-            var wsFleet = new RibbonScreenItem("Trạng thái", AppIcons.Servers, fleet,
-                toolTip: "Theo dõi máy + Hub giao việc cho từng máy (đa máy)");
-            _workspaceHomeScreen = wsWorkspace;
-
-            workspaceTab = new RibbonTab("Workspace", new List<RibbonGroup>
-            {
-                new RibbonGroup("Màn hình", new object[] { wsWorkspace, wsData, wsSearch, wsAccounts, wsFleet }),
-                new RibbonGroup("Hành động", new object[]
-                {
-                    new RibbonActionItem("Dừng jobs", "IconStop", StopWorkspaceJobsCommand,
-                        "Dừng các việc đang chạy (Scrape · Update · Search)"),
-                }),
-            });
-            _workspaceTab = workspaceTab;
-
-            // ── Tab 2: Cấu hình BigSeller ──
-            var bsScreen = new RibbonScreenItem("Cấu hình BigSeller", AppIcons.Database, bigSeller,
-                toolTip: "Tài khoản · workbook · cookie · shop · proxy");
-            bigSellerTab = new RibbonTab("Cấu hình BigSeller", new List<RibbonGroup>
-            {
-                new RibbonGroup("Màn hình", new object[] { bsScreen }),
-                new RibbonGroup("Hành động", new object[]
-                {
-                    new RibbonActionItem("Đăng nhập tất cả", "IconLogin", bigSeller.LoginAllCommand,
-                        "Tự đăng nhập headless mọi tài khoản đủ Email + Mật khẩu rồi lưu cookie"),
-                    new RibbonActionItem("Dừng", "IconStop", bigSeller.StopLoginCommand,
-                        "Dừng tiến trình đăng nhập tất cả"),
-                }),
-            });
-            _bigSellerTab = bigSellerTab;
-
-            // Workspace bấm "Đăng nhập / cấu hình" → nhảy sang tab "Cấu hình BigSeller" (target luôn là bigSeller VM).
-            workspace.RequestNavigate = _ => { SelectedTab = _bigSellerTab; };
-        }
-        _scrape = scrape; _update = update; _search = search;
-
-        // ══════════ Đoạn "trạng thái job" của thanh trạng thái ══════════
-        // Đếm việc đang chạy từ các VM ĐÃ CÓ (không thêm nghiệp vụ): scrape · update batch · update inline
-        // theo shop · search. Các VM này sống suốt vòng đời app như shell nên KHÔNG cần gỡ handler (giống
-        // cách WorkspaceViewModel theo dõi AnyRunning).
-        if (scrape is not null) scrape.PropertyChanged += OnJobStateChanged;
-        if (update is not null)
-        {
-            update.PropertyChanged += OnJobStateChanged;
-            update.JobsChanged += () => UiThread.Post(RefreshJobStatus);
-        }
-        if (search is not null) search.PropertyChanged += OnJobStateChanged;
-        RefreshJobStatus();
-
         var settings = new SettingsViewModel();
 
-        // Module đơn hàng (phase 1b): CHỈ dựng khi chế độ có Shopee. Mở SQLite riêng qua OrdersModuleHost. Init
-        // hỏng → TryCreate null → suite vẫn chạy, chỉ ẩn tab Đơn hàng + section Đơn hàng trong Cài đặt.
-        var ordersVm = sp ? OrdersModuleHost.TryCreate() : null;
+        // Module đơn hàng (phase 1b): mở SQLite riêng qua OrdersModuleHost. Init hỏng → TryCreate null → suite
+        // vẫn chạy, chỉ ẩn tab Shopee + section Đơn hàng trong Cài đặt.
+        var ordersVm = OrdersModuleHost.TryCreate();
         ShopeeStatusVm = ordersVm;   // footer đoạn Shopee bind qua VM này (Status*Text đã tính ở ctor MainViewModel)
-        ShowShopeeStatus = ordersVm is not null;   // module dựng được mới hiện đoạn Shopee (tránh đoạn rỗng + vạch ngăn thừa)
+        ShowShopeeStatus = ordersVm is not null;   // module dựng được mới hiện đoạn Shopee (tránh đoạn rỗng)
 
-        // Màn Cài đặt GỘP: 1 màn (Chế độ ứng dụng + Shopee Suite + Đơn hàng). Section Đơn hàng ẩn khi ordersVm null.
+        // Màn Cài đặt GỘP: 1 màn (Giao diện + Đơn hàng + Hiệu năng/Đồng bộ + Phiên bản). Section Đơn hàng ẩn khi ordersVm null.
         var unifiedSettings = new UnifiedSettingsViewModel(settings, ordersVm?.SettingsVm);
 
-        // ══════════ DỪNG ÊM trước khi Velopack restart — guard null cho chế độ thu gọn ══════════
+        // ══════════ DỪNG ÊM trước khi Velopack restart ══════════
+        // Module đơn hàng: kill hết phiên Brave trước khi restart.
         UpdateService.PrepareShutdownAsync = async () =>
         {
-            update?.StopAllSingle();   // chưa dựng / không có job → tự bỏ qua
-            if (scrape is not null && scrape.StopCommand.CanExecute(null)) scrape.StopCommand.Execute(null);
-            if (search is not null && search.StopCommand.CanExecute(null)) search.StopCommand.Execute(null);
-            if (worker is not null) await worker.PrepareForShutdownAsync(TimeSpan.FromSeconds(40));
-            // Module đơn hàng: kill hết phiên Brave trước khi restart.
             await OrdersModuleHost.StopAsync();
         };
         // Lệnh update từ Hub → cùng đường dừng-êm + restart như nút tay.
-        Shopee.Core.Coordination.HttpCoordinationHub.UpdateRequested =
+        Shopee.Core.Coordination.HubUpdateHook.UpdateRequested =
             (hub, requestedAt) => RemoteUpdateService.Shared.OnCommand(hub, requestedAt);
 
         // ── Tab 3: Shopee (đơn hàng — 3 màn con LÊN ribbon; chỉ dựng khi module khởi tạo được) ──
@@ -280,9 +145,9 @@ public sealed partial class ShellViewModel : ObservableObject
             };
         }
 
-        // ── Tab 4: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ở mọi chế độ ──
+        // ── Tab 2: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ──
         var setScreen = new RibbonScreenItem("Cài đặt", AppIcons.Settings, unifiedSettings,
-            toolTip: "Chế độ ứng dụng · cấu hình Shopee Suite + Đơn hàng");
+            toolTip: "Giao diện · cấu hình Shopee Suite + Đơn hàng");
         // Nút cập nhật DUY NHẤT: nhãn đổi theo trạng thái ("Kiểm tra cập nhật" ⇄ "Cập nhật") — người dùng chốt
         // 08/08/2026, hai nút trong tab "Phiên bản & cập nhật" đã bỏ. RibbonActionItem nay phát INPC nên chỉ
         // cần gán lại Title/ToolTip là ribbon tự vẽ lại.
@@ -310,9 +175,7 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Hành động", new object[] { nutCapNhat }),
         });
 
-        // Thứ tự tab: Workspace → Cấu hình BigSeller → Shopee → Cài đặt (chỉ thêm cái đã dựng theo chế độ).
-        if (workspaceTab is not null) Tabs.Add(workspaceTab);
-        if (bigSellerTab is not null) Tabs.Add(bigSellerTab);
+        // Thứ tự tab: Shopee → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
         if (ordersTab is not null) Tabs.Add(ordersTab);
         Tabs.Add(settingsTab);
 
@@ -332,8 +195,8 @@ public sealed partial class ShellViewModel : ObservableObject
             if (first is not null) { _screenByTab[tab] = first.ScreenVm; first.IsActive = true; }
         }
 
-        // Mặc định mở tab Shopee → Workspace → (Cài đặt nếu chỉ còn nó). Không để null ở bất kỳ chế độ nào.
-        SelectedTab = ordersTab ?? workspaceTab ?? settingsTab;
+        // Mặc định mở tab Shopee → (Cài đặt nếu module đơn hàng không dựng được). Không bao giờ null.
+        SelectedTab = ordersTab ?? settingsTab;
 
         // Thu phóng đổi (Ctrl +/−/0 hoặc ô trong Cài đặt) → vẽ lại đoạn thu phóng ở thanh trạng thái.
         // Shell sống suốt vòng đời app nên không cần gỡ handler.
@@ -345,7 +208,7 @@ public sealed partial class ShellViewModel : ObservableObject
     }
 
     /// <summary>Chuyển màn đang hiển thị cho tab chứa nút. Với module đơn hàng: set SelectedNavIndex để giữ
-    /// hành vi Reload() từng màn con như switch cũ; các màn suite: đổi thẳng ScreenVm. Tô active đúng nút.</summary>
+    /// hành vi Reload() từng màn con như switch cũ; các màn khác (Cài đặt): đổi thẳng ScreenVm. Tô active đúng nút.</summary>
     private void ActivateScreen(RibbonScreenItem item)
     {
         var tab = item.OwnerTab;
@@ -361,57 +224,12 @@ public sealed partial class ShellViewModel : ObservableObject
         if (ReferenceEquals(tab, SelectedTab)) OnPropertyChanged(nameof(CurrentScreen));
     }
 
-    /// <summary>Cờ chạy của 3 VM đổi → tính lại chuỗi trạng thái job. (SearchViewModel cũng dùng đúng tên
-    /// property "IsRunning" như UpdateProductViewModel nên 2 tên dưới đây phủ cả 3 VM.)</summary>
-    private void OnJobStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is nameof(ScrapeViewModel.IsBusy) or nameof(UpdateProductViewModel.IsRunning))
-            UiThread.Post(RefreshJobStatus);
-    }
-
-    /// <summary>Đếm việc ĐANG CHẠY từ dữ liệu sẵn có: scrape (1 phiên) · update batch (1 phiên) · update
-    /// inline theo shop (đếm theo tk BigSeller) · search (1 phiên). Chế độ không có Workspace → luôn 0.</summary>
-    private void RefreshJobStatus()
-    {
-        var n = 0;
-        if (_scrape is { IsBusy: true }) n++;
-        if (_update is not null)
-        {
-            if (_update.IsRunning) n++;
-            foreach (var acct in Shopee.Core.BigSeller.BigSellerStore.Shared.Accounts)
-                if (_update.IsUpdateRunning(acct.Id)) n++;
-        }
-        if (_search is { IsRunning: true }) n++;
-
-        JobStatusText = n > 0 ? $"Đang chạy · {n} job" : "Rảnh · không có job";
-    }
-
-    /// <summary>Ctrl+1…4: chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab của chế độ hiện tại → bỏ qua.</summary>
+    /// <summary>Ctrl+1…2: chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
     [RelayCommand]
     private void SelectTabAt(string? index)
     {
         if (!int.TryParse(index, out var i) || i < 0 || i >= Tabs.Count) return;
         SelectedTab = Tabs[i];
-    }
-
-    /// <summary>Nút "Dừng jobs" (ribbon Workspace): CHỈ gọi các lệnh dừng SẴN CÓ (như trong PrepareShutdownAsync),
-    /// không thêm logic mới. Guard null: chế độ không có Workspace thì nút này không tồn tại nhưng vẫn an toàn.</summary>
-    [RelayCommand]
-    private void StopWorkspaceJobs()
-    {
-        _update?.StopAllSingle();
-        if (_scrape is not null && _scrape.StopCommand.CanExecute(null)) _scrape.StopCommand.Execute(null);
-        if (_search is not null && _search.StopCommand.CanExecute(null)) _search.StopCommand.Execute(null);
-    }
-
-    /// <summary>Bấm logo/brand → về tab Workspace (màn BigSeller Workspace). Chế độ không có Workspace
-    /// (vd Shopee) → không điều hướng để khỏi set SelectedTab về null.</summary>
-    [RelayCommand]
-    private void GoHome()
-    {
-        if (_workspaceTab is null) return;
-        SelectedTab = _workspaceTab;
-        if (_workspaceHomeScreen is not null) ActivateScreen(_workspaceHomeScreen);
     }
 
     /// <summary>

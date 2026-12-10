@@ -297,43 +297,4 @@ public sealed class HarvestedVideoHttpTests : IClassFixture<HarvestHubApp>
         Assert.Equal(co, it.GetProperty("itemId").GetInt64());
         Assert.Equal(JsonValueKind.Object, it.GetProperty("raw").ValueKind);
     }
-
-    private static async Task<HarvestedRowsPage> Trang(HttpClient c, string url)
-    {
-        var res = await c.GetAsync(url);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        return (await res.Content.ReadFromJsonAsync<HarvestedRowsPage>())!;
-    }
-
-    private static string Url(string acct, string extra = "") =>
-        $"{HubRoutes.HarvestedProductsRows}?account={Uri.EscapeDataString(acct)}&sheet=S1{extra}";
-
-    [PgFact]
-    public async Task Rows_TraHasVideo_VaLocTheoHasVideoCoPhanTrang()
-    {
-        var c = await _app.KhachCoTokenAsync();
-        var acct = AcctMoi();
-        // 6 SP xen kẽ: dòng lẻ có video, dòng chẵn không.
-        var ids = Enumerable.Range(1, 6).Select(_ => IdMoi()).ToArray();
-        await Nap(c, ids.Select((id, i) => Sp(id, VideoRaw.Of(id, i % 2 == 0 ? VideoRaw.ChiVideoIdDuongDan : null), acct, i + 1)).ToArray());
-
-        var tatCa = await Trang(c, Url(acct));
-        Assert.Equal([true, false, true, false, true, false], tatCa.Rows.Select(r => r.HasVideo));
-
-        // Không tham số = không lọc (hành vi cũ giữ nguyên).
-        Assert.Equal(6, tatCa.Rows.Count);
-
-        // Lọc phía Hub, con trỏ + limit vẫn đúng: limit 2 trên 3 dòng có video → 2 trang (2 + 1), không trang rỗng.
-        var t1 = await Trang(c, Url(acct, "&hasVideo=true&limit=2"));
-        Assert.Equal([ids[0], ids[2]], t1.Rows.Select(r => r.ItemId));
-        Assert.NotNull(t1.Next);
-        var t2 = await Trang(c, Url(acct, $"&hasVideo=true&limit=2&afterRow={t1.Next!.AfterRow}&afterItemId={t1.Next.AfterItemId}"));
-        Assert.Equal([ids[4]], t2.Rows.Select(r => r.ItemId));
-        Assert.Null(t2.Next);
-        Assert.All(t1.Rows.Concat(t2.Rows), r => Assert.True(r.HasVideo));
-
-        var khong = await Trang(c, Url(acct, "&hasVideo=false"));
-        Assert.Equal([ids[1], ids[3], ids[5]], khong.Rows.Select(r => r.ItemId));
-        Assert.All(khong.Rows, r => Assert.False(r.HasVideo));
-    }
 }

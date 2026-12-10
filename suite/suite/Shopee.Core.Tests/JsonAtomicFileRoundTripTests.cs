@@ -1,10 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Shopee.Core.Accounts;
-using Shopee.Core.BigSeller;
 using Shopee.Core.Infrastructure;
-using Shopee.Core.Progress;
 
 namespace Shopee.Core.Tests;
 
@@ -54,101 +51,15 @@ public sealed class JsonAtomicFileRoundTripTests : IDisposable
         Assert.Equal(File.ReadAllBytes(mau), File.ReadAllBytes(lai));
     }
 
-    [Fact]
-    public void AccountStore_RoundTrip_BangByte()
-    {
-        var accounts = new List<ShopeeAccount>
-        {
-            new()
-            {
-                Id = "a1b2c3d4e5f60718293a4b5c6d7e8f90",
-                Label = "Máy chị Bảy — tài khoản #1",
-                ShopeeAccountLogin = "user01|mật khẩu có dấu|.shopee.vn=SPC_F=abc",
-                KiotProxyKey = "kiot-key-01",
-                ProfileRelativePath = "profiles/a1b2c3d4e5f60718293a4b5c6d7e8f90",
-                LastUsedTick = 1234567890,
-                LastError = "Lỗi: \"captcha\" ở trang chủ\nDòng 2",
-                CaptchaUrl = "https://shopee.vn/verify/traffic?next=%2F",
-                HubOwned = true,
-            },
-            new()
-            {
-                Id = "0000000000000000000000000000ffff",
-                Disabled = true,
-                LastError = null,
-            },
-        };
-
-        BangByteVoiKhuonCu("accounts", accounts, Indented);
-    }
-
-    [Fact]
-    public void BigSellerStore_RoundTrip_BangByte()
-    {
-        var accounts = new List<BigSellerAccount>
-        {
-            new()
-            {
-                Id = "bs000000000000000000000000000001",
-                Label = "Shop Bảo Ngọc",
-                Email = "a@b.com",
-                Password = "p@ss word",
-                WorkbookPath = @"C:\Users\Ng Xuan Mui\AppData\Roaming\ShopeeSuite\shared\sp.xlsx",
-                CookieFile = @"C:\đường dẫn\cookie.json",
-                DataSource = "hub",
-                UpdateRunSelected = true,
-                RunConfig = new BigSellerRunConfig { StartRow = 5, EndRow = 900, Processes = 3 },
-                Shops =
-                [
-                    new BigSellerShop
-                    {
-                        Id = "shop0000000000000000000000000001",
-                        Name = "Shop 1",
-                        ShopeeDataSheet = "Sheet Ảnh",
-                        ColumnMap = new BigSellerColumnMap { LinkColumn = 2, SkuColumn = 9 },
-                    },
-                ],
-            },
-            new() { Id = "bs000000000000000000000000000002" },
-        };
-
-        BangByteVoiKhuonCu("bigseller", accounts, Indented);
-    }
-
-    [Fact]
-    public void OpProgressStore_RoundTrip_BangByte()
-    {
-        var items = new List<OpProgress>
-        {
-            new()
-            {
-                AccountId = "bs000000000000000000000000000001",
-                Sheet = "Sheet Ảnh",
-                Op = "update",
-                AccountName = "Shop Bảo Ngọc",
-                Status = "running",
-                LastRunAt = new DateTimeOffset(2026, 7, 30, 21, 45, 12, TimeSpan.FromHours(7)),
-                Done = new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    ["27412345678"] = "Áo thun nam cổ tròn — hàng mới",
-                    ["27498765432"] = null,
-                },
-            },
-            new() { AccountId = "bs000000000000000000000000000002", Op = "import" },
-        };
-
-        BangByteVoiKhuonCu("op-progress", items, Indented);
-    }
-
-    /// <summary>Bản sao DTO của <c>AppModeStore</c> (kiểu thật là private) — store DUY NHẤT dùng options
-    /// ĐỌC khác options GHI, nên phải chắc helper nhận đúng cả hai.</summary>
+    /// <summary>DTO mẫu (kiểu của store "app-mode" cũ đã gỡ) — ca DUY NHẤT dùng options
+    /// ĐỌC khác options GHI, nên vẫn giữ để chắc helper nhận đúng cả hai.</summary>
     private sealed class AppModeDto
     {
         [JsonPropertyName("mode")] public string? Mode { get; set; }
     }
 
     [Fact]
-    public void AppModeStore_RoundTrip_BangByte_VoiOptionsDocRieng()
+    public void DtoMau_RoundTrip_BangByte_VoiOptionsDocRieng()
     {
         var readOpts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         BangByteVoiKhuonCu("app-mode", new AppModeDto { Mode = "Workspace" }, Indented, readOpts);

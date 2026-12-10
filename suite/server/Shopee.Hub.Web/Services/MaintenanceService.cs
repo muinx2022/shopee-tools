@@ -3,9 +3,7 @@ using Shopee.Hub;
 namespace Shopee.Hub.Web.Services;
 
 /// <summary>
-/// Bảo trì nền: (1) mỗi 60s gọi ListAssignments() để KÍCH SweepStaleLocked chạy KỂ CẢ khi không có client
-/// nào poll (trên máy Hub WPF cũ, sweep chỉ chạy khi có traffic /fleet hoặc /assignments) → việc 'running'
-/// mồ côi vẫn được đánh 'failed' đúng hạn, nhả khoá tài khoản. (2) Mỗi ngày ~03:00 UTC: snapshot hub.db +
+/// Bảo trì nền: (1) mỗi 60s quét trả khung KM quá hạn. (2) Mỗi ngày ~03:00 UTC: snapshot hub.db +
 /// copy thư mục files\ (trừ videos\) vào backups\yyyyMMdd\ (giữ 7 bản) + wal_checkpoint(TRUNCATE) cho WAL khỏi phình.
 /// (3) Mỗi nhịp: xoá ảnh hết hạn của kho ảnh công khai (<see cref="PublicMediaStore"/>).
 /// </summary>
@@ -27,9 +25,6 @@ public sealed class MaintenanceService : BackgroundService
         var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
         {
-            try { _db.ListAssignments(); }             // kích sweep stale
-            catch (Exception ex) { _log.LogWarning(ex, "sweep failed"); }
-
             var now = DateTimeOffset.UtcNow;
 
             // LƯỚI CUỐI của bắt tay "nhường khung" KM (xem HubDatabase.KmKhung.cs): máy chủ trì tắt/mất điện
@@ -42,8 +37,6 @@ public sealed class MaintenanceService : BackgroundService
             }
             catch (Exception ex) { _log.LogWarning(ex, "km tra khung sweep failed"); }
 
-            try { CleanupImportTemp(now); }
-            catch (Exception ex) { _log.LogWarning(ex, "import temp cleanup failed"); }
             try
             {
                 var xoa = await _media.SweepExpiredAsync(ct).ConfigureAwait(false);
@@ -57,24 +50,6 @@ public sealed class MaintenanceService : BackgroundService
                 try { Backup(now); }
                 catch (Exception ex) { _log.LogWarning(ex, "backup failed"); }
             }
-        }
-    }
-
-    private void CleanupImportTemp(DateTimeOffset now)
-    {
-        var dir = Path.Combine(_opts.DataDir, "import-temp");
-        if (!Directory.Exists(dir)) return;
-        // 24h chứ không phải 1h: file tạm sống theo PHIÊN mở wizard của admin (chọn file → soi trước → map cột →
-        // Nhập). Cắt sau 1h là xoá mất file của phiên đang mở, rồi bước Nhập nổ FileNotFoundException.
-        var cutoff = now.UtcDateTime - TimeSpan.FromHours(24);
-        foreach (var path in Directory.EnumerateFiles(dir, "*.xlsx", SearchOption.TopDirectoryOnly))
-        {
-            try
-            {
-                if (File.GetLastWriteTimeUtc(path) < cutoff) File.Delete(path);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
     }
 

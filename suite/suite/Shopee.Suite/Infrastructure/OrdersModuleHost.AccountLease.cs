@@ -14,7 +14,7 @@ namespace Shopee.Suite.Infrastructure;
 public static partial class OrdersModuleHost
 {
     /// <summary>Tiền tố khóa account-lease của module Đơn hàng — để KHÔNG đụng khóa của kho tài khoản Shopee
-    /// (Scrape/Search dùng thẳng <c>ShopeeAccount.Id</c> làm khóa trên cùng bảng <c>account_leases</c>).</summary>
+    /// (các module khác từng dùng thẳng id tài khoản làm khóa trên cùng bảng <c>account_leases</c>).</summary>
     private const string LeaseKeyPrefix = "orders:";
 
     /// <summary>Nhịp heartbeat khóa tài khoản — lease hết hạn ~5' phía hub mà phiên đơn hàng chạy hàng giờ (có
@@ -55,7 +55,7 @@ public static partial class OrdersModuleHost
     /// RÓT 2 hook XIN/NHẢ khóa chạy tài khoản vào bộ dịch vụ module Đơn hàng (mẫu <see cref="WireHubPush"/>) —
     /// chống hai máy cùng chạy MỘT subaccount (tranh đơn "chuẩn bị hàng" + đăng nhập song song một tài khoản
     /// Shopee). Gọi THẲNG 3 route account-lease qua <see cref="CoordinationRuntime.Client"/> (khóa trên hub là
-    /// chuỗi BẤT KỲ) — CỐ Ý không dùng lại <see cref="AccountLeaseScope"/>: lớp đó gắn với <c>ShopeeAccountUsage</c>
+    /// chuỗi BẤT KỲ) — CỐ Ý không dùng lại <c>AccountLeaseScope</c> (đã gỡ): lớp đó gắn với <c>ShopeeAccountUsage</c>
     /// (kho tài khoản của Scrape/Search), tài khoản module Đơn hàng là thực thể KHÁC nên dùng chung sẽ làm bẩn dấu
     /// per-máy.
     /// <para><b>Mất hub ⇒ VẪN CHO CHẠY</b> (hub chưa cấu hình / offline / lỗi → <c>Ok = true</c>): không có hub thì

@@ -36,6 +36,9 @@ public sealed class MachineOfflineWatchService : BackgroundService
     /// <summary>machineId → số việc lúc bắn tin "mất nhịp". Chỉ luồng nền này đụng tới (không cần khoá).</summary>
     private readonly Dictionary<string, int> _daBao = new(StringComparer.Ordinal);
 
+    /// <summary>machineId → số khoá tài khoản đọc được ở lượt quét gần nhất lúc máy còn nối (xem <see cref="MachineOfflineWatch.Quet"/>).</summary>
+    private readonly Dictionary<string, int> _nho = new(StringComparer.Ordinal);
+
     /// <summary>Đã ghi log "bật cảnh báo nhưng chưa có webhook" chưa — chống rác log mỗi nhịp 30s. Reset ngay
     /// khi admin điền URL.</summary>
     private bool _daLogThieuUrl;
@@ -73,6 +76,7 @@ public sealed class MachineOfflineWatchService : BackgroundService
         {
             // Tắt cảnh báo → quên mọi episode: bật lại sau này không được bắn "đã trở lại" cho chuyện đã cũ.
             _daBao.Clear();
+            _nho.Clear();
             return;
         }
 
@@ -94,7 +98,7 @@ public sealed class MachineOfflineWatchService : BackgroundService
         }
         _daLogThieuUrl = false;
 
-        var tin = MachineOfflineWatch.Quet(_fleet.Snapshot, now, TimeSpan.FromMinutes(NguongPhut()), _daBao);
+        var tin = MachineOfflineWatch.Quet(_fleet.Snapshot, now, TimeSpan.FromMinutes(NguongPhut()), _daBao, _nho);
         if (tin.Count == 0) return;
 
         foreach (var t in tin)

@@ -63,26 +63,6 @@ public sealed class DispatchLatCatViewTests
         Assert.Equal("run", DispatchViewLogic.OrdersTrangThaiCss("", "Flash Sale"));
     }
 
-    // ── WorkLabel: cột "Việc" của bảng KPI ──────────────────────────────────────────────
-
-    [Fact]
-    public void WorkLabel_DongDonHangCoLatCat_NoiTenLatCat()
-    {
-        var w = new DispatchWorkItem("k", "", DispatchViewLogic.OrdersOperation, "—", "acc@mail.com", "PC-01",
-            DateTimeOffset.Now, "—", false, LatCat: "Flash Sale");
-
-        Assert.Equal("⚡ Flash Sale", DispatchViewLogic.WorkLabel(w));
-    }
-
-    [Fact]
-    public void WorkLabel_KhongLatCat_DungNhanChungTheoOp()
-    {
-        var w = new DispatchWorkItem("k", "", DispatchViewLogic.OrdersOperation, "—", "acc@mail.com", "PC-01",
-            DateTimeOffset.Now, "—", false);
-
-        Assert.Equal(FleetViewProjection.OperationLabel(DispatchViewLogic.OrdersOperation), DispatchViewLogic.WorkLabel(w));
-    }
-
     // ── LatCatCuaMay: khoá ba nút ▶ vòng của MỌI dòng cùng máy ─────────────────────────
 
     private static OrdersMirrorAccount Acc(string login, string? latCat = null) =>

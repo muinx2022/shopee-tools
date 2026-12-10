@@ -2,7 +2,7 @@
 
 namespace Shopee.Hub;
 
-/// <summary>Phần HubDatabase: quản lý máy client — chặn/gỡ chặn (revoke), reset việc, nhịp sống, vai trò, hostname.</summary>
+/// <summary>Phần HubDatabase: quản lý máy client — chặn/gỡ chặn (revoke), nhả khoá, nhịp sống.</summary>
 public sealed partial class HubDatabase
 {
     // ── Quản lý máy client: chặn (revoke) + reset việc/khoá của 1 máy ──
@@ -57,53 +57,17 @@ public sealed partial class HubDatabase
         }
     }
 
-    /// <summary>Reset 1 máy NGAY (không chờ 5' stale) = XOÁ SẠCH việc của máy: (1) huỷ mọi assignment máy đang giữ/
-    /// được ghim (queued/running → canceled); (2) BỎ mọi việc gián đoạn (failed/canceled) của máy khỏi danh sách
-    /// (dismissed=1) → nút ▶ Tiếp tục biến mất; (3) nhả mọi lease việc + account-lease của máy → acc nhả tức thì,
-    /// ghim lại được. Sticky-cancel giữ nguyên (status không đổi). Trả (số huỷ, số bỏ gián đoạn).</summary>
-    public (int Canceled, int Dismissed) ResetMachineWork(string machineId)
+    /// <summary>Reset 1 máy NGAY (không chờ 5' stale): nhả mọi khoá tài khoản (<c>account_leases</c>) máy đang giữ → acc
+    /// (khoá <c>orders:&lt;login&gt;</c>) nhả tức thì, máy khác nhận được ngay. Trả số khoá đã nhả.</summary>
+    public int ResetMachineWork(string machineId)
     {
-        if (string.IsNullOrWhiteSpace(machineId)) return (0, 0);
+        if (string.IsNullOrWhiteSpace(machineId)) return 0;
         lock (_gate)
         {
-            var now = Iso(DateTimeOffset.UtcNow);
-            int canceled, dismissed;
-            // Bọc 4 lệnh rời (huỷ assignment · bỏ gián đoạn · nhả leases + account_leases) trong 1 transaction:
-            // crash giữa chừng KHÔNG để trạng thái nửa vời (vd huỷ việc xong nhưng chưa nhả khoá acc → acc kẹt).
-            using var tx = _conn.BeginTransaction();
-            using (var c = _conn.CreateCommand())
-            {
-                c.Transaction = tx;
-                c.CommandText = $"UPDATE assignments SET status='{AssignmentStatus.Canceled}', updated_at=$ua "
-                    + $"WHERE status IN ('{AssignmentStatus.Queued}','{AssignmentStatus.Running}') AND (claimed_by=$m OR target_machine_id=$m)";
-                c.Parameters.AddWithValue("$ua", now);
-                c.Parameters.AddWithValue("$m", machineId);
-                canceled = c.ExecuteNonQuery();
-            }
-            // Bỏ mọi việc gián đoạn của máy (kể cả bản vừa huỷ ở trên) khỏi danh sách "▶ Tiếp tục". KHÔNG bump
-            // updated_at: cột này quyết "bản mới nhất mỗi nhóm" trong ListInterrupted; 1 nhóm có thể có bản CŨ của
-            // máy này + bản MỚI HƠN của máy khác — bump sẽ đẩy bản dismissed lên mới nhất → ẩn OAN nhóm đang hiện
-            // ở máy khác. Chỉ set cờ dismissed, giữ nguyên updated_at.
-            using (var c = _conn.CreateCommand())
-            {
-                c.Transaction = tx;
-                c.CommandText = $"UPDATE assignments SET dismissed=1 WHERE status IN ('{AssignmentStatus.Failed}','{AssignmentStatus.Canceled}') "
-                    + "AND dismissed=0 AND (claimed_by=$m OR target_machine_id=$m)";
-                c.Parameters.AddWithValue("$m", machineId);
-                dismissed = c.ExecuteNonQuery();
-            }
-            // account_home vào chung: reset máy = nhả "nhà" của máy đó NGAY → tk mồ côi, máy khác tiếp quản
-            // liền (không chờ ngưỡng HomeTakeoverAfter). Vẫn trong transaction.
-            foreach (var tbl in new[] { "leases", "account_leases", "account_home" })
-                using (var c = _conn.CreateCommand())
-                {
-                    c.Transaction = tx;
-                    c.CommandText = $"DELETE FROM {tbl} WHERE machine_id=$m";
-                    c.Parameters.AddWithValue("$m", machineId);
-                    c.ExecuteNonQuery();
-                }
-            tx.Commit();
-            return (canceled, dismissed);
+            using var c = _conn.CreateCommand();
+            c.CommandText = "DELETE FROM account_leases WHERE machine_id=$m";
+            c.Parameters.AddWithValue("$m", machineId);
+            return c.ExecuteNonQuery();
         }
     }
 
@@ -244,54 +208,8 @@ WHERE machine_id=$m;";
     private void DeleteMachineLocked(string machineId)
     {
         using var c = _conn.CreateCommand();
-        // Kèm account_home: máy chủ động "Ngắt kết nối" → nhả "nhà" của nó luôn (tk cho máy khác tiếp quản).
-        c.CommandText = "DELETE FROM machines WHERE machine_id=$m; DELETE FROM machine_roles WHERE machine_id=$m; DELETE FROM account_home WHERE machine_id=$m;";
+        c.CommandText = "DELETE FROM machines WHERE machine_id=$m;";
         c.Parameters.AddWithValue("$m", machineId);
         c.ExecuteNonQuery();
-    }
-
-    public void SetRole(string machineId, string role)
-    {
-        if (string.IsNullOrWhiteSpace(machineId)) return;
-        lock (_gate)
-        {
-            using var c = _conn.CreateCommand();
-            c.CommandText = @"
-INSERT INTO machine_roles(machine_id,role) VALUES($m,$r)
-ON CONFLICT(machine_id) DO UPDATE SET role=$r;";
-            c.Parameters.AddWithValue("$m", machineId);
-            c.Parameters.AddWithValue("$r", role ?? MachineRoles.Off);
-            c.ExecuteNonQuery();
-        }
-    }
-
-    public List<MachineRoleInfo> AllRoles()
-    {
-        lock (_gate)
-        {
-            var list = new List<MachineRoleInfo>();
-            using var c = _conn.CreateCommand();
-            c.CommandText = "SELECT machine_id,role FROM machine_roles";
-            using var rd = c.ExecuteReader();
-            while (rd.Read()) list.Add(new MachineRoleInfo { MachineId = S(rd, 0), Role = S(rd, 1) });
-            return list;
-        }
-    }
-
-    private string RoleOfLocked(string machineId)
-    {
-        using var c = _conn.CreateCommand();
-        c.CommandText = "SELECT role FROM machine_roles WHERE machine_id=$m";
-        c.Parameters.AddWithValue("$m", machineId);
-        var v = c.ExecuteScalar() as string;
-        return string.IsNullOrWhiteSpace(v) ? MachineRoles.Off : v;
-    }
-
-    private string HostnameOfLocked(string machineId)
-    {
-        using var c = _conn.CreateCommand();
-        c.CommandText = "SELECT hostname FROM machines WHERE machine_id=$m";
-        c.Parameters.AddWithValue("$m", machineId);
-        return c.ExecuteScalar() as string ?? "";
     }
 }

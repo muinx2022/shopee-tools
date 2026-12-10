@@ -2,8 +2,8 @@ using System.Windows.Controls;
 
 namespace Shopee.Suite.Modules.Settings;
 
-/// <summary>Màn "Cài đặt" DUY NHẤT của app — 4 tab: Chế độ ứng dụng · Phiên bản &amp; cập nhật · Hiệu năng
-/// &amp; Đồng bộ (gộp hiệu năng + đồng bộ nhiều máy) · Đơn hàng. Gần như thuần binding; code-behind chỉ có
+/// <summary>Màn "Cài đặt" DUY NHẤT của app — 4 tab: Giao diện · Đơn hàng · Đồng bộ Hub · Phiên bản &amp;
+/// cập nhật. Gần như thuần binding; code-behind chỉ có
 /// đúng một việc: hạ cờ chọn tab khi rời màn (xem ctor).</summary>
 public partial class UnifiedSettingsView : UserControl
 {

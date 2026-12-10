@@ -77,7 +77,7 @@ public static partial class OrdersModuleHost
     /// <summary>
     /// RÓT hook phóng trình duyệt + đăng ký thư mục profiles đơn hàng vào <see cref="BraveFleet"/>:
     /// (1) mọi Brave/Chrome/Edge do module mở vào Job Object → chết theo app khi force-kill;
-    /// (2) StartupSweep dọn mồ côi sót từ lần chạy trước (kể cả chế độ chỉ Shopee, không có Workspace).
+    /// (2) StartupSweep dọn mồ côi sót từ lần chạy trước .
     /// Module Đơn hàng KHÔNG tham chiếu <c>Shopee.Core</c> nên shell suite làm cầu nối.
     /// </summary>
     private static void WireBrowserLifetime(AppServices services)
@@ -92,7 +92,7 @@ public static partial class OrdersModuleHost
             {
                 var profilesRoot = Path.Combine(baseDir, "profiles");
                 // CHỈ QUÉT LÚC KHỞI ĐỘNG. Module Đơn hàng không gọi BraveFleet.RegisterActiveProfile (chỉ
-                // MultiBrave/UpdateProduct gọi) ⇒ với nhịp dọn định kỳ, trình duyệt ĐANG chạy vòng shop của
+                // module khác từng gọi) ⇒ với nhịp dọn định kỳ, trình duyệt ĐANG chạy vòng shop của
                 // Đơn hàng trông y hệt mồ côi và sẽ bị giết cả cây. Rác của lần chạy trước vẫn được dọn ở
                 // StartupSweep ngay dưới; trong lúc chạy đã có lưới riêng của module (BrowserProfileGuard
                 // trước khi phóng, kill theo --user-data-dir khi đóng phiên, Job Object khi app chết).

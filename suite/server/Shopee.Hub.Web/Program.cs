@@ -57,11 +57,6 @@ builder.Services.AddSingleton<SourceImageLinkSigner>();
 // Giới hạn tần suất link ảnh công khai /api/v/… theo IP thật (SourceImageEndpoints.ClientIp) — chỉ route đó gắn policy.
 builder.Services.AddSingleton<PublicRateRejectLog>();
 builder.Services.AddRateLimiter(o => SourceImageEndpoints.ConfigurePublicRateLimit(o, hubOptions));
-builder.Services.AddSingleton<SearchBoardService>();
-builder.Services.AddSingleton<BigSellerLoginService>();
-// Rewrite tên chạy NGAY TRÊN HUB (hub quản toàn bộ dữ liệu Postgres) — 1 worker nền, resolve ProductDb tuỳ lúc
-// (có thể chưa cấu hình Postgres). Đăng ký LUÔN (không phụ thuộc pgConn) → UI hiện được cả khi pg chưa sẵn sàng.
-builder.Services.AddSingleton<RewriteJobService>();
 builder.Services.AddSingleton<AdminAccountService>();
 builder.Services.AddSingleton<LoginRateLimit>();
 // Đọc bản release mới nhất từ GitHub (cache) → trang /machines đánh dấu máy cũ + ra lệnh update.
@@ -89,14 +84,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<WebhookQueueServic
 builder.Services.AddHostedService<MachineOfflineWatchService>();
 // Tin TỔNG KẾT CUỐI NGÀY (1 tin/ngày lúc giờ VN cấu hình ở /settings) — cùng hàng đợi webhook, cùng snapshot fleet.
 builder.Services.AddHostedService<DailyDigestService>();
-// SheetMapService: đọc + cache cấu trúc dòng kho sản phẩm (Postgres) cho "bản đồ dòng" trang Thống kê.
-builder.Services.AddSingleton<SheetMapService>();
-// DispatcherService: BackgroundService + được inject (trang Fleet) → 1 singleton.
-builder.Services.AddSingleton<DispatcherService>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<DispatcherService>());
 builder.Services.AddHostedService<MaintenanceService>();
-// Re-login BigSeller định kỳ ~7 ngày, RẢI 1 acc/giờ → device-trust không hết hạn, không bị đòi mã email đồng loạt.
-builder.Services.AddHostedService<BigSellerReloginScheduler>();
 
 // Khoá Data Protection lưu ra đĩa → cookie đăng nhập web sống qua restart/redeploy.
 builder.Services.AddDataProtection()
@@ -251,15 +239,12 @@ app.MapGet("/slips/{shopId:long}/{orderSn}", (long shopId, string orderSn, HubOp
 // ── Tải GÓI ZIP phiếu theo bộ lọc trang /orders (admin, cookie) ──
 app.MapOrdersZip(db);
 
-// ── Chẩn đoán Chromium/Playwright (admin) — verify hạ tầng login BigSeller trên VM ──
-app.MapGet("/admin/chromium-test", async (BigSellerLoginService svc) =>
-    Results.Text(await svc.DiagnoseAsync())).RequireAuthorization("Web");
-
 // ── API client (giữ nguyên giao thức) ──
 app.MapClientApi(db);
 
-// ── API kho sản phẩm (Postgres) — 503 pg-not-ready nếu chưa cấu hình/chưa migrate ──
+// ── Kho SP Shopee do app Harvest cào + "SP đã bán theo SKU" (Postgres) — 503 pg-not-ready nếu chưa sẵn sàng ──
 app.MapProductApi();
+
 // ── "SP trên Shopee" của từng shop (GĐ10, Postgres) — extension shopee-seller-sync ghi, app Upload đọc ──
 app.MapSellerShopApi();
 

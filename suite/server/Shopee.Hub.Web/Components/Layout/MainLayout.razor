@@ -26,18 +26,11 @@
             <NavLink class="nav" href="/orders" title="Đơn hàng" aria-label="Đơn hàng"><span class="nav-ic">@HubIcons.Svg("orders")</span><span>Đơn hàng</span></NavLink>
 
             <div class="navsec">Điều khiển</div>
-            @* Giao việc ĐỨNG TRƯỚC: đó là trang điều khiển mở cả ngày; "/" giờ chỉ còn soi số liệu & sửa cấu hình
-               của tài khoản BigSeller → nhãn "BigSeller" (song song với "Acc Shopee & Proxy" bên dưới). *@
+            <NavLink class="nav" href="/" Match="NavLinkMatch.All" title="Tổng quan" aria-label="Tổng quan"><span class="nav-ic">@HubIcons.Svg("fleet")</span><span>Tổng quan</span></NavLink>
             <NavLink class="nav" href="/dispatch" title="Giao việc" aria-label="Giao việc"><span class="nav-ic">@HubIcons.Svg("dispatch")</span><span>Giao việc</span></NavLink>
-            <NavLink class="nav" href="/" Match="NavLinkMatch.All" title="BigSeller" aria-label="BigSeller"><span class="nav-ic">@HubIcons.Svg("fleet")</span><span>BigSeller</span></NavLink>
             <NavLink class="nav" href="/machines" title="Máy client" aria-label="Máy client"><span class="nav-ic">@HubIcons.Svg("machines")</span><span>Máy client</span></NavLink>
-            <NavLink class="nav" href="/search" title="Search" aria-label="Search"><span class="nav-ic">@HubIcons.Svg("search")</span><span>Search</span></NavLink>
-            <NavLink class="nav" href="/data" title="Dữ liệu" aria-label="Dữ liệu"><span class="nav-ic">@HubIcons.Svg("data")</span><span>Dữ liệu</span></NavLink>
 
             <div class="navsec">Cấu hình</div>
-            <NavLink class="nav" href="/config/accounts" title="Acc Shopee &amp; Proxy" aria-label="Acc Shopee và Proxy"><span class="nav-ic">@HubIcons.Svg("users")</span><span>Acc Shopee &amp; Proxy</span></NavLink>
-            <NavLink class="nav" href="/config/errored" title="Acc lỗi" aria-label="Acc lỗi"><span class="nav-ic">@HubIcons.Svg("alert")</span><span>Acc lỗi</span></NavLink>
-            <NavLink class="nav" href="/config/ai" title="AI" aria-label="AI"><span class="nav-ic">@HubIcons.Svg("ai")</span><span>AI</span></NavLink>
             <NavLink class="nav" href="/config/orders" title="Đơn hàng GSheet" aria-label="Đơn hàng GSheet"><span class="nav-ic">@HubIcons.Svg("orders")</span><span>Đơn hàng (GSheet)</span></NavLink>
 
             <div class="navsec">Hệ thống</div>
@@ -78,7 +71,7 @@
 
 @code {
     private int _online, _total;
-    private string _pageTitle = "BigSeller";
+    private string _pageTitle = "Tổng quan";
     private bool _navOpen;
 
     protected override void OnInitialized()
@@ -116,16 +109,11 @@
         p = p.TrimEnd('/');
         _pageTitle = p switch
         {
-            "" => "BigSeller",
+            "" => "Tổng quan",
             "shops" => "Shop",
             "orders" => "Đơn hàng",
             "dispatch" => "Giao việc",
             "machines" => "Máy client",
-            "search" => "Search đa máy",
-            "data" => "Dữ liệu sản phẩm",
-            "config/accounts" => "Tài khoản Shopee & Proxy",
-            "config/errored" => "Tài khoản lỗi / captcha",
-            "config/ai" => "Cấu hình AI",
             "config/orders" => "Đơn hàng — đồng bộ Google Sheet",
             "settings" => "Cài đặt hub",
             "files" => "Files",

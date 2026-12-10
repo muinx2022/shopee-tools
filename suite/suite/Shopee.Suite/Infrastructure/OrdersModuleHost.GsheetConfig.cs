@@ -68,11 +68,9 @@ public static partial class OrdersModuleHost
             }
         };
 
-        // Kéo NGAY lúc mở app (dueTime 0) rồi định kỳ. Dùng Timer chứ không chỉ dựa vào nhịp fleet vì chế độ
-        // "Shopee" (chỉ module đơn hàng) KHÔNG dựng poller fleet → sẽ không có nhịp nào. Số request thật sự do
-        // TTL 60s của HubOrdersConfig chặn, nên đăng ký thêm nhịp fleet 12s là vô hại (chỉ giúp nhận sớm hơn).
+        // Kéo NGAY lúc mở app (dueTime 0) rồi định kỳ. Dùng Timer vì app không dựng poller fleet nào khác. Số
+        // request thật sự do TTL 60s của HubOrdersConfig chặn.
         _gsheetTimer = new Timer(_ => _ = ApplyGsheetFromHubAsync(services), null, TimeSpan.Zero, GsheetPullEvery);
-        Coordination.Hub.Changed += () => _ = ApplyGsheetFromHubAsync(services);
     }
 
     /// <summary>
@@ -81,7 +79,7 @@ public static partial class OrdersModuleHost
     /// <para><b>Các chốt an toàn (làm sai là hỏng cả fleet):</b> hub trả <c>null</c> (offline / hub cũ chưa có
     /// route) = "không biết" → GIỮ NGUYÊN bản local; hub trả bản RỖNG (chưa ai điền URL) → cũng KHÔNG đè, vì URL
     /// trống là công tắc TẮT ghi sheet (xem <see cref="GsheetConfigSync.QuyetDinhApBanHub"/>); máy HUB không tự
-    /// kéo đè chính nó (y <c>HubConfigSync</c>).</para>
+    /// kéo đè chính nó (tự kéo đè chính nó là vô nghĩa).</para>
     /// </summary>
     private static async Task ApplyGsheetFromHubAsync(AppServices services)
     {

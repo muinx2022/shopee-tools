@@ -15,7 +15,7 @@ namespace Shopee.Suite.ViewModels;
 // của ViewModel module, ShellViewModel chỉ ráp lại.
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// <summary>Một tab trên dải ribbon (Workspace / Cấu hình BigSeller / Đơn hàng / Cài đặt).</summary>
+/// <summary>Một tab trên dải ribbon (Shopee / Cài đặt).</summary>
 public sealed class RibbonTab
 {
     public RibbonTab(string title, IReadOnlyList<RibbonGroup> groups)

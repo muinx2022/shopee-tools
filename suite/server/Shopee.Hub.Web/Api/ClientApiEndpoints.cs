@@ -1,6 +1,4 @@
 using System.Globalization;
-using Shopee.Core.Accounts;
-using Shopee.Core.BigSeller;
 using Shopee.Core.Coordination;
 using Shopee.Hub;
 using Shopee.Hub.Web.Auth;
@@ -67,33 +65,10 @@ public static class ClientApiEndpoints
             return Results.Ok();
         });
 
-        // ── Khoá việc theo shop+op ──
-        api.MapPost(HubRoutes.LeasesAcquire, (LeaseAcquireRequest? r) => r is null ? Results.BadRequest() : Results.Json(db.AcquireLease(r)));
-        api.MapPost(HubRoutes.LeasesHeartbeat, (LeaseHeartbeatRequest? r) => { if (r is null) return Results.BadRequest(); db.HeartbeatLease(r.Key, r.MachineId); return Results.Ok(); });
-        api.MapPost(HubRoutes.LeasesRelease, (LeaseReleaseRequest? r) => { if (r is null) return Results.BadRequest(); db.ReleaseLease(r.Key, r.MachineId); return Results.Ok(); });
-
         // ── Khoá tài khoản Shopee ──
         api.MapPost(HubRoutes.AccountsReserve, (AccountReserveRequest? r) => r?.AccountIds is null ? Results.BadRequest() : Results.Json(db.ReserveAccounts(r)));
         api.MapPost(HubRoutes.AccountsRelease, (AccountReleaseRequest? r) => { if (r?.AccountIds is null) return Results.BadRequest(); db.ReleaseAccounts(r); return Results.Ok(); });
         api.MapPost(HubRoutes.AccountsHeartbeat, (AccountReleaseRequest? r) => { if (r?.AccountIds is null) return Results.BadRequest(); db.HeartbeatAccounts(r); return Results.Ok(); });
-
-        // ── Affinity tk↔máy (Scrape): ghi "nhà" (POST) + đọc home + cờ binding (GET) ──
-        api.MapPost(HubRoutes.AccountsHome, (SetAccountHomeRequest? r) =>
-        {
-            if (r?.AccountIds is null) return Results.BadRequest();
-            db.SetAccountHome(r);
-            return Results.Ok();
-        });
-        api.MapGet(HubRoutes.AccountsHome, () => Results.Json(db.AccountHomes()));
-
-        // ── Sổ hoàn thành ──
-        api.MapPost(HubRoutes.Ledger, (WorkLedgerRecord? r) => { if (r is null) return Results.BadRequest(); db.PublishLedger(r); return Results.Ok(); });
-        api.MapPost(HubRoutes.LedgerSet, (SetLedgerStatusRequest? r) => { if (r is null) return Results.BadRequest(); db.SetLedgerStatus(r.Key, r.BigsellerId, r.ShopId, r.Sheet, r.Op, r.Status); return Results.Ok(); });
-        api.MapGet(HubRoutes.Ledger, () => Results.Json(db.AllLedger()));
-        // Mở lại dòng đã bỏ qua. Không có bản ghi / sổ đã sạch → reopened = 0 + 200 (client coi là thành công
-        // rồi sửa tiếp phần local); chỉ lỗi mạng/hub mới ném để client DỪNG, không sửa local nửa vời.
-        api.MapPost(HubRoutes.LedgerReopenSkipped, (ReopenSkippedRequest? r) =>
-            r is null ? Results.BadRequest() : Results.Ok(new { reopened = db.ReopenSkippedLedger(r.Key, r.Rows) }));
 
         // ── Nhịp máy + bảng trạng thái ──
         // Heartbeat giờ TRẢ JSON (lệnh update trong body). Client cũ bỏ qua body → đổi shape vô hại.
@@ -102,114 +77,16 @@ public static class ClientApiEndpoints
         api.MapPost(HubRoutes.MachineLeave, (MachineLeaveRequest? r) => { if (r is null) return Results.BadRequest(); db.RemoveMachine(r.MachineId); return Results.Ok(); });
         api.MapGet(HubRoutes.Fleet, () => Results.Json(db.Fleet()));
 
-        // ── Vai trò máy + giao việc ──
-        api.MapPost(HubRoutes.Roles, (SetRoleRequest? r) => { if (r is null) return Results.BadRequest(); db.SetRole(r.MachineId, r.Role); return Results.Ok(); });
-        // Hub TỪ CHỐI giao việc BigSeller vào suất ĐƠN HÀNG → 400 kèm lý do (thay vì 200 với một việc kẹt
-        // 'queued' vĩnh viễn). Client hiện tại nuốt lỗi HTTP → vô hại; đường giao việc thật là UI web.
-        api.MapPost(HubRoutes.Assignments, (CreateAssignmentRequest? r) =>
-        {
-            if (r is null) return Results.BadRequest();
-            var a = db.CreateAssignment(r);
-            return a.Status == HubDatabase.RejectedStatus
-                ? Results.BadRequest(new { error = a.LastError })
-                : Results.Json(a);
-        });
-        api.MapPost(HubRoutes.AssignmentsClaim, (ClaimAssignmentsRequest? r) => r is null ? Results.BadRequest() : Results.Json(db.ClaimNext(r.MachineId, r.Role, r.Max)));
-        api.MapPost(HubRoutes.AssignmentsStatus, (AssignmentStatusRequest? r) => { if (r is null) return Results.BadRequest(); db.UpdateAssignmentStatus(r.Id, r.MachineId, r.Status, r.Error); return Results.Ok(); });
-        api.MapPost(HubRoutes.AssignmentsCancel, (CancelAssignmentRequest? r) => { if (r is null) return Results.BadRequest(); db.CancelAssignment(r.Id); return Results.Ok(); });
-        // Tiếp tục 1 việc đã dừng/huỷ → 'queued'. error null = OK; ngược lại là lý do từ chối (client hiển thị).
-        api.MapPost(HubRoutes.AssignmentsResume, (ResumeAssignmentRequest? r) => r is null ? Results.BadRequest() : Results.Ok(new { error = db.ResumeAssignment(r.Id) }));
-        // Client khởi động lại xin nhận lại việc dở của chính máy mình → trả số việc đưa lại về 'queued'.
-        api.MapPost(HubRoutes.AssignmentsResumeMine, (ResumeMineRequest? r) => r is null ? Results.BadRequest() : Results.Ok(new { requeued = db.ResumeMachineWork(r.MachineId) }));
-
-        // ── Kho gộp kết quả Search ──
-        api.MapPost(HubRoutes.SearchProducts, (SearchProductsPushRequest? r) => { if (r is null) return Results.BadRequest(); db.SaveSearchProducts(r); return Results.Ok(); });
-        // 3 route dưới HẾT consumer từ đợt dọn 06/08 (HubClient bỏ SearchProductsAsync/…Count/…Clear).
-        api.MapGet(HubRoutes.SearchProducts, (HttpRequest req) =>
-        {
-            log.LogWarning("legacy endpoint hit: {path} tu {ip}", req.Path.Value, req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?");
-            return Results.Json(db.AllSearchProductJson());
-        });
-        api.MapGet(HubRoutes.SearchProductsCount, (HttpRequest req) =>
-        {
-            log.LogWarning("legacy endpoint hit: {path} tu {ip}", req.Path.Value, req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?");
-            return Results.Json(db.SearchProductCount());
-        });
-        api.MapPost(HubRoutes.SearchProductsClear, (HttpRequest req) =>
-        {
-            log.LogWarning("legacy endpoint hit: {path} tu {ip}", req.Path.Value, req.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?");
-            db.ClearSearchProducts();
-            return Results.Ok();
-        });
-
         // ── Log tập trung ──
         api.MapPost(HubRoutes.Logs, (AppendLogRequest? r) => { if (r is null) return Results.BadRequest(); db.AppendLog(r); return Results.Ok(); });
         api.MapGet(HubRoutes.Logs, (long? after, int? max) => Results.Json(db.GetLogs(after ?? 0, Math.Clamp(max ?? 300, 1, 1000))));
         api.MapPost(HubRoutes.LogsClear, () => { db.ClearLogs(); return Results.Ok(); });
 
-        // ── Client báo acc Shopee lỗi/captcha ──
-        api.MapPost(HubRoutes.AccountsErrored, (AccountErrorRequest? r) => { if (r is null) return Results.BadRequest(); db.ReportAccountError(r); return Results.Ok(); });
-        api.MapGet(HubRoutes.AccountsErrored, () => Results.Json(db.AllAccountErrors()));
-        api.MapPost(HubRoutes.AccountsErroredClear, (ClearAccountErrorRequest? r) => { if (r is null) return Results.BadRequest(); db.ClearAccountError(r.AccountId); return Results.Ok(); });
-
-        // ── MỚI: client đẩy (upsert) acc/shop BigSeller lên hub. Client GIỜ phát sinh acc/shop; hub là nguồn sự
-        //    thật nhưng client không có đường đẩy → lượt pull (MergeBigSeller mirror) xoá mất acc client vừa thêm.
-        //    Hub gộp KHÔNG XÓA; chỉ thêm/cập nhật field chung. KHÔNG bị AllowClientConfigPush chặn (đây là đường
-        //    hợp lệ để client góp acc/shop, khác PUT /files/config/* bị chặn sau cutover). ──
-        api.MapPost(HubRoutes.BigSellerUpsert, (List<BigSellerAccount>? r, FileStoreConfigService cfg) =>
-        {
-            if (r is null) return Results.BadRequest();
-            return Results.Json(cfg.UpsertBigSellerAccounts(r));
-        });
-
-        // ── MỚI: client NHỜ hub đăng nhập lại 1 acc BigSeller (gặp verify code / mất phiên) ──
-        // Hub có sẵn cả bộ máy: Playwright headless + giải captcha AI + TỰ đọc mã OTP từ hòm thư + nạp lại
-        // device-trust; xong thì ghi TOÀN BỘ cookie vào kho cookies/{acctId}.json để client kéo về. Client chỉ gửi
-        // AccountId — mật khẩu acc/hòm thư KHÔNG đi qua dây.
-        // Accepted=false KHÔNG phải lỗi (client cứ chờ rồi hỏi lại): đã có phiên lo acc này, hoặc hub đang bận
-        // login acc khác. Acc không có / thiếu mật khẩu → Status="failed" + lý do (KHÔNG ném exception).
-        api.MapPost(HubRoutes.BigSellerRelogin, (BigSellerReloginRequest? r, BigSellerLoginService login, FileStoreConfigService cfg, HttpRequest req) =>
-        {
-            if (r is null || string.IsNullOrWhiteSpace(r.AccountId)) return Results.BadRequest();
-            var acctId = r.AccountId.Trim();
-
-            // Đã có phiên cho ĐÚNG acc này (admin/scheduler/máy khác vừa xin) → "đã có người lo", đừng dựng phiên 2.
-            if (login.GetState(acctId) is { Status: "running" or "needsOtp" } cur)
-                return Results.Json(new BigSellerReloginResponse(false, cur.Status, cur.Message));
-
-            var acct = cfg.BigSellerAccounts().FirstOrDefault(a => a.Id == acctId);
-            if (acct is null)
-                return Results.Json(new BigSellerReloginResponse(false, "failed", $"Hub không có acc BigSeller id '{acctId}' (acc chỉ nằm ở máy client?)."));
-            if (string.IsNullOrWhiteSpace(acct.Email) || string.IsNullOrWhiteSpace(acct.Password))
-                return Results.Json(new BigSellerReloginResponse(false, "failed", $"Acc {acct.DisplayName}: hub thiếu Email/Mật khẩu — điền ở trang cấu hình acc rồi thử lại."));
-
-            // KHÔNG quá 1 phiên login ĐỒNG THỜI toàn hub (tính cả phiên admin/scheduler — cùng luật với
-            // BigSellerReloginScheduler.TickAsync): nhiều máy mất phiên một lúc mà login song song thì BigSeller
-            // siết cả cụm. Client giữ acc trong danh sách chờ và xin lại nhịp sau → tự xếp hàng.
-            if (login.AnyActive)
-                return Results.Json(new BigSellerReloginResponse(false, "idle", "Hub đang đăng nhập một acc khác — chờ tới lượt."));
-
-            var started = login.Start(acctId, acct.Email.Trim(), acct.Password, acct.EmailPassword);
-            var machine = string.IsNullOrWhiteSpace(r.MachineId) ? req.Headers["X-Machine-Id"].ToString() : r.MachineId;
-            db.AppendLog(new AppendLogRequest(machine, "", "info",
-                $"bigseller/relogin: xin đăng nhập lại acc {acct.DisplayName} → {(started ? "hub đã bắt đầu" : "đã có phiên đang chạy")}"));
-            var st = login.GetState(acctId);
-            return Results.Json(new BigSellerReloginResponse(started, st?.Status ?? "idle", st?.Message ?? ""));
-        });
-
-        // GET ?accountId= → trạng thái phiên login (chưa có phiên → "idle"). Accepted luôn false (chỉ POST mới mở phiên).
-        api.MapGet(HubRoutes.BigSellerRelogin, (string? accountId, BigSellerLoginService login) =>
-        {
-            if (string.IsNullOrWhiteSpace(accountId)) return Results.BadRequest();
-            var st = login.GetState(accountId.Trim());
-            return Results.Json(new BigSellerReloginResponse(false, st?.Status ?? "idle", st?.Message ?? ""));
-        });
-
         // ── Cấu hình DÙNG CHUNG module Đơn hàng (khối GSheet) ──
         // GET: client kéo về (rỗng = hub chưa cấu hình → client GIỮ NGUYÊN bản local, xem GsheetConfigSync).
         // POST: client vừa sửa ở màn Cài đặt → gộp lên hub, CHỈ field khác trống (không xoá field kia).
         // KHÔNG bị AllowClientConfigPush chặn (route riêng, ngoài tiền tố config/) — đây là đường hợp lệ để
-        // client góp cấu hình, như /bigseller/upsert.
+        // client góp cấu hình, (cùng nhóm /orders-config).
         api.MapGet(HubRoutes.OrdersConfig, (FileStoreConfigService cfg) => Results.Json(cfg.Orders()));
         api.MapPost(HubRoutes.OrdersConfig, (OrdersSharedConfig? r, FileStoreConfigService cfg) =>
         {

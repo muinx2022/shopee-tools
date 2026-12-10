@@ -1,32 +1,11 @@
 using Shopee.Core.Coordination;
-using Shopee.Hub;
-using Shopee.Hub.Web.Services;
 
 namespace Shopee.Hub.Web.Components;
 
-internal sealed record DispatchKpiCard(string Key, string Icon, string Tone, string Label);
-
-/// <summary>Một dòng bảng chi tiết KPI "đang chạy" / "đang chờ": việc gì · shop nào · máy nào · từ lúc nào.
-/// <c>Manual</c> = việc chạy TAY trên app client (chỉ có lease, KHÔNG có assignment) → hub không huỷ được,
-/// <c>AsnId</c> rỗng. Tên shop/tài khoản đã tra sẵn ở đây để markup khỏi đụng GUID.
-/// <para>Dòng phiên ĐƠN HÀNG (<c>Op</c> = <c>orders</c>) cũng nằm chung hai bảng này nhưng không phải
-/// assignment: <c>AsnId</c> rỗng và huỷ bằng LỆNH tới máy (xem <c>Dispatch.OnOrdersStop</c>) → cần
-/// <c>MachineId</c>/<c>Login</c> làm đích lệnh. Hai field đó RỖNG với mọi dòng BigSeller.</para>
-/// <para><c>LatCat</c> (chỉ dòng Đơn hàng): tên LÁT CẮT KM/Combo/Flash/Mở-list-shop máy đang chạy cho tài khoản
-/// đó — rỗng với mọi dòng khác. Có giá trị ⇒ dòng vào nhóm "đang chạy" dù phiên check đơn đã dừng, và cột "Việc"
-/// hiện tên lát cắt thay cho nhãn chung "Đơn hàng" (xem <see cref="DispatchViewLogic.WorkLabel"/>).</para>
-/// <para>public vì đây là kiểu THAM SỐ của <c>DispatchKpiPanel</c> (component Razor sinh ra là class public).</para></summary>
-public sealed record DispatchWorkItem(
-    string Key, string AsnId, string Op, string ShopName, string AcctName, string Host,
-    DateTimeOffset Since, string Rows, bool Manual, string MachineId = "", string Login = "",
-    string LatCat = "");
-
-/// <summary>Trạng thái 1 nút hành động trên lưới trang Giao việc — DÙNG CHUNG cho cả tab BigSeller (ô shop × op)
-/// lẫn tab Đơn hàng (dòng tài khoản). <c>Act</c> = việc nút làm khi bấm: "" = KHÔNG bấm được (render kèm thuộc
-/// tính <c>disabled</c>), "run" = tạo assignment / gửi lệnh chạy, "cancel" = huỷ việc đang mở / dừng phiên.
-/// <para><see cref="Note"/> = LÝ DO lượt chạy TRƯỚC của ô này hỏng (rỗng = lượt trước không hỏng). Ô chỉ hiện
-/// "✘ lỗi (máy)" trong 3 phút rồi rơi về "· chờ" (xem FleetStateService.OpCell) — không có dòng này thì người
-/// vận hành thấy job "chạy tí rồi dừng, không rõ vì sao". Nguồn: Snap.Interrupted (giữ 7 ngày).</para></summary>
+/// <summary>Luật hiển thị THUẦN của trang Giao việc (chỉ còn tab Đơn hàng) — Razor chỉ gọi, không tự suy diễn.</summary>
+/// <summary>Trạng thái 1 nút hành động trên lưới tab Đơn hàng (dòng tài khoản). <c>Act</c> = việc nút làm khi bấm:
+/// "" = KHÔNG bấm được (render kèm thuộc tính <c>disabled</c>), "run" = gửi lệnh chạy, "cancel" = dừng phiên.
+/// <see cref="Note"/> = ghi chú phụ (rỗng = không có).</summary>
 internal sealed record OpBtn(string Label, string Act, string Css, string Title, string Note = "")
 {
     public bool Disabled => Act.Length == 0;
@@ -34,50 +13,6 @@ internal sealed record OpBtn(string Label, string Act, string Css, string Title,
 
 internal static class DispatchViewLogic
 {
-    public const string OrdersOperation = AssignmentOps.Orders;
-
-    public static readonly IReadOnlyList<DispatchKpiCard> KpiCards =
-    [
-        new("machines", "machines", "green", "Máy online"),
-        new("running", "run", "blue", "Việc đang chạy"),
-        new("queued", "clock", "amber", "Việc chờ"),
-        new("interrupted", "alert", "red", "Việc gián đoạn"),
-    ];
-
-    public static bool IsKpiKey(string key) => KpiCards.Any(card => card.Key == key);
-
-    public static int KpiCount(string key, int machines, int running, int queued, int interrupted) => key switch
-    {
-        "machines" => machines,
-        "running" => running,
-        "queued" => queued,
-        "interrupted" => interrupted,
-        _ => 0,
-    };
-
-    public static string KpiPanelTitle(string key, int machines, int running, int queued, int interrupted) => key switch
-    {
-        "machines" => $"🖥 Máy online ({machines})",
-        "running" => $"▶ Việc đang chạy ({running})",
-        "queued" => $"⏳ Việc chờ ({queued})",
-        "interrupted" => $"⚠ Việc gián đoạn ({interrupted})",
-        _ => "",
-    };
-
-    public static string SinceText(DispatchWorkItem work, bool running)
-    {
-        var ago = FleetStateService.Ago(work.Since);
-        if (ago.Length == 0) return "—";
-        return work.Op == OrdersOperation ? $"cập nhật {ago}" : $"{(running ? "chạy từ" : "xếp lúc")} {ago}";
-    }
-
-    public static (bool Close, int EmptyTicks) AdvanceEmptyKpiPanel(string selectedKey, int count, int emptyTicks)
-    {
-        if (selectedKey.Length == 0 || count > 0) return (false, 0);
-        var next = emptyTicks + 1;
-        return (next >= 2, next >= 2 ? 0 : next);
-    }
-
     public static string OrdersStateCss(string state) => state switch
     {
         OrdersSessionStates.Running or OrdersSessionStates.Opening => "run",
@@ -143,11 +78,6 @@ internal static class DispatchViewLogic
     /// <summary>Màu ô "Trạng thái" — dòng đang giữ lát cắt tô như đang chạy.</summary>
     public static string OrdersTrangThaiCss(string state, string? latCat)
         => string.IsNullOrEmpty(latCat) ? OrdersStateCss(state) : "run";
-
-    /// <summary>Nhãn cột "Việc" của một dòng bảng KPI: dòng Đơn hàng đang giữ lát cắt nói TÊN LÁT CẮT, còn lại
-    /// dùng nhãn chung của loại việc.</summary>
-    public static string WorkLabel(DispatchWorkItem w)
-        => w.LatCat.Length > 0 ? $"{LatCatIcon(w.LatCat)} {w.LatCat}" : FleetViewProjection.OperationLabel(w.Op);
 
     /// <summary>Lát cắt đang chạy TRÊN MÁY — quét MỌI tài khoản của máy đó, trả (tên lát cắt, login đang giữ);
     /// <c>null</c> = máy rảnh.

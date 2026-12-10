@@ -1,5 +1,5 @@
 @* Tab "Đơn hàng" của trang Giao việc (/dispatch) — trục MÁY → TÀI KHOẢN. Tách khỏi Dispatch.razor: vùng này
-   dùng ĐÚNG 0 state của tab BigSeller, chỉ chạm Db + snapshot fleet cha truyền xuống.
+   chỉ chạm Db + snapshot fleet cha truyền xuống.
    BẤT BIẾN BỐ CỤC: mọi nút hành động nằm ở mức TÀI KHOẢN; shop chỉ để XEM, nằm DƯỚI tài khoản của nó và mặc
    định thu gọn. Lý do kỹ thuật: một phiên = đăng nhập subaccount rồi lặp LẦN LƯỢT mọi shop của nó — client
    KHÔNG có chế độ "chỉ chạy shop X".
@@ -95,7 +95,7 @@
                     @* KHÔNG có nút "Đăng nhập lại" ở đây — ranh giới người dùng chốt: với Đơn hàng/Shopee,
                        HUB CHỈ NHÌN VÀ CHẠY, còn đăng nhập thế nào là việc của client tự lo. Ranh giới này KHÔNG
                        đổi sau 11/08/2026 dù gương giờ có giữ mật khẩu: hub giữ mật khẩu để MÁY KHÁC kéo về,
-                       không phải để hub tự đăng nhập hộ (khác BigSeller — bên đó hub login hộ thật).
+                       không phải để hub tự đăng nhập hộ.
                        "Đồng bộ 1 lượt" chưa làm được: client không có điểm vào cấp service (một phiên là vòng
                        liên tục login→mọi shop→sync), nhái lại logic phiên rủi ro hơn lợi ích. *@
                     <button class="opbtn blocked" disabled
@@ -147,8 +147,7 @@
     private const string OrdersLeasePrefix = "orders:";
 
     /// <summary>Thẻ chọn máy ở tab Đơn hàng — CHỈ suất đơn hàng. <c>Accounts</c>/<c>Running</c> lấy từ GƯƠNG danh
-    /// bạ máy đó tự đẩy lên (0/0 = client bản cũ chưa biết đẩy gương). Không có quỹ Brave ở đây: suất đơn hàng
-    /// không claim việc BigSeller.</summary>
+    /// bạ máy đó tự đẩy lên (0/0 = client bản cũ chưa biết đẩy gương). Không có quỹ Brave ở đây: suất đơn hàng</summary>
     private sealed record OrdersMachineCard(
         string MachineId, string Hostname, bool Online, string Version, DateTimeOffset LastSeen,
         int Accounts, int Running);
@@ -174,7 +173,7 @@
     private List<OrdersCommandRow> _oCmds = new();
     private Dictionary<string, OrdersMirrorCount> _oCounts = new(StringComparer.Ordinal);
     /// <summary>login (đã hạ chữ) → máy đang GIỮ khoá chạy tài khoản đó. Nguồn <c>Snap.AccountLeases</c> —
-    /// ĐÚNG bảng cho tab này (khoá "orders:&lt;login&gt;"), khác tab BigSeller (tab đó phải dùng <c>Snap.Leases</c>).</summary>
+    /// ĐÚNG bảng cho tab này (khoá "orders:&lt;login&gt;").</summary>
     private Dictionary<string, string> _oHolders = new(StringComparer.Ordinal);
 
     /// <summary>Nhịp làm tươi của tab. Cha render lại con mỗi nhịp fleet → hàm này chạy mỗi nhịp; và vì cha CHỈ
@@ -244,7 +243,7 @@
 
     /// <summary>Thẻ chọn máy tab Đơn hàng: CHỈ suất đơn hàng (<see cref="MachineSlots.Orders"/>) — suất workspace
     /// không chạy module Đơn hàng nên hiện ra chỉ tổ ra lệnh vào chỗ không ai nghe. Kèm luật tự bỏ chọn khi máy
-    /// đang chọn offline/biến mất, y <c>BuildBudgets</c> của tab BigSeller.</summary>
+    /// đang chọn offline/biến mất.</summary>
     private void BuildOrdersMachines()
     {
         _oMachines = Snap.Machines
@@ -292,7 +291,7 @@
 
     private async Task SelectOrdersMachine(string machineId)
     {
-        // Bấm lại đúng thẻ đang chọn = bỏ chọn (y tab BigSeller).
+        // Bấm lại đúng thẻ đang chọn = bỏ chọn.
         _oMach = _oMach == machineId ? "" : machineId;
         _oHost = HostName(_oMach);
         _oOpen = "";
@@ -346,7 +345,7 @@
         string.Equals(c.Login, login, StringComparison.OrdinalIgnoreCase)
         && c.Status is OrdersCommandStatuses.Pending or OrdersCommandStatuses.Sent);
 
-    /// <summary>Lý do lệnh gần nhất của tài khoản này HỎNG — chỉ nói trong 3 phút rồi im (như ô lưới tab BigSeller),
+    /// <summary>Lý do lệnh gần nhất của tài khoản này HỎNG — chỉ nói trong 3 phút rồi im,
     /// đủ để người vận hành biết "bấm rồi mà không chạy" vì sao.</summary>
     private string LastOrdersCmdError(string login)
     {

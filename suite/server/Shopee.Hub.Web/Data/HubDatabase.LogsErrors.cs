@@ -2,7 +2,7 @@ using Shopee.Core.Coordination;
 
 namespace Shopee.Hub;
 
-/// <summary>Phần HubDatabase: log tập trung nhiều máy + client báo acc Shopee lỗi/captcha (Hub xem, quyết giữ/xoá).</summary>
+/// <summary>Phần HubDatabase: log tập trung nhiều máy. (Bảng <c>account_errors</c> vẫn được tạo nhưng không còn dùng.)</summary>
 public sealed partial class HubDatabase
 {
     // ── Log tập trung (nhiều máy gửi → Hub gom; giữ ~3000 dòng mới nhất) ──────────
@@ -45,56 +45,4 @@ public sealed partial class HubDatabase
     }
 
     public void ClearLogs() { lock (_gate) ExecRaw("DELETE FROM logs;"); }
-
-    // ── Client báo acc Shopee lỗi/captcha (Hub xem + quyết giữ/xóa) ───────────────
-    public void ReportAccountError(AccountErrorRequest r)
-    {
-        if (string.IsNullOrEmpty(r?.AccountId)) return;
-        lock (_gate)
-        {
-            using var c = _conn.CreateCommand();
-            c.CommandText = @"
-INSERT INTO account_errors(account_id,machine_id,hostname,reason,captcha_url,status,reported_at)
-VALUES($id,$m,$h,$r,$cu,$st,$ua)
-ON CONFLICT(account_id) DO UPDATE SET machine_id=$m, hostname=$h, reason=$r, captcha_url=$cu, status=$st, reported_at=$ua;";
-            c.Parameters.AddWithValue("$id", r.AccountId);
-            c.Parameters.AddWithValue("$m", r.MachineId ?? "");
-            c.Parameters.AddWithValue("$h", r.Hostname ?? "");
-            c.Parameters.AddWithValue("$r", r.Reason ?? "");
-            c.Parameters.AddWithValue("$cu", (object?)r.CaptchaUrl ?? DBNull.Value);
-            c.Parameters.AddWithValue("$st", string.IsNullOrWhiteSpace(r.Status) ? "captcha" : r.Status);
-            c.Parameters.AddWithValue("$ua", Iso(DateTimeOffset.UtcNow));
-            c.ExecuteNonQuery();
-        }
-    }
-
-    public List<AccountError> AllAccountErrors()
-    {
-        lock (_gate)
-        {
-            var list = new List<AccountError>();
-            using var c = _conn.CreateCommand();
-            c.CommandText = "SELECT account_id,machine_id,hostname,reason,captcha_url,status,reported_at FROM account_errors";
-            using var rd = c.ExecuteReader();
-            while (rd.Read())
-                list.Add(new AccountError
-                {
-                    AccountId = S(rd, 0), MachineId = S(rd, 1), Hostname = S(rd, 2), Reason = S(rd, 3),
-                    CaptchaUrl = rd.IsDBNull(4) ? null : rd.GetString(4), Status = S(rd, 5), ReportedAt = D(rd, 6),
-                });
-            return list;
-        }
-    }
-
-    public void ClearAccountError(string accountId)
-    {
-        if (string.IsNullOrEmpty(accountId)) return;
-        lock (_gate)
-        {
-            using var c = _conn.CreateCommand();
-            c.CommandText = "DELETE FROM account_errors WHERE account_id=$id";
-            c.Parameters.AddWithValue("$id", accountId);
-            c.ExecuteNonQuery();
-        }
-    }
 }
