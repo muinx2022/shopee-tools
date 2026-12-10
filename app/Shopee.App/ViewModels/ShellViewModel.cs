@@ -80,6 +80,9 @@ public sealed partial class ShellViewModel : ObservableObject
     private AutoProductManRibbon? _autoRibbon;
     private RibbonTab? _productManTab;
 
+    /// <summary>PURE — lý do hoãn cập nhật từ xa theo thứ tự ưu tiên: Product Man dở việc → lượt tự động đang chạy → Harvest đang lấy dữ liệu. Tất cả null = được cập nhật.</summary>
+    internal static string? GopLyDoHoanCapNhat(string? productMan, string? tuDong, string? harvest) => productMan ?? tuDong ?? harvest;
+
     /// <summary>Nhóm "Tự động" của tab Product Man (cho test / soi).</summary>
     internal AutoProductManRibbon? AutoRibbon => _autoRibbon;
 
@@ -201,7 +204,7 @@ public sealed partial class ShellViewModel : ObservableObject
         ProductMan = new ProductManModule(new ProductManModuleOptions { MoCuaSoXem = moCuaSoXem });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
         // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
-        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason ?? Harvest!.UpdateBlockReason;
+        UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay) : null, Harvest!.UpdateBlockReason);
         UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
@@ -231,9 +234,11 @@ public sealed partial class ShellViewModel : ObservableObject
         // Nhóm "Tự động" (plans/2026-12-10): ô chọn tài khoản check đơn + Mở list shop / Đồng bộ / Gắn video / Xoá bản nháp / Dừng / Đóng list shop. Không có module check đơn ⇒ danh sách rỗng, nút tắt.
         _autoRibbon = new AutoProductManRibbon(
             (IAutoProductMan?)moCuaSoXem ?? DisabledMoShopClient.Instance,
-            xacNhan: (cau, tieuDe) => Dialogs.ConfirmAsync(cau, tieuDe, DialogIcon.Warning),
+            xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy,
             kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
             thongBao: cau => Dialogs.Notify(cau, "Tự động Product Man", DialogIcon.Warning));
+        // Danh sách tài khoản check đơn đổi (thêm / xoá / sync shop) ⇒ làm mới ô chọn ngay (không đợi mở lại tab); tài khoản đã chọn mà bị xoá thì ô tự bỏ chọn và nút tắt.
+        if (ordersVm is not null) ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () => _autoRibbon?.LamMoiTaiKhoan();
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
             new RibbonGroup("Màn hình", new object[] { pmScreen }),

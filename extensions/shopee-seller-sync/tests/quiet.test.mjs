@@ -360,7 +360,7 @@ test("nối dây background: SELLER_APP_MODE / HUB_INFO chỉ đọc cấu hình
   assert.match(mode, /appConfig\.isQuiet\(\)/);
   assert.ok(mode.includes("queued = await resultQueue.count()"));                  // V2: số kết quả xoá còn kẹt (storage cục bộ, không ra mạng)
   assert.match(mode, /try \{ queued = await resultQueue\.count\(\); \} catch/);       // đợt 4: đếm lỗi không làm hỏng câu trả lời chế độ (queued = null)
-  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey };"));
+  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts };"));
   assert.ok(mode.includes("const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;"));   // khoá "Quản lý SP": CHỈ khi im lặng + deleteCheck (cửa sổ xem của app)
   assert.match(mode, /appConfig\.isDeleteCheck\(\)/);
   const flushAt = bg.indexOf('case "SELLER_DEL_REQ_PENDING"');

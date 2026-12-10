@@ -31,9 +31,9 @@ function lapTrang(kichBan, { ne = (cmd) => false } = {}) {
   chrome.scripting.executeScript = async ({ target, func, args, world }) => {
     assert.equal(func, sa.pageGuiLenhSellerApp, "chỉ tiêm đúng MỘT hàm cố định");
     assert.equal(world, "ISOLATED");
-    const [khoa, cmd, hanMs] = args;
+    const [khoa, cmd, hanMs, shopId] = args;
     assert.ok(Number.isFinite(hanMs));
-    log.push({ tabId: target.tabId, khoa, cmd });
+    log.push({ tabId: target.tabId, khoa, cmd, shopId });
     lan[cmd] = (lan[cmd] || 0) + 1;
     if (ne(cmd, lan[cmd])) throw new Error("Frame with ID 0 was removed.");
     const r = await kichBan(cmd, khoa, lan[cmd]);
@@ -439,35 +439,50 @@ test("deleteDrafts: ping → deleteDraftsStart → hỏi deleteDraftsStatus tớ
 test("deleteDrafts: shop không có bản nháp ⇒ ok:true 'không có bản nháp'; thất bại ⇒ ok:false giữ loai của Product Man VÀ gửi deleteDraftsStop (trước gói kết quả) nhưng KHÔNG gửi khi Product Man đã báo xong", async () => {
   datLai();
   lapTrang((cmd) => {
-    if (cmd === "ping") return { ok: true };
+    if (cmd === "ping") return { ok: true, shopId: "777" };
     if (cmd === "deleteDraftsStart") return { ok: true, started: true };
     return { ok: true, running: false, done: true, success: true, nothing: true, count: 0, text: "Shop A không có bản nháp nào để xoá." };
   });
-  await sa.doSellerApp({ token: "d2", viec: "deleteDrafts", khoa: KHOA });
+  await sa.doSellerApp({ token: "d2", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
   assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteDrafts", tomTat: "Shop không có bản nháp nào để xoá." }]);
 
   datLai();
   const l = lapTrang((cmd) => {
-    if (cmd === "ping") return { ok: true };
+    if (cmd === "ping") return { ok: true, shopId: "777" };
     if (cmd === "deleteDraftsStart") return { ok: true, started: true };
     return { ok: true, running: false, done: true, success: false, reason: "Shopee hiện trang /verify/traffic", loai: "captcha" };
   });
-  await sa.doSellerApp({ token: "d3", viec: "deleteDrafts", khoa: KHOA });
+  await sa.doSellerApp({ token: "d3", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
   assert.deepEqual(ketQua().map((g) => [g.data.ok, g.data.loai]), [[false, "captcha"]]);
   assert.ok(!l.log.some((x) => x.cmd === "deleteDraftsStop"), "Product Man đã báo xong ⇒ không còn lượt để dừng");
 
   datLai();   // lỗi trước khi Product Man báo (im lặng quá hạn) ⇒ phải dừng lượt xoá đang có thể chạy trong trang
-  const l2 = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : null));
-  await sa.doSellerApp({ token: "d4", viec: "deleteDrafts", khoa: KHOA });
+  const l2 = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : null));
+  await sa.doSellerApp({ token: "d4", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
   assert.equal(ketQua().length, 1);
   assert.equal(ketQua()[0].data.ok, false);
   assert.ok(l2.log.some((x) => x.cmd === "deleteDraftsStop"));
 });
 
+test("deleteDrafts: shopId được chuyển vào lệnh deleteDraftsStart (để app-drive.js đối chiếu lần nữa); thiếu shopId / tab không báo shop / tab ở shop khác ⇒ KHÔNG gửi start, một gói lỗi 'sai shop'", async () => {
+  datLai();
+  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "x" }));
+  await sa.doSellerApp({ token: "s1", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
+  assert.deepEqual(l.log.filter((x) => x.cmd === "deleteDraftsStart").map((x) => x.shopId), ["777"]);
+  assert.equal(l.log.find((x) => x.cmd === "ping").shopId, undefined);
+  for (const [i, [cmd, pong]] of [[{ shopId: undefined }, { ok: true, shopId: "777" }], [{ shopId: "777" }, { ok: true }], [{ shopId: "777" }, { ok: true, shopId: "778" }]].entries()) {
+    datLai();
+    const k = lapTrang((c) => (c === "ping" ? pong : { ok: true, started: true }));
+    await sa.doSellerApp({ token: "m" + i, viec: "deleteDrafts", khoa: KHOA, ...cmd });
+    assert.ok(!k.log.some((x) => x.cmd === "deleteDraftsStart"), "m" + i);
+    assert.deepEqual(ketQua().map((g) => g.data.ok), [false], "m" + i);
+  }
+});
+
 test("deleteDrafts: sellerAppStop gửi deleteDraftsStop + dừng hỏi, KHÔNG có gói kết quả; sync vẫn chỉ dừng hỏi", async () => {
   datLai();
-  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : { ok: true, running: true, done: false, phase: "deleting", text: "x" }));
-  const chay = sa.doSellerApp({ token: "d5", viec: "deleteDrafts", khoa: KHOA });
+  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : { ok: true, running: true, done: false, phase: "deleting", text: "x" }));
+  const chay = sa.doSellerApp({ token: "d5", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
   await cho(80);
   await sa.doSellerAppStop({ token: "d5" });
   await chay;

@@ -7,8 +7,8 @@ namespace Shopee.Suite.Services;
 /// <c>ShowDialog()</c> của WPF là blocking.</summary>
 public sealed class WpfDialogService : IDialogService
 {
-    public Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question) =>
-        UiThread.InvokeAsync(() => Show(text, caption, confirm: true, icon));
+    public Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question, bool macDinhKhong = false) =>
+        UiThread.InvokeAsync(() => Show(text, caption, confirm: true, icon, macDinhKhong));
 
     public Task InfoAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Info) =>
         UiThread.InvokeAsync(() => { Show(text, caption, confirm: false, icon); });
@@ -16,10 +16,10 @@ public sealed class WpfDialogService : IDialogService
     public void Notify(string text, string caption = "", DialogIcon icon = DialogIcon.Info) =>
         UiThread.Post(() => Show(text, caption, confirm: false, icon));
 
-    private static bool Show(string text, string caption, bool confirm, DialogIcon icon)
+    private static bool Show(string text, string caption, bool confirm, DialogIcon icon, bool macDinhKhong = false)
     {
         var owner = MainWindow();
-        var dlg = new MessageDialog(text, caption, confirm, icon);
+        var dlg = new MessageDialog(text, caption, confirm, icon, macDinhKhong);
         if (owner is not null)
         {
             dlg.Owner = owner;

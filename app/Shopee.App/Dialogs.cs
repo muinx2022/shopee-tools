@@ -12,8 +12,8 @@ public static class Dialogs
     public static IDialogService Service { get; set; } = new WpfDialogService();
 
     /// <summary>Hộp Có/Không. true = Có.</summary>
-    public static Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question) =>
-        Service.ConfirmAsync(text, caption, icon);
+    public static Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question, bool macDinhKhong = false) =>
+        Service.ConfirmAsync(text, caption, icon, macDinhKhong);
 
     /// <summary>Hộp OK, đợi người dùng đóng.</summary>
     public static Task InfoAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Info) =>

@@ -34,6 +34,14 @@ public class QuanLySpRigTests
         public List<string> GoiSellerApp { get; } = new();
         public List<string> GoiSellerAppStop { get; } = new();
 
+        /// <summary>rowKey của dòng picker mà <c>openShopDetail</c> gần nhất bấm (để <c>readSyncShop</c> trả đúng "shop vừa mở").</summary>
+        public string? RowKeyDangMo;
+
+        /// <summary>Kịch bản <c>shop_info</c> của tab vừa mở theo rowKey đã bấm → (shop_id, tên) hoặc null = lỗi đọc. Mặc định: shop_id = rowKey, tên = tên dòng picker (shop đúng).</summary>
+        public Func<string, (long Id, string Name)?> DocShop { get; set; } = null!;
+
+        public int SoLanDocShop;
+
         /// <summary>Kịch bản trả lời lệnh <c>sellerApp</c> của shop thứ n (1..): (n, token, rig) → gửi gói. Mặc định: thành công ngay.</summary>
         public Func<int, string, BridgeTestRig, Task> TraLoi { get; set; } = null!;
 
@@ -45,8 +53,21 @@ public class QuanLySpRigTests
             b.Ext.DanhSachShop.Clear();
             b.Ext.DanhSachShop.Add(BaShop);
             b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "sync", tomTat = $"Đã đồng bộ {n * 10} SP" } });
+            var tenTheoRow = new Dictionary<string, string> { ["111"] = "Shop Một", ["222"] = "Shop Hai", ["333"] = "Shop Ba" };
+            b.DocShop = rk => (long.Parse(rk), tenTheoRow[rk]);
             b.Ext.Chen = async (a, lan, g) =>
             {
+                if (a == "openShopDetail") { b.RowKeyDangMo = g.GetProperty("shopId").GetString(); return false; }
+                if (a == "readSyncShop")
+                {
+                    b.SoLanDocShop++;
+                    var r = b.DocShop(b.RowKeyDangMo!);
+                    var data = r is { } v
+                        ? JsonSerializer.Serialize(new { ok = true, shopId = v.Id, shopName = v.Name })
+                        : JsonSerializer.Serialize(new { ok = false, loai = "other", error = "không đọc được shop_info" });
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "productShop", token = g.GetProperty("token").GetString(), data });
+                    return true;
+                }
                 if (a == "gotoSellerCentre") { await b.Rig.GuiAsync(new { action = "atSellerCentre" }); return true; }
                 if (a == "sellerAppStop") { b.GoiSellerAppStop.Add(g.GetRawText()); return false; }
                 if (a == "sellerApp")
@@ -62,6 +83,7 @@ public class QuanLySpRigTests
             b.Phien = new OrdersBridgeSession(
                 userDataDir: Path.Combine(b.ThuMuc, "profiles", "9-brave"), log: b.Rig.Log, invoiceDir: Path.Combine(b.ThuMuc, "phieu"), province: "Thanh Hóa",
                 layCauHinhHub: () => throw new InvalidOperationException("hook cấu hình Hub KHÔNG được gọi qua seam test"));
+            b.Phien.TuyChonXacMinh = new XuLyDonShopee.Core.Services.MoShop.TuyChonXacMinhShop(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(600), TimeSpan.FromMilliseconds(60));
             b.Phien.DungChoTest(b.Rig.Channel,
                 launcher: url => { _ = b.Rig.GuiAsync(new { action = "ready" }); return null; },
                 nghi: ct => { b.SoLanNghi++; return Task.CompletedTask; });
@@ -125,6 +147,10 @@ public class QuanLySpRigTests
         Assert.All(b.Phien.LanPhongAppDriveKey, k => Assert.Equal(Khoa, k));
         Assert.NotEmpty(b.Phien.LanPhongAppDriveKey);
         Assert.All(b.Phien.LanPhongNapProductMan, n => Assert.True(n));
+        // M-a: Đồng bộ KHÔNG bao giờ xin cờ xoá bản nháp; cũng không đọc shop_info xác minh (chỉ việc xoá cần).
+        Assert.NotEmpty(b.Phien.LanPhongXoaNhap);
+        Assert.All(b.Phien.LanPhongXoaNhap, x => Assert.False(x));
+        Assert.Equal(0, b.SoLanDocShop);
         Assert.Equal(2, b.SoLanNghi);                       // nghỉ giữa 3 shop = 2 lần, không nghỉ sau shop cuối
         Assert.Contains(tienDo, t => t.ShopSo == 2 && t.TongShop == 3 && t.ShopName == "Shop Hai");
     }
@@ -163,9 +189,13 @@ public class QuanLySpRigTests
         var goi = b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement).ToList();
         Assert.Equal(3, goi.Count);
         Assert.All(goi, g => { Assert.Equal("deleteDrafts", g.GetProperty("viec").GetString()); Assert.Equal(Khoa, g.GetProperty("khoa").GetString()); });
-        // Mỗi shop vẫn đúng chuỗi: openShopDetail → sellerApp → về picker; cửa sổ ở lại (detach, không đóng).
+        // M-b: lệnh xoá mang shopId ĐÃ XÁC MINH (= shop_id đọc từ shop_info, khớp rowKey picker).
+        Assert.Equal(new[] { "111", "222", "333" }, goi.Select(g => g.GetProperty("shopId").GetString()).ToArray());
+        // Mỗi shop: openShopDetail → (đọc shop_info ≥ 2 lần để xác minh) → sellerApp → về picker; cửa sổ ở lại (detach, không đóng).
         var thanShop = b.HanhDong.Skip(2).ToList();
-        Assert.Equal(new[] { "openShopDetail", "sellerApp", "closeShopTab" }, thanShop.Take(3).ToArray());
+        Assert.Equal(new[] { "openShopDetail", "readSyncShop", "readSyncShop" }, thanShop.Take(3).ToArray());
+        Assert.Equal(new[] { "sellerApp", "closeShopTab" }, thanShop.SkipWhile(a => a != "sellerApp").Take(2).ToArray());
+        Assert.True(thanShop.IndexOf("readSyncShop") < thanShop.IndexOf("sellerApp"), "xác minh shop phải TRƯỚC lệnh xoá");
         Assert.Equal("detachDebugger", thanShop.Last());
         Assert.Equal("Xoá bản nháp xong 3/3 shop", kq.CauTongKet(ViecQuanLySp.XoaNhap));
         Assert.Equal("deleteDrafts", ViecQuanLySp.XoaNhap.TenLenh());
@@ -207,6 +237,97 @@ public class QuanLySpRigTests
         while (DateTime.UtcNow < dl && b.GoiSellerAppStop.Count == 0) { await Task.Delay(20); }
         var stop = Assert.Single(b.GoiSellerAppStop);
         Assert.Equal("deleteDrafts", JsonDocument.Parse(stop).RootElement.GetProperty("viec").GetString());
+    }
+
+    [Fact]
+    public async Task XoaNhap_CoCuaSoXoa_ChiKhiXoaNhap_VideoVaDongBoKhongXinCo()
+    {
+        await using var b = await Ban.DungAsync();
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteDrafts", tomTat = "ok" } });
+        await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaNhap, Khoa, null));
+        Assert.NotEmpty(b.Phien.LanPhongXoaNhap);
+        Assert.All(b.Phien.LanPhongXoaNhap, x => Assert.True(x));
+        Assert.All(b.Phien.LanPhongAppDriveKey, k => Assert.Equal(Khoa, k));
+
+        await using var v = await Ban.DungAsync();
+        v.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "video", tomTat = "ok" } });
+        await ChoAsync(v.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.Video, Khoa, null));
+        Assert.All(v.Phien.LanPhongXoaNhap, x => Assert.False(x));
+    }
+
+    [Fact]
+    public async Task XoaNhap_SaiShop_KhongXoa_GhiShopLoi_SangShopKe_DongTabShopSai()
+    {
+        await using var b = await Ban.DungAsync();
+        // Dòng "222" mở ra shop 999 (tên khác) ⇒ SAI SHOP.
+        b.DocShop = rk => rk == "222" ? (999L, "Shop Lạ") : (long.Parse(rk), rk == "111" ? "Shop Một" : "Shop Ba");
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteDrafts", tomTat = "ok" } });
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaNhap, Khoa, null));
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(3, kq.Shops.Count);
+        Assert.Equal(new[] { true, false, true }, kq.Shops.Select(s => s.Ok).ToArray());
+        Assert.Contains("sai shop", kq.Shops[1].TomTat);
+        Assert.Contains("không xoá", kq.Shops[1].TomTat);
+        // KHÔNG có lệnh xoá nào cho shop 222; shop 1 và 3 vẫn chạy.
+        var token = b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement.GetProperty("token").GetString()).ToArray();
+        Assert.Equal(new[] { "111", "333" }, token);
+        Assert.Equal(3, b.HanhDong.Count(a => a == "closeShopTab"));   // shop sai vẫn được đóng tab về picker
+    }
+
+    [Fact]
+    public async Task XoaNhap_RowKeyKhacShopId_NhungTenKhop_ChayVoiShopIdThat_TenLechThiTuChoi()
+    {
+        await using var b = await Ban.DungAsync();
+        // rowKey picker KHÔNG phải shop_id (mốc chưa đo thật): shop_info trả id khác. Tên khớp dòng ⇒ xoá được, lệnh mang shop_id thật; tên lệch ⇒ từ chối.
+        b.DocShop = rk => rk switch { "111" => (5551L, "shop một"), "222" => (5552L, "Shop Khác"), _ => (5553L, "Shop Ba") };
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteDrafts", tomTat = "ok" } });
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaNhap, Khoa, null));
+
+        Assert.Equal(new[] { true, false, true }, kq.Shops.Select(s => s.Ok).ToArray());
+        var goi = b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement).ToList();
+        Assert.Equal(new[] { "5551", "5553" }, goi.Select(g => g.GetProperty("shopId").GetString()).ToArray());
+        Assert.Equal(new[] { "111", "333" }, goi.Select(g => g.GetProperty("token").GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task XoaNhap_KhongDocDuocShopInfo_KhongXoa_GhiLoi()
+    {
+        await using var b = await Ban.DungAsync();
+        b.DocShop = rk => null;                                   // extension báo lỗi đọc shop_info ở mọi shop
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteDrafts", tomTat = "ok" } });
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaNhap, Khoa, null));
+
+        Assert.Equal(3, kq.Shops.Count);
+        Assert.All(kq.Shops, s => { Assert.False(s.Ok); Assert.Contains("không xoá", s.TomTat); });
+        Assert.Empty(b.GoiSellerApp);
+    }
+
+    [Fact]
+    public void DoiChieuShopTruocXoa_CacCa()
+    {
+        var xm = new XuLyDonShopee.Core.Services.MoShop.TuyChonXacMinhShop(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(5));
+        var dong = new ShopListItem("111", "Shop Một", "shop.mot");
+        static (TimeSpan, KetQuaDocShop) Doc(double giay, long id, string? ten = "x") => (TimeSpan.FromSeconds(giay), new KetQuaDocShop(true, null, null, id, ten));
+        var loi = (TimeSpan.FromSeconds(1), new KetQuaDocShop(false, "other", "lỗi", 0, null));
+
+        // một lần đọc / lần cuối lỗi / hai id khác nhau ⇒ đọc tiếp
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.DocTiep, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 111) }, dong, xm).KetLuan);
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.DocTiep, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 111), loi }, dong, xm).KetLuan);
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.DocTiep, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 111), Doc(1, 222) }, dong, xm).KetLuan);
+        // hai lần cùng id = rowKey ⇒ đúng ngay
+        Assert.Equal((OrdersBridgeSession.KetLuanTruocXoa.Dung, "111"), OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 111), Doc(1, 111) }, dong, xm));
+        // id khác, tên lệch: chưa quá mốc ⇒ đọc tiếp (shop_info có thể còn cũ); quá mốc ⇒ SAI
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.DocTiep, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 999, "Lạ"), Doc(1, 999, "Lạ") }, dong, xm).KetLuan);
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.Sai, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 999, "Lạ"), Doc(6, 999, "Lạ") }, dong, xm).KetLuan);
+        // id khác nhưng tên khớp (không phân biệt hoa thường): chỉ ĐÚNG sau mốc chờ, và trả shop_id thật
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.DocTiep, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 999, "SHOP MỘT"), Doc(1, 999, "SHOP MỘT") }, dong, xm).KetLuan);
+        Assert.Equal((OrdersBridgeSession.KetLuanTruocXoa.Dung, "999"), OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 999, "SHOP MỘT"), Doc(6, 999, "SHOP MỘT") }, dong, xm));
+        // tên rỗng ⇒ không tính là khớp
+        Assert.Equal(OrdersBridgeSession.KetLuanTruocXoa.Sai, OrdersBridgeSession.DoiChieuShopTruocXoa(new[] { Doc(0, 999, null), Doc(6, 999, null) }, dong, xm).KetLuan);
     }
 
     [Fact]
@@ -542,6 +663,14 @@ public class QuanLySpRigTests
         {
             Assert.Equal(ProductManExtension.DungNoiDungCauHinh(null, null, true), ProductManExtension.DungNoiDungCauHinh(null, null, true, xau));
         }
+        // M-a: cờ deleteDrafts CHỈ khi deleteCheck + khoá hợp lệ + được xin; mặc định / mọi việc khác ⇒ byte y hệt bản không cờ.
+        Assert.Equal("""{"source":"orders-app","quietAuto":true,"deleteCheck":true,"appDriveKey":"0123456789abcdef0123456789abcdef","deleteDrafts":true,"url":"https://api.example.com","token":"tok-app"}""",
+            ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "tok-app", true, Khoa, deleteDrafts: true));
+        Assert.Equal("""{"source":"orders-app","quietAuto":true,"deleteCheck":true,"appDriveKey":"0123456789abcdef0123456789abcdef","deleteDrafts":true}""",
+            ProductManExtension.DungNoiDungCauHinh(null, null, true, Khoa, deleteDrafts: true));
+        Assert.Equal(ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "t", true, Khoa), ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "t", true, Khoa, deleteDrafts: false));
+        Assert.DoesNotContain("deleteDrafts", ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "t", false, Khoa, deleteDrafts: true));   // không deleteCheck (làn Chính)
+        Assert.DoesNotContain("deleteDrafts", ProductManExtension.DungNoiDungCauHinh("https://api.example.com", "t", true, null, deleteDrafts: true));     // không khoá
         Assert.True(ProductManExtension.KhoaDieuKhienHopLe(ProductManExtension.SinhKhoaDieuKhien()));
         Assert.NotEqual(ProductManExtension.SinhKhoaDieuKhien(), ProductManExtension.SinhKhoaDieuKhien());
     }
@@ -567,6 +696,13 @@ public class QuanLySpRigTests
             var fileChinh = File.ReadAllText(Path.Combine(chinh[1], ProductManExtension.TenFileCauHinh));
             Assert.Contains($"\"appDriveKey\":\"{Khoa}\"", fileXem);
             Assert.DoesNotContain("appDriveKey", fileChinh);
+
+            // M-a: cờ xoá CHỈ khi launcher được xin (lượt Xoá bản nháp) VÀ làn Xem; Mở list shop / việc khác (không xin) ⇒ không cờ; làn Chính ⇒ không bao giờ.
+            var xemXoa = OrdersBridgeLauncher.ChuanBiExtension(orders, true, hub, null, pm, goc, LanCauNoi.Xem, Khoa, deleteDrafts: true);
+            Assert.Contains("\"deleteDrafts\":true", File.ReadAllText(Path.Combine(xemXoa[1], ProductManExtension.TenFileCauHinh)));
+            Assert.DoesNotContain("deleteDrafts", fileXem);
+            var chinhXoa = OrdersBridgeLauncher.ChuanBiExtension(orders, true, hub, null, pm, goc, LanCauNoi.Chinh, Khoa, deleteDrafts: true);
+            Assert.DoesNotContain("deleteDrafts", File.ReadAllText(Path.Combine(chinhXoa[1], ProductManExtension.TenFileCauHinh)));
 
             var khongKhoa = OrdersBridgeLauncher.ChuanBiExtension(orders, true, hub, null, pm, goc, LanCauNoi.Xem, null);
             Assert.DoesNotContain("appDriveKey", File.ReadAllText(Path.Combine(khongKhoa[1], ProductManExtension.TenFileCauHinh)));

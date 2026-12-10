@@ -46,12 +46,13 @@
    * @param {object} o
    * @param {object} o.win        cửa sổ trang: addEventListener / postMessage (+ location.origin).
    * @param {() => Promise<string|null>} o.getKey   khoá hợp lệ của cửa sổ này, hoặc null (không được điều khiển).
+   * @param {() => Promise<boolean>} [o.canDelete]   cửa sổ này có được XOÁ bản nháp không (cờ `deleteDrafts` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt Xoá bản nháp). Mặc định: không.
    * @param {object} o.ops        việc thật của content.js: url(), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
    *                              prepareDelete(), liveDeletePlan() → {planId, count}|null, confirmDelete(typed, planId), cancelDelete(), stopDelete(), deleteGet() → {running, progress}.
    * @param {{get:(k:string)=>string|null,set:(k:string,v:string)=>void}} o.storage  sessionStorage (đã bọc try).
    * @param {() => number} [o.now]
    */
-  const create = ({ win, getKey, ops, storage, now = () => Date.now() }) => {
+  const create = ({ win, getKey, canDelete = async () => false, ops, storage, now = () => Date.now() }) => {
     const inst = `${now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;   // mỗi lần nạp trang một giá trị
     const read = (k) => { try { const t = storage.get(k); return t ? JSON.parse(t) : null; } catch (_) { return null; } };
     const write = (k, v) => { try { storage.set(k, JSON.stringify(v)); } catch (_) { /* hết chỗ / bị chặn: bỏ — trạng thái chỉ để hỏi lại */ } };
@@ -167,7 +168,12 @@
       if (c?.ok === true && c.stopped !== true) { write(DELETE_KEY, { state: "done", inst, count: live.count, text, at: now() }); return; }
       failDelete(c?.stopped === true ? (text ?? "đã dừng theo yêu cầu") : (c?.error ?? text ?? "xoá bản nháp không thành công"));
     };
-    const deleteStart = async () => {
+    const deleteStart = async (d) => {
+      // Cổng XOÁ (một lần / shop): cần cờ deleteDrafts của cửa sổ + shopId MÀ APP ĐÃ XÁC MINH khớp shop của tab này. Thiếu / lệch ⇒ từ chối, không đọc, không xoá gì.
+      if ((await canDelete()) !== true) return { ok: false, reason: "delete-not-enabled" };
+      const yeuCau = typeof d?.shopId === "string" || typeof d?.shopId === "number" ? String(d.shopId) : "";
+      const tab = shopIdOfUrl(ops.url());
+      if (!/^\d+$/.test(yeuCau) || tab === null || tab !== yeuCau) return { ok: false, reason: "shop-mismatch" };
       const st = read(DELETE_KEY);
       if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };   // lệnh trước bị mất câu trả lời rồi app gửi lại
       write(DELETE_KEY, { state: "preparing", inst, at: now() });
@@ -202,7 +208,7 @@
       return { ok: r?.ok === true, text: r?.text ?? null };
     };
 
-    const dispatch = async (cmd) => {
+    const dispatch = async (cmd, d) => {
       switch (cmd) {
         case "ping": return { ok: true, shopId: shopIdOfUrl(ops.url()) };
         case "syncStart": return syncStart();
@@ -210,7 +216,7 @@
         case "videoStart": return videoStart();
         case "videoStatus": return videoStatus();
         case "videoStop": return videoStop();
-        case "deleteDraftsStart": return deleteStart();
+        case "deleteDraftsStart": return deleteStart(d);
         case "deleteDraftsStatus": return deleteStatus();
         case "deleteDraftsStop": return deleteStop();
         default: return null;      // lệnh lạ: im lặng
@@ -228,7 +234,7 @@
       if (typeof key !== "string" || key === "" || d.khoa !== key) return;   // không khoá / sai khoá: IM LẶNG
       if (typeof d.id !== "string" || d.id === "" || d.id.length > 80 || typeof d.cmd !== "string") return;
       let out;
-      try { out = await dispatch(d.cmd); } catch (e) { out = { ok: false, reason: msgOf(e) }; }
+      try { out = await dispatch(d.cmd, d); } catch (e) { out = { ok: false, reason: msgOf(e) }; }
       if (out) reply(d.id, out);
     };
 

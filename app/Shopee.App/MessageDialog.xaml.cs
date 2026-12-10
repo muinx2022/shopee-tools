@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -16,7 +17,7 @@ public partial class MessageDialog : Window
     /// <summary>Kết quả người dùng chọn: true = Có/OK.</summary>
     public bool Result { get; private set; }
 
-    public MessageDialog(string text, string caption, bool confirm, DialogIcon icon)
+    public MessageDialog(string text, string caption, bool confirm, DialogIcon icon, bool macDinhKhong = false)
     {
         InitializeComponent();
         Title = string.IsNullOrWhiteSpace(caption) ? " " : caption;
@@ -36,8 +37,10 @@ public partial class MessageDialog : Window
         // Enter kích nút IsDefault (Có/OK), Esc kích nút IsCancel (Không/OK) — thay handler KeyDown của bản cũ.
         if (confirm)
         {
-            AddButton("Không", "IconClose", result: false, primary: false, isDefault: false, isCancel: true);
-            AddButton("Có", "IconCheck", result: true, primary: true, isDefault: true, isCancel: false);
+            // macDinhKhong (việc phá huỷ): "Không" mới là nút Enter — lỡ tay Enter không xoá gì; "Có" phải bấm chuột / Tab rồi Space. Và đưa focus vào "Không" để Enter không kích nút khác.
+            AddButton("Không", "IconClose", result: false, primary: false, isDefault: macDinhKhong, isCancel: true);
+            AddButton("Có", "IconCheck", result: true, primary: !macDinhKhong, isDefault: !macDinhKhong, isCancel: false);
+            if (macDinhKhong) Loaded += (_, _) => Buttons.Children.OfType<Button>().FirstOrDefault()?.Focus();
         }
         else
         {

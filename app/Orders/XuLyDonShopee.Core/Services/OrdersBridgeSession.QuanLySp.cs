@@ -1,5 +1,6 @@
 using System.Text.Json;
 using XuLyDonShopee.Core.Models;
+using XuLyDonShopee.Core.Services.MoShop;
 
 namespace XuLyDonShopee.Core.Services;
 
@@ -118,6 +119,7 @@ public sealed partial class OrdersBridgeSession
 
         _napProductMan = true;
         _appDriveKey = khoa;
+        _choPhepXoaNhap = viec == ViecQuanLySp.XoaNhap;   // chỉ cửa sổ mở cho lượt Xoá bản nháp mới có cờ xoá
         var tong = 0;
         var huy = false;
         try
@@ -212,21 +214,51 @@ public sealed partial class OrdersBridgeSession
                     return $"captcha khi mở Chi tiết shop {shop.ShopName}";
                 }
 
-                var tcs = _channel.ArmSellerApp(token);
-                await _channel.SendAsync(new { action = "sellerApp", token, viec = viecGoi, khoa }).ConfigureAwait(false);
-                daGuiLenh = true;
-                var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: i == 0 ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
-                daGuiLenh = false;
-                var mot = DocKetQuaQuanLySpMotShop(json, shopLogin, shop.ShopName, out var loai);
-                ThemKetQua(mot);
-                daCoKetQua = true;
-                L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
-
-                if (_channel.CaptchaSeen || loai == "captcha")
+                // XOÁ BẢN NHÁP không hoàn tác: TRƯỚC khi gửi lệnh phải chắc tab vừa mở ĐÚNG shop của dòng picker (shop_info đọc lặp khớp dòng đó); sai / không chắc ⇒ ghi shop lỗi, KHÔNG xoá, sang shop kế.
+                string? shopIdDaXacMinh = null;
+                var boQuaShop = false;
+                if (viec == ViecQuanLySp.XoaNhap)
                 {
-                    return $"captcha khi chạy shop {shop.ShopName}";
+                    L($"{dem}: xác minh shop trước khi xoá bản nháp...");
+                    var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
+                    if (xm.Captcha || _channel.CaptchaSeen)
+                    {
+                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "rơi captcha khi xác minh shop"));
+                        daCoKetQua = true;
+                        return $"captcha khi xác minh shop {shop.ShopName}";
+                    }
+                    if (xm.ShopId is null)
+                    {
+                        ThemKetQua(new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, xm.LyDo ?? "sai shop — không xoá"));
+                        daCoKetQua = true;
+                        L($"{dem}: HỎNG — {xm.LyDo}. Không xoá gì, đi tiếp.");
+                        boQuaShop = true;
+                    }
+                    else { shopIdDaXacMinh = xm.ShopId; }
                 }
-                dungCaLuot = LyDoDungTheoLoai(loai, shop.ShopName, mot.TomTat);
+
+                if (!boQuaShop)
+                {
+                    var tcs = _channel.ArmSellerApp(token);
+                    // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với tab (ping) và app-drive.js đối chiếu lần nữa với cnsc_shop_id trước khi xoá (một lần / shop).
+                    object lenh = shopIdDaXacMinh is null
+                        ? new { action = "sellerApp", token, viec = viecGoi, khoa }
+                        : new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };
+                    await _channel.SendAsync(lenh).ConfigureAwait(false);
+                    daGuiLenh = true;
+                    var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: i == 0 ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
+                    daGuiLenh = false;
+                    var mot = DocKetQuaQuanLySpMotShop(json, shopLogin, shop.ShopName, out var loai);
+                    ThemKetQua(mot);
+                    daCoKetQua = true;
+                    L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
+
+                    if (_channel.CaptchaSeen || loai == "captcha")
+                    {
+                        return $"captcha khi chạy shop {shop.ShopName}";
+                    }
+                    dungCaLuot = LyDoDungTheoLoai(loai, shop.ShopName, mot.TomTat);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -271,6 +303,66 @@ public sealed partial class OrdersBridgeSession
         }
 
         return null;
+    }
+
+    /// <summary>Kết quả <see cref="XacMinhShopTruocXoaAsync"/>: <c>ShopId</c> khác null = ĐÃ xác minh (shop_id dùng cho lệnh xoá); null = không xoá, <c>LyDo</c> là câu ghi cho shop.</summary>
+    internal sealed record KetQuaXacMinhTruocXoa(string? ShopId, string? LyDo, bool Captcha);
+
+    /// <summary>Kết luận của <see cref="DoiChieuShopTruocXoa"/>.</summary>
+    internal enum KetLuanTruocXoa { DocTiep, Dung, Sai }
+
+    /// <summary>
+    /// PURE — đối chiếu các lần đọc <c>shop_info</c> của tab vừa mở với DÒNG PICKER (<paramref name="dong"/>) trước khi xoá bản nháp. Chỉ nhìn HAI lần đọc cuối (cả hai Ok, cùng một shop_id S), rồi:
+    /// rowKey của dòng (shop_id) = S → ĐÚNG; rowKey khác S nhưng TÊN shop_info = tên dòng picker (không phân biệt hoa thường, cả hai không rỗng) và đã qua mốc chờ → ĐÚNG (rowKey chưa được đo khớp shop_id — plan 2026-12-09 mục 4;
+    /// lệnh xoá vẫn mang S để extension đối chiếu cnsc_shop_id của tab); còn lại khác nhau → SAI sau mốc chờ (tránh kết luận oan trên shop_info còn cũ của phiên trước), chưa tới mốc → đọc tiếp.
+    /// </summary>
+    internal static (KetLuanTruocXoa KetLuan, string? ShopId) DoiChieuShopTruocXoa(
+        IReadOnlyList<(TimeSpan Luc, KetQuaDocShop Ket)> cacLan, ShopListItem dong, TuyChonXacMinhShop tuyChon)
+    {
+        if (cacLan.Count < 2) { return (KetLuanTruocXoa.DocTiep, null); }
+        var cuoi = cacLan[^1];
+        var truoc = cacLan[^2];
+        if (!cuoi.Ket.Ok || !truoc.Ket.Ok || cuoi.Ket.ShopId != truoc.Ket.ShopId || cuoi.Ket.ShopId <= 0) { return (KetLuanTruocXoa.DocTiep, null); }
+        var s = cuoi.Ket.ShopId;
+        var sStr = s.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var daCho = cuoi.Luc - cacLan[0].Luc >= tuyChon.ChoKetLuanSai;
+        if (string.Equals(dong.ShopId?.Trim(), sStr, StringComparison.Ordinal)) { return (KetLuanTruocXoa.Dung, sStr); }
+        var tenTab = cuoi.Ket.ShopName?.Trim();
+        var tenDong = dong.ShopName?.Trim();
+        var khopTen = !string.IsNullOrEmpty(tenTab) && !string.IsNullOrEmpty(tenDong) && string.Equals(tenTab, tenDong, StringComparison.OrdinalIgnoreCase);
+        if (!daCho) { return (KetLuanTruocXoa.DocTiep, null); }
+        return khopTen ? (KetLuanTruocXoa.Dung, sStr) : (KetLuanTruocXoa.Sai, sStr);
+    }
+
+    /// <summary>
+    /// <b>M-b — xác minh shop trước khi XOÁ bản nháp</b>: đọc <c>shop_info</c> của tab shop vừa mở lặp (cùng nhịp với "Mở shop", <see cref="TuyChonXacMinh"/>) tới khi <see cref="DoiChieuShopTruocXoa"/> chắc.
+    /// Không chắc / sai ⇒ <c>ShopId = null</c> + câu "sai shop — không xoá…". Không ném (trừ huỷ).
+    /// </summary>
+    internal async Task<KetQuaXacMinhTruocXoa> XacMinhShopTruocXoaAsync(ShopListItem dong, CancellationToken ct)
+    {
+        var xm = TuyChonXacMinh;
+        var dongHo = System.Diagnostics.Stopwatch.StartNew();
+        var cacLan = new List<(TimeSpan Luc, KetQuaDocShop Ket)>();
+        var ketLuan = (KetLuan: KetLuanTruocXoa.DocTiep, ShopId: (string?)null);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var doc = await DocShopDangMoAsync(_channel, _log, null, ct).ConfigureAwait(false);
+            if (doc.Loai == DongBoSanPham.LoiCaptcha || _channel.CaptchaSeen) { return new KetQuaXacMinhTruocXoa(null, null, true); }
+            cacLan.Add((dongHo.Elapsed, doc));
+            ketLuan = DoiChieuShopTruocXoa(cacLan, dong, xm);
+            if (ketLuan.KetLuan != KetLuanTruocXoa.DocTiep || dongHo.Elapsed + xm.Nhip > xm.Tran) { break; }
+            await Task.Delay(xm.Nhip, ct).ConfigureAwait(false);
+        }
+
+        var cuoi = cacLan[^1].Ket;
+        if (ketLuan.KetLuan == KetLuanTruocXoa.Dung) { return new KetQuaXacMinhTruocXoa(ketLuan.ShopId, null, false); }
+        if (ketLuan.KetLuan == KetLuanTruocXoa.Sai)
+        {
+            return new KetQuaXacMinhTruocXoa(null, $"sai shop — không xoá (dòng \"{NhanShop(dong)}\" id {dong.ShopId} mở ra shop {cuoi.ShopId} \"{cuoi.ShopName}\")", false);
+        }
+        var ly = cuoi.Ok ? $"shop_info chưa ổn định (lần cuối ra shop {cuoi.ShopId})" : cuoi.Loi ?? "không rõ lý do";
+        return new KetQuaXacMinhTruocXoa(null, $"không xác minh chắc được shop — không xoá ({ly})", false);
     }
 
     /// <summary>Sinh khoá điều khiển mới cho một lượt Quản lý SP (32 hex ngẫu nhiên an toàn mật mã) — tầng App gọi, Core không lộ <c>ProductManExtension</c>.</summary>

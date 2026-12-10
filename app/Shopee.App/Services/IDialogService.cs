@@ -9,8 +9,8 @@ public enum DialogIcon { None, Info, Warning, Error, Question }
 /// </summary>
 public interface IDialogService
 {
-    /// <summary>Hộp Có/Không. true = Có.</summary>
-    Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question);
+    /// <summary>Hộp Có/Không. true = Có. <paramref name="macDinhKhong"/> = true (việc PHÁ HUỶ, không hoàn tác): nút "Không" là nút mặc định — Enter / Esc đều là Không, chỉ bấm chuột / Tab+Space mới là Có.</summary>
+    Task<bool> ConfirmAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Question, bool macDinhKhong = false);
 
     /// <summary>Hộp OK, đợi người dùng đóng.</summary>
     Task InfoAsync(string text, string caption = "", DialogIcon icon = DialogIcon.Info);

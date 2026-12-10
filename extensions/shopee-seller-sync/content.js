@@ -686,6 +686,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     if (!r || typeof r !== "object" || typeof r.quiet !== "boolean") return null;   // CHỈ khuôn thành công { quiet: boolean } mới xác định được; {kind:"bad"} / {ok:true} / thiếu trường… ⇒ null
     if (r.quiet === true && typeof r.queued === "number" && r.queued > 0) lastQueued = r.queued;   // cảnh báo hàng đợi hiện ngay cả khi im lặng chưa kiểm Hub
     deleteCheckNow = r.quiet === true && r.deleteCheck === true;   // cờ riêng cho cửa sổ xem — xem autoDeleteCheckAllowed
+    deleteDraftsNow = r.quiet === true && r.deleteCheck === true && r.deleteDrafts === true;   // chỉ cửa sổ xem mở RIÊNG cho lượt Xoá bản nháp (app-drive.js canDelete)
     appDriveKeyNow = r.quiet === true && r.deleteCheck === true && typeof r.appDriveKey === "string" && r.appDriveKey !== "" ? r.appDriveKey : null;   // khoá "Quản lý SP" — chỉ cửa sổ xem của app (xem app-drive.js)
     return r.quiet === true;
   };
@@ -695,6 +696,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   let deleteCheckNow = false;
   /** Khoá để app Suite điều khiển trang này qua window.postMessage ("Quản lý SP", app-drive.js): chỉ có ở cửa sổ xem của app; null = không nhận lệnh nào. */
   let appDriveKeyNow = null;
+  let deleteDraftsNow = false;
   const quietReady = loadQuiet().then((q) => { quietNow = q; try { render(); } catch (_) { /* nút nổi chưa dựng */ } return q; });
 
   /** Khoá "shop" của URL cho giới hạn tự hỏi: `cnsc_shop_id` nếu có, không thì "?" (trang trong shop nhưng URL không mang id — tài khoản đăng nhập thẳng một shop). Trang chọn shop → "picker". */
@@ -1773,6 +1775,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   globalThis.__shopeeSellerAppDrive?.create({
     win: globalThis,
     getKey: async () => { await quietReady; return appDriveKeyNow; },
+    canDelete: async () => { await quietReady; return deleteDraftsNow === true && appDriveKeyNow !== null; },
     storage: {
       get: (k) => { try { return globalThis.sessionStorage?.getItem(k) ?? null; } catch (_) { return null; } },
       set: (k, v) => { try { globalThis.sessionStorage?.setItem(k, v); } catch (_) { /* bỏ */ } },

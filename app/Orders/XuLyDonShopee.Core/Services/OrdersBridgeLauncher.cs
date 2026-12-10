@@ -18,7 +18,7 @@ internal static class OrdersBridgeLauncher
     /// <param name="lan">Làn cầu nối (null = <see cref="LanCauNoi.Chinh"/>): quyết định thư mục tạm, cổng vá vào bản chép và
     /// dấu giết trình duyệt. Làn Xem chạy song song với check đơn nên KHÔNG được dọn/giết thứ của làn Chính.</param>
     public static System.Diagnostics.Process? Launch(string userDataDir, string startUrl,
-        Action<string>? log = null, HubExtensionConfig? hub = null, bool napProductMan = false, LanCauNoi? lan = null, string? appDriveKey = null)
+        Action<string>? log = null, HubExtensionConfig? hub = null, bool napProductMan = false, LanCauNoi? lan = null, string? appDriveKey = null, bool deleteDrafts = false)
     {
         lan ??= LanCauNoi.Chinh;
         var srcExt = BraveLaunchArgs.ResolveOrdersBridgeExtension()
@@ -34,7 +34,7 @@ internal static class OrdersBridgeLauncher
         // Vòng check đơn / mở lại giữa vòng / lát cắt KM-Combo-Flash / "Chạy thử" đều truyền false: Brave do app lái, không có người dùng tự thao tác.
         // Thiếu/lỗi thì bỏ qua êm, KHÔNG làm hỏng check đơn. Đứng SAU shopee-orders.
         var duongDanExt = ChuanBiExtension(srcExt, napProductMan, hub, log, napProductMan ? BraveLaunchArgs.ResolveProductManExtension() : null,
-            lan: lan, appDriveKey: appDriveKey);
+            lan: lan, appDriveKey: appDriveKey, deleteDrafts: deleteDrafts);
 
         // Kill MỌI trình duyệt của cầu nối (theo hồ sơ HOẶC đang nạp 'shopee-orders') + POLL tới khi chết hẳn, rồi
         // xóa session-restore + khóa Singleton TRƯỚC khi mở bản sạch: chống "single-instance handoff" vào tiến trình
@@ -51,7 +51,7 @@ internal static class OrdersBridgeLauncher
     /// </summary>
     /// <param name="gocTam">Thư mục tạm gốc (mặc định <c>%TEMP%</c>) — chỉ test truyền để khỏi dọn nhầm bản chép đang dùng thật.</param>
     internal static List<string> ChuanBiExtension(string srcOrders, bool napProductMan, HubExtensionConfig? hub, Action<string>? log,
-        string? srcProductMan, string? gocTam = null, LanCauNoi? lan = null, string? appDriveKey = null)
+        string? srcProductMan, string? gocTam = null, LanCauNoi? lan = null, string? appDriveKey = null, bool deleteDrafts = false)
     {
         lan ??= LanCauNoi.Chinh;
         var ds = new List<string> { PrepareFreshExtensionCopy(srcOrders, gocTam, lan) };
@@ -65,7 +65,8 @@ internal static class OrdersBridgeLauncher
 
         var productMan = ProductManExtension.ChepBanMoi(srcProductMan, hub, log, gocTam, lan.GocTamProductMan,
             deleteCheck: lan == LanCauNoi.Xem,
-            appDriveKey: lan == LanCauNoi.Xem ? appDriveKey : null);   // khoá "Quản lý SP" CHỈ làn Xem; // cờ tự hỏi yêu cầu xoá CHỈ cho cửa sổ xem; làn Chính (nếu có nạp Product Man) vẫn im lặng hoàn toàn
+            appDriveKey: lan == LanCauNoi.Xem ? appDriveKey : null,
+            deleteDrafts: lan == LanCauNoi.Xem && deleteDrafts);   // cờ XOÁ bản nháp CHỈ khi cửa sổ xem này mở RIÊNG cho lượt Xoá bản nháp;   // khoá "Quản lý SP" CHỈ làn Xem; // cờ tự hỏi yêu cầu xoá CHỈ cho cửa sổ xem; làn Chính (nếu có nạp Product Man) vẫn im lặng hoàn toàn
         if (productMan is not null)
         {
             ds.Add(productMan);

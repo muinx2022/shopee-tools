@@ -40,7 +40,13 @@ public partial class AccountsViewModel
     internal string? MoFormTuDong(long accountId)
     {
         var acc = _services.Accounts.GetById(accountId);
-        var email = acc?.Email ?? EditEmail;
+        if (acc is null)
+        {
+            // Tài khoản đã chọn ở ô chọn không còn (bị xoá sau khi chọn): TỪ CHỐI rõ ràng, không rơi về EditEmail (tài khoản đang gõ dở bên màn Tài khoản).
+            BusyStatus = KhongConTaiKhoan;
+            return KhongConTaiKhoan;
+        }
+        var email = acc.Email;
 
         if (_quanLySpVm is { DangChay: true } dangChay)
         {
@@ -54,7 +60,7 @@ public partial class AccountsViewModel
             return null;
         }
 
-        if (VaoThangBanHang.CauChanTinhNang(acc?.KieuDangNhap ?? KieuDangNhap.Subaccount, "Tự động Product Man") is { } cauChan)
+        if (VaoThangBanHang.CauChanTinhNang(acc.KieuDangNhap, "Tự động Product Man") is { } cauChan)
         {
             _services.Log.Append(email, cauChan);
             BusyStatus = cauChan;
@@ -70,6 +76,9 @@ public partial class AccountsViewModel
         return null;
     }
 
+    /// <summary>Câu từ chối khi tài khoản chọn ở ô ribbon không còn trong danh sách.</summary>
+    internal const string KhongConTaiKhoan = "Tài khoản đã chọn không còn trong danh sách (đã bị xoá?) — chọn lại tài khoản ở ô chọn rồi bấm lại.";
+
     /// <summary>Danh sách tài khoản đã lưu cho ô chọn của ribbon Product Man: (id, tên đăng nhập), theo thứ tự lưu.</summary>
     public IReadOnlyList<(long Id, string Name)> TaiKhoanChoTuDong()
         => _services.Accounts.GetAll().Select(a => (a.Id, a.Email)).ToList();
@@ -84,7 +93,7 @@ public partial class AccountsViewModel
     /// Đường vào của ribbon Product Man: mở cửa sổ tiến độ + chạy MỘT việc tự động cho tài khoản. Một lượt một lúc: đang có lượt ⇒ không chạy, trả câu lý do. <paramref name="ct"/> huỷ ⇒ đường Dừng sẵn có.
     /// Trả (đã chạy?, câu tổng kết / lý do).
     /// </summary>
-    public async Task<(bool DaChay, string Cau)> ChayTuDongAsync(long accountId, ViecQuanLySp viec, CancellationToken ct = default)
+    public async Task<(bool DaChay, string Cau)> ChayTuDongAsync(long accountId, ViecQuanLySp viec, CancellationToken ct = default, Action<string>? tienDo = null)
     {
         if (_quanLySpVm is { DangChay: true } dang)
         {
@@ -98,7 +107,10 @@ public partial class AccountsViewModel
         if (loi is not null) { return (false, loi); }
 
         using var dangKy = ct.Register(DungQuanLySp);
-        var tongKet = await ChayQuanLySpAsync(accountId, viec);
+        _tienDoTuDong = tienDo;
+        string? tongKet;
+        try { tongKet = await ChayQuanLySpAsync(accountId, viec); }
+        finally { _tienDoTuDong = null; }
         return (true, tongKet ?? string.Empty);
     }
 
@@ -115,6 +127,12 @@ public partial class AccountsViewModel
         HuyQuanLySp();
         DongCuaSoHoSoXem();
     }
+
+    /// <summary>Nơi nhận câu tiến độ THẬT của lượt đang chạy (ribbon Product Man); null = không ai nghe.</summary>
+    private Action<string>? _tienDoTuDong;
+
+    /// <summary>PURE — một câu tiến độ ngắn cho ribbon từ <see cref="TienDoQuanLySp"/>.</summary>
+    internal static string ChuTienDoTuDong(TienDoQuanLySp p) => $"[{p.ShopSo}/{p.TongShop}] {p.ShopName}: {p.Text}";
 
     /// <summary>Token riêng của lượt Quản lý SP đang chạy (kể cả lúc còn CHỜ lượt xem cũ thoát — chưa có khung xem nào mang token). Null = không có lượt.</summary>
     private CancellationTokenSource? _quanLySpCts;
@@ -154,12 +172,19 @@ public partial class AccountsViewModel
         }
 
         var acc = _services.Accounts.GetById(accountId);
-        var email = acc?.Email ?? EditEmail;
+        if (acc is null)
+        {
+            BusyStatus = KhongConTaiKhoan;
+            return KhongConTaiKhoan;
+        }
+        var email = acc.Email;
         var ten = viec.TenViec();
         vm.BatDau(viec, _services.Results.GetShops(accountId).Count);
         _services.Log.Append(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.");
 
         string? cauCuoi = null;
+        var moChoXoaNhap = false;       // đã gọi khung xem cho lượt Xoá bản nháp (cửa sổ sinh ra mang cờ xoá ⇒ phải đóng khi xong)
+        var khungDangBan = false;       // khung từ chối vì lượt xem KHÁC đang chạy / không có tài khoản (cửa sổ đó không phải của ta ⇒ không đóng)
         using var cts = new CancellationTokenSource();
         _quanLySpCts = cts;
         _quanLySpAccountId = accountId;
@@ -184,18 +209,25 @@ public partial class AccountsViewModel
 
             var khoa = OrdersBridgeSession.SinhKhoaDieuKhien();
             KetCucLatCat? ketCuc = null;
+            moChoXoaNhap = viec == ViecQuanLySp.XoaNhap;
             await MoTrenHoSoXemAsync(
                 tenViec: $"Tự động Product Man — {ten}",
                 cauBatDau: $"[Tự động Product Man] {ten}: mở list shop trên hồ sơ riêng cho xem (song song với check đơn, không dừng gì) rồi chạy từng shop.",
                 trangThaiBatDau: $"Tự động Product Man — {ten}: đang mở list shop trên hồ sơ riêng...",
                 than: async (phien, login, ctKhung) =>
                 {
+                    // Cửa sổ xem này được mở RIÊNG cho lượt Xoá bản nháp (launcher ghi cờ deleteDrafts): đánh dấu để không dùng lại cho việc khác + để đóng khi xong.
+                    _xemChoXoaNhap = viec == ViecQuanLySp.XoaNhap;
                     // Token của khung xem (đóng cửa sổ / Dừng của khung) VÀ token riêng của lượt Quản lý SP (mọi nút Dừng).
                     using var lienKet = CancellationTokenSource.CreateLinkedTokenSource(ctKhung, cts.Token);
                     var ct = lienKet.Token;
                     ct.ThrowIfCancellationRequested();   // Dừng đúng lúc khung đang dựng: không phóng Brave
                     var kq = await ThanQuanLySp(phien, login, viec, khoa,
-                        vm.CapNhatTienDo,
+                        p =>
+                        {
+                            vm.CapNhatTienDo(p);
+                            try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
+                        },
                         mot =>
                         {
                             vm.GhiKetQuaShop(viec, mot);
@@ -209,6 +241,7 @@ public partial class AccountsViewModel
                 accountIdChiDinh: accountId,
                 baoKetCuc: k => ketCuc = k);
 
+            khungDangBan = ketCuc?.Kieu is KieuKetCucLatCat.DangBan or KieuKetCucLatCat.KhongCoTaiKhoan or KieuKetCucLatCat.BiChanTinhNang;
             cauCuoi ??= ketCuc?.Kieu switch
             {
                 KieuKetCucLatCat.BiHuy => $"Đã dừng {ten}.",
@@ -224,6 +257,11 @@ public partial class AccountsViewModel
         }
         finally
         {
+            // XOÁ BẢN NHÁP xong (thành công / lỗi / dừng): ĐÓNG cửa sổ xem — cửa sổ mang quyền xoá không được nằm lại cho người dùng duyệt tay hay cho "Mở list shop" dùng lại. Lượt kế mở cửa sổ mới (không cờ).
+            if (moChoXoaNhap && !khungDangBan)
+            {
+                try { DongCuaSoHoSoXem(); } catch { /* đóng là best-effort */ }
+            }
             if (ReferenceEquals(_quanLySpCts, cts)) { _quanLySpCts = null; _quanLySpAccountId = null; }
             vm.KetThuc(cauCuoi);
         }

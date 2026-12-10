@@ -4,6 +4,7 @@ using XuLyDonShopee.App.Services;
 using XuLyDonShopee.App.ViewModels;
 using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
+using static XuLyDonShopee.App.ViewModels.AccountsViewModel;
 
 namespace XuLyDonShopee.Tests;
 
@@ -294,8 +295,10 @@ public class QuanLySpViewModelTests
         Assert.StartsWith("Xoá bản nháp xong 1/1 shop", cau);
         Assert.Equal(0, rig.SoLanXinKhoa);                            // không xin khoá xuyên máy, không dừng check đơn
         Assert.All(rig.Kho.Values, p => Assert.Equal(0, p.StopCalls));
-        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);                       // hết lượt: list shop ở lại như "Mở list shop"
-        Assert.True(cuaSoMoi.Song);
+        // M-a: XOÁ BẢN NHÁP xong ⇒ cửa sổ xem (mang cờ xoá) bị ĐÓNG, không nằm lại (khác Đồng bộ / Gắn video — cửa sổ ở lại).
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.False(rig.Vm.CuaSoXemChoXoaNhap);
+        Assert.True(await DoiAsync(() => !cuaSoMoi.Song));
         Assert.Equal("Xoá bản nháp", Assert.Single(rig.DaHien.Distinct()).KetQua.Single().Viec);
     }
 
@@ -708,5 +711,228 @@ public class QuanLySpViewModelTests
         Assert.Equal("Shop 3/12 · Shop X · đang gắn", vm.TrangThai);
         vm.KetThuc("xong");
         Assert.False(vm.DungCommand.CanExecute(null));
+    }
+
+    // ═════════════ Vòng sửa phản biện (2026-12-10): khoá xoá, đóng cửa sổ sau Xoá bản nháp, tài khoản không còn, kết cục Mở list shop ═════════════
+
+    private static async Task<bool> DoiAsync(Func<bool> dieuKien, int ms = 5000)
+    {
+        var han = DateTime.UtcNow.AddMilliseconds(ms);
+        while (DateTime.UtcNow < han) { if (dieuKien()) { return true; } await Task.Delay(20); }
+        return dieuKien();
+    }
+
+    private static void DatCoXoaNhap(AccountsViewModel vm, bool v)
+        => typeof(AccountsViewModel).GetField("_xemChoXoaNhap", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, v);
+
+    [Fact]
+    public async Task XoaNhap_CoCuaSoXoaChiTrongLuotXoa_DongBoVaMoListShopKhongCo()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var coLucThan = new List<(ViecQuanLySp, bool)>();
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        {
+            coLucThan.Add((viec, rig.Vm.CuaSoXemChoXoaNhap));
+            phien.Process = rig.TaoCuaSo().TienTrinh;
+            return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, null));
+        };
+
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.DongBo);
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.Video);
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.XoaNhap);
+
+        Assert.Equal(new[] { (ViecQuanLySp.DongBo, false), (ViecQuanLySp.Video, false), (ViecQuanLySp.XoaNhap, true) }, coLucThan.ToArray());
+        Assert.False(rig.Vm.CuaSoXemChoXoaNhap);
+        rig.RotMoListShop(rig.TaoCuaSo());
+        await rig.Vm.MoListShopChoTaiKhoanAsync(id);
+        Assert.False(rig.Vm.CuaSoXemChoXoaNhap);                      // Mở list shop không bao giờ mang cờ xoá
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
+    }
+
+    [Fact]
+    public async Task XoaNhap_LoiVaDung_CungDongCuaSoXem()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var cs = rig.TaoCuaSo();
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        {
+            phien.Process = cs.TienTrinh;
+            return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, "Không đọc được shop nào."));   // lỗi trước khi chạy shop nào
+        };
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.XoaNhap);
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.True(await DoiAsync(() => !cs.Song));
+
+        var cs2 = rig.TaoCuaSo();
+        var batDau = new TaskCompletionSource();
+        rig.Vm.ThanQuanLySp = async (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        {
+            phien.Process = cs2.TienTrinh;
+            batDau.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return null!;
+        };
+        using var huy = new CancellationTokenSource();
+        var chay = rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.XoaNhap, huy.Token);
+        await batDau.Task;
+        huy.Cancel();
+        await chay;
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.False(rig.Vm.CuaSoXemChoXoaNhap);
+        Assert.True(await DoiAsync(() => !cs2.Song));
+    }
+
+    [Fact]
+    public async Task XoaNhap_KhungDangBan_KhongDongCuaSoCuaLuotKhac()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        // Một lượt xem KHÁC (Mở list shop) đang kẹt và không chịu thoát ⇒ lượt xoá hết hạn chờ, không chạy: không được đóng gì của lượt kia.
+        var bat = new TaskCompletionSource();
+        var thoat = new TaskCompletionSource();
+        rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thoat.Task; return null!; };
+        var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        await bat.Task;
+        var cu = AccountsViewModel.HanChoLuotXemThoat;
+        AccountsViewModel.HanChoLuotXemThoat = TimeSpan.FromMilliseconds(150);
+        try
+        {
+            rig.RotQuanLySp();
+            var (_, cau) = await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.XoaNhap);
+            Assert.Contains("chưa thoát", cau);
+            Assert.Empty(rig.Viec);
+            Assert.True(rig.Vm.DangMoHoSoXem);                        // lượt cũ vẫn sống, không bị lượt xoá "đóng nhầm"
+        }
+        finally { AccountsViewModel.HanChoLuotXemThoat = cu; thoat.TrySetResult(); await luotCu; }
+    }
+
+    [Fact]
+    public async Task MoListShop_CuaSoCoCoXoa_KhongBaoGioDungLai_DongRoiMoMoiKhongCo()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var cuaSoCu = rig.TaoCuaSo();
+        rig.RotMoListShop(cuaSoCu);
+        await rig.Vm.MoListShopChoTaiKhoanAsync(id);
+        rig.TatSuKienThoatXem();
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
+
+        // Đối chứng: không cờ ⇒ bấm lại chỉ đưa cửa sổ cũ lên trước (không mở lại, không giết).
+        var (daMo0, cau0) = await rig.Vm.MoListShopChoTuDongAsync(id);
+        Assert.True(daMo0);
+        Assert.Contains("KHÔNG mở lại", cau0);
+        Assert.True(cuaSoCu.Song);
+
+        // Có cờ xoá (cửa sổ này được mở cho lượt Xoá bản nháp mà chưa kịp đóng): TỪ CHỐI dùng lại ⇒ đóng nó, mở cửa sổ MỚI không cờ.
+        DatCoXoaNhap(rig.Vm, true);
+        var cuaSoMoi = rig.TaoCuaSo();
+        rig.RotMoListShop(cuaSoMoi);
+        await rig.Vm.MoListShopChoTaiKhoanAsync(id);
+        Assert.True(await DoiAsync(() => !cuaSoCu.Song));
+        Assert.False(rig.Vm.CuaSoXemChoXoaNhap);
+        Assert.True(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.True(cuaSoMoi.Song);
+    }
+
+    [Fact]
+    public async Task L_d_TaiKhoanDaChonKhongConTrongDanhSach_TuChoiRoRang_KhongRoiVeEditEmail()
+    {
+        using var rig = new Rig();
+        var a = rig.ThemTaiKhoan("a@mail.com");
+        var b = rig.ThemTaiKhoan("b@mail.com");
+        rig.Chon(a);                                                // màn Tài khoản đang ở A (EditEmail = a@mail.com)
+        rig.Services.Accounts.Delete(b);                            // ribbon vẫn đang chọn B (đã bị xoá)
+        rig.RotQuanLySp();
+        var mo = new List<long?>();
+        rig.Vm.ThanMoListShop = (phien, login, ct) => { mo.Add(1); return Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, null)); };
+
+        Assert.Equal(AccountsViewModel.KhongConTaiKhoan, rig.Vm.MoFormTuDong(b));
+        var (daChay, cau) = await rig.Vm.ChayTuDongAsync(b, ViecQuanLySp.DongBo);
+        var (daMo, cauMo) = await rig.Vm.MoListShopChoTuDongAsync(b);
+
+        Assert.False(daChay);
+        Assert.Equal(AccountsViewModel.KhongConTaiKhoan, cau);
+        Assert.False(daMo);
+        Assert.Contains("không còn trong danh sách", cauMo);
+        Assert.Empty(rig.Viec);
+        Assert.Empty(mo);                                           // không phóng gì
+        Assert.False(rig.Vm.CuaSoHoSoXemDangMo);
+        Assert.Empty(rig.DaHien);
+    }
+
+    [Fact]
+    public void L_c_AnhXaKetCucMoListShop_DangBanKhongPhaiDaMo_ConLaiDungNghia()
+    {
+        var map = (KieuKetCucLatCat k, string? t) => AccountsViewModel.AnhXaKetCucMoListShop(new AccountsViewModel.KetCucLatCat(k, t), "BUSY");
+        var dangBan = map(KieuKetCucLatCat.DangBan, "Tự động Product Man — Đồng bộ SP");
+        Assert.False(dangBan.DaMo);
+        Assert.Contains("Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)", dangBan.Cau);
+        Assert.DoesNotContain("BUSY", dangBan.Cau);
+        Assert.False(map(KieuKetCucLatCat.KhongCoTaiKhoan, "chưa chọn tài khoản").DaMo);
+        Assert.False(map(KieuKetCucLatCat.BiHuy, null).DaMo);
+        Assert.False(map(KieuKetCucLatCat.KhongMuonDuocHoSo, "máy khác giữ").DaMo);
+        var loi = map(KieuKetCucLatCat.Loi, "hỏng");
+        Assert.False(loi.DaMo);
+        Assert.Contains("hỏng", loi.Cau);
+        var xong = map(KieuKetCucLatCat.HoanTat, "ok");
+        Assert.True(xong.DaMo);
+        Assert.Equal("BUSY", xong.Cau);
+        Assert.True(AccountsViewModel.AnhXaKetCucMoListShop(null, null).DaMo);
+    }
+
+    [Fact]
+    public async Task L_c_MoListShopChoTuDong_LuotXemKhacDangChay_BaoDangBan_KhongPhaiDaMo()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var bat = new TaskCompletionSource();
+        var thoat = new TaskCompletionSource();
+        rig.Vm.ThanMoListShop = async (phien, login, ct) => { bat.TrySetResult(); await thoat.Task; return null!; };
+        var luotCu = rig.Vm.MoListShopCommand.ExecuteAsync(null);
+        await bat.Task;
+        try
+        {
+            var (daMo, cau) = await rig.Vm.MoListShopChoTuDongAsync(id);
+            Assert.False(daMo);
+            Assert.Contains("Cửa sổ xem đang bận", cau);
+        }
+        finally { thoat.TrySetResult(); await luotCu; }
+    }
+
+    [Fact]
+    public async Task TienDoThat_ChayTuDongChuyenCauTungShopChoNguoiGoi()
+    {
+        using var rig = new Rig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        rig.Vm.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, ct) =>
+        {
+            phien.Process = rig.TaoCuaSo().TienTrinh;
+            tienDo(new TienDoQuanLySp(2, 5, "Shop Hai", "Đang đọc SP"));
+            return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, null));
+        };
+        var nhan = new List<string>();
+
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.DongBo, CancellationToken.None, nhan.Add);
+
+        Assert.Equal(new[] { "[2/5] Shop Hai: Đang đọc SP" }, nhan.ToArray());
+    }
+
+    [Fact]
+    public void DanhSachTaiKhoanDoi_BanKhiTaiKhoanThemHoacXoa()
+    {
+        using var rig = new Rig();
+        var dem = 0;
+        rig.Vm.DanhSachTaiKhoanDoi += () => dem++;
+        rig.ThemTaiKhoan("a@mail.com");
+        rig.Services.RaiseAccountsChanged();
+        Assert.True(dem >= 1);
     }
 }

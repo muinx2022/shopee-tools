@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -270,5 +271,115 @@ public class RibbonTuDongTests
         Assert.Empty(trong.ListAccounts());
         Assert.False((await trong.RunAutoAsync(5, AutoJob.Sync, null)).Started);
         trong.CloseListShop();
+    }
+
+    // ═════════════ Vòng sửa phản biện (2026-12-10) ═════════════
+
+    private sealed class HopThoaiGia : Shopee.Suite.Services.IDialogService
+    {
+        public List<(string Text, string Caption, bool MacDinhKhong)> Hoi { get; } = [];
+        public Task<bool> ConfirmAsync(string text, string caption = "", Shopee.Suite.Services.DialogIcon icon = Shopee.Suite.Services.DialogIcon.Question, bool macDinhKhong = false)
+        {
+            Hoi.Add((text, caption, macDinhKhong));
+            return Task.FromResult(false);
+        }
+        public Task InfoAsync(string text, string caption = "", Shopee.Suite.Services.DialogIcon icon = Shopee.Suite.Services.DialogIcon.Info) => Task.CompletedTask;
+        public void Notify(string text, string caption = "", Shopee.Suite.Services.DialogIcon icon = Shopee.Suite.Services.DialogIcon.Info) { }
+    }
+
+    [Fact]
+    public async Task L_a_XacNhanXoaNhap_DiQuaHopThoaiVoiNutMacDinhLaKhong()
+    {
+        var cu = Dialogs.Service;
+        var gia = new HopThoaiGia();
+        Dialogs.Service = gia;
+        try
+        {
+            var a = new AutoGia();
+            var r = new AutoProductManRibbon(a, AutoProductManRibbon.HoiXacNhanPhaHuy);
+            await r.XoaNhapCommand.ExecuteAsync(null);
+            var hoi = Assert.Single(gia.Hoi);
+            Assert.True(hoi.MacDinhKhong, "hộp xác nhận xoá bản nháp phải mặc định 'Không' (Enter không đồng ý)");
+            Assert.Equal("Xoá bản nháp", hoi.Caption);
+            Assert.Empty(a.Chay);                                  // hộp trả false (Không) ⇒ không chạy gì
+        }
+        finally { Dialogs.Service = cu; }
+    }
+
+    [Fact]
+    public void L_a_ShellDungHoiXacNhanPhaHuy_VaDialogsKhacKhongDoiMacDinh()
+    {
+        var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
+        Assert.Contains("xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy", shell);
+        var dlg = File.ReadAllText(NguonApp("Services", "IDialogService.cs"));
+        Assert.Contains("bool macDinhKhong = false", dlg);         // mặc định false: các hộp xác nhận khác giữ nguyên "Có" là mặc định
+        var msg = File.ReadAllText(NguonApp("MessageDialog.xaml.cs"));
+        Assert.Contains("isDefault: macDinhKhong, isCancel: true", msg);
+        Assert.Contains("isDefault: !macDinhKhong", msg);
+    }
+
+    private static string NguonApp(params string[] phan)
+    {
+        var d = AppContext.BaseDirectory;
+        while (d is not null && !File.Exists(Path.Combine(d, "ShopeeTools.sln"))) d = Path.GetDirectoryName(d);
+        return Path.Combine(new[] { d!, "app", "Shopee.App" }.Concat(phan).ToArray());
+    }
+
+    [Fact]
+    public async Task L_b_DangChayTuDong_LaLyDoHoanCapNhatTuXa_XongThiHetChan()
+    {
+        Assert.Null(AutoProductManRibbon.LyDoHoanCapNhat(false));
+        Assert.Contains("Product Man đang chạy tự động", AutoProductManRibbon.LyDoHoanCapNhat(true));
+
+        var (r, a, _, _) = Dung();
+        a.Cho = new TaskCompletionSource<AutoRunResult>();
+        var chay = r.DongBoCommand.ExecuteAsync(null);
+        Assert.Contains("đang chạy tự động", AutoProductManRibbon.LyDoHoanCapNhat(r.DangChay));
+        a.Cho.SetResult(new AutoRunResult(true, "xong"));
+        await chay;
+        Assert.Null(AutoProductManRibbon.LyDoHoanCapNhat(r.DangChay));
+    }
+
+    [Fact]
+    public void L_b_GopLyDoHoanCapNhat_ThuTuUuTien_VaShellNoiVaoUpdateGate()
+    {
+        Assert.Equal("pm", ShellViewModel.GopLyDoHoanCapNhat("pm", "auto", "hv"));
+        Assert.Equal("auto", ShellViewModel.GopLyDoHoanCapNhat(null, "auto", "hv"));
+        Assert.Equal("hv", ShellViewModel.GopLyDoHoanCapNhat(null, null, "hv"));
+        Assert.Null(ShellViewModel.GopLyDoHoanCapNhat(null, null, null));
+        var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
+        Assert.Contains("UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay) : null, Harvest!.UpdateBlockReason);", shell);
+    }
+
+    [Fact]
+    public void L_d_TaiKhoanDaChonBiXoa_LamMoiBoChon_NutViecTat_VaShellNgheDanhSachDoi()
+    {
+        var (r, a, _, _) = Dung();
+        r.TaiKhoan.Selected = r.TaiKhoan.Options[0];               // chọn tài khoản 1
+        Assert.True(r.DongBoCommand.CanExecute(null));
+        a.Acc.RemoveAll(x => x.Id == 1);                           // tài khoản 1 bị xoá bên check đơn
+        a.Mac = null;
+
+        r.LamMoiTaiKhoan();
+
+        Assert.Null(r.TaiKhoan.SelectedValue);
+        Assert.False(r.DongBoCommand.CanExecute(null));
+        Assert.False(r.XoaNhapCommand.CanExecute(null));
+        Assert.False(r.MoListShopCommand.CanExecute(null));
+        var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
+        Assert.Contains("ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () => _autoRibbon?.LamMoiTaiKhoan();", shell);
+    }
+
+    [Fact]
+    public async Task MoListShopChuaMo_BaoLyDoRaNguoiDung_KhongGiaVoDaMo()
+    {
+        // Hook trả Started=false (vd cửa sổ xem đang bận): ribbon báo đúng câu lý do, không coi là đã mở.
+        var a = new AutoGia { Cho = new TaskCompletionSource<AutoRunResult>() };
+        var bao = new List<string>();
+        var r = new AutoProductManRibbon(a, (_, _) => Task.FromResult(true), null, bao.Add);
+        a.Cho.SetResult(new AutoRunResult(false, "Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)"));
+        await r.MoListShopCommand.ExecuteAsync(null);
+        Assert.Equal(["Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)"], bao);
+        Assert.Equal("Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)", r.TrangThai);
     }
 }

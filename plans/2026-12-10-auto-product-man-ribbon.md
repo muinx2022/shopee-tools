@@ -91,3 +91,21 @@ Số test (trước → sau): Shopee.Suite.Tests 175+1 đỏ → 188 pass + 1 đ
 Đỏ trong XuLyDonShopee: `MoListShopTests.PhienRoiLoi_NhaKhoaTRUOC…` (cũ, access denied Temp\profiles); `FlashGoiKheNghiTests.CoNhuong_DuocRESET…` (test quét mã nguồn đòi `
 `, tệp Phien.cs là LF cả ở HEAD — không do thay đổi này); `HoiPhucPickerKhiDutCauNoiTests.ChoNoiLai_DangNoi…` (chập chờn, chạy riêng xanh).
 `UpdateBlockReason_…` đỏ (ProductMan): `module.Tab.Main.Settings.KiotKey = ...` không còn đặt `HasUserEdits` — chưa xác minh có sẵn từ trước hay không (không sửa file nguồn liên quan).
+
+### Vòng sửa phản biện (2026-12-10, sau commit db96e98)
+
+**M-a — xoá bản nháp không được "mở" sẵn / không để khoá nằm lại.** (1) Cờ `deleteDrafts: true` trong `app-config.json` của bản chép Product Man, CHỈ ghi khi launcher làn Xem được xin cho lượt Xoá bản nháp
+(`OrdersBridgeSession.ChayQuanLySpMoiShopAsync` đặt `_choPhepXoaNhap = viec == XoaNhap` → `Launch(..., deleteDrafts)` → `ChuanBiExtension` → `ChepBanMoi` → `DungNoiDungCauHinh`; làn Chính / không khoá / việc khác ⇒ byte y hệt bản cũ).
+`app-config.js` thêm `isDeleteDrafts()` (cần quietAuto + deleteCheck + khoá + cờ), `background.js` trả `deleteDrafts` trong `SELLER_APP_MODE`, `content.js` đưa vào `canDelete` của `app-drive.js`; `deleteDraftsStart` bị từ chối (`delete-not-enabled`) khi thiếu cờ.
+(2) `AccountsViewModel.ChayQuanLySpAsync`: lượt XoaNhap đánh dấu `_xemChoXoaNhap` và ĐÓNG cửa sổ xem ở `finally` (thành công / lỗi / dừng; không đóng khi khung từ chối vì lượt xem khác đang bận); đường "Mở list shop → đưa lên trước" từ chối dùng lại cửa sổ có cờ
+(`!_xemChoXoaNhap` → đóng + mở mới không cờ); `DongCuaSoHoSoXemCu` luôn xoá cờ. (3) `deleteDraftsStart` mang `shopId` và app-drive.js đối chiếu với `cnsc_shop_id` của tab (thiếu / lệch ⇒ `shop-mismatch`, không đọc, không xoá); `flow-seller-app.js` chuyển `shopId` vào lệnh start và BẮT BUỘC có + khớp ping cho việc xoá (thiếu ping.shopId cũng từ chối).
+
+**M-b — xác minh shop trước khi xoá.** `OrdersBridgeSession.QuanLySp.cs`: với XoaNhap, sau `MoChiTietShopAsync` đọc `shop_info` lặp (`XacMinhShopTruocXoaAsync`, nhịp `TuyChonXacMinh` như "Mở shop") và đối chiếu thuần `DoiChieuShopTruocXoa`:
+hai lần đọc liên tiếp cùng shop S; rowKey dòng picker = S ⇒ đúng; rowKey ≠ S (mốc "rowKey ↔ cnsc_shop_id chưa đo thật") nhưng TÊN shop_info = tên dòng picker (sau mốc chờ) ⇒ đúng, lệnh mang S; còn lại ⇒ ghi shop lỗi "sai shop — không xoá…", đóng tab về picker, sang shop kế.
+Lệnh `sellerApp` của XoaNhap mang `shopId` đã xác minh; extension + app-drive.js đối chiếu hai lần nữa với `cnsc_shop_id`. Nếu rowKey thật sự khác `cnsc_shop_id` thì lệnh fail an toàn (không xoá), chưa đo ngoài thực tế.
+
+**L-a** hộp xác nhận xoá nháp mặc định "Không": `IDialogService/Dialogs.ConfirmAsync(..., macDinhKhong)` + `MessageDialog` ("Không" là IsDefault + IsCancel + focus; "Có" không còn Enter); hộp khác không đổi. Ribbon dùng `AutoProductManRibbon.HoiXacNhanPhaHuy`.
+**L-b** `UpdateGate.RemoteBlocker` = `GopLyDoHoanCapNhat(ProductMan, AutoProductManRibbon.LyDoHoanCapNhat(DangChay), Harvest)` — Hub đẩy cập nhật lúc đang chạy tự động ⇒ hoãn.
+**L-c** `AccountsViewModel.MoListShopChoTuDongAsync` + `AnhXaKetCucMoListShop`: hook Mở list shop nhận `baoKetCuc`, DangBan / KhongCoTaiKhoan / huỷ / lỗi ⇒ `Started=false` + câu đúng (không đọc `BusyStatus` của lượt khác).
+**L-d** `MoFormTuDong` / `ChayQuanLySpAsync` / `MoTrenHoSoXemAsync(accountIdChiDinh)` từ chối rõ ràng khi `GetById` null (không rơi về `EditEmail`); ô chọn ribbon tự làm mới qua sự kiện mới `AccountsViewModel.DanhSachTaiKhoanDoi` (Shell nghe) ngoài lúc mở tab.
+**Nhỏ** `onProgress` của `AutoHooks.Run` nay nhận tiến độ THẬT từng shop (`ChayTuDongAsync(..., tienDo)` → `[i/n] Tên shop: chữ`), câu tổng kết vẫn qua `AutoRunResult`.

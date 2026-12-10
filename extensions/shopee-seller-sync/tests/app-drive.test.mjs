@@ -26,6 +26,19 @@ assert.equal(FILE_XEM, '{"source":"orders-app","quietAuto":true,"deleteCheck":tr
 
 // ───────────────────────────── app-config.js ─────────────────────────────
 
+test("deleteDrafts (app-config): cờ chỉ có nghĩa khi CÙNG im lặng + deleteCheck + có khoá; không cờ / sai kiểu ⇒ false; hình dạng kết quả cũ không đổi khi không có cờ", async () => {
+  const base = { source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY };
+  const f = (o) => JSON.stringify({ ...base, ...o });
+  assert.equal(await cfgOf(f({ deleteDrafts: true })).isDeleteDrafts(), true);
+  assert.equal(parseAppConfig(f({ deleteDrafts: true })).deleteDrafts, true);
+  for (const v of ["true", 1, "yes", null, false, [], {}]) assert.equal(await cfgOf(f({ deleteDrafts: v })).isDeleteDrafts(), false, JSON.stringify(v));
+  assert.equal("deleteDrafts" in parseAppConfig(FILE_XEM), false);
+  assert.equal(await cfgOf(FILE_XEM).isDeleteDrafts(), false);                                    // cửa sổ xem thường (Mở list shop / Đồng bộ / Gắn video): KHÔNG xoá được
+  for (const o of [{ quietAuto: false }, { deleteCheck: false }, { appDriveKey: undefined }]) assert.equal(await cfgOf(f({ deleteDrafts: true, ...o })).isDeleteDrafts(), false, JSON.stringify(o));
+  assert.equal(await cfgOf(null).isDeleteDrafts(), false);
+  assert.equal(JSON.stringify(await cfgOf(f({ deleteDrafts: true })).info()).includes(KEY), false);
+});
+
 test("parseAppConfig: appDriveKey chỉ nhận chuỗi 16–128 ký tự [0-9a-f]; sai dạng ⇒ không có khoá; kết quả cũ không đổi hình dạng khi không có khoá", () => {
   assert.equal(parseAppConfig(FILE_XEM).appDriveKey, KEY);
   for (const bad of ["", "abc", "ZZZZZZZZZZZZZZZZZZZZ", "0123456789ABCDEF0123456789ABCDEF", "g".repeat(32), "a".repeat(129), 5, true, null, ["a".repeat(32)]]) {
@@ -50,7 +63,8 @@ test("background.js: SELLER_APP_MODE chỉ trả appDriveKey khi im lặng + del
   const bg = read("background.js");
   const mode = bg.slice(bg.indexOf('case "SELLER_APP_MODE"'), bg.indexOf('case "HUB_TEST"'));
   assert.ok(mode.includes("const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;"));
-  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey };"));
+  assert.ok(mode.includes("return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts };"));
+  assert.ok(mode.includes("const deleteDrafts = appDriveKey ? await appConfig.isDeleteDrafts() : false;"));
 });
 
 // ───────────────────────────── app-drive.js (đơn vị) ─────────────────────────────
@@ -73,7 +87,7 @@ const dungWin = () => {
 };
 const memStore = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); }, m }; };
 
-const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(), now } = {}) => {
+const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(), now, canDelete = true } = {}) => {
   const calls = [];
   const o = {
     url: () => "https://banhang.shopee.vn/portal/product/list/live/all?cnsc_shop_id=777",
@@ -93,7 +107,7 @@ const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(),
     deleteGet: () => ({ running: true, progress: "Đang xoá lô 2/5" }),
     ...ops,
   };
-  const drive = Drive.create({ win, getKey: async () => key, ops: o, storage, ...(now ? { now } : {}) });
+  const drive = Drive.create({ win, getKey: async () => key, canDelete: async () => canDelete, ops: o, storage, ...(now ? { now } : {}) });
   return { drive, win, calls, storage, ops: o };
 };
 const lenh = (cmd, extra = {}) => ({ __ssApp: true, id: "r" + Math.random().toString(36).slice(2), khoa: KEY, cmd, ...extra });
@@ -305,7 +319,19 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
   const ban = async (data) => { for (const f of state.msgListeners) f({ data, source: g }); await settle(); };
   return { state, ban };
 };
-const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey() }; };
+const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey(), deleteDrafts: await c.isDeleteDrafts() }; };
+
+test("content.js: deleteDraftsStart chỉ chạy khi file cấu hình có cờ deleteDrafts VÀ shopId khớp tab; cửa sổ xem thường (FILE_XEM) từ chối", async () => {
+  const FILE_XOA = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteDrafts: true });
+  const thuong = loadContent({ mode: modeFile(FILE_XEM) });
+  await settle();
+  await thuong.ban({ __ssApp: true, id: "d0", khoa: KEY, cmd: "deleteDraftsStart", shopId: "7" });
+  assert.deepEqual([plain(thuong.state.posted.at(-1)?.m).ok, plain(thuong.state.posted.at(-1)?.m).reason], [false, "delete-not-enabled"]);
+  const xoa = loadContent({ mode: modeFile(FILE_XOA) });
+  await settle();
+  await xoa.ban({ __ssApp: true, id: "d1", khoa: KEY, cmd: "deleteDraftsStart", shopId: "8" });
+  assert.equal(plain(xoa.state.posted.at(-1)?.m).reason, "shop-mismatch");
+});
 
 test("content.js (cửa sổ xem có khoá): ping + syncStart chạy Đồng bộ SP THẬT (đọc SP → đẩy Hub 1 lần), syncStatus báo xong; tin sai khoá không làm gì", async () => {
   const c = loadContent({ mode: modeFile(FILE_XEM) });
@@ -447,7 +473,7 @@ test("L2: cờ dừng-trước hết hạn sau 30 giây (videoStart muộn khôn
 
 // ───────────────────────────── Xoá bản nháp tự động (plan 2026-12-10) ─────────────────────────────
 
-const hoi = async (t, cmd) => { const m = lenh(cmd); await t.win.ban(m); return traLoi(t.win, m.id); };
+const hoi = async (t, cmd, extra) => { const m = lenh(cmd, cmd === "deleteDraftsStart" ? { shopId: "777", ...extra } : extra); await t.win.ban(m); return traLoi(t.win, m.id); };
 
 test("deleteDraftsStart: tái dùng prepareDelete + confirmDelete, tự xác nhận bằng CHÍNH số đếm + planId của kế hoạch (không ai gõ số); trả ngay started; status xong ⇒ success + số đếm", async () => {
   const t = dungDrive();
@@ -458,6 +484,37 @@ test("deleteDraftsStart: tái dùng prepareDelete + confirmDelete, tự xác nh�
   const r = await hoi(t, "deleteDraftsStatus");
   assert.deepEqual([r.done, r.running, r.success, r.nothing, r.count], [true, false, true, false, 42]);
   assert.match(r.text, /Đã xoá 42\/42/);
+});
+
+test("deleteDraftsStart: cửa sổ KHÔNG có cờ deleteDrafts (canDelete false / không khai) ⇒ từ chối delete-not-enabled, không đọc, không xoá gì", async () => {
+  const t = dungDrive({ canDelete: false });
+  const r = await hoi(t, "deleteDraftsStart");
+  assert.deepEqual([r.ok, r.reason], [false, "delete-not-enabled"]);
+  assert.deepEqual(t.calls, []);
+  assert.equal((await hoi(t, "deleteDraftsStatus")).done, false);
+  // create() không truyền canDelete ⇒ mặc định KHÔNG được xoá
+  const win = dungWin(); const calls = [];
+  Drive.create({ win, getKey: async () => KEY, storage: memStore(), ops: { url: () => "https://banhang.shopee.vn/x?cnsc_shop_id=777", text: () => "", prepareDelete: async () => { calls.push("prepareDelete"); return { ok: true }; } } });
+  const m = lenh("deleteDraftsStart", { shopId: "777" }); await win.ban(m);
+  assert.equal(traLoi(win, m.id).reason, "delete-not-enabled");
+  assert.deepEqual(calls, []);
+});
+
+test("deleteDraftsStart: thiếu shopId / shopId KHÁC shop của tab (cnsc_shop_id) / tab không có shop ⇒ từ chối shop-mismatch, không xoá gì", async () => {
+  for (const [ten, extra, ops] of [
+    ["thiếu shopId", { shopId: undefined }, {}],
+    ["shopId rỗng", { shopId: "" }, {}],
+    ["shopId không phải số", { shopId: "77a" }, {}],
+    ["lệch shop", { shopId: "778" }, {}],
+    ["tab không có cnsc_shop_id (trang chọn shop)", {}, { url: () => "https://banhang.shopee.vn/portal/product/list/live/all" }],
+  ]) {
+    const t = dungDrive({ ops });
+    const r = await hoi(t, "deleteDraftsStart", extra);
+    assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"], ten);
+    assert.deepEqual(t.calls, [], ten);
+  }
+  const khop = dungDrive();
+  assert.equal((await hoi(khop, "deleteDraftsStart", { shopId: 777 })).started, true);   // số cũng được, miễn khớp
 });
 
 test("deleteDraftsStart: shop KHÔNG có bản nháp ⇒ nothing (không gọi confirmDelete) với chữ 'không có bản nháp'", async () => {

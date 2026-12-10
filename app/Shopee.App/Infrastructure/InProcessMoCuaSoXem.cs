@@ -169,14 +169,14 @@ public sealed record AutoHooks(
         {
             ct.ThrowIfCancellationRequested();
             if (vm.DangChayTuDong) return new AutoRunResult(false, "Đang chạy một việc tự động — đợi xong hoặc bấm Dừng.");
-            await vm.MoListShopChoTaiKhoanAsync(id);
-            return new AutoRunResult(true, string.IsNullOrWhiteSpace(vm.BusyStatus) ? "Đã mở list shop." : vm.BusyStatus);
+            var (daMo, cau) = await vm.MoListShopChoTuDongAsync(id);   // kết cục THẬT của khung xem (DangBan / huỷ / lỗi ⇒ chưa mở), không đọc BusyStatus của lượt khác
+            return new AutoRunResult(daMo, cau);
         },
         Run: async (id, job, tienDo, ct) =>
         {
             ct.ThrowIfCancellationRequested();
-            var (daChay, cau) = await vm.ChayTuDongAsync(id, ViecCuaModule(job), ct);
-            try { tienDo?.Invoke(cau); } catch { /* tiến độ là phụ */ }
+            var (daChay, cau) = await vm.ChayTuDongAsync(id, ViecCuaModule(job), ct, tienDo);   // tiến độ THẬT từng shop (ChuTienDoTuDong); câu tổng kết trả qua AutoRunResult
+            if (!daChay) { try { tienDo?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
             return new AutoRunResult(daChay, cau);
         },
         CloseListShop: vm.DongListShop);

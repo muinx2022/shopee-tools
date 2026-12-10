@@ -32,7 +32,7 @@ export function parseAppConfig(text) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const hub = isHubConfigured(raw) ? { url: normalizeHubUrl(raw.url), token: raw.token.trim(), source: APP_CONFIG_SOURCE } : null;
   const appDriveKey = typeof raw.appDriveKey === "string" && APP_DRIVE_KEY_RE.test(raw.appDriveKey) ? raw.appDriveKey : null;
-  return { hub, quietAuto: raw.quietAuto === true, deleteCheck: raw.deleteCheck === true, ...(appDriveKey ? { appDriveKey } : {}) };   // khoá CHỈ có mặt khi hợp lệ (kết quả cũ không đổi hình dạng)
+  return { hub, quietAuto: raw.quietAuto === true, deleteCheck: raw.deleteCheck === true, ...(appDriveKey ? { appDriveKey } : {}), ...(raw.deleteDrafts === true ? { deleteDrafts: true } : {}) };   // khoá CHỈ có mặt khi hợp lệ (kết quả cũ không đổi hình dạng)
 }
 
 /** Chọn cấu hình Hub dùng: storage đủ url + token → nó; không thì phần `hub` của app cấp; không có cả hai → như trước (storage dở dang hoặc {}). */
@@ -63,6 +63,8 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
   const isDeleteCheck = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true; };
   /** Khoá để app Suite điều khiển extension qua `window.postMessage` ("Quản lý SP"): CHỈ có khi cùng im lặng + deleteCheck (tức cửa sổ xem của app); mọi nơi khác → null. Không bao giờ ra `info()`. */
   const appDriveKey = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true ? (a.appDriveKey ?? null) : null; };
+  /** Cờ `deleteDrafts: true`: app CHỈ ghi cho cửa sổ xem mở RIÊNG cho một lượt "Xoá bản nháp" (app đã hỏi xác nhận). Chỉ có nghĩa khi cùng im lặng + deleteCheck + có khoá; thiếu một trong đó ⇒ false. Không có cờ ⇒ app-drive.js từ chối deleteDraftsStart. */
+  const isDeleteDrafts = async () => { const a = await loadApp(); return a?.quietAuto === true && a?.deleteCheck === true && !!a?.appDriveKey && a?.deleteDrafts === true; };
   const info = async () => {
     const cfg = await hubSettings();
     const quiet = await isQuiet();
@@ -70,7 +72,7 @@ export function createAppConfig({ readStored, readAppFile, log = () => {} }) {
     const out = { source, url: source === "none" ? null : normalizeHubUrl(cfg.url), quiet };
     return { ...out, text: describeHubSource(out) };
   };
-  return { hubSettings, isQuiet, isDeleteCheck, appDriveKey, info };
+  return { hubSettings, isQuiet, isDeleteCheck, appDriveKey, isDeleteDrafts, info };
 }
 
 /** Chữ hiện ở popup / trang Cài đặt: cấu hình Hub do app cấp (để người dùng khỏi tưởng chưa cấu hình) + chế độ im lặng. Không có gì đáng nói → "" (ẩn). */

@@ -86,7 +86,7 @@ export function chuTienDo(viec, r) {
  * HÀM CHẠY TRONG TRANG (executeScript, world ISOLATED) — phải TỰ CHỨA (được serialize độc lập). Bắn một tin cho Product Man và chờ câu trả lời cùng `id`; hết `hanMs` ⇒ `{ok:false, khongTraLoi:true}`.
  * Không đọc / ghi gì khác của trang.
  */
-export function pageGuiLenhSellerApp(khoa, cmd, hanMs) {
+export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId) {
   return new Promise((resolve) => {
     const id = "ssapp-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
     let xong = false;
@@ -104,14 +104,14 @@ export function pageGuiLenhSellerApp(khoa, cmd, hanMs) {
     };
     timer = setTimeout(() => ket({ ok: false, khongTraLoi: true }), hanMs);
     window.addEventListener("message", nghe);
-    window.postMessage({ __ssApp: true, id, khoa, cmd }, window.location.origin);
+    window.postMessage(shopId ? { __ssApp: true, id, khoa, cmd, shopId } : { __ssApp: true, id, khoa, cmd }, window.location.origin);
   });
 }
 
 /** Một lần bắn lệnh vào tab; mọi lỗi (tab đang chuyển trang, bị đóng, discard…) ⇒ null = "tạm thời không trả lời". */
-async function guiLenh(tabId, khoa, cmd, hanMs) {
+async function guiLenh(tabId, khoa, cmd, hanMs, shopId) {
   try {
-    const res = await chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: pageGuiLenhSellerApp, args: [khoa, cmd, hanMs] });
+    const res = await chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: pageGuiLenhSellerApp, args: shopId ? [khoa, cmd, hanMs, shopId] : [khoa, cmd, hanMs] });
     const r = res && res[0] ? res[0].result : null;
     if (!r || typeof r !== "object" || r.khongTraLoi === true) return null;
     return r;
@@ -182,6 +182,11 @@ export async function doSellerApp(cmd) {
       await ngu(HAN_SELLER_APP.nhipPingMs);
     }
     if (run.huy) return;
+    // XOÁ BẢN NHÁP là việc không hoàn tác: BẮT BUỘC có shopId đã xác minh phía app VÀ tab báo đúng shop đó (không "im lặng cho qua" khi tab không báo shop).
+    if (viec === "deleteDrafts" && (!shopYeuCau || !pong.shopId || String(pong.shopId) !== shopYeuCau)) {
+      await chot(false, !shopYeuCau ? "xoá bản nháp thiếu shopId đã xác minh — không xoá gì." : `sai shop — không xoá (tab ở shop ${pong.shopId || "không rõ"}, yêu cầu ${shopYeuCau}).`, "other");
+      return;
+    }
     if (shopYeuCau && pong.shopId && String(pong.shopId) !== shopYeuCau) {
       await chot(false, `tab đang ở shop ${pong.shopId}, KHÁC shop yêu cầu ${shopYeuCau} — không chạy gì.`, "other");
       return;
@@ -193,7 +198,7 @@ export async function doSellerApp(cmd) {
     let batDau = null;
     daGuiStart = true;
     for (let lan = 0; lan < 3 && !run.huy; lan++) {
-      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs);
+      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, viec === "deleteDrafts" ? shopYeuCau : null);
       soLanGuiStart++;
       if (r) { batDau = r; break; }
       await ngu(HAN_SELLER_APP.nhipPingMs);

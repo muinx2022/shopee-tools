@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Shopee.Suite.Services;
 using Shopee.Upload.Services;
 
 namespace Shopee.Suite.ViewModels;
@@ -168,6 +169,14 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         try { _cts?.Cancel(); } catch { /* bỏ qua */ }
         _auto.CloseListShop();
     }
+
+    /// <summary>Hộp xác nhận cho việc phá huỷ (Shell rót vào <c>xacNhan</c>): nút mặc định là "Không" — Enter / Esc KHÔNG đồng ý xoá.</summary>
+    internal static Task<bool> HoiXacNhanPhaHuy(string cau, string tieuDe)
+        => Dialogs.ConfirmAsync(cau, tieuDe, DialogIcon.Warning, macDinhKhong: true);
+
+    /// <summary>PURE — lý do HOÃN cập nhật tự động khi đang có lượt tự động chạy (null = không chặn). Gắn vào <c>UpdateGate.RemoteBlocker</c> ở Shell.</summary>
+    internal static string? LyDoHoanCapNhat(bool dangChay)
+        => dangChay ? "Product Man đang chạy tự động (mở list shop / đồng bộ / gắn video / xoá bản nháp) — cập nhật sẽ làm đứt lượt này; chờ xong hoặc bấm Dừng rồi mới cập nhật." : null;
 
     /// <summary>PURE — câu hỏi xác nhận của "Xoá bản nháp": nói rõ phạm vi (MỌI shop của tài khoản) và không hoàn tác.</summary>
     internal static string CauXacNhanXoaNhap(string tenTaiKhoan)

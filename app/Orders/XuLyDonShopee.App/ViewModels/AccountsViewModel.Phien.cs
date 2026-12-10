@@ -3328,7 +3328,12 @@ public partial class AccountsViewModel
     /// "Mở list shop" cho tài khoản CHỈ ĐỊNH (null = tài khoản đang chọn <c>_editingId</c>). Nút "Mở list shop" đã chuyển sang ribbon tab Product Man
     /// (plan 2026-12-10), nơi người dùng chọn tài khoản trong ô chọn — nên không thể chỉ dựa vào <c>_editingId</c>.
     /// </summary>
-    public Task MoListShopChoTaiKhoanAsync(long? accountId) => MoTrenHoSoXemAsync(
+    public Task MoListShopChoTaiKhoanAsync(long? accountId) => MoListShopChoTaiKhoanAsync(accountId, null);
+
+    /// <summary>
+    /// Như <see cref="MoListShopChoTaiKhoanAsync(long?)"/> nhưng BÁO kết cục thật (<see cref="KetCucLatCat"/>): ribbon Product Man cần phân biệt "đã mở" với "đang bận / không có tài khoản / bị huỷ / lỗi" thay vì đọc <c>BusyStatus</c>.
+    /// </summary>
+    internal Task MoListShopChoTaiKhoanAsync(long? accountId, Action<KetCucLatCat>? baoKetCuc) => MoTrenHoSoXemAsync(
         tenViec: "Mở list shop",
         accountIdChiDinh: accountId,
         dungLaiCuaSoCungTaiKhoan: true,
@@ -3354,7 +3359,34 @@ public partial class AccountsViewModel
                 + "Bấm 'Đóng list shop' (ribbon Product Man) hoặc 'Đóng cửa sổ' (màn Tài khoản) khi xem xong.");
         },
         // Khác "Chạy thử (bridge)": danh sách đọc được ĐỔ THẲNG vào lưới tab "Shops", y như vòng chạy thật.
-        doVaoLuoiShops: true);
+        doVaoLuoiShops: true,
+        baoKetCuc: baoKetCuc);
+
+    /// <summary>
+    /// Đường vào của ribbon Product Man cho "Mở list shop": chạy rồi ÁNH XẠ kết cục thật thành (đã mở?, câu). Không ném.
+    /// </summary>
+    public async Task<(bool DaMo, string Cau)> MoListShopChoTuDongAsync(long accountId)
+    {
+        KetCucLatCat? kc = null;
+        await MoListShopChoTaiKhoanAsync(accountId, k => kc = k);
+        return AnhXaKetCucMoListShop(kc, BusyStatus);
+    }
+
+    /// <summary>PURE — kết cục khung xem → (đã mở list shop?, câu cho người dùng). DangBan ⇒ KHÔNG bắt đầu, nói rõ việc đang giữ cửa sổ xem (không dùng lại <c>BusyStatus</c> của lượt cũ).</summary>
+    internal static (bool DaMo, string Cau) AnhXaKetCucMoListShop(KetCucLatCat? kc, string? busyStatus)
+    {
+        var chuaRo = string.IsNullOrWhiteSpace(busyStatus) ? "Đã mở list shop." : busyStatus!;
+        return kc?.Kieu switch
+        {
+            KieuKetCucLatCat.DangBan => (false, $"Cửa sổ xem đang bận ({(string.IsNullOrWhiteSpace(kc.ThongDiep) ? "một lượt khác" : kc.ThongDiep)}) — đợi xong hoặc bấm 'Đóng list shop' rồi thử lại."),
+            KieuKetCucLatCat.KhongCoTaiKhoan => (false, string.IsNullOrWhiteSpace(kc.ThongDiep) ? "Chưa chọn tài khoản." : char.ToUpperInvariant(kc.ThongDiep![0]) + kc.ThongDiep[1..]),
+            KieuKetCucLatCat.BiChanTinhNang => (false, chuaRo),
+            KieuKetCucLatCat.KhongMuonDuocHoSo => (false, string.IsNullOrWhiteSpace(kc.ThongDiep) ? chuaRo : kc.ThongDiep!),
+            KieuKetCucLatCat.BiHuy => (false, "Đã dừng — chưa mở list shop."),
+            KieuKetCucLatCat.Loi => (false, $"Lỗi mở list shop: {kc.ThongDiep}"),
+            _ => (true, chuaRo),
+        };
+    }
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════
     // "Dò DOM KM" — LÁT CẮT CHẨN ĐOÁN, GIỮ LÂU DÀI (không còn là thí nghiệm tạm của pha 1).

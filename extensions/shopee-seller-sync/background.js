@@ -210,7 +210,8 @@ const handle = async (msg, sender) => {
         let queued = null;                                           // queued: kết quả xoá chưa báo được Hub còn trong hàng đợi (storage cục bộ). Đếm lỗi KHÔNG được làm hỏng câu trả lời chế độ.
         try { queued = await resultQueue.count(); } catch (_) { /* giữ null */ }
         const appDriveKey = quiet && deleteCheck ? await appConfig.appDriveKey() : null;   // khoá "Quản lý SP" (app Suite điều khiển qua window.postMessage) — CHỈ cửa sổ xem của app có; nơi khác null
-        return { quiet, queued, deleteCheck, appDriveKey };
+        const deleteDrafts = appDriveKey ? await appConfig.isDeleteDrafts() : false;      // cờ "cửa sổ này mở RIÊNG cho lượt Xoá bản nháp" — thiếu ⇒ app-drive.js từ chối deleteDraftsStart
+        return { quiet, queued, deleteCheck, appDriveKey, deleteDrafts };
       }
     // Popup / trang Cài đặt: cấu hình Hub đang dùng có phải do app cấp không (không có token).
     case "HUB_INFO":

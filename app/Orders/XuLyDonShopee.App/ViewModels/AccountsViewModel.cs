@@ -583,7 +583,10 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
     /// <see cref="Reload"/> để danh sách đón dòng mới ngay. <see cref="Reload"/> đã GIỮ lựa chọn/form/tick hiện
     /// tại (chọn lại theo <c>_editingId</c>/SelectedRow, khôi phục tick theo Id) nên ngữ nghĩa không đổi.
     /// </summary>
-    private void OnAccountsChanged() => RunOnUi(Reload);
+    private void OnAccountsChanged() => RunOnUi(() => { Reload(); try { DanhSachTaiKhoanDoi?.Invoke(); } catch { /* người nghe hỏng không được làm vỡ nạp lại */ } });
+
+    /// <summary>Bắn (trên UI thread, SAU khi nạp lại lưới) khi danh sách tài khoản đổi — ô chọn tài khoản ở ribbon Product Man nghe để làm mới.</summary>
+    public event Action? DanhSachTaiKhoanDoi;
 
     /// <summary>Chạy <paramref name="action"/> trên UI thread (chạy ngay nếu đã ở UI thread).</summary>
     private static void RunOnUi(Action action) => Services.UiDispatch.Run(action);

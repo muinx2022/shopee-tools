@@ -90,6 +90,13 @@ public partial class AccountsViewModel
     /// </summary>
     private bool _xemTungChay;
 
+    /// <summary>Cửa sổ xem hiện có được mở RIÊNG cho một lượt "Xoá bản nháp" (app-config của nó có cờ <c>deleteDrafts</c> + khoá điều khiển còn hiệu lực) — cửa sổ đó KHÔNG BAO GIỜ được dùng lại cho việc khác
+    /// (Mở list shop chỉ "đưa lên trước" khi cờ này false) và bị ĐÓNG ngay khi lượt xoá kết thúc. Đặt khi thân lệnh Xoá bản nháp bắt đầu; xoá khi cửa sổ bị đóng / quên chủ.</summary>
+    private bool _xemChoXoaNhap;
+
+    /// <summary>Cửa sổ xem hiện có đang mang quyền xoá bản nháp không (chỉ để test soi).</summary>
+    internal bool CuaSoXemChoXoaNhap => _xemChoXoaNhap;
+
     /// <summary>
     /// CHỖ NỐI TEST: dọn bản chép extension tạm của làn Xem (có token Hub) — mặc định xoá thật dưới %TEMP%. Tham số = mốc UTC lúc
     /// lên lịch dọn: chỉ xoá thư mục tạo TRƯỚC mốc (lượt mở xen vào giữa tạo bản chép mới thì không bị xoá).
@@ -126,6 +133,14 @@ public partial class AccountsViewModel
         }
 
         var acc = _services.Accounts.GetById(accountId);
+        if (acc is null && accountIdChiDinh is not null)
+        {
+            // Tài khoản được CHỈ ĐỊNH (ô chọn ở ribbon) mà không còn trong danh sách (đã xoá sau khi chọn): TỪ CHỐI, không rơi về EditEmail (sẽ mở nhầm tài khoản đang gõ dở).
+            const string khongCon = "Tài khoản đã chọn không còn trong danh sách (đã bị xoá?) — chọn lại tài khoản ở ô chọn rồi bấm lại.";
+            BusyStatus = khongCon;
+            BaoKetCucLatCat(baoKetCuc, new KetCucLatCat(KieuKetCucLatCat.KhongCoTaiKhoan, khongCon));
+            return;
+        }
         var email = acc?.Email ?? EditEmail;
 
         if (_xemDangMo)
@@ -138,7 +153,7 @@ public partial class AccountsViewModel
         // Chỉ "Mở list shop" bật cờ này. Cửa sổ xem của CHÍNH tài khoản này còn sống ⇒ KHÔNG phóng lại (phóng lại = giết nó): người dùng hay
         // dùng cửa sổ xem cho việc thủ công dài (gắn video bằng extension), bấm nhầm lần nữa mà mất cửa sổ là mất việc đang làm dở.
         // "Mở shop" (Product Man) KHÔNG bật cờ: nó phải điều hướng tới đúng shop nên cần phiên cầu nối mới.
-        if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId)
+        if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId && !_xemChoXoaNhap)
         {
             DuaCuaSoXemLenTruoc(_xemCuaSo);
             const string nhat = "Cửa sổ xem của tài khoản này đang mở — đưa lên trước, KHÔNG mở lại (muốn mở mới thì bấm 'Đóng cửa sổ' trước).";
@@ -240,6 +255,7 @@ public partial class AccountsViewModel
                 // Không còn cửa sổ nào (lỗi trước lúc mở / bị đóng giữa chừng): quên chủ + dọn bản chép tạm.
                 _xemCuaSo = null;
                 _xemTaiKhoan = null;
+                _xemChoXoaNhap = false;
                 DonTamLanXemNenSau();
             }
             BaoCoDoiCuaSoXem();
@@ -290,6 +306,7 @@ public partial class AccountsViewModel
         catch { /* bỏ qua */ }
         _xemCuaSo = null;
         _xemTaiKhoan = null;
+        _xemChoXoaNhap = false;   // cửa sổ mang quyền xoá đã bị đóng / quên chủ: lượt xem kế tiếp phải mở bản mới (không cờ)
         BaoCoDoiCuaSoXem();
     }
 
@@ -327,7 +344,7 @@ public partial class AccountsViewModel
             {
                 if (!ReferenceEquals(_xemCuaSo, p)) { return; }
                 _xemCuaSo = null;
-                if (!_xemDangMo) { _xemTaiKhoan = null; }
+                if (!_xemDangMo) { _xemTaiKhoan = null; _xemChoXoaNhap = false; }
                 BaoCoDoiCuaSoXem();
                 DonTamLanXemNenSau();
             });
