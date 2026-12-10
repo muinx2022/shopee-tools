@@ -62,8 +62,8 @@ Vật cản đã đo:
   - Harvest: `BraveFleet` **chỉ quản Brave của Harvest** (gốc `harvest-profiles`); quỹ = `HarvestSettings.Processes` trần bởi
     `performance.json`. 2 Brave của check đơn **không tính vào quỹ** và nằm ngoài gốc quản ⇒ sweep/bảo trì không đụng tới.
     Đổi tên exe cứng `"ShopeeHarvest"` trong `BraveFleet` sang exe mới.
-- **VideoServer 17890** chạy trong app (khởi động cùng module Product Man) ⇒ "Quản lý SP → Sync video" của check đơn hết phụ thuộc
-  việc exe Product Man có đang mở hay không.
+- **VideoServer 17890** chạy trong app (khởi động cùng module Product Man) ⇒ sync video (extension `shopee-seller-sync` trong cửa sổ Xem)
+  hết phụ thuộc việc exe Product Man có đang mở hay không. (Form Quản lý SP trong check đơn đã gỡ ở `a3d00eb`.)
 - **Lỗi một module không giết app**: bỏ `Shutdown(1)` của Product Man; lệnh từng module tự bọc lỗi; `UiErrorPolicy` của shell quyết.
 - **Thoát app**: hỏi nếu có module bận / Product Man chưa lưu; móc tắt chạy song song có hạn giờ — Harvest **flush outbox** (8s),
   check đơn dọn Brave, Product Man dừng VideoServer.
@@ -107,6 +107,9 @@ Hub đang **link file nguồn** từ `suite/suite/Shopee.Core`, `orders`, `Modul
 Mỗi giai đoạn: một nhánh/commit riêng, build 0 warning + test xanh, rồi mới sang giai đoạn sau. Không "big bang".
 
 ### GĐ0 — Điều kiện trước (không code)
+**Trạng thái 10/12:** (1) xong — `a3d00eb` gỡ Quản lý SP khỏi check đơn (bản đầy đủ ở `archive/quan-ly-sp-suite`), `8e4e823` merge
+nhánh gỡ BigSeller; build Suite 0 warn, Hub chỉ xUnit2013 cũ; test Core 384, Suite 142/1 lỗi cũ, Orders 3719/4 (2 lỗi cũ + 2 chập chờn,
+chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2) xong. (3) còn lại.
 1. Phiên gỡ BigSeller xong và **merge vào `feat/harvest-app`**.
 2. Cây chính đang có **~275 file sửa dở chưa commit** (orders, Hub, extension `shopee-seller-sync`… của các phiên Quản lý SP / Gắn video) —
    phải được commit (hoặc bỏ) trước. Dời thư mục khi còn việc dở = mất việc / xung đột không gỡ nổi.
@@ -157,9 +160,19 @@ Mỗi giai đoạn: một nhánh/commit riêng, build 0 warning + test xanh, r�
 Đã trả lời (10/12):
 - **ShopeeBackend** (`backend/`) **không dùng** ở phiên bản này — là app độc lập, không liên quan app đang gộp ⇒ app gộp **không đọc**
   `shopee_data.db` nữa; mã `backend/` ra khỏi repo này (nằm ở tag lưu trữ).
-- **"Harvest lấy dữ liệu từ check đơn"** — hiện code Harvest lấy link cần cào từ **file Excel** người dùng chọn và acc người mua từ
-  **`shopee_data.db` của ShopeeBackend** (`AccountStore` → `ShopeeBackendDbRepo`); chưa có đường nào lấy từ check đơn. **Cần làm rõ**
-  "dữ liệu" là acc hay danh sách SP cần cào (xem câu hỏi ở báo cáo phiên). Đây là thay đổi hành vi Harvest, làm ở GĐ4.
+- **Luồng dữ liệu (người dùng làm rõ 10/12, thay câu "Harvest lấy dữ liệu từ check đơn"):**
+  - **Harvest** không lấy dữ liệu từ đâu: người dùng **nhập acc Shopee (người mua) + proxy ngay trong Harvest**, Harvest cào SP rồi
+    **đẩy lên Hub** (không đưa cho Product Man). Hiện acc đọc từ `shopee_data.db` (`AccountStore` → `ShopeeBackendDbRepo`) ⇒ GĐ4 làm
+    **kho acc + proxy riêng của Harvest** trong app gộp (có màn nhập/sửa), bỏ phụ thuộc ShopeeBackend. Lần đầu có thể nhập 1 lần từ
+    `shopee_data.db` cũ nếu máy còn file (hỏi người dùng lúc làm GĐ5).
+  - **Product Man** chỉ **xuất Excel + đồng bộ dữ liệu SP với Shopee**; **danh sách shop lấy từ check đơn**. Hiện Product Man đọc
+    `/seller-shops` trên Hub (do check đơn đẩy lên — `OrdersModuleHost.HubPush`, `DongBoSanPham`) + nguồn BigSeller
+    (`BigSellerShopSource.ReadShared`, `MainViewModel.cs:93,378`). GĐ1 bỏ nguồn BigSeller; GĐ3 cho Product Man đọc thẳng danh sách
+    tài khoản seller của check đơn trong cùng tiến trình (giữ `/seller-shops` cho máy khác nếu còn cần).
+  - Harvest và Product Man **không truyền dữ liệu trực tiếp** cho nhau.
+- **Tra SP theo SKU (sync video)**: `POST /products/by-skus` giữ lại khi gộp nhánh BigSeller (`ProductDb.SkuLookup.cs`), nhưng từ
+  `47b472f` không còn gì ghi vào `product_rows` ⇒ chỉ trả dữ liệu cũ đóng băng. SP mới cần tra qua `harvested_products` / `seller-shops`
+  — xử lý ở GĐ3 cùng VideoServer.
 - **Việc dở ở cây chính**: phiên này đã commit `f11fda2` (93 file thật; ~180 file chỉ khác xuống dòng git tự bỏ); build 4 sln xanh, chưa chạy test.
   Phối hợp với phiên "Thay thế BigSeller bằng Quản lý SP": nhánh gỡ BigSeller merge vào `feat/harvest-app` trước, phiên này mới dời/xoá `suite/` + `server/`.
 
