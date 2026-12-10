@@ -48,3 +48,5 @@ test-results/
 *.db-shm
 *.db-wal
 _tmp_*/
+
+TestResults/
