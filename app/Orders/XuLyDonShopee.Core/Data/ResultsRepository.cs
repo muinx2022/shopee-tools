@@ -174,9 +174,6 @@ public partial class ResultsRepository
     WHERE account_id = $a AND (shop_id IS NOT NULL OR {CoCotSpKhacRong});";
         cmd.Parameters.AddWithValue("$a", accountId);
         var soDong = cmd.ExecuteNonQuery();
-        // Lượt ĐỌC DẦN dở của tài khoản cũng là bằng chứng "shop cũ" (shop_id đã xác minh, SP đã thấy…): shop mới sau khi quên không được thừa hưởng, nên xoá.
-        // PHANH thì GIỮ (kemPhanh: false): phanh là của TÀI KHOẢN (một trình duyệt, một IP), quên shop không được là cách "rửa" lệnh chặn của Shopee (vòng sửa 1, A5).
-        XoaTienDoDocDanCuaTaiKhoan(accountId, kemPhanh: false);
         return soDong;
     }
 
@@ -218,7 +215,7 @@ public partial class ResultsRepository
 
         using var conn = _db.OpenConnection();
         using var tx = conn.BeginTransaction();
-        foreach (var bang in new[] { "account_shops", "pickup_address_alerts", "prepare_daily", "km_program_daily", "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van" })
+        foreach (var bang in new[] { "account_shops", "pickup_address_alerts", "prepare_daily", "km_program_daily" })
         {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -243,9 +240,6 @@ public partial class ResultsRepository
         cmd.CommandText = "DELETE FROM account_shops WHERE account_id = $a;";
         cmd.Parameters.AddWithValue("$a", accountId);
         var soDong = cmd.ExecuteNonQuery();
-        // Shop của kiểu cũ biến mất thì lượt đọc dần dở của chúng cũng hết nghĩa — nhưng PHANH (chặn 24 giờ / số trang mỗi lượt ghé) là của TÀI KHOẢN (một trình duyệt, một IP), không phải của shop:
-        // đổi kiểu đăng nhập không được là cách "rửa" lệnh chặn của Shopee (vòng sửa 1, A5). Chỉ xoá TÀI KHOẢN mới xoá phanh.
-        XoaTienDoDocDanCuaTaiKhoan(accountId, kemPhanh: false);
         return soDong;
     }
 

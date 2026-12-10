@@ -379,13 +379,6 @@ internal sealed class OrdersBridgeChannel : IDisposable
         internal static readonly TimeSpan FlashChay = TimeSpan.FromSeconds(2700);
 
         /// <summary>
-        /// "Đồng bộ SP" ĐỌC DẦN — hạn chặng chờ gói <c>productPage</c> của <c>readProductPage</c> (ĐÚNG MỘT trang; trang đầu chưa biết cỡ thì tới 2 request). <b>100 giây, và PHẢI lớn hơn
-        /// <see cref="ProductPageExtensionMax"/> (70 giây) mà trang tự áp</b> (có test khoá): trang dừng ở 70 giây rồi extension trả gói lỗi <c>qua-gio</c>, C# chờ thêm 30 giây cho gói đó tới nơi
-        /// (service worker còn chờ thêm 15 giây biên nếu trang treo cứng). Hạn C# ngắn hơn là bỏ chặng trước khi extension kịp báo, rồi gói muộn của shop này lạc sang shop kế.
-        /// </summary>
-        internal static readonly TimeSpan ProductPage = TimeSpan.FromSeconds(100);
-
-        /// <summary>
         /// "Quản lý SP" — hạn IM LẶNG của MỘT shop khi đồng bộ SP: extension báo tiến độ (<c>sellerAppTienDo</c>) làm mới hạn; im quá chừng này ⇒ shop hỏng, sang shop kế.
         /// Không phải hạn tổng (xem <see cref="SellerAppTranDongBo"/>): đồng bộ một shop lớn đọc hàng trăm trang, mỗi trang đều có chữ tiến độ.
         /// </summary>
@@ -409,19 +402,10 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// <summary>"Quản lý SP" — mỗi vòng chờ không dài hơn chừng này (rồi đối chiếu lại hạn im lặng / trần). Cũng là độ trễ tối đa để thấy cờ huỷ.</summary>
         internal static readonly TimeSpan SellerAppNhipCho = TimeSpan.FromSeconds(30);
 
-        /// <summary>Hạn tổng extension tự áp cho <c>readProductPage</c> (<c>HAN_DONG_BO.docTrangMs</c> trong <c>flow-product-sync.js</c>). Nhỏ hơn <see cref="ProductPage"/>.</summary>
-        internal static readonly TimeSpan ProductPageExtensionMax = TimeSpan.FromSeconds(70);
-
-        /// <summary>"Đồng bộ SP" ĐỌC DẦN — hạn chặng chờ gói <c>productCheck</c> (MỘT request <c>get_product_info</c>): <b>60 giây &gt; <see cref="ProductCheckExtensionMax"/> (35 giây)</b>, cùng lý do với <see cref="ProductPage"/>.</summary>
-        internal static readonly TimeSpan ProductCheck = TimeSpan.FromSeconds(60);
-
-        /// <summary>Hạn tổng extension tự áp cho <c>checkProduct</c> (<c>HAN_DONG_BO.kiemMs</c>). Nhỏ hơn <see cref="ProductCheck"/>.</summary>
-        internal static readonly TimeSpan ProductCheckExtensionMax = TimeSpan.FromSeconds(35);
-
         /// <summary>
-        /// "Đồng bộ SP" đọc <c>shop_info</c> (<c>readSyncShop</c>, chỉ đọc <c>shop_info</c> — một request): hạn chặng chờ gói <c>productShop</c>. <b>45 giây, và PHẢI lớn hơn
+        /// "Mở shop" đọc <c>shop_info</c> (<c>readSyncShop</c>, chỉ đọc <c>shop_info</c> — một request): hạn chặng chờ gói <c>productShop</c>. <b>45 giây, và PHẢI lớn hơn
         /// <see cref="ProductShopExtensionMax"/> (30 giây)</b> mà trang tự áp cho request (có test khoá) — trang dừng ở 30 giây rồi extension trả gói lỗi <c>qua-gio</c>, C# chờ thêm 15 giây
-        /// cho gói đó tới nơi (cùng lý do với <see cref="ProductPage"/>: gói muộn không được lạc sang shop kế). LƯU Ý: nếu trang treo CỨNG (không tự dừng được) thì service worker chỉ bỏ
+        /// cho gói đó tới nơi (gói muộn không được lạc sang shop kế). LƯU Ý: nếu trang treo CỨNG (không tự dừng được) thì service worker chỉ bỏ
         /// cuộc ở 30 + 15 = 45 giây (<c>HAN_DONG_BO.bienChoTrangMs</c>) — trùng hạn của C#; hai bên cùng hết giờ cũng đều đóng lượt bằng lỗi <c>qua-gio</c>, gói muộn bị lọc theo token.
         /// </summary>
         internal static readonly TimeSpan ProductShop = TimeSpan.FromSeconds(45);
@@ -470,11 +454,9 @@ internal sealed class OrdersBridgeChannel : IDisposable
 
     private TaskCompletionSource<string?> _flashChayTcs = NewTcs<string?>();   // Flash Sale: kết quả TẠO THẬT một shop
 
-    // "Đồng bộ SP" sau check đơn: chặng RIÊNG (hạn khác hẳn mọi chặng khác) + nhãn lượt + các gói phần đã nhận. Mọi truy cập qua
+    // "Mở shop" đọc shop_info (readSyncShop): chặng RIÊNG + nhãn việc. Mọi truy cập qua
     // _productSyncKhoa: gói tới từ thread nhận WebSocket, runner đọc từ thread của vòng.
     private readonly object _productSyncKhoa = new();
-    private TaskCompletionSource<string?> _productPageTcs = NewTcs<string?>();   // readProductPage → productPage
-    private TaskCompletionSource<string?> _productCheckTcs = NewTcs<string?>();   // checkProduct → productCheck
     private TaskCompletionSource<string?> _productShopTcs = NewTcs<string?>();    // readSyncShop → productShop
     private string? _productSyncToken;   // nhãn của VIỆC đang chờ (mỗi việc một token mới) — gói mang token khác / không token / không có việc nào chờ đều BỊ BỎ
 
@@ -649,33 +631,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
     }
 
     /// <summary>
-    /// Chặng <b>"đọc MỘT trang danh sách SP"</b> (<c>readProductPage</c>) — <c>Arm</c> NGAY TRƯỚC <c>SendAsync</c>, đúng khuôn <see cref="ArmKmChay"/>.
-    /// <para><paramref name="token"/> là nhãn của VIỆC (mã ngẫu nhiên mỗi việc): extension trả lại y nguyên trong gói <c>productPage</c>. <b>KHÁC <see cref="ArmKmChay"/> ở đúng một chỗ: gói THIẾU token
-    /// cũng BỊ BỎ</b> — bước này chạy cuối flow mỗi shop nên gói muộn của shop trước là chuyện thường; với KM, token null được nhận để không làm chết lượt khi bản cài chưa đồng bộ, còn ở đây
-    /// lệnh chỉ có trong bản extension mới (luôn kèm token) nên không có "bản cũ" nào để nhượng bộ.</para>
-    /// <para>Gọi <see cref="DongProductSync"/> khi xong lượt ghé: sau đó MỌI gói product* đều bị bỏ (không ai chờ).</para>
-    /// </summary>
-    public TaskCompletionSource<string?> ArmProductPage(string token)
-    {
-        lock (_productSyncKhoa)
-        {
-            _productSyncToken = token;
-            return _productPageTcs = NewTcs<string?>();
-        }
-    }
-
-    /// <summary>Chặng <b>"kiểm MỘT SP"</b> (<c>checkProduct</c> → gói <c>productCheck</c>): cùng khuôn + cùng luật lọc token với <see cref="ArmProductPage"/>.</summary>
-    public TaskCompletionSource<string?> ArmProductCheck(string token)
-    {
-        lock (_productSyncKhoa)
-        {
-            _productSyncToken = token;
-            return _productCheckTcs = NewTcs<string?>();
-        }
-    }
-
-    /// <summary>
-    /// Chặng đọc <c>shop_info</c> (<c>readSyncShop</c> → gói <c>productShop</c>): <c>Arm</c> NGAY TRƯỚC <c>SendAsync</c>. Lọc gói lạc lượt y hệt <see cref="ArmProductPage"/>.
+    /// Chặng đọc <c>shop_info</c> (<c>readSyncShop</c> → gói <c>productShop</c>): <c>Arm</c> NGAY TRƯỚC <c>SendAsync</c>. Gói không token / token khác việc đang chờ / không có việc nào chờ ⇒ BỊ BỎ (gói muộn của lượt trước).
     /// </summary>
     public TaskCompletionSource<string?> ArmProductShop(string token)
     {
@@ -686,7 +642,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
         }
     }
 
-    /// <summary>Hết lượt ghé đồng bộ SP (xong, lỗi hay hết giờ): quên nhãn. Gói muộn tới sau đó bị bỏ.</summary>
+    /// <summary>Hết việc đọc shop_info (xong, lỗi hay hết giờ): quên nhãn. Gói muộn tới sau đó bị bỏ.</summary>
     public void DongProductSync()
     {
         lock (_productSyncKhoa)
@@ -918,7 +874,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
         _sellerAppTcs = NewTcs<string?>();
         _sellerAppToken = null;
         DongProductSync();
-        lock (_productSyncKhoa) { _productPageTcs = NewTcs<string?>(); _productCheckTcs = NewTcs<string?>(); _productShopTcs = NewTcs<string?>(); }
+        lock (_productSyncKhoa) { _productShopTcs = NewTcs<string?>(); }
         CaptchaSeen = false;
         PrepareBlockedSeen = false;
         LyDoChoDangNhap = null;
@@ -1012,7 +968,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     {
                         NhanTienDoSellerApp(root, data);
                     }
-                    else if (kind == "productPage" || kind == "productCheck" || kind == "productShop")
+                    else if (kind == "productShop")
                     {
                         NhanGoiProductSync(root, data, kind);
                     }
@@ -1115,9 +1071,8 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     _flashChayTcs.TrySetResult(null);
                     // "Quản lý SP": hạn im lặng tới 15 phút — captcha hiện ra thì thoát ngay.
                     _sellerAppTcs.TrySetResult(null);
-                    // Và các chặng đọc SP: hạn tới 100 giây, không đánh thức thì ngồi chờ cho một trang verify đã hiện từ giây đầu.
-                    // (Runner thấy kết quả null + CaptchaSeen ⇒ lỗi "captcha" cho App, rồi TRẢ cờ về như trước bước.)
-                    lock (_productSyncKhoa) { _productPageTcs.TrySetResult(null); _productCheckTcs.TrySetResult(null); _productShopTcs.TrySetResult(null); }
+                    // Và chặng đọc shop_info của "Mở shop": captcha hiện ra thì thoát ngay, không ngồi chờ hết hạn.
+                    lock (_productSyncKhoa) { _productShopTcs.TrySetResult(null); }
                     // "Mở shop": lệnh tô sáng dòng cũng phải được đánh thức (hạn 60s) — captcha lúc về picker thì C# báo captcha ngay, không chờ hết hạn.
                     _highlightShopTcs.TrySetResult(null);
                     break;
@@ -1205,7 +1160,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
     }
 
     /// <summary>
-    /// Nhận gói của ba lệnh đọc SP (<c>productShop</c> / <c>productPage</c> / <c>productCheck</c>). <b>Gói không token, hoặc token KHÁC việc đang chờ, hoặc không có việc nào đang chờ ⇒ BỎ</b> (ghi log):
+    /// Nhận gói <c>productShop</c> của lệnh <c>readSyncShop</c> ("Mở shop"). <b>Gói không token, hoặc token KHÁC việc đang chờ, hoặc không có việc nào đang chờ ⇒ BỎ</b> (ghi log):
     /// đó là gói muộn của việc / shop trước. Gói đúng token hoàn tất chặng tương ứng.
     /// </summary>
     private void NhanGoiProductSync(JsonElement root, string? data, string kind)
@@ -1225,18 +1180,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
                 return;
             }
 
-            switch (kind)
-            {
-                case "productShop":
-                    _productShopTcs.TrySetResult(data);
-                    break;
-                case "productPage":
-                    _productPageTcs.TrySetResult(data);
-                    break;
-                default:
-                    _productCheckTcs.TrySetResult(data);
-                    break;
-            }
+            _productShopTcs.TrySetResult(data);
         }
     }
 

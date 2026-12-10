@@ -72,3 +72,10 @@ App không tự lái DOM Seller Centre (Playwright bị anti-bot chặn) mà nó
   khoá thì Product Man im lặng — làn Chính không bao giờ có khoá. Extension Đơn hàng KHÔNG BAO GIỜ gửi `error` cho lệnh này (gói `error` fault chặng đang chờ): mọi kết cục là MỘT gói `sellerAppKetQua`.
 
 Mỗi bước là một "chặng": `Arm…()` tạo TCS mới NGAY TRƯỚC `SendAsync`, rồi `AwaitAsync` chính TCS đó. Mỗi làn một phiên/lần chạy.
+
+**Không còn "Đồng bộ SP" trong check đơn** (từ 10/12/2026, `plans/2026-12-10-bo-dong-bo-sp-khoi-check-don.md`): vòng shop KHÔNG đọc dần danh sách SP, KHÔNG đẩy Hub SP, KHÔNG có nút "Đồng bộ SP ngay" / cột "Đồng bộ SP" / cài đặt
+"Tự đồng bộ SP…" nữa. Đồng bộ SP chỉ còn ở Product Man (ribbon **Tự động → Đồng bộ**, `OrdersBridgeSession.QuanLySp` + extension Product Man `app-drive.js`). Đã xoá: `ShopFlowRunner.DongBoSanPhamAsync` + sáu callback, `DongBoSanPhamVong*`, `DocDanSp`,
+`LichDongBoSp`, các chặng `productPage`/`productCheck` của `OrdersBridgeChannel`, hook Hub `DaySanPhamLenHub`/`ChotDocDanLenHub`/… + `WireDongBoSp`, lệnh extension `readProductPage`/`checkProduct`/`cancelSyncProducts`, thời gian lượt ghé trừ vào quãng nghỉ giữa shop
+(quãng nghỉ 3–5' nay chỉ là quãng bốc). **GIỮ**: lệnh `readSyncShop` (`flow-product-sync.js`, chỉ đọc `shop_info`; chặng `ArmProductShop`/`ChoChang.ProductShop`) cho "Mở shop" + xác minh shop trước khi xoá nháp; bước "đọc số SP + giới hạn" (`LaySoLuongVaGioiHanSpAsync`);
+`shared/seller-sync-core.js` (bản chép byte của seller-sync). DB: bảng `sp_doc_dan*`/`sp_phanh` + cột `account_shops.sp_*` còn nguyên schema nhưng KHÔNG ai ghi nữa (riêng `sp_shop_id` vẫn được `TimTaiKhoanMoShop` đọc làm dữ liệu cũ; "Quên shop" vẫn dọn các cột `sp_*`); khoá cài đặt
+`sp_sync_ngay`/`sp_sync_tu_dong`/`sp_trang_moi_luot` nằm chết trong bảng `settings`.

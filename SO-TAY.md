@@ -1495,7 +1495,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
 - **Vì sao không sửa ngay**: hết số vòng sửa của quy trình, không lỗi nào mất đơn, đẩy nhầm hay ghép nhầm shop
 - **Cập nhật 2026-12-01**: đã sửa cả năm ở vòng sửa 3 (U1–U5), nghiệm thu và phản biện xác nhận hết. Chờ commit thì đổi thành ĐÓNG.
 
-### P-20261201-4 · [MỞ] · NHỎ — Giới hạn và chỗ chưa khoá của bước "Đồng bộ SP"
+### P-20261201-4 · [ĐÓNG] · NHỎ — Giới hạn và chỗ chưa khoá của bước "Đồng bộ SP"
 - **Thấy lúc**: như P-20261201-3
 - **Ở đâu / bằng chứng**:
   - Nhiều máy: user bỏ ghép, máy khác chưa từng thấy ghép vẫn có thể tự ghép lại vì Hub không nhớ · `DongBoSanPhamVong.cs` (`ThuGhepAsync`) · suy từ code.
@@ -1506,6 +1506,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - Không có test khoá: `when (ct.IsCancellationRequested)` ở runner; nhánh `ds is null` trong `DanhGiaAsync` là đường chết.
   - `XoaShopCuaTaiKhoan` xoá luôn các cột `sp_*`; tài khoản đổi sang vào thẳng có thể ghép nhầm hàng `shops` cũ mang username = email · `OrdersModuleHost.HubPush.cs:47`, liên quan P-20261126-14 · **nghi ngờ**.
 - **Vì sao không sửa ngay**: user chưa duyệt, một số cần sửa Hub
+- **Cập nhật 2026-12-10**: ĐÓNG vì bước "Đồng bộ SP" / đọc dần SP đã BỎ khỏi vòng check đơn (code xoá: `DongBoSanPhamVong*`, `DocDanSp`, `LichDongBoSp`, `flow-product-sync.js` chỉ còn `readSyncShop`) — đồng bộ SP chỉ còn ở Product Man. Xem `plans/2026-12-10-bo-dong-bo-sp-khoi-check-don.md`.
 
 ### P-20261201-5 · [MỞ] · NHỎ — Test và thư mục cũ gây nhiễu
 - **Thấy lúc**: như P-20261201-3
@@ -1525,7 +1526,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - `CoordinationRuntime.Active` là true khi Hub chưa thật nối · **nghi ngờ**.
 - **Vì sao không sửa ngay**: ngoài phạm vi
 
-### P-20261201-7 · [MỞ] · NHỎ — Bốn lỗi nhẹ còn lại sau vòng sửa 3 của bước "Đồng bộ SP"
+### P-20261201-7 · [ĐÓNG] · NHỎ — Bốn lỗi nhẹ còn lại sau vòng sửa 3 của bước "Đồng bộ SP"
 - **Thấy lúc**: nghiệm thu và phản biện vòng sửa 3 của `plans/2026-11-30-dong-bo-sp-sau-check-don.md`, 2026-12-01
 - **Ở đâu / bằng chứng** (đều ở `orders/XuLyDonShopee.App/Services/DongBoSanPhamVong.cs`):
   - Ghép lại thành công ở vòng sau mà cột vẫn "chưa ghép" tới khi lưới nạp lại, vì không báo UI sau `DatDaTuGhep` · dòng 846, 859, 872, 244 · đã dựng.
@@ -1534,6 +1535,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - User bỏ ghép giữa vòng thì danh sách đầu vòng cũ vẫn bật cờ đã-ghép, cột không báo "chưa ghép" nữa · suy luận.
   - Test: `U1_Stress_…` và `U1_DuocTraTrue_RoiCtMoiThayHuy_QuaRunnerThat` không bắt được lỗi U1 cũ (bỏ cả hai chốt, stress xanh 6/6); các test U1 xác định thì bắt được.
 - **Vì sao không sửa ngay**: hoặc tự hết, hoặc rất hiếm; chờ kết quả thử trên shop thật
+- **Cập nhật 2026-12-10**: ĐÓNG vì bước "Đồng bộ SP" / đọc dần SP đã BỎ khỏi vòng check đơn (code xoá: `DongBoSanPhamVong*`, `DocDanSp`, `LichDongBoSp`, `flow-product-sync.js` chỉ còn `readSyncShop`) — đồng bộ SP chỉ còn ở Product Man. Xem `plans/2026-12-10-bo-dong-bo-sp-khoi-check-don.md`.
 
 ### P-20261201-8 · [MỞ] · VỪA — Các đường khác còn đóng cửa sổ Brave để lại mà không hỏi
 - **Thấy lúc**: làm `plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md`, 2026-12-01
@@ -1606,7 +1608,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - `HubClient.DownloadAsync` không có trần kích thước.
 - **Vì sao không sửa ngay**: ngoài phạm vi các plan đang làm
 
-### P-20261202-3 · [MỞ] · VỪA — Đọc dần SP: các giới hạn còn lại sau vòng sửa 4
+### P-20261202-3 · [ĐÓNG] · VỪA — Đọc dần SP: các giới hạn còn lại sau vòng sửa 4
 - **Thấy lúc**: nghiệm thu + phản biện vòng sửa 4 (plan `plans/2026-12-01-doc-dan-sp-theo-luot-check-don.md`), 02/12. Không chặn chạy thử một shop đã được Product Man đồng bộ đủ.
 - **Ở đâu / bằng chứng**:
   - Mô phỏng 1.000 seed: seed 700 và 991 chốt khi thiếu (36/136, 81/171 SP chưa lên Hub) khi lần đọc cụt cả lượt ghé VÀ trang 1 xác nhận cụt riêng; chỉ thiếu, không mất SP · `orders/XuLyDonShopee.Core/Services/DocDanSp.cs:371-391` · `scratchpad\nt-docdan-E\sim1000.txt`, `seed-991.txt`. Hướng: total xác nhận tụt mạnh so với total lớn nhất ⇒ xác nhận lại.
@@ -1616,6 +1618,7 @@ Sổ đầy phỏng đoán thì mục thật bị loãng, và loãng đủ lâu 
   - Chưa biết Shopee có trả `createdAt` cho SP không (luật D4 dựa vào nó) và mã lỗi thật của SP không còn: xem log lần chạy thử đầu.
   - Comment sai: `DocDanSp.cs:152-154` (SP nháp trượt trang Hub chưa có thì mất im lặng), `DongBoSanPhamVong.cs:546` ("cửa duy nhất" nhưng `LuuKeHoachChotDocDan` ghi ngoài `DongVaGhi`).
 - **Vì sao không sửa ngay**: user muốn chạy thử trước; các ca trên chỉ làm thiếu / bỏ lượt, không làm mất SP.
+- **Cập nhật 2026-12-10**: ĐÓNG vì bước "Đồng bộ SP" / đọc dần SP đã BỎ khỏi vòng check đơn (code xoá: `DongBoSanPhamVong*`, `DocDanSp`, `LichDongBoSp`, `flow-product-sync.js` chỉ còn `readSyncShop`) — đồng bộ SP chỉ còn ở Product Man. Xem `plans/2026-12-10-bo-dong-bo-sp-khoi-check-don.md`.
 
 ### P-20261202-4 · [MỞ] · NHỎ — Đẩy media lên Hub: các khe hiếm còn lại sau vòng sửa 5
 - **Thấy lúc**: nghiệm thu + phản biện vòng 4–5 (plan `workspace/plans/2026-12-01-harvest-day-media-len-hub.md`), 02/12.

@@ -1193,7 +1193,7 @@ public class MoListShopTests
     /// Gỡ nút này đi là người dùng chỉ còn "Dừng tất cả" (giết luôn mọi phiên khác) hoặc tắt app.</para>
     /// </summary>
     [StaFact]
-    public void NutDongCuaSo_ConTrenXaml_BindDung_NamCanhNutDongBoSp()
+    public void NutDongCuaSo_ConTrenXaml_BindDung()
     {
         var (temp, _, vm) = DungVm();
         using var db = temp;
@@ -1212,8 +1212,7 @@ public class MoListShopTests
         Assert.Null(LayDuongBind(nut, UIElement.VisibilityProperty));
         Assert.Equal(Visibility.Visible, nut.Visibility);
 
-        // Cùng cha với "Đồng bộ SP ngay" ⇒ vẫn nằm cạnh nhau ở hàng đầu tab Shops, không lạc sang khối khác của màn hình.
-        Assert.Same(LogicalTreeHelper.GetParent(view.DongBoSpNgayButton), LogicalTreeHelper.GetParent(nut));
+        // Vẫn nằm ở tab Shops, không lạc sang khối khác của màn hình.
         Assert.Equal("Shops", NhanTabChua(nut));
     }
 

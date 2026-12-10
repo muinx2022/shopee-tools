@@ -23,10 +23,7 @@
 //                {action:"highlightShopRow", rowKey}                               ("Mở shop": về picker, cuộn tới dòng rowKey + tô sáng bằng CSS; trả `pageData` kind=shopHighlighted)
 //                {action:"dumpKm"}                                                 (PHA 1 KM: dò DOM form tạo CT, TẠM)
 //                {action:"chayKm", thamSo:{…}, token}                              ("KM của Shop": tạo CT thật cho shop đang mở)
-//                {action:"readSyncShop", token}                                     (SAU check đơn: chỉ đọc `shop_info` của shop đang mở; trả `pageData` kind=productShop)
-//                {action:"readProductPage", token, list, cursor, page, size}        (ĐÚNG MỘT trang danh sách SP của shop đang mở — chỉ GET, KHÔNG điều hướng/bấm; trả `pageData` kind=productPage)
-//                {action:"checkProduct", token, itemId, isDraft}                    (MỘT GET get_product_info: SP còn tồn tại không; trả `pageData` kind=productCheck)
-//                {action:"cancelSyncProducts", token}                               (huỷ lệnh đúng token — KHÔNG trả lời)
+//                {action:"readSyncShop", token}                                     ("Mở shop" / xác minh shop trước khi xoá nháp: chỉ đọc `shop_info` của shop đang mở; trả `pageData` kind=productShop)
 //                {action:"openProductList"}                                          ("Mở shop để xoá": chuyển tab shop sang danh sách SP đang bán + cờ #shopee-tools=xoa-sp cho extension Product Man — KHÔNG trả lời; việc xoá do extension đó làm ở cửa sổ xem)
 //                {action:"sellerApp", token, viec:"sync"|"video"|"deleteDrafts", khoa, shopId?}      ("Tự động Product Man": nhờ extension Product Man trong CỬA SỔ XEM chạy Đồng bộ SP / gắn video / xoá bản nháp cho shop đang mở qua window.postMessage có khoá — xem flow-seller-app.js)
 //                {action:"sellerAppStop", token, viec?, khoa?}                       (huỷ lượt sellerApp: dừng hỏi + videoStop — KHÔNG trả lời)
@@ -41,8 +38,6 @@
 //                {action:"pageData", kind:"kmKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,buocHong,buoc}>}
 //                {action:"pageData", kind:"flashDump", data:<json {anSo,buoc}>}      (lượt dò Flash Sale — CHỈ ĐỌC)
 //                {action:"pageData", kind:"productShop", token, data:{ok, shopId?, shopName?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
-//                {action:"pageData", kind:"productPage", token, data:{ok, items?, next?, total?, size?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-product-sync.js)
-//                {action:"pageData", kind:"productCheck", token, data:{ok, ton?, code?, loai?, error?}}   (⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này)
 //                {action:"pageData", kind:"sellerAppTienDo", token, data:{text}}      ("Quản lý SP": tiến độ, chỉ khi chữ đổi / mỗi 60s)
 //                {action:"pageData", kind:"sellerAppKetQua", token, data:{ok, viec, tomTat, loai?}}   (ĐÚNG MỘT gói; ⚠ KHÔNG BAO GIỜ gửi `error` cho lệnh này — xem flow-seller-app.js)
 //                {action:"pageData", kind:"flashKetQua", token, data:<json {soSanPham,daTao,boQua,canhBao,ngayMaiKhongDo,buocHong,buoc}>}
@@ -60,7 +55,7 @@
 //   flow-shop.js          gotoSellerCentre / readShopList / openShopDetail / readToShip / closeShopTab
 //   flow-km.js            "KM của Shop": chayKm (luồng thật, pha 3) + dumpKm (nút dò của pha 1, cùng chuỗi bước)
 //   flow-flashsale.js     "Flash Sale Của Shop": chayFlashSale (luồng THẬT) + dumpFlashSale (lượt DÒ, CHỈ ĐỌC)
-//   flow-product-sync.js  "Đồng bộ SP" sau check đơn: readSyncShop / readProductPage / checkProduct / cancelSyncProducts (CHỈ ĐỌC, lõi = shared/seller-sync-core.js)
+//   flow-product-sync.js  readSyncShop (CHỈ ĐỌC `shop_info`, cho "Mở shop"; đồng bộ SP đọc dần đã bỏ 10/12/2026; lõi = shared/seller-sync-core.js)
 //   flow-seller-app.js    "Quản lý SP": sellerApp / sellerAppStop (ống nối app ↔ Product Man qua window.postMessage có khoá, chỉ cửa sổ xem)
 //   flow-product-list.js  "Mở shop để xoá": openProductList (chỉ điều hướng tab shop sang danh sách SP đang bán; check đơn KHÔNG còn tự xoá SP)
 //   flow-orders.js        syncOrders / syncOrderFinals / prepareNextOrder / redownloadSlip
@@ -76,7 +71,7 @@ import { doReadProductCount } from "./flow-product.js";
 import { doDumpKm, doChayKm } from "./flow-km.js";
 import { doDumpCombo, doChayCombo } from "./flow-combo.js";
 import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
-import { doReadSyncShop, doReadProductPage, doCheckProduct, doCancelSyncProducts } from "./flow-product-sync.js";
+import { doReadSyncShop } from "./flow-product-sync.js";
 import { doOpenProductList } from "./flow-product-list.js";
 import { doSellerApp, doSellerAppStop } from "./flow-seller-app.js";
 
@@ -123,16 +118,12 @@ async function handleCommand(cmd) {
     // Flash chạy thành nhiều GÓI NHỎ rải CẢ NGÀY (mỗi gói chiếm một khe nghỉ của check đơn, shop mới thôi bắt
     // đầu sau 22:15), mỗi shop tới 8 lần bấm Tạo, và thiếu nhánh này thì mỗi shop treo trọn `ChoChang.FlashChay`.
     case "chayFlashSale":    await doChayFlashSale(cmd.thamSo, cmd.token); return;
-    // "Đồng bộ SP" sau check đơn — CHỈ ĐỌC. Hai hàm KHÔNG BAO GIỜ ném (mọi lỗi thành gói pageData kèm loai) vì ném ở đây là
-    // `error` bay lên C# và fault chặng của SHOP KẾ. `cancelSyncProducts` không trả lời; một lệnh đọc đang chạy KHÔNG chặn
-    // nó (handler không được await tuần tự, nhiều lệnh chạy chen nhau) cũng như `ping`.
+    // "Mở shop" — CHỈ ĐỌC `shop_info`. Hàm KHÔNG BAO GIỜ ném (mọi lỗi thành gói pageData kèm loai) vì ném ở đây là
+    // `error` bay lên C# và fault chặng của việc KẾ.
     case "readSyncShop":       await doReadSyncShop(cmd); return;
-    case "readProductPage":    await doReadProductPage(cmd); return;
-    case "checkProduct":       await doCheckProduct(cmd); return;
-    case "cancelSyncProducts": await doCancelSyncProducts(cmd); return;
     case "openProductList":    await doOpenProductList(); return;
     // "Quản lý SP" (app nhờ extension Product Man trong cửa sổ xem chạy Đồng bộ SP / gắn video cho shop đang mở). Hai hàm KHÔNG BAO GIỜ ném và KHÔNG gửi `error` (kết cục là MỘT gói pageData sellerAppKetQua);
-    // lệnh chạy rất lâu (gắn video nhiều giờ) nên handler KHÔNG được chặn `sellerAppStop` — nhiều lệnh chạy chen nhau (như cancelSyncProducts).
+    // lệnh chạy rất lâu (gắn video nhiều giờ) nên handler KHÔNG được chặn `sellerAppStop` — nhiều lệnh chạy chen nhau.
     case "sellerApp":          await doSellerApp(cmd); return;
     case "sellerAppStop":      await doSellerAppStop(cmd); return;
 
@@ -155,7 +146,7 @@ async function handleCommand(cmd) {
     // "Extension báo lỗi: lệnh không nhận diện được: ping", và cứ 20 giây lại giết thêm một bước nữa.
     //
     // Bài học: thêm lưới bắt-lệnh-lạ thì phải LIỆT KÊ TRƯỚC mọi lệnh C# gửi mà extension cố ý không xử lý.
-    // Danh sách lấy từ `grep` phía C#: 20 action được gửi, switch này xử lý 18, còn đúng `ping` + `start` (nay thêm readProductPage + checkProduct + cancelSyncProducts, đều có nhánh riêng).
+    // Danh sách lấy từ `grep` phía C#: 20 action được gửi, switch này xử lý 18, còn đúng `ping` + `start`.
     case "ping":  return;   // giữ-sống service worker; không cần trả lời, C# không chờ gì
     case "start": return;   // gói mở phiên; mọi việc dựng cầu đã do `core.js` lo
 

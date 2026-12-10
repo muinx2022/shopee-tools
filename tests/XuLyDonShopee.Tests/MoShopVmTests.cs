@@ -113,7 +113,14 @@ public class MoShopVmTests
         public void GanSpShopId(long accountId, string shopLogin, string spShopId)
         {
             Services.Results.UpsertShops(accountId, [new ShopListItem("", "Tên " + shopLogin, shopLogin)], ghiShopId: false);
-            Services.Results.GhiDongBoSpThanhCong(accountId, shopLogin, spShopId, DateTime.UtcNow, null);
+            // Cột cũ `sp_shop_id` (không còn ai ghi sau khi bỏ "Đồng bộ SP" khỏi check đơn, 10/12/2026) — chỉ dựng dữ liệu cũ cho luật tìm tài khoản của "Mở shop".
+            using var conn = Services.Database.OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE account_shops SET sp_shop_id = $sp WHERE account_id = $a AND shop_login = $l;";
+            cmd.Parameters.AddWithValue("$sp", spShopId);
+            cmd.Parameters.AddWithValue("$a", accountId);
+            cmd.Parameters.AddWithValue("$l", shopLogin);
+            cmd.ExecuteNonQuery();
         }
 
         public void Dispose()
