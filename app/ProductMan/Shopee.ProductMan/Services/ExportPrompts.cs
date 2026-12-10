@@ -43,7 +43,7 @@ public sealed class WpfExportPrompts : IExportPrompts
     {
         var d = new OpenFileDialog
         {
-            Title = "Chọn file Excel nguồn (link SP, như app Harvest)",
+            Title = "Chọn file Excel nguồn (link SP, như app Scrape Data)",
             Filter = "Excel (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|Tất cả|*.*",
             InitialDirectory = ExistingDir(current),
         };

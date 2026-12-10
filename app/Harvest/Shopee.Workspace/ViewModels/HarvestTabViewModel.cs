@@ -59,7 +59,7 @@ public sealed partial class HarvestTabViewModel : ObservableObject
     /// <summary>Đoạn ngắn cho THANH TRẠNG THÁI của Suite: đang lấy dữ liệu / cập nhật đang hoãn.</summary>
     public string FooterText => string.Join("  ·  ", new[]
     {
-        IsRunning ? "Harvest: đang lấy dữ liệu" : null,
+        IsRunning ? "Scrape Data: đang lấy dữ liệu" : null,
         string.IsNullOrEmpty(UpdateNotice) ? null : "Cập nhật chờ: " + UpdateNotice,
     }.Where(s => s is not null));
 

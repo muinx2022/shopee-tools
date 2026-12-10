@@ -242,11 +242,11 @@
                                 <WrapPanel Margin="0,8,0,0">
                                     <Button Command="{Binding RefreshHubStorageCommand}" Content="Làm mới" Margin="0,0,6,6"
                                             AutomationProperties.Name="Làm mới dung lượng Hub" />
-                                    <Button Command="{Binding DeleteAllSourceImagesCommand}" Margin="0,0,0,6" AutomationProperties.Name="Xoá ảnh gốc Harvest trên Hub"
-                                            ToolTip="Xoá SẠCH kho ảnh gốc do Harvest đẩy lên (có hỏi lại). File đã xuất mà chưa đẩy lên Shopee sẽ hỏng ảnh.">
+                                    <Button Command="{Binding DeleteAllSourceImagesCommand}" Margin="0,0,0,6" AutomationProperties.Name="Xoá ảnh gốc Scrape Data trên Hub"
+                                            ToolTip="Xoá SẠCH kho ảnh gốc do Scrape Data đẩy lên (có hỏi lại). File đã xuất mà chưa đẩy lên Shopee sẽ hỏng ảnh.">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Style="{StaticResource btnGlyph}" Text="✕" Foreground="{StaticResource DangerBrush}" />
-                                            <TextBlock Text="Xoá ảnh gốc Harvest trên Hub" />
+                                            <TextBlock Text="Xoá ảnh gốc Scrape Data trên Hub" />
                                         </StackPanel>
                                     </Button>
                                 </WrapPanel>
@@ -344,7 +344,7 @@
 
                             <TextBlock Style="{StaticResource section}" Text="NGUỒN SP" />
                             <StackPanel Style="{StaticResource field}" Margin="0,0,0,10">
-                                <TextBlock Style="{StaticResource fieldLabel}" Text="File Excel nguồn (link SP, như app Harvest)" />
+                                <TextBlock Style="{StaticResource fieldLabel}" Text="File Excel nguồn (link SP, như app Scrape Data)" />
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

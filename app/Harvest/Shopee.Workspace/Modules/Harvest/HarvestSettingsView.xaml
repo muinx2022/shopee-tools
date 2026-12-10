@@ -92,7 +92,7 @@
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Kho tài khoản Shopee &amp; Proxy" />
-                    <TextBlock Text="Kho tài khoản + proxy của Harvest:" Margin="0,0,0,4" />
+                    <TextBlock Text="Kho tài khoản + proxy của Scrape Data:" Margin="0,0,0,4" />
                     <TextBox Text="{Binding ShopeeDbPath, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="11" Margin="0,0,0,8" />
                     <TextBlock Text="{Binding StoreStatus}" Margin="0,0,0,4" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding LockStatus}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,0,0,8"

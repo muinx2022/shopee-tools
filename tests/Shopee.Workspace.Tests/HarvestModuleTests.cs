@@ -101,9 +101,9 @@ public sealed class HarvestModuleTests
 
             module.Tab.Main!.Scrape.IsBusy = true;
             Assert.True(module.IsBusy);
-            Assert.Equal("Harvest đang lấy dữ liệu", module.UpdateBlockReason);   // cập nhật tự động bị hoãn
+            Assert.Equal("Scrape Data đang lấy dữ liệu", module.UpdateBlockReason);   // cập nhật tự động bị hoãn
             Assert.True(module.Tab.IsRunning);
-            Assert.Contains("Harvest", module.Tab.FooterText);
+            Assert.Contains("Scrape Data", module.Tab.FooterText);
 
             Assert.False(module.ConfirmClose());         // "Không" → KHÔNG đóng Suite
             Assert.True(module.ConfirmClose());          // "Có" → đóng

@@ -897,12 +897,12 @@ public sealed partial class MainViewModel
             int affected;
             try { affected = await _export.CountBatchesUsingHubSourcesAsync(); }
             catch (Exception ex) { affected = -1; Log("Không đếm được lượt dùng ảnh trên Hub: " + ex.Message); }
-            var message = $"Xoá TOÀN BỘ {before.SourceCount:N0} ảnh gốc Harvest ({Bytes(before.SourceBytes)}) trên Hub?" +
+            var message = $"Xoá TOÀN BỘ {before.SourceCount:N0} ảnh gốc Scrape Data ({Bytes(before.SourceBytes)}) trên Hub?" +
                           Environment.NewLine + Environment.NewLine +
                           "Cảnh báo: file đã xuất mà CHƯA đẩy lên Shopee sẽ hỏng ảnh (link ảnh trỏ vào kho này)" +
                           (affected > 0 ? $" — {affected} lượt đã xuất trên máy này đang dùng ảnh trên Hub" : "") +
                           ". Sau khi xoá, SP phải cào lại ảnh, nếu không lúc xuất sẽ tải từ CDN. Không hoàn tác được.";
-            if (!Prompts.ConfirmTyped("Xoá ảnh gốc Harvest trên Hub", message, DeleteAllTypedWord))
+            if (!Prompts.ConfirmTyped("Xoá ảnh gốc Scrape Data trên Hub", message, DeleteAllTypedWord))
             {
                 HubStorageStatus = "Đã huỷ — không xoá gì.";
                 return;

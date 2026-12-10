@@ -76,7 +76,7 @@ public sealed partial class HarvestViewModel : ObservableObject
         if (HasFile) _ = RefreshAsync();
     }
 
-    public string PageTitle => "Shopee Harvest — Lấy dữ liệu";
+    public string PageTitle => "Shopee Scrape Data — Lấy dữ liệu";
     public string PageSubtitle =>
         "Chọn file Excel danh sách link (một sheet dùng chung hoặc mỗi shop một sheet). App mở từng link Shopee, lấy toàn bộ dữ liệu SP, "
         + "lưu vào máy rồi tự đẩy lên Hub. SP đã có dữ liệu còn hạn (trên máy này hoặc trên Hub) thì bỏ qua, không mở trang.";

@@ -11,7 +11,7 @@ public sealed class WorkspaceAppConfigTests
 
         Assert.Equal(WorkspaceRole.Harvest, WorkspaceAppConfig.Role);
         Assert.True(WorkspaceAppConfig.IsHarvest);
-        Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
+        Assert.Equal("Shopee Scrape Data", WorkspaceAppConfig.WindowTitle);
     }
 
     [Fact]

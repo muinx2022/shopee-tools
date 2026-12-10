@@ -223,7 +223,7 @@
 
                 <!-- Harvest (hiện cả khi đang ở tab khác): đang lấy dữ liệu / cập nhật tự động đang hoãn. -->
                 <Border DockPanel.Dock="Left" Style="{StaticResource statusSeg}"
-                        ToolTip="Chi tiết ở tab Harvest"
+                        ToolTip="Chi tiết ở tab Scrape Data"
                         Visibility="{Binding Harvest.Tab.HasFooter, Converter={StaticResource BoolToVis}}">
                     <TextBlock Style="{StaticResource statusText}" Foreground="{StaticResource WarningBrush}" Text="{Binding Harvest.Tab.FooterText}" />
                 </Border>

@@ -84,12 +84,12 @@
         </Grid>
 
         <Border Grid.Row="1" Padding="32" VerticalAlignment="Top" Visibility="{Binding IsStarting, Converter={StaticResource BoolToVis}}">
-            <TextBlock Style="{StaticResource h2}" Text="Đang khởi động Harvest…" />
+            <TextBlock Style="{StaticResource h2}" Text="Đang khởi động Scrape Data…" />
         </Border>
 
         <Border Grid.Row="1" Padding="32" VerticalAlignment="Top" Visibility="{Binding IsBlocked, Converter={StaticResource BoolToVis}}">
             <StackPanel MaxWidth="640" HorizontalAlignment="Left">
-                <TextBlock Style="{StaticResource h2}" Text="Harvest chưa chạy" />
+                <TextBlock Style="{StaticResource h2}" Text="Scrape Data chưa chạy" />
                 <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="{Binding BlockedMessage}" />
                 <Button Margin="0,16,0,0" HorizontalAlignment="Left" MinWidth="96" Content="Thử lại" Command="{Binding RetryCommand}" />
             </StackPanel>

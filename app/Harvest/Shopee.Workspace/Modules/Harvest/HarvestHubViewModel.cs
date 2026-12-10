@@ -90,7 +90,7 @@ public sealed partial class HarvestHubViewModel : ObservableObject
 
     public string MachineId => _port.MachineId;
 
-    public string ConfigNote => $"Harvest dùng Hub của app (cấu hình ở Cài đặt của Shopee Suite → Kết nối; file {_port.ConfigPath}).";
+    public string ConfigNote => $"Scrape Data dùng Hub của app (cấu hình ở Cài đặt của Shopee Suite → Kết nối; file {_port.ConfigPath}).";
 
     [ObservableProperty] private string _baseUrl = "";
     [ObservableProperty] private string _status = "";

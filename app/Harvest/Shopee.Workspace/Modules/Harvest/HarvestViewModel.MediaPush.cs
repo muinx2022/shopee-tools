@@ -175,7 +175,7 @@ public sealed partial class HarvestViewModel
         sb.AppendLine();
         sb.AppendLine(options.Mode == MediaPushMode.KiemLaiTatCa ? $"• SP kiểm lại (kể cả đã đẩy): {p.Items} — ảnh {p.ImageItems}, video {p.VideoItems}" : $"• SP chưa đẩy: {p.Items} — ảnh {p.ImageItems}, video {p.VideoItems}");
         sb.AppendLine($"• Dung lượng ước tính: {LocalMediaDisk.Format(p.TotalBytes)} (chưa trừ phần Hub đã có — chỉ đẩy phần Hub còn thiếu)");
-        if (p.Busy > 0) sb.AppendLine($"• {p.Busy} SP đang bận (Harvest đang ghi file của SP đó) — bỏ qua lượt này, lượt sau đẩy.");
+        if (p.Busy > 0) sb.AppendLine($"• {p.Busy} SP đang bận (Scrape Data đang ghi file của SP đó) — bỏ qua lượt này, lượt sau đẩy.");
         if (p.Error is { } scanError) sb.AppendLine($"⚠ Có phần KHÔNG quét được — phần đó bị bỏ qua lượt này, phần còn lại vẫn đẩy: {scanError}");
         if (hub is null) sb.AppendLine("• Hub: không đọc được dung lượng trống.");
         else

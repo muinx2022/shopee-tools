@@ -14,5 +14,5 @@ public static class WorkspaceAppConfig
 
     public static bool IsHarvest => true;
 
-    public static string WindowTitle => "Shopee Harvest";
+    public static string WindowTitle => "Shopee Scrape Data";
 }

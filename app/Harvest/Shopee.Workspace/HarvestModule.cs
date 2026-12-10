@@ -88,7 +88,7 @@ public sealed class HarvestModule
             _mutex = HarvestSingleInstance.TryAcquire(name);
             if (_mutex is null)
             {
-                Tab.BlockedMessage = "Harvest đang mở ở app cũ — tắt app cũ rồi bấm Thử lại.";
+                Tab.BlockedMessage = "Scrape Data đang mở ở app cũ — tắt app cũ rồi bấm Thử lại.";
                 return;
             }
             Tab.BlockedMessage = null;
@@ -97,7 +97,7 @@ public sealed class HarvestModule
         catch (Exception ex)
         {
             AbortStart();   // dựng dở: nhả hết để "Thử lại" bắt đầu sạch
-            Tab.BlockedMessage = $"Không khởi động được Harvest: {ex.Message}";
+            Tab.BlockedMessage = $"Không khởi động được Scrape Data: {ex.Message}";
         }
     }
 
@@ -165,14 +165,14 @@ public sealed class HarvestModule
         catch (Exception ex)
         {
             AbortStart();   // dựng dở: hoàn tác engine + nhả mutex để "Thử lại" bắt đầu sạch
-            Tab.BlockedMessage = $"Không khởi động được Harvest: {ex.Message}";
+            Tab.BlockedMessage = $"Không khởi động được Scrape Data: {ex.Message}";
         }
     }
 
     /// <summary>Dựng màn Harvest + gắn móc Hub (UI thread, sau khi engine đã sẵn).</summary>
     private void BuildScreen(List<string> failures)
     {
-        if (failures.Count > 0) Tab.StartupNotice = "Khởi động Harvest chưa đủ — " + string.Join("; ", failures);
+        if (failures.Count > 0) Tab.StartupNotice = "Khởi động Scrape Data chưa đủ — " + string.Join("; ", failures);
 
         var notice = HubMismatchNotice(
             File.Exists(_o.OldHubConfigPath ?? HarvestHubPort.OldConfigPath)
@@ -294,10 +294,10 @@ public sealed class HarvestModule
     {
         if (old is null || !old.IsConfigured) return null;
         if (!current.IsConfigured)
-            return $"Hub của app chưa cấu hình, nhưng Hub cũ của Harvest có sẵn ({old.BaseUrl.Trim()}) — mở Cài đặt của app, chép URL + token Hub vào rồi lưu (app không tự đọc và không ghi đè file nào).";
+            return $"Hub của app chưa cấu hình, nhưng Hub cũ của Scrape Data có sẵn ({old.BaseUrl.Trim()}) — mở Cài đặt của app, chép URL + token Hub vào rồi lưu (app không tự đọc và không ghi đè file nào).";
         static string Norm(string u) => u.Trim().TrimEnd('/').ToLowerInvariant();
         if (Norm(old.BaseUrl) == Norm(current.BaseUrl)) return null;
-        return $"Hub cũ của Harvest ({old.BaseUrl.Trim()}) khác Hub của app ({current.BaseUrl.Trim()}) — Harvest dùng Hub của app; không sửa file nào.";
+        return $"Hub cũ của Scrape Data ({old.BaseUrl.Trim()}) khác Hub của app ({current.BaseUrl.Trim()}) — Scrape Data dùng Hub của app; không sửa file nào.";
     }
 
     // ───────────────────────── thoát / cập nhật ─────────────────────────
@@ -318,13 +318,13 @@ public sealed class HarvestModule
         var parent = owner ?? Owner();
         if (_o.AskStopAndExit is { } ask) return ask(parent);
         var answer = MessageBox.Show(parent ?? Application.Current?.MainWindow,
-            "Harvest đang lấy dữ liệu — dừng và thoát?\n(Tiến độ được giữ, lần sau bấm Chạy để chạy nốt.)", "Shopee Harvest",
+            "Scrape Data đang lấy dữ liệu — dừng và thoát?\n(Tiến độ được giữ, lần sau bấm Chạy để chạy nốt.)", "Shopee Scrape Data",
             MessageBoxButton.YesNo, MessageBoxImage.Question);
         return answer == MessageBoxResult.Yes;
     }
 
     /// <summary>Lý do KHÔNG được tự khởi động lại app (cập nhật do Hub đẩy) lúc này: Harvest đang lấy dữ liệu; null = được. Đọc được từ luồng nền.</summary>
-    public string? UpdateBlockReason => _busyFlag ? "Harvest đang lấy dữ liệu" : null;
+    public string? UpdateBlockReason => _busyFlag ? "Scrape Data đang lấy dữ liệu" : null;
 
     private volatile bool _busyFlag;
 

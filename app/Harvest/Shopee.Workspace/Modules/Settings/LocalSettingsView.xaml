@@ -51,7 +51,7 @@
             <StackPanel Visibility="{Binding ShowShopeeAccountPoolSettings, Converter={StaticResource BoolToVis}}">
                 <Separator Margin="0,0,0,16"/>
                 <TextBlock Text="Kho tài khoản &amp; Proxy" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,8"/>
-                <TextBlock Text="Kho tài khoản + proxy của Harvest:" Margin="0,0,0,4"/>
+                <TextBlock Text="Kho tài khoản + proxy của Scrape Data:" Margin="0,0,0,4"/>
                 <TextBox Text="{Binding ShopeeDbPath, Mode=OneWay}" IsReadOnly="True"
                          FontFamily="Consolas" FontSize="11" Margin="0,0,0,8"/>
                 <TextBlock Text="{Binding StoreStatus}" Margin="0,0,0,4"/>

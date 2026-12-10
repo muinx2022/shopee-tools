@@ -23,7 +23,7 @@ public sealed class HarvestAppTests
         // Harvest chạy chung process với Suite: vai trò là HẰNG, không có Initialize để ai đó đặt lại.
         Assert.Equal(WorkspaceRole.Harvest, WorkspaceAppConfig.Role);
         Assert.True(WorkspaceAppConfig.IsHarvest);
-        Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
+        Assert.Equal("Shopee Scrape Data", WorkspaceAppConfig.WindowTitle);
     }
 
     // ── Kho theo vai trò ────────────────────────────────────────────────────────────────────────────────────────

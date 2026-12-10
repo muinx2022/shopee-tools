@@ -197,7 +197,7 @@ public sealed partial class ShellViewModel : ObservableObject
         UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
-            var harvest = reason is not null && reason.StartsWith("Harvest", StringComparison.Ordinal);
+            var harvest = reason is not null && reason.StartsWith("Scrape Data", StringComparison.Ordinal);
             ProductMan.Tab.UpdateNotice = harvest ? null : reason;
             Harvest!.Tab.UpdateNotice = harvest ? reason : null;
         });
@@ -214,8 +214,8 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             OpenAppSettings = () => { if (settingsTabRef is not null) SelectedTab = settingsTabRef; },
         });
-        var hvScreen = new RibbonScreenItem("Harvest", AppIcons.CloudDownload, Harvest.Tab, toolTip: "Lấy dữ liệu SP Shopee từ file Excel danh sách link · lưu lên Hub");
-        var harvestTab = new RibbonTab("Harvest", new List<RibbonGroup>
+        var hvScreen = new RibbonScreenItem("Scrape Data", AppIcons.CloudDownload, Harvest.Tab, toolTip: "Lấy dữ liệu SP Shopee từ file Excel danh sách link · lưu lên Hub");
+        var harvestTab = new RibbonTab("Scrape Data", new List<RibbonGroup>
         {
             new RibbonGroup("Màn hình", new object[] { hvScreen }),
         });
