@@ -1,8 +1,0 @@
-<Project>
-  <!-- GĐ2a: hai bản Shopee.Core đã hợp nhất; gốc dữ liệu chọn theo exe chủ (SuitePaths.IsWorkspaceRoot, mặc định = gốc Suite).
-       Mọi project dưới workspace/ (app Harvest, Product Man, test của chúng) khai knob này vào runtimeconfig.json để GIỮ
-       %AppData%\ShopeeBackend\Workspace như trước. Gỡ file này ở GĐ5 (chuyển dữ liệu sang %AppData%\ShopeeSuite). -->
-  <ItemGroup>
-    <RuntimeHostConfigurationOption Include="Shopee.DataRoot" Value="Workspace" />
-  </ItemGroup>
-</Project>
