@@ -395,7 +395,9 @@ public sealed class ProductManModuleTests
             module.Tab.Main!.IsDirty = true;                       // dirty do app tự gắn shop theo tên (không phải người dùng sửa) → KHÔNG chặn cập nhật
             Assert.Null(module.UpdateBlockReason);
 
-            module.Tab.Main.Settings.KiotKey = "người dùng gõ";     // người dùng sửa thật → chặn
+            // người dùng sửa thật → chặn. Giá trị duy nhất mỗi lượt: TrySave() bên dưới ghi vào test-data, giá trị cố định
+            // thì lượt chạy sau gán TRÙNG giá trị đã lưu ⇒ không có thay đổi ⇒ test đỏ khi chạy lại.
+            module.Tab.Main.Settings.KiotKey = "người dùng gõ " + Guid.NewGuid().ToString("N");
             Assert.Contains("chưa lưu", module.UpdateBlockReason);
 
             module.Tab.Main.IsDirty = false;

@@ -722,7 +722,7 @@ public class FlashGoiKheNghiTests
         Assert.Contains("() => _nhuongChoCheckDon", nhip);
 
         // (2) Đường BẤM TAY: cùng luật, không có ngoại lệ nào cho "người dùng ngồi trước máy".
-        var tay = CatVung(phien, "private Task ChayFlashSaleTayAsync()", "/// <summary>\r\n    /// KHUNG DÙNG CHUNG");
+        var tay = CatVung(phien, "private Task ChayFlashSaleTayAsync()", "/// <summary>\n    /// KHUNG DÙNG CHUNG");
         var jReset = tay.IndexOf("_nhuongChoCheckDon = false;", StringComparison.Ordinal);
         var jGoi = tay.IndexOf("return ChayFlashSaleAsync(", StringComparison.Ordinal);
         Assert.True(jReset > 0, "đường bấm tay KHÔNG reset cờ nhường");
@@ -1109,7 +1109,8 @@ public class FlashGoiKheNghiTests
         {
             if (!File.Exists(Path.Combine(dir.FullName, "ShopeeTools.sln"))) { continue; }
             var f = Path.Combine(new[] { dir.FullName }.Concat(duong).ToArray());
-            if (File.Exists(f)) { return File.ReadAllText(f); }
+            // Chuẩn hoá xuống dòng: mốc cắt không phụ thuộc CRLF/LF của bản checkout (core.autocrlf / file sửa bằng công cụ ghi LF).
+            if (File.Exists(f)) { return File.ReadAllText(f).Replace("\r\n", "\n"); }
         }
 
         throw new FileNotFoundException("Không tìm thấy " + string.Join("/", duong));
