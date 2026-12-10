@@ -744,7 +744,7 @@ public sealed class HarvestOutbox : IHarvestSink, IHarvestFailureSink
         ) WITHOUT ROWID;
         """;
 
-    /// <summary>v3 → v4: <c>done</c> / <c>failed</c> bỏ cột <c>target</c> (tk BigSeller × khoá tiến độ) → toàn cục theo khoá SP.
+    /// <summary>v3 → v4: <c>done</c> / <c>failed</c> bỏ cột <c>target</c> (tk × khoá tiến độ) → toàn cục theo khoá SP.
     /// <c>done</c>: gộp theo khoá, giữ <c>saved_at</c> MỚI nhất. <c>failed</c>: gộp theo khoá, <c>hits</c> = lớn nhất trong các target
     /// (lỗi thấy ở 2 sheet trong CÙNG một lượt không được thành "2 lượt"), lý do / mốc / lượt lấy từ bản ghi mới nhất; khoá đã có
     /// trong <c>done</c> bị bỏ (đã lấy được là xong). Bảng chưa có cột <c>target</c> (DB đi từ v1/v2 chưa từng tạo bảng) → để CREATE

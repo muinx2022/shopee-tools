@@ -94,9 +94,8 @@ internal static class BraveProfileManager
         Action<string>? log = null,
         string? sourceUserData = null,
         bool loadRunnerExtension = true,
-        RunnerMode mode = RunnerMode.Scrape)
+        RunnerMode mode = RunnerMode.Harvest)
     {
-        var harvest = mode == RunnerMode.Harvest;
         var profile = RunnerModeProfile.For(mode);
         // Khối 6 cờ nền cửa sổ (BraveArgs.Window) + remote-debugging-port, rồi cờ RIÊNG scrape giữ nguyên thứ tự gốc.
         var parts = Shopee.Toolkit.Browser.BraveArgs.Window(userDataDir)
@@ -116,16 +115,8 @@ internal static class BraveProfileManager
             .DiskCacheLimit();
         if (!string.IsNullOrWhiteSpace(proxyServer))
         {
-            // BigSeller đi qua 1 IP CHUNG (IP máy) cho MỌI instance; Shopee vẫn giữ proxy riêng của instance.
-            // LÝ DO (24/06, theo log thực tế): khi cho bigseller đi proxy RIÊNG từng instance thì 1 token
-            // BigSeller bị phơi trên ~10 IP residential cùng lúc → server coi là CHIA SẺ tài khoản → THU HỒI
-            // phiên (xóa muc_token) chỉ sau ~40s → "log in first" hàng loạt. Dồn bigseller về 1 IP máy →
-            // server thấy "1 token / 1 IP / nhiều Brave" (BigSeller dung thứ kiểu này) → bền phiên hơn nhiều.
             // (localhost/127.* Chromium tự bypass mặc định nên API dữ liệu local 127.0.0.1 vẫn đi thẳng.)
             parts.Add($"--proxy-server={proxyServer}");
-            // Harvest không dùng BigSeller → không có lý do cho bigseller đi IP máy; mọi traffic theo proxy instance.
-            if (!harvest)
-                parts.Add("--proxy-bypass-list=*.bigseller.com;bigseller.com;*.bigseller.pro;bigseller.pro");
         }
 
         string? runnerPath = null;
@@ -140,30 +131,6 @@ internal static class BraveProfileManager
 
         var extPaths = CollectExtensionLoadPaths(runnerPath);
 
-        // Nạp THÊM các extension người dùng đã cài trong Brave mặc định (vd ext "product copy" của
-        // BigSeller) vào profile scrape — vì profile scrape là bản tách riêng, không có sẵn ext đã cài.
-        // Harvest: danh sách rỗng (CollectUserExtensions) → chỉ nạp runner của mình.
-        var userExts = CollectUserExtensions(sourceUserData, mode);
-        foreach (var (dir, _) in userExts)
-            extPaths.Add(dir);
-        if (userExts.Count > 0)
-            log?.Invoke($"Nạp {userExts.Count} extension từ Brave mặc định: {string.Join(", ", userExts.Select(e => e.name))}.");
-
-        // Scrape BẮT BUỘC có extension "Product Copy" của BigSeller (cài trong Brave mặc định) → nếu
-        // thiếu thì dừng ngay, báo người dùng cài extension cho Brave trước (login flow không cần nên bỏ qua).
-        if (loadRunnerExtension && !harvest)
-        {
-            var hasProductCopy = userExts.Any(e => e.name.Contains("Product Copy", StringComparison.OrdinalIgnoreCase));
-            if (!hasProductCopy)
-            {
-                log?.Invoke("✖ Không tìm thấy extension 'Product Copy' của BigSeller trong Brave — DỪNG.");
-                throw new InvalidOperationException(
-                    "Chưa cài extension 'Product Copy' của BigSeller cho Brave.\n\n" +
-                    "Hãy CÀI ĐẶT EXTENSION CHO BRAVE TRƯỚC (mở Brave thường → cài extension 'Product Copy' của BigSeller), " +
-                    "rồi chạy lại Scrape.");
-            }
-        }
-
         if (extPaths.Count > 0)
             parts.Add($"--load-extension=\"{string.Join(",", extPaths)}\"");
 
@@ -176,79 +143,6 @@ internal static class BraveProfileManager
         if (runnerPath is not null)
             paths.Add(runnerPath);
         return paths;
-    }
-
-    /// <summary>Liệt kê các extension người dùng đã cài trong Brave mặc định (sourceUserData) để
-    /// nạp vào profile scrape qua --load-extension. Bỏ qua theme và chính "Shopee Data Runner".
-    /// Harvest (GĐ7.2): KHÔNG nạp extension nào của Brave mặc định — chỉ chạy "Shopee Harvest Runner" (bản bundle). Harvest
-    /// không dùng BigSeller (đã bỏ proxy-bypass bigseller), ext lạ chỉ thêm rủi ro: gọi BigSeller qua IP proxy Shopee, mở tab /
-    /// đè giao diện lên trang SP lúc app bấm nút hộp nổi.</summary>
-    internal static List<(string dir, string name)> CollectUserExtensions(string? sourceUserData, RunnerMode mode = RunnerMode.Scrape)
-    {
-        var result = new List<(string, string)>();
-        if (mode == RunnerMode.Harvest || string.IsNullOrWhiteSpace(sourceUserData))
-            return result;
-
-        var extRoot = Path.Combine(sourceUserData, "Default", "Extensions");
-        if (!Directory.Exists(extRoot))
-            return result;
-
-        foreach (var extIdDir in Directory.GetDirectories(extRoot))
-        {
-            try
-            {
-                // Mỗi extId có 1+ thư mục version (vd "1.2.3_0"); lấy thư mục có manifest.json mới nhất.
-                string? versionDir = null;
-                foreach (var vd in Directory.GetDirectories(extIdDir).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
-                {
-                    if (File.Exists(Path.Combine(vd, "manifest.json"))) { versionDir = vd; break; }
-                }
-                if (versionDir is null)
-                    continue;
-
-                using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(versionDir, "manifest.json")));
-                var root = doc.RootElement;
-                if (root.TryGetProperty("theme", out _))
-                    continue; // bỏ theme
-                var name = root.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
-                // Tên có thể là placeholder localized "__MSG_key__" (vd ext "Product Copy" → __MSG_crawl_title_01__);
-                // resolve ra tên thật để check "Product Copy" không bị trượt.
-                name = ResolveLocalizedName(name, versionDir, root);
-                if (name.Contains("Shopee Data Runner", StringComparison.OrdinalIgnoreCase))
-                    continue; // tránh nạp trùng runner (đã load qua bản bundle)
-                result.Add((versionDir, string.IsNullOrWhiteSpace(name) ? Path.GetFileName(extIdDir) : name));
-            }
-            catch { }
-        }
-        return result;
-    }
-
-    /// <summary>Tên extension trong manifest có thể là placeholder localized "__MSG_key__" (tên thật nằm
-    /// trong _locales/{default_locale}/messages.json). Resolve để so khớp đúng tên hiển thị.</summary>
-    private static string ResolveLocalizedName(string name, string versionDir, JsonElement manifest)
-    {
-        if (!name.StartsWith("__MSG_", StringComparison.Ordinal) || !name.EndsWith("__", StringComparison.Ordinal))
-            return name;
-        try
-        {
-            var key = name[6..^2];   // bỏ "__MSG_" đầu và "__" cuối
-            var locale = manifest.TryGetProperty("default_locale", out var dl) ? (dl.GetString() ?? "en") : "en";
-            foreach (var loc in new[] { locale, "en" })
-            {
-                if (string.IsNullOrWhiteSpace(loc)) continue;
-                var msgPath = Path.Combine(versionDir, "_locales", loc, "messages.json");
-                if (!File.Exists(msgPath)) continue;
-                using var md = JsonDocument.Parse(File.ReadAllText(msgPath));
-                foreach (var prop in md.RootElement.EnumerateObject())
-                {
-                    if (!string.Equals(prop.Name, key, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (prop.Value.TryGetProperty("message", out var msg))
-                        return msg.GetString() ?? name;
-                }
-            }
-        }
-        catch { }
-        return name;
     }
 
     private static void CopyExtensionState(DirectoryInfo src, DirectoryInfo dst)

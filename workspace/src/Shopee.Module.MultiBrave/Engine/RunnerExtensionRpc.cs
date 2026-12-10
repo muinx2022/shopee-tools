@@ -58,7 +58,7 @@ internal static partial class RunnerExtensionRpc
                 tabId,
             });
 
-            // Scrape-step CHỜ LÂU: BigSeller có thể crawl vài phút. Đặt receive-timeout = 600s (> mức chờ
+            // Scrape-step CHỜ LÂU: app cũ có thể crawl vài phút. Đặt receive-timeout = 600s (> mức chờ
             // 540s của extension) để C# KHÔNG hết-giờ-20s rồi retry gọi lại → reload + click GIỮA CHỪNG lúc
             // đang crawl (đúng triệu chứng "đang scrape chưa xong đã reload" ở tk crawl chậm). Giảm
             // maxAttempts xuống 2: với timeout dài, một lần hết-giờ nghĩa là treo thật, không nên retry nhiều.
@@ -95,7 +95,7 @@ internal static partial class RunnerExtensionRpc
                     ? t.GetInt32()
                     : tabId,
                 val.Value.TryGetProperty("pageUrl", out var u) ? u.GetString() : link,
-                // BigSeller báo "Failed, log in BigSeller first" → token tk này đã chết. Truyền cờ này lên
+                // app cũ báo "Failed, log in app cũ first" → token tk này đã chết. Truyền cờ này lên
                 // launcher để DỪNG hẳn (không retry/hammer các dòng còn lại — vô nghĩa khi đã mất phiên).
                 val.Value.TryGetProperty("needLogin", out var nl) && nl.ValueKind == JsonValueKind.True,
                 val.Value.TryGetProperty("trafficError", out var te) && te.ValueKind == JsonValueKind.True);
@@ -749,7 +749,7 @@ internal static partial class RunnerExtensionRpc
     internal const int CdpReceiveTimeoutMs = 20_000;
 
     /// <summary>Đổi trần chờ tuỳ chọn sang ms cho <see cref="CdpClient.SendAsync"/>. Dùng cho lệnh CHỜ LÂU
-    /// (vd executeScrapeStep — BigSeller có thể crawl vài phút): để 20s thì C# tưởng hết giờ → gọi lại
+    /// (vd executeScrapeStep — app cũ có thể crawl vài phút): để 20s thì C# tưởng hết giờ → gọi lại
     /// executeScrapeStep → reload + click lại GIỮA CHỪNG khi đang crawl.</summary>
     private static int ReceiveTimeoutMsOf(TimeSpan? receiveTimeoutOverride) =>
         (int)(receiveTimeoutOverride?.TotalMilliseconds ?? CdpReceiveTimeoutMs);

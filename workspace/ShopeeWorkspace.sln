@@ -9,8 +9,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Core", "src\Shopee.C
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Module.MultiBrave", "src\Shopee.Module.MultiBrave\Shopee.Module.MultiBrave.csproj", "{11111111-0003-0000-0000-000000000000}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Module.UpdateProduct", "src\Shopee.Module.UpdateProduct\Shopee.Module.UpdateProduct.csproj", "{11111111-0004-0000-0000-000000000000}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Module.CheckAccount", "src\Shopee.Module.CheckAccount\Shopee.Module.CheckAccount.csproj", "{11111111-0005-0000-0000-000000000000}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Workspace", "src\Shopee.Workspace\Shopee.Workspace.csproj", "{11111111-0006-0000-0000-000000000000}"
@@ -21,11 +19,13 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Workspace.Tests", "t
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{2BCABE3D-71BF-4058-B44B-0D50614F36DA}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Scrape", "src\Shopee.Scrape\Shopee.Scrape.csproj", "{61529ED5-43CB-4277-A26F-A741B74C0A99}"
-EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Update", "src\Shopee.Update\Shopee.Update.csproj", "{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Harvest", "src\Shopee.Harvest\Shopee.Harvest.csproj", "{C8204EC8-53C1-4C50-9B80-AE661DB8A338}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Upload", "src\Shopee.Upload\Shopee.Upload.csproj", "{01D7B3B0-FE23-4CB7-A341-F8245FE78022}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{E8E57032-6BE4-4E7D-9151-F1E5B02A9FAE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shopee.Upload.Tests", "tests\Shopee.Upload.Tests\Shopee.Upload.Tests.csproj", "{A27EC6A3-8DED-4DE2-8568-985874B1CE7C}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -45,10 +45,6 @@ Global
 		{11111111-0003-0000-0000-000000000000}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{11111111-0003-0000-0000-000000000000}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{11111111-0003-0000-0000-000000000000}.Release|Any CPU.Build.0 = Release|Any CPU
-		{11111111-0004-0000-0000-000000000000}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{11111111-0004-0000-0000-000000000000}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{11111111-0004-0000-0000-000000000000}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{11111111-0004-0000-0000-000000000000}.Release|Any CPU.Build.0 = Release|Any CPU
 		{11111111-0005-0000-0000-000000000000}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{11111111-0005-0000-0000-000000000000}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{11111111-0005-0000-0000-000000000000}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -65,22 +61,22 @@ Global
 		{11111111-0008-0000-0000-000000000000}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{11111111-0008-0000-0000-000000000000}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{11111111-0008-0000-0000-000000000000}.Release|Any CPU.Build.0 = Release|Any CPU
-		{61529ED5-43CB-4277-A26F-A741B74C0A99}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{61529ED5-43CB-4277-A26F-A741B74C0A99}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{61529ED5-43CB-4277-A26F-A741B74C0A99}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{61529ED5-43CB-4277-A26F-A741B74C0A99}.Release|Any CPU.Build.0 = Release|Any CPU
-		{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F}.Release|Any CPU.Build.0 = Release|Any CPU
 		{C8204EC8-53C1-4C50-9B80-AE661DB8A338}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{C8204EC8-53C1-4C50-9B80-AE661DB8A338}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{C8204EC8-53C1-4C50-9B80-AE661DB8A338}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{C8204EC8-53C1-4C50-9B80-AE661DB8A338}.Release|Any CPU.Build.0 = Release|Any CPU
+		{01D7B3B0-FE23-4CB7-A341-F8245FE78022}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{01D7B3B0-FE23-4CB7-A341-F8245FE78022}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{01D7B3B0-FE23-4CB7-A341-F8245FE78022}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{01D7B3B0-FE23-4CB7-A341-F8245FE78022}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A27EC6A3-8DED-4DE2-8568-985874B1CE7C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A27EC6A3-8DED-4DE2-8568-985874B1CE7C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A27EC6A3-8DED-4DE2-8568-985874B1CE7C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A27EC6A3-8DED-4DE2-8568-985874B1CE7C}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
-		{61529ED5-43CB-4277-A26F-A741B74C0A99} = {2BCABE3D-71BF-4058-B44B-0D50614F36DA}
-		{9CD0F8E7-298E-4DCB-BF15-7C9EFBBD700F} = {2BCABE3D-71BF-4058-B44B-0D50614F36DA}
 		{C8204EC8-53C1-4C50-9B80-AE661DB8A338} = {2BCABE3D-71BF-4058-B44B-0D50614F36DA}
+		{01D7B3B0-FE23-4CB7-A341-F8245FE78022} = {2BCABE3D-71BF-4058-B44B-0D50614F36DA}
+		{A27EC6A3-8DED-4DE2-8568-985874B1CE7C} = {E8E57032-6BE4-4E7D-9151-F1E5B02A9FAE}
 	EndGlobalSection
 EndGlobal

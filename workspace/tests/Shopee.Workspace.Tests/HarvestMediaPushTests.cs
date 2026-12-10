@@ -36,7 +36,7 @@ public sealed partial class HarvestMediaPushTests : IDisposable
     {
         Dialogs.Service = _oldDialogs;
         HarvestRuntime.SetCurrentForTest(null);
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
         try { Directory.Delete(_dir, true); } catch { }
     }
 
@@ -770,7 +770,7 @@ public sealed partial class HarvestMediaPushTests : IDisposable
         await vm.PushMediaCommand.ExecuteAsync(null);
         Assert.Contains("Kiểm lại cả SP đã đẩy", dialogs.Asked[0]);
         Assert.Contains("SP kiểm lại", dialogs.Asked[0]);
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
     }
 
     [Fact]
@@ -904,7 +904,7 @@ public sealed partial class HarvestMediaPushTests : IDisposable
                 body();
             }
             catch (Exception ex) { error = ex; }
-            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Full); }
+            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();

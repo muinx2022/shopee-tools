@@ -231,7 +231,7 @@ public sealed partial class MainViewModel
     /// <summary>Sửa nhãn (hay shop_id, bật / tắt) của dòng đang chọn → tiêu đề chi tiết đổi theo.</summary>
     private void OnSelectedRowPropertyChanged(object? sender, PropertyChangedEventArgs e) => OnPropertyChanged(nameof(SyncDetailTitle));
 
-    /// <summary><c>Selected</c> đổi (tab Xuất Excel, thêm, xoá, nhập BigSeller) → dòng tương ứng ở màn Đồng bộ đổi theo.</summary>
+    /// <summary><c>Selected</c> đổi (tab Xuất Excel, thêm, xoá) → dòng tương ứng ở màn Đồng bộ đổi theo.</summary>
     private void FollowSelected(AccountForm? value)
     {
         if (_applyingRows || _removingAccount || !ShowExportFeatures) return;       // app còn phần trình duyệt không có màn Đồng bộ: không kéo thêm lượt đọc Hub nào theo `Selected`

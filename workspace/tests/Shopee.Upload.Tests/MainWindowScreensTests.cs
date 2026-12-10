@@ -275,7 +275,7 @@ public sealed class MainWindowScreensTests
         Assert.Equal(2, list.Items.Groups!.Count);                                   // hai nhóm có tiêu đề
         Assert.Same(vm.SelectedSyncRow, list.SelectedItem);                          // mở app: dòng chọn = shop đầu (A)
         Assert.Equal("Shop A", vm.SelectedSyncRow!.Account!.Label);
-        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Mở shop", "Sửa shop trong danh sách",
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Mở shop", "Sửa shop trong danh sách",
                                      "Nhãn shop", "shop_id Shopee", "Shop Shopee đã đồng bộ", "Bật shop" })
             Assert.True(Visible(w, name), name);
         Assert.False(Visible(w, "Thêm vào danh sách"));
@@ -309,7 +309,7 @@ public sealed class MainWindowScreensTests
         vm.IsConfigScreen = true;                                                    // màn Xuất Excel gọn
         w.UpdateLayout();
         Dispatch(w);
-        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Nhãn shop", "Mở shop" })
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhãn shop", "Mở shop" })
             Assert.False(Visible(w, name), name);
         Assert.True(Visible(w, "Sửa shop ở tab Đồng bộ Shopee"));
         Assert.True(Visible(w, "Xuất xlsx"));
@@ -473,7 +473,7 @@ public sealed class MainWindowScreensTests
         Dispatch(w);
 
         Assert.Equal(AppScreen.Config, vm.Screen);
-        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Nhập shop từ BigSeller", "Màn Tài khoản" })
+        foreach (var name in new[] { "Thêm shop", "Bật hoặc tắt shop", "Xoá shop khỏi danh sách", "Màn Tài khoản" })
             Assert.True(Visible(w, name), name);
         Assert.False(Visible(w, "Màn Đồng bộ Shopee"));
         Assert.False(Visible(w, "Sửa shop ở tab Đồng bộ Shopee"));

@@ -7,7 +7,7 @@ namespace Shopee.Core.Tests;
 /// <summary>
 /// Outbox schema v2 (phản biện vòng 12): khoá pending theo SP — SP khác lưu vào đúng số dòng không đè SP đang chờ; tập
 /// <c>done</c> chỉ ghi khi pending giữ một bản của chính SP; migration v1 → v2 giữ dữ liệu / id / version; tập <c>failed</c>.
-/// Schema v4 (GĐ6): <c>done</c> / <c>failed</c> TOÀN CỤC theo khoá SP (không theo tk BigSeller × sheet); migration v3 → v4 gộp.
+/// Schema v4 (GĐ6): <c>done</c> / <c>failed</c> TOÀN CỤC theo khoá SP (không theo tk × sheet); migration v3 → v4 gộp.
 /// </summary>
 public sealed class HarvestOutboxV2Tests : IDisposable
 {
@@ -172,7 +172,7 @@ public sealed class HarvestOutboxV2Tests : IDisposable
         PRAGMA user_version = 3;
         """;
 
-    /// <summary>DB thật của user đang ở v3 với tập done theo target cũ (tk BigSeller × khoá tiến độ): lên v4 phải GỘP các dòng thành
+    /// <summary>DB thật của user đang ở v3 với tập done theo target cũ (tk × khoá tiến độ): lên v4 phải GỘP các dòng thành
     /// toàn cục — cùng khoá ở 2 target còn một (mốc lưu mới nhất); tập lỗi gộp lấy hits lớn nhất (2 sheet cùng một lượt không thành
     /// "2 lượt"), lý do của bản mới nhất; khoá lỗi đã có trong done bị bỏ. Hàng đợi đẩy Hub + đếm + link mẫu giữ nguyên.</summary>
     [Fact]

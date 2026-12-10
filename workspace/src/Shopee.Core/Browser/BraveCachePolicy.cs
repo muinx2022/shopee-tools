@@ -27,7 +27,7 @@ public enum ProfileLaunchPrep
 }
 
 /// <summary>
-/// Chính sách CACHE dùng chung cho MỌI Brave do app phóng (Scrape, Check tài khoản, BigSeller login/update).
+/// Chính sách CACHE dùng chung cho MỌI Brave do app phóng (Scrape, Check tài khoản, app cũ login/update).
 /// Gộp về một nơi để 3 việc luôn khớp: (1) cờ dòng lệnh giới hạn cache khi khởi chạy, (2) danh sách thư mục
 /// cache TÁI TẠO ĐƯỢC bên trong 1 profile, (3) hàm dọn các thư mục đó.
 ///

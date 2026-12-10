@@ -13,7 +13,7 @@ namespace Shopee.Core.Browser;
 ///  1) PHANH SỐ CỬA SỔ (mềm, trong app): <see cref="AcquireWindowSlotAsync"/> giới hạn tổng cửa sổ Brave
 ///     chạy ĐỒNG THỜI trên MỌI job (mỗi cửa sổ ≈ 5 tiến trình con → nhiều job × MaxProcess dồn lại là
 ///     thứ nhấn chết máy). Gate dùng CHUNG cho mọi ScrapeRunner nên tổng cửa sổ không vượt trần dù chạy
-///     nhiều BigSeller cùng lúc. Kèm chờ khi RAM trống thấp.
+///     nhiều app cũ cùng lúc. Kèm chờ khi RAM trống thấp.
 ///
 ///  2) DỌN ĐỊNH KỲ (luồng nền, KHÔNG phụ thuộc UI): <see cref="StartMaintenance"/> dùng Timer threadpool
 ///     nên UI có treo thì việc dọn vẫn chạy. Mỗi nhịp: GC nén heap + trả working set app về OS + quét
@@ -327,11 +327,9 @@ public static class BraveFleet
     internal static string[] SweepPeerProcessNames(string managedRoot) =>
         managedRoot.EndsWith("\\profiles", StringComparison.OrdinalIgnoreCase)
             ? ["ShopeeScrape", "ShopeeWorkspace", "ShopeeSuite"]
-            : managedRoot.EndsWith("\\bigseller-profiles", StringComparison.OrdinalIgnoreCase)
-                ? ["ShopeeUpdate", "ShopeeWorkspace", "ShopeeSuite"]
-                : managedRoot.EndsWith("\\harvest-profiles", StringComparison.OrdinalIgnoreCase)
-                    ? ["ShopeeHarvest"]
-                    : ["ShopeeWorkspace", "ShopeeScrape", "ShopeeUpdate", "ShopeeSuite", "ShopeeHarvest"];
+            : managedRoot.EndsWith("\\harvest-profiles", StringComparison.OrdinalIgnoreCase)
+                ? ["ShopeeHarvest"]
+                : ["ShopeeWorkspace", "ShopeeScrape", "ShopeeUpdate", "ShopeeSuite", "ShopeeHarvest"];
 
     private static bool IsUnderManagedRoot(string normalizedDir)
     {

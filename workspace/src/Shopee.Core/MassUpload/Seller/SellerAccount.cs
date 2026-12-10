@@ -61,12 +61,12 @@ public sealed class SellerAccount
     public long? ShopeeShopId { get; set; }
 
     /// <summary>Id shop bên app check đơn (bảng <c>shops</c> của Hub) mà shop này được tự thêm từ đó. Dùng để không thêm trùng và để
-    /// nhận ra shop khi nối sau này. null = shop thêm tay / nhập BigSeller (không biết id bên check đơn).</summary>
+    /// nhận ra shop khi nối sau này. null = shop thêm tay / nhập app cũ (không biết id bên check đơn).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? OrdersShopId { get; set; }
 
     /// <summary>true = shop do user bấm nút "Thêm" tạo tay (app KHÔNG tự xoá, chỉ gợi ý xoá khi không có bên app check đơn). null = mọi shop khác
-    /// (tự thêm từ check đơn, nhập BigSeller, shop cũ chưa có dấu này).</summary>
+    /// (tự thêm từ check đơn, nhập app cũ, shop cũ chưa có dấu này).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ThemTay { get; set; }
 
@@ -147,13 +147,9 @@ public sealed class SellerDefaults
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
-
-/// <summary>Nguồn SP: TK BigSeller × sheet × dải dòng (giống Harvest/Scrape). Từ GĐ8: file Excel (<see cref="WorkbookPath"/>) × sheet ×
-/// dải dòng — số dòng Excel thật như app Harvest.</summary>
+/// <summary>Nguồn SP: file Excel (<see cref="WorkbookPath"/>) × sheet × dải dòng — số dòng Excel thật như app Harvest.</summary>
 public sealed class SellerSource
 {
-    public string BigSellerAccount { get; set; } = "";
-
     /// <summary>(GĐ8) File Excel nguồn (link SP, như app Harvest đọc). null = chưa chọn.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WorkbookPath { get; set; }

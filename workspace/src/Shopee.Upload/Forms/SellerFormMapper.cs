@@ -58,7 +58,6 @@ public static class SellerFormMapper
             DailyProductCap = Num(a.DailyProductCap),
             ImageKey = a.ImageKey ?? "",
             ShopeeShopId = a.ShopeeShopId is { } shopId ? shopId.ToString(CultureInfo.InvariantCulture) : "",
-            BigSellerAccount = src.BigSellerAccount ?? "",
             WorkbookPath = src.WorkbookPath ?? "",
             Sheet = src.Sheet ?? "",
             FromRow = Num(src.FromRow),
@@ -161,7 +160,6 @@ public static class SellerFormMapper
         a.Defaults.HeightCm = Int(f.HeightCm, pre + "cao (cm)", errors);
 
         a.Source ??= new SellerSource();
-        a.Source.BigSellerAccount = f.BigSellerAccount.Trim();
         a.Source.WorkbookPath = NullIfBlank(f.WorkbookPath);
         a.Source.Sheet = f.Sheet.Trim();
         a.Source.FromRow = Int(f.FromRow, pre + "từ dòng", errors, blankAs: 0);

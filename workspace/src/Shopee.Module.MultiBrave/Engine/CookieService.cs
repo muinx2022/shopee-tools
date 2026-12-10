@@ -11,7 +11,7 @@ internal sealed class CookieService(CdpClient cdpClient)
         // Đọc ở cấp BROWSER (Storage.getCookies) — trả TOÀN BỘ cookie store, KHÔNG phụ thuộc tab
         // đang mở. Trước đây đọc page-level (Network.getAllCookies) lúc tab còn about:blank/newtab
         // → không thấy cookie .shopee.vn dù vẫn còn trên đĩa → tưởng chưa đăng nhập → login lại MỖI
-        // lần chạy → Shopee bắn captcha. (Giống fix login BigSeller: browser-level + Storage.getCookies.)
+        // lần chạy → Shopee bắn captcha. (Giống fix login app cũ: browser-level + Storage.getCookies.)
         var wsUrl = await cdpClient.GetBrowserWebSocketUrlAsync().ConfigureAwait(false);
         using var socket = new ClientWebSocket();
         await socket.ConnectAsync(new Uri(wsUrl), CancellationToken.None);

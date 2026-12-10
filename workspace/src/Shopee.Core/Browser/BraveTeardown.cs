@@ -28,8 +28,8 @@ public sealed record BraveTeardownOptions
 /// <summary>
 /// Kịch bản DỪNG Brave dùng chung: giết tiến trình launcher đang giữ → dọn tận gốc theo
 /// <c>--user-data-dir</c> qua <see cref="BraveProcessReaper"/>. Gộp 4 bản bọc ngoài gần trùng
-/// (MultiBrave <c>BraveInstanceSession</c>, UpdateProduct <c>BigSellerBraveRunner</c> +
-/// <c>BigSellerImportToStoreRunner</c>, Search <c>BraveManager</c>).
+/// (MultiBrave <c>BraveInstanceSession</c>, UpdateProduct mã cũ +
+/// mã cũ, Search <c>BraveManager</c>).
 /// Các móc RIÊNG của từng luồng (PortCdpHub.ResetSoon, BraveFleet.UnregisterActiveProfile,
 /// PortAllocator.Release) vẫn ở caller — chúng không thuộc việc "giết Brave".
 /// </summary>

@@ -69,7 +69,7 @@ public sealed class HarvestPlanningTests : IDisposable
         Assert.Equal((0, 3, 3), (plan.DoneRows, plan.TodoRows, only.Range.DenseEnd));
     }
 
-    /// <summary>File tự do: chỉ các ô, không cần định dạng BigSeller. <paramref name="cells"/>[r][c] = dòng Excel r+1, cột c+1.</summary>
+    /// <summary>File tự do: chỉ các ô, không cần định dạng riêng. <paramref name="cells"/>[r][c] = dòng Excel r+1, cột c+1.</summary>
     private string Raw(string name, string sheet, params string[][] cells)
     {
         var path = Path.Combine(_dir, name);

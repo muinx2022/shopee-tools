@@ -22,7 +22,7 @@ public sealed record SheetLinkFetchResult(
 /// </summary>
 public static class ScrapeLinkSource
 {
-    // ĐỌC NATIVE (ClosedXML) thay cho API Python — workbook truyền per-instance (chạy song song nhiều BigSeller).
+    // ĐỌC NATIVE (ClosedXML) thay cho API Python — workbook truyền per-instance (chạy song song nhiều app cũ).
     // HUB-MODE (useHubData): tổng dòng = Rows (tổng dền = MỌI dòng có thật) của sheet trên kho Hub (Postgres) —
     // khớp TotalDataRows của Excel (dense đánh trên mọi dòng, kể cả dòng thiếu link/tên) → chỉ-số-dồn khớp GetProductLinks.
     public static async Task<int> ResolveEndRowAsync(

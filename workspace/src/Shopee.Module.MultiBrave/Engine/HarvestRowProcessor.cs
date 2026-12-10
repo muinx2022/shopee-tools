@@ -171,7 +171,7 @@ internal sealed class HarvestRowProcessor
                 // Các dòng pdpError đang chờ: KHÔNG ghi sổ — LastCompletedRow chưa qua chúng nên lượt sau
                 // (IP mới / tài khoản khác) làm lại đúng các dòng đó.
                 Book.DiscardPendingPdpRows();
-                LauncherRunnerLoop.MarkTrafficBlock(_config, rowNumber);
+                HarvestLoopHelpers.MarkTrafficBlock(_config, rowNumber);
                 if (decision.Action == HarvestStepAction.PdpBreakerTrip)
                     _config.LastRunnerMessage =
                         $"{_breaker.Threshold} dòng liên tiếp get_pc trả cùng lỗi error={step.PdpError} (tới dòng {Row(rowNumber)}) " +

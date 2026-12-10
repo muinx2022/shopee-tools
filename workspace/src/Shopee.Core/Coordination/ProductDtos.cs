@@ -1,7 +1,7 @@
 namespace Shopee.Core.Coordination;
 
 // ── DTO kho SẢN PHẨM trên Hub (Postgres) — dùng chung client + server ──────────
-// Thay dần workbook Excel: 1 acc BigSeller = 1 kho, 1 shop = 1 "sheet". Mọi ô để text
+// Thay dần workbook Excel: 1 acc app cũ = 1 kho, 1 shop = 1 "sheet". Mọi ô để text
 // (copy nguyên trạng như Excel); runner phía client tự parse số/tiền. Hai kiểu đánh số (khớp ScrapeWorkbook):
 //  · "chỉ-số-dồn" (dense) = vị trí 1-based trong danh sách DÒNG-CÓ-THẬT đã nén → dùng cho scrape. Dòng thiếu
 //    link/tên gốc VẪN chiếm chỗ dense (như ws.RowsUsed() của Excel) nhưng KHÔNG được trả trong /products/links.
@@ -18,11 +18,11 @@ public sealed record ProductSheetInfo(
 /// hợp lệ được trả về), <see cref="RowNo"/> là dòng tuyệt đối.</summary>
 public sealed record ProductLinkRow(int DenseIndex, int RowNo, string Link, string Sku, string NameOriginal);
 
-/// <summary>1 dòng đã có tên-sửa để đẩy (update) lên BigSeller. Trả cả itemId LẪN link thô — client tự suy
+/// <summary>1 dòng đã có tên-sửa để đẩy (update) lên app cũ. Trả cả itemId LẪN link thô — client tự suy
 /// itemId từ link như hiện tại.</summary>
 public sealed record ProductRecordRow(int RowNo, string ItemId, string Link, string Sku, string NameRewritten, string PriceSale);
 
-/// <summary>1 dòng để import: có itemId hoặc link để khớp sản phẩm trên BigSeller.</summary>
+/// <summary>1 dòng để import: có itemId hoặc link để khớp sản phẩm trên app cũ.</summary>
 public sealed record ProductImportIdRow(int RowNo, string ItemId, string Link);
 
 /// <summary>1 dòng còn CHỜ rewrite tên (có tên gốc + SKU, chưa có tên-sửa).</summary>
@@ -47,8 +47,8 @@ public sealed record ProductAppendRequest(string Acct, string Sheet, List<Produc
 /// <summary>Khoảng row_no đã cấp cho lô vừa nối ([FromRow..ToRow]).</summary>
 public sealed record ProductAppendResponse(int Added, int FromRow, int ToRow);
 
-/// <summary>RESUME per-SP: đánh dấu N itemId đã Import / đã Update lên BigSeller cho 1 (acc + sheet). Khớp theo
-/// item_id trên server (tối ưu lọc lượt sau); chốt chặn CHÍNH là OpProgressStore local phía client.</summary>
+/// <summary>RESUME per-SP: đánh dấu N itemId đã Import / đã Update lên app cũ cho 1 (acc + sheet). Khớp theo
+/// item_id trên server (tối ưu lọc lượt sau); chốt chặn CHÍNH là sổ tiến độ local phía client.</summary>
 public sealed record ProductMarkStoreRequest(string Acct, string Sheet, string[] ItemIds);
 /// <summary><see cref="Updated"/> = số dòng product_rows đã cập nhật mốc.</summary>
 public sealed record ProductMarkStoreResponse(int Updated);

@@ -34,7 +34,7 @@ internal sealed partial class BraveInstanceSession
         BraveProfileManager.BuildBraveArguments(
             _cdpPort, userDataDir, proxyServer, Log, _sourceUserData,
             loadRunnerExtension: _extensionAutomationEnabled,
-            mode: _config?.Mode ?? Shopee.Modules.MultiBrave.RunnerMode.Scrape);
+            mode: _config?.Mode ?? Shopee.Modules.MultiBrave.RunnerMode.Harvest);
 
     /// <summary>
     /// ĐƯỜNG THỰC THI DUY NHẤT để dựng Brave lên cho profile này — dùng cho CẢ khởi động lần đầu
@@ -68,8 +68,6 @@ internal sealed partial class BraveInstanceSession
         PrepareProfileForLaunch(_profileRoot.FullName);
         await _brave.KillAndWaitPortFreeAsync().ConfigureAwait(false);
 
-        // BigSeller LUÔN đi IP máy (--proxy-bypass-list trong BuildBraveArguments); Shopee giữ proxyServer
-        // của instance. Nhánh proxy RIÊNG cho BigSeller (PAC split-tunnel) đã bỏ hẳn — xem BigSellerTokenGuard.
         var args = BuildBraveArguments(_profileRoot.FullName, proxyServer);
         _brave.Launch(_braveExe, args);
         _running = true;

@@ -8,19 +8,19 @@ namespace Shopee.Core.Coordination;
 // hỏng âm thầm (việc kẹt 'queued', ledger tưởng chưa xong, resume bỏ sót). CHỈ THÊM, KHÔNG SỬA giá trị.
 
 /// <summary>Op của một việc Hub giao (<see cref="Assignment.Op"/>) — cũng là phần đuôi của khoá lease/ledger
-/// <c>{bigsellerId}__{shopId}__{op}</c> (xem <see cref="Assignment.CoordId"/>).</summary>
+/// <c>{accountId}__{shopId}__{op}</c> (xem <see cref="Assignment.CoordId"/>).</summary>
 public static class AssignmentOps
 {
     public const string Scrape = "scrape";
     public const string Import = "import";
     public const string Update = "update";
     public const string Rewrite = "rewrite";
-    /// <summary>Search KHÔNG ghi ledger và KHÔNG đụng cookie BigSeller (không tính "bận theo acc") — nhiều
+    /// <summary>Search KHÔNG ghi ledger và KHÔNG đụng cookie app cũ (không tính "bận theo acc") — nhiều
     /// nhánh phải tách riêng op này, xem <c>HubDatabase.OpFamily</c> + <c>AssignmentWorker.ReconcileInflightAsync</c>.</summary>
     public const string Search = "search";
-    /// <summary>App Shopee Harvest (lấy JSON SP Shopee lưu Hub, không BigSeller): khoá lease/ledger riêng. Lease op
-    /// này gửi <c>BigsellerId</c> RỖNG (xem <c>HttpCoordinationHub.BuildLeaseRequest</c>) để Hub không tính nó vào
-    /// "chủ sở hữu acc BigSeller" — harvest không đụng cookie BigSeller.</summary>
+    /// <summary>App Shopee Harvest (lấy JSON SP Shopee lưu Hub, không app cũ): khoá lease/ledger riêng. Lease op
+    /// này gửi <c>AccountId</c> RỖNG (xem <c>HttpCoordinationHub.BuildLeaseRequest</c>) để Hub không tính nó vào
+    /// "chủ sở hữu acc app cũ" — harvest không đụng cookie app cũ.</summary>
     public const string Harvest = "harvest";
 
     /// <summary>KHÔNG phải op assignment: nhãn dòng PHIÊN ĐƠN HÀNG trên trang Giao việc (dòng đó không có

@@ -67,7 +67,7 @@ public sealed class AppSession
         CleanupStaleSessions();
     }
 
-    // Dữ liệu bền (profile/cookie login Shopee + BigSeller) lưu ở %AppData%\ShopeeSuite\persistent-data —
+    // Dữ liệu bền (profile/cookie login Shopee + app cũ) lưu ở %AppData%\ShopeeSuite\persistent-data —
     // KHÔNG neo theo vị trí .exe nữa: trước đây tính BaseDirectory\..\..\.. nên bản publish (thêm cấp
     // win-x64\publish) trỏ vào trong bin/publish → bị xóa/ghi đè mỗi lần build publish → mất login.
     // (static: đường dẫn KHÔNG phụ thuộc phiên — mọi module dùng chung một kho persistent-data.)

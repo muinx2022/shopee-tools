@@ -81,8 +81,6 @@ public sealed partial class AccountForm : ObservableObject
     [ObservableProperty] private string _heightCm = "";
     [ObservableProperty] private string _dailyProductCap = "";
 
-    [ObservableProperty] private string _bigSellerAccount = "";
-
     /// <summary>(GĐ9) Khoá ảnh của shop (<see cref="SellerAccount.ImageKey"/>) — không hiện, không sửa trên màn.</summary>
     [ObservableProperty] private string _imageKey = "";
 

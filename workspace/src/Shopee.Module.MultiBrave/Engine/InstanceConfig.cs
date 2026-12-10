@@ -26,8 +26,6 @@ public sealed class InstanceConfig
     public string ShopeeAccountLogin { get; set; } = "";
     public bool OpenWithShopeeAccount { get; set; }
 
-    /// <summary>Tên tài khoản BigSeller (kho đích) của lượt scrape này — hiển thị trên overlay thông báo.</summary>
-    public string BigSellerAccountName { get; set; } = "";
 
     /// <summary>Tự đóng profile (tắt Brave) khi chạy xong hết link.</summary>
     public bool AutoCloseProfileOnFinish { get; set; } = true;
@@ -35,24 +33,24 @@ public sealed class InstanceConfig
     /// <summary>Sheet data.xlsx — nhập trên launcher (nguồn đúng).</summary>
     public string DataSheet { get; set; } = "";
 
-    /// <summary>Đường dẫn workbook của instance (per-instance để chạy SONG SONG nhiều BigSeller mỗi
+    /// <summary>Đường dẫn workbook của instance (per-instance để chạy SONG SONG nhiều app cũ mỗi
     /// workbook khác nhau — thay cho biến static dùng chung).</summary>
     public string WorkbookPath { get; set; } = "";
 
-    /// <summary>Tk BigSeller lấy link scrape từ kho Hub (Postgres) thay vì <see cref="WorkbookPath"/>. Bật →
+    /// <summary>Tk lấy link scrape từ kho Hub (Postgres) thay vì <see cref="WorkbookPath"/>. Bật →
     /// LauncherRunnerLoop nạp link/tổng-dòng qua HubClient theo <see cref="HubAccountId"/>. RIÊNG-MÁY: chỉ mang
     /// từ ScrapeRunner sang engine trong 1 lượt chạy (không persist — không đưa vào chữ ký sync).</summary>
     public bool UseHubData { get; set; }
 
-    /// <summary>Id tk BigSeller dùng KHOÁ kho Hub khi <see cref="UseHubData"/> bật (tham số acct của
-    /// /products/*). TÁCH khỏi <see cref="AccountId"/> (vốn là khoá auto-login BigSeller trong scrape) để
+    /// <summary>Id tk dùng KHOÁ kho Hub khi <see cref="UseHubData"/> bật (tham số acct của
+    /// /products/*). TÁCH khỏi <see cref="AccountId"/> (vốn là khoá auto-login app cũ trong scrape) để
     /// KHÔNG chạm luồng đăng nhập hiện có — cờ này chỉ đổi NGUỒN DỮ LIỆU link.</summary>
     public string HubAccountId { get; set; } = "";
 
     /// <summary>Chế độ của lượt chạy (Scrape = hành vi cũ). RIÊNG-LƯỢT-CHẠY: ScrapeRunner đặt khi dựng config, KHÔNG
     /// persist (JsonIgnore) để file cấu hình cũ/mới giữ nguyên hình dạng.</summary>
     [JsonIgnore]
-    public RunnerMode Mode { get; set; } = RunnerMode.Scrape;
+    public RunnerMode Mode { get; set; } = RunnerMode.Harvest;
 
     /// <summary>Khoảng nghỉ giữa 2 link, tính bằng GIÂY — trước đây là 2 hằng cứng trong LauncherRunnerLoop.
     /// Nguồn: cấu hình Scrape của máy hoặc tham số Hub giao cho lượt việc; quy đổi giây→ms CHỈ ở

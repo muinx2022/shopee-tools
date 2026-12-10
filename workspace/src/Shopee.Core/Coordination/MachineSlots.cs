@@ -2,7 +2,7 @@ namespace Shopee.Core.Coordination;
 
 /// <summary>
 /// SUẤT LÀM VIỆC (slot) của một PC dưới mắt Hub. Mỗi PC có HAI loại suất — <see cref="Workspace"/> (việc
-/// BigSeller) và <see cref="Orders"/> (việc Shopee/đơn hàng) — mỗi suất là MỘT client trong bảng máy của Hub.
+/// app cũ) và <see cref="Orders"/> (việc Shopee/đơn hàng) — mỗi suất là MỘT client trong bảng máy của Hub.
 /// Chế độ app quyết định suất nào chạy: <c>Workspace</c> chiếm suất workspace, <c>Shopee</c> chiếm suất đơn
 /// hàng, <c>Full</c> chiếm CẢ HAI (2 dòng máy trên Hub nhưng vẫn 1 process / 1 CPU / 1 quỹ Brave — Hub gộp
 /// theo <c>host_id</c>).
@@ -14,7 +14,7 @@ namespace Shopee.Core.Coordination;
 /// </summary>
 public static class MachineSlots
 {
-    /// <summary>Loại suất "việc BigSeller" (chế độ Workspace/Full). Ghi vào <c>machines.kind</c>.</summary>
+    /// <summary>Loại suất "việc app cũ" (chế độ Workspace/Full). Ghi vào <c>machines.kind</c>.</summary>
     public const string Workspace = "workspace";
 
     /// <summary>Loại suất "việc đơn hàng Shopee" (chế độ Shopee/Full). Ghi vào <c>machines.kind</c>.</summary>

@@ -19,7 +19,7 @@ namespace Shopee.Upload;
 /// <item>GĐ5b: nút "Mở + đăng nhập Shopee" mở Brave chế độ đăng nhập rồi chạy luồng tự đăng nhập; Huỷ dừng luồng (Brave để nguyên);
 /// "Đóng Brave" dừng luồng trước rồi đóng.</item>
 /// <item>Log đi qua <see cref="SecretText.Redact"/> với mọi key/mật khẩu đang có trên form.</item>
-/// <item>GĐ5c: "Nhập shop từ BigSeller" + "Nhập mật khẩu từ Excel" — chỉ sửa FORM, chưa lưu (user bấm Lưu như thường).</item>
+/// <item>GĐ5c: "Nhập mật khẩu từ Excel" — chỉ sửa FORM, chưa lưu (user bấm Lưu như thường).</item>
 /// <item>GĐ8: app chỉ XUẤT FILE (<c>MainViewModel.Export.cs</c>). Phần proxy / Brave / đăng nhập / nhập mật khẩu / nhịp chạy ẩn sau
 /// cờ <see cref="ShowBrowserFeatures"/> (code giữ nguyên, dữ liệu vẫn lưu nguyên trong JSON); khi ẩn, kiểm KHÔNG báo gì về các phần
 /// đó (user không sửa được).</item>
@@ -41,7 +41,6 @@ public sealed partial class MainViewModel : ObservableObject
     private CancellationTokenSource? _loginCts;
     private Task<SellerLoginResult>? _loginTask;
     private readonly IImportPrompts _prompts;
-    private readonly Func<IReadOnlyList<BigSellerShopInfo>> _bigSellerShops;
 
     /// <summary>Thông báo GHIM suốt phiên (không bị lần kiểm sau xoá): đọc file lỗi / file cũ hỏng đã đổi tên.</summary>
     private readonly List<string> _pinnedErrors = [];
@@ -58,8 +57,6 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="openerFactory">Dựng chỗ mở Brave (nhận sink log + đếm ngược). Mặc định <see cref="SellerBrowserService"/> thật;
     /// test tiêm bản giả.</param>
     /// <param name="prompts">Hộp thoại của hai nút nhập (GĐ5c). Mặc định <see cref="WpfImportPrompts"/>.</param>
-    /// <param name="bigSellerShops">Đọc shop BigSeller (GĐ5c). Mặc định <see cref="BigSellerShopSource.ReadShared"/> (chỉ đọc
-    /// <c>bigseller.json</c>); test tiêm danh sách giả.</param>
     /// <param name="export">Phần chạy thật của panel xuất (GĐ8). null = <see cref="DisabledExportService"/> (không đọc/ghi gì).</param>
     /// <param name="exportPrompts">Hộp thoại của panel xuất. null = <see cref="WpfExportPrompts"/>.</param>
     /// <param name="showBrowserFeatures">false (app GĐ8) = ẩn proxy / Brave / đăng nhập; kiểm bỏ qua các phần đó.</param>
@@ -73,7 +70,7 @@ public sealed partial class MainViewModel : ObservableObject
     /// <param name="moShop">Client nút "Mở shop" (nhờ app check đơn mở shop qua named pipe). null = <see cref="DisabledMoShopClient"/> (báo chưa mở app check đơn, không chạm pipe).</param>
     public MainViewModel(SellerAccountStore store, Action<Action> ui, Func<string, bool> confirm,
         Func<Action<string>, Action<KiotWaitTick>, ISellerBrowserOpener>? openerFactory = null,
-        IImportPrompts? prompts = null, Func<IReadOnlyList<BigSellerShopInfo>>? bigSellerShops = null,
+        IImportPrompts? prompts = null,
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false, Func<string, int, string?>? typedConfirm = null,
@@ -90,7 +87,6 @@ public sealed partial class MainViewModel : ObservableObject
         _confirm = confirm;
         _openerFactory = openerFactory ?? ((log, waiting) => new SellerBrowserService(log, waiting));
         _prompts = prompts ?? new WpfImportPrompts();
-        _bigSellerShops = bigSellerShops ?? BigSellerShopSource.ReadShared;
         Settings = new SettingsForm();
         InitExport(export, exportPrompts);
         Load();
@@ -366,73 +362,7 @@ public sealed partial class MainViewModel : ObservableObject
         OnEdited();
     }
 
-    // ─────────────── nhập từ BigSeller / Excel (GĐ5c) ───────────────
-
-    /// <summary>Mỗi shop BigSeller (tài khoản × shop) chưa có tài khoản nào cùng <c>Source.BigSellerAccount</c> + <c>Source.Sheet</c>
-    /// → một tài khoản mới (nhãn = tên shop, proxy chung, mã tự sinh như nút Thêm). Hiện bảng xem trước; user đồng ý mới thêm vào
-    /// FORM — chưa lưu. Không ghi gì vào <c>bigseller.json</c>; không log email / mật khẩu BigSeller (không đọc tới chúng).</summary>
-    [RelayCommand]
-    private void ImportShops()
-    {
-        IReadOnlyList<BigSellerShopInfo> shops;
-        try { shops = _bigSellerShops(); }
-        catch (Exception ex)
-        {
-            Log($"Nhập shop từ BigSeller: không đọc được tài khoản BigSeller — {ex.Message}");
-            _prompts.ShowSummary("Nhập shop từ BigSeller", Redact($"Không đọc được tài khoản BigSeller: {ex.Message}"), isError: true);
-            return;
-        }
-        if (shops.Count == 0)
-        {
-            Log("Nhập shop từ BigSeller: chưa có shop nào trong cấu hình BigSeller.");
-            _prompts.ShowSummary("Nhập shop từ BigSeller", "Chưa có shop nào trong cấu hình BigSeller (app Workspace → BigSeller).");
-            return;
-        }
-
-        var plan = BigSellerShopImport.Plan(shops, Accounts);
-        if (!_prompts.ConfirmShops(plan))
-        {
-            Log($"Nhập shop từ BigSeller: đã huỷ (có {plan.ToAdd.Count} shop mới, {plan.Existing.Count} đã có).");
-            return;
-        }
-
-        AccountForm? first = null;
-        RunEditBatch(() =>
-        {
-            foreach (var item in plan.ToAdd)
-            {
-                var f = BigSellerShopImport.NewForm(item, NewAccountId());
-                AddForm(f);
-                first ??= f;
-            }
-            if (first is not null)
-            {
-                Selected = first;
-                OnEdited();
-            }
-            // GĐ8: shop đã có mà ô file Excel còn trống → điền file của tài khoản BigSeller.
-            foreach (var fill in plan.WorkbookFills) fill.Form.WorkbookPath = fill.WorkbookPath;
-        });
-
-        var text = $"Đã thêm {plan.ToAdd.Count} shop" +
-                   (plan.ToAdd.Count > 0 ? ": " + string.Join(", ", plan.ToAdd.Select(i => $"{i.ShopName} [{i.AccountDisplay}]")) : "") +
-                   $". Đã có sẵn {plan.Existing.Count} shop." +
-                   (plan.Possible.Count > 0
-                       ? $" Có thể đã có — KHÔNG thêm {plan.Possible.Count}: " +
-                         string.Join("; ", plan.Possible.Select(i => $"{i.ShopName} [{i.AccountDisplay}] trùng tên với {i.ExistingName}")) +
-                         " (đúng là shop khác thì bấm Thêm rồi tự điền nguồn)."
-                       : "") +
-                   (plan.Skipped.Count > 0
-                       ? $" Bỏ qua {plan.Skipped.Count}: " + string.Join("; ", plan.Skipped.Select(i => $"{i.ShopName} [{i.AccountDisplay}] — {i.Note}")) + "."
-                       : "") +
-                   (plan.WorkbookFills.Count > 0
-                       ? $" Đã điền file Excel nguồn cho {plan.WorkbookFills.Count} shop đã có: " +
-                         string.Join(", ", plan.WorkbookFills.Select(x => x.Form.DisplayName)) + "."
-                       : "") +
-                   (plan.HasChanges ? " Chưa lưu — kiểm rồi bấm Lưu." : "");
-        Log("Nhập shop từ BigSeller: " + text);
-        _prompts.ShowSummary("Nhập shop từ BigSeller", Redact(text));
-    }
+    // ─────────────── nhập từ Excel (GĐ5c) ───────────────
 
     /// <summary>Chọn file .xlsx → đọc 4 cột (ACC, Pass, mail, pass Mail) → khớp tài khoản trên form (tài khoản Shopee, rồi nhãn) →
     /// ô đang có giá trị khác thì hỏi MỘT lần (ghi đè tất cả / chỉ điền ô trống / huỷ) → điền vào FORM, chưa lưu. File thiếu cột

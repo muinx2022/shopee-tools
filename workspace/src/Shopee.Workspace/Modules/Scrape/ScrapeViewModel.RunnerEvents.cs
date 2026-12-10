@@ -1,5 +1,4 @@
 using System.IO;
-using Shopee.Core.BigSeller;
 using Shopee.Core.Browser;
 using Shopee.Core.Infrastructure;
 using Shopee.Modules.MultiBrave;
@@ -9,37 +8,18 @@ namespace Shopee.Workspace.Modules.Scrape;
 // Partial của ScrapeViewModel: đấu event của ScrapeRunner ra lưới/log + dọn profile tk dính captcha — pure move.
 public sealed partial class ScrapeViewModel
 {
-    private void WireRunner(ScrapeRunner runner, int seq, BigSellerAccount account)
-    {
-        WireRunner(runner, seq, account.Id, account.DisplayName);
-        runner.BigSellerNeedLogin += reason =>
-        {
-            // Tk BigSeller mất phiên ("log in first") → job tk này đã bị dừng. NHỜ HUB đăng nhập lại ngay (hub có
-            // mật khẩu + tự giải captcha + tự đọc mã verify từ hòm thư) rồi kéo cookie mới về — người dùng KHÔNG
-            // phải ra tận máy đăng nhập tay. Hub chưa cấu hình → coordinator null, giữ nguyên hành vi cũ (chỉ log).
-            // App local: không yêu cầu Hub đăng nhập lại.
-
-
-            OnUi(() =>
-            {
-                var text = $"⚠ [{account.DisplayName}] BigSeller mất đăng nhập: {reason} — đã DỪNG job tài khoản này. Hãy ĐĂNG NHẬP LẠI BigSeller rồi chạy lại.";
-                LogAcc(account.Id, account.DisplayName, text);
-            });
-        };
-    }
-
-    /// <summary>Đấu event chung của runner ra lưới/log theo (id log, nhãn) — job Scrape: tk BigSeller; job Harvest: sheet.</summary>
+    /// <summary>Đấu event chung của runner ra lưới/log theo (id log, nhãn) — job Harvest: sheet.</summary>
     private void WireRunner(ScrapeRunner runner, int seq, string logId, string jobLabel)
     {
-        var bigSellerName = jobLabel;
+        var jobName = jobLabel;
         var account = (Id: logId, DisplayName: jobLabel);
-        string K(string key) => $"{seq}:{key}";   // namespace key theo job để nhiều BigSeller chạy đồng thời không đụng lưới
+        string K(string key) => $"{seq}:{key}";   // namespace key theo job để nhiều job chạy đồng thời không đụng lưới
         // Đang Ở UI thread (trong OnUi) + cần tra Instances → ghi THẲNG cả 2 buffer, khỏi lồng OnUi thừa (LogAcc).
         runner.InstanceLog += (key, line) => OnUi(() =>
         {
             var inst = Instances.FirstOrDefault(x => x.Key == K(key));
-            var text = $"[{bigSellerName}][{inst?.Label ?? key}] {line}";
-            LogAcc(account.Id, bigSellerName, text);
+            var text = $"[{jobName}][{inst?.Label ?? key}] {line}";
+            LogAcc(account.Id, jobName, text);
         });
         runner.InstanceStatus += (key, st) => OnUi(() =>
         {
@@ -58,11 +38,11 @@ public sealed partial class ScrapeViewModel
             // mới. XÓA cả profile Brave scrape lẫn nguồn cookie → lần chạy sau ép login mới hoàn toàn.
             OnUi(() =>
             {
-                var text = $"🚫 [{bigSellerName}] Tk Shopee \"{label}\" dính captcha → loại khỏi khung, xóa profile (login mới lần sau), đổi tk khác chạy tiếp.";
-                LogAcc(account.Id, bigSellerName, text);
+                var text = $"🚫 [{jobName}] Tk Shopee \"{label}\" dính captcha → loại khỏi khung, xóa profile (login mới lần sau), đổi tk khác chạy tiếp.";
+                LogAcc(account.Id, jobName, text);
             });
             // Xóa profile trên luồng nền (best-effort, không chặn UI, tự nuốt lỗi) — Brave của chunk đã StopAsync.
-            _ = Task.Run(() => DeleteAccountProfilesBestEffort(id, label, account.Id, bigSellerName));
+            _ = Task.Run(() => DeleteAccountProfilesBestEffort(id, label, account.Id, jobName));
         };
         runner.JobFatal += reason =>
         {
@@ -73,9 +53,9 @@ public sealed partial class ScrapeViewModel
             {
                 // Harvest: lỗi chỗ lưu (outbox) cũng dừng job như key proxy chết — lời khuyên khác hẳn.
                 var text = Shopee.Core.Harvest.HarvestSinkFailure.Is(reason) || Shopee.Core.Harvest.HarvestPanelClickFailure.Is(reason)
-                    ? $"⛔ [{bigSellerName}] DỪNG job: {reason}"
-                    : $"⛔ [{bigSellerName}] DỪNG job: {reason} — mọi tk Shopee dùng CHUNG key proxy này nên đổi tk vô ích. Gia hạn key rồi Tiếp tục.";
-                LogAcc(account.Id, bigSellerName, text);
+                    ? $"⛔ [{jobName}] DỪNG job: {reason}"
+                    : $"⛔ [{jobName}] DỪNG job: {reason} — mọi tk Shopee dùng CHUNG key proxy này nên đổi tk vô ích. Gia hạn key rồi Tiếp tục.";
+                LogAcc(account.Id, jobName, text);
             });
         };
     }  // WireRunner
@@ -90,7 +70,7 @@ public sealed partial class ScrapeViewModel
     ///  • <c>shared/profiles/{Id}</c> — nguồn cookie đã lưu (bỏ để buộc nhập lại tk, không nạp phiên cũ).
     /// Best-effort qua <see cref="BraveCachePolicy.DeleteDirBestEffort"/> (gỡ read-only + retry, KHÔNG ném) →
     /// còn khóa thì StartupJanitor dọn nốt lần mở sau, không chặn vòng scrape. Chạy trên luồng nền; log về UI
-    /// qua <see cref="LogAcc"/> (tự marshal). accountId = tk Shopee cần xóa; bsId/bsName = job BigSeller để ghi log.</summary>
+    /// qua <see cref="LogAcc"/> (tự marshal). accountId = tk Shopee cần xóa; bsId/bsName = job app cũ để ghi log.</summary>
     private void DeleteAccountProfilesBestEffort(string accountId, string label, string bsId, string bsName)
     {
         if (string.IsNullOrWhiteSpace(accountId)) return;

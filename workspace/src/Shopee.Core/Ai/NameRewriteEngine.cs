@@ -36,7 +36,7 @@ public sealed class NameRewriteEngine
 
     /// <param name="cfg">Cấu hình AI (provider/model/key/prompt SEO) — nguồn Hub (config/ai.json).</param>
     /// <param name="truncate">Hàm cắt tên giữ SKU ở đuôi (client + hub cùng truyền
-    /// <c>BigSellerText.TruncateProductNamePreservingSku</c> — file static thuần BCL đã link 2 nơi).</param>
+    /// mã cũ — file static thuần BCL đã link 2 nơi).</param>
     /// <param name="complete">Bộ gọi AI (null = <see cref="AiChat.CompleteAsync"/>). Test inject stub.</param>
     /// <param name="retryDelay">Hàm chờ giữa các lần retry (null = <c>Task.Delay</c> như runner cũ). Test inject no-op.</param>
     public NameRewriteEngine(

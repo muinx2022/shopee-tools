@@ -6,13 +6,13 @@ namespace Shopee.Core.Infrastructure;
 /// </summary>
 public enum AppMode
 {
-    /// <summary>Tất cả: Workspace + Cấu hình BigSeller + Shopee (đơn hàng) + Cài đặt.</summary>
+    /// <summary>Tất cả: Workspace + Cấu hình app cũ + Shopee (đơn hàng) + Cài đặt.</summary>
     Full,
 
-    /// <summary>Workspace + Cấu hình BigSeller + Cài đặt (ẩn Shopee/đơn hàng).</summary>
+    /// <summary>Workspace + Cấu hình app cũ + Cài đặt (ẩn Shopee/đơn hàng).</summary>
     Workspace,
 
-    /// <summary>Chỉ Shopee (đơn hàng) + Cài đặt (ẩn Workspace + Cấu hình BigSeller).</summary>
+    /// <summary>Chỉ Shopee (đơn hàng) + Cài đặt (ẩn Workspace + Cấu hình app cũ).</summary>
     Shopee,
 }
 
@@ -110,7 +110,7 @@ public sealed class AppModeStore
         }
     }
 
-    /// <summary>Chế độ này có hiện nhóm "Workspace" (Workspace + Cấu hình BigSeller) không.</summary>
+    /// <summary>Chế độ này có hiện nhóm "Workspace" (Workspace + Cấu hình app cũ) không.</summary>
     public static bool ShowsWorkspace(AppMode m) => m is AppMode.Full or AppMode.Workspace;
 
     /// <summary>Chế độ này có hiện module Shopee (đơn hàng) không.</summary>

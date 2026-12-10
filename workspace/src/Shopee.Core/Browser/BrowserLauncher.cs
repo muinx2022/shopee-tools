@@ -57,7 +57,7 @@ public sealed class BrowserLauncher
         _cdpPort = PortAllocator.Reserve();
         var args = BuildArgs(_cdpPort, profileDir, proxyServer, startUrl, extraArgs);
         // Phóng QUA Job Object (KILL_ON_JOB_CLOSE) như bầy Brave scrape → cửa sổ automation (kiểm tra tk
-        // lỗi / auto-login / BigSeller login) TỰ CHẾT khi app kết thúc — đóng thường, CRASH, hay force-kill
+        // lỗi / auto-login / app cũ login) TỰ CHẾT khi app kết thúc — đóng thường, CRASH, hay force-kill
         // — kể cả khi WPF KHÔNG kịp gọi KillCheckBrowser (Unloaded không bắn lúc shutdown). KHÔNG còn rò
         // cửa sổ Brave còn phiên đăng nhập. Interop job lỗi → BraveJobObject tự fallback Process.Start thường.
         _process = BraveJobObject.Start(exePath, args);
@@ -73,7 +73,7 @@ public sealed class BrowserLauncher
             .Add("--disable-background-mode")
             .Add("--proxy-bypass-list=\"localhost;127.0.0.1\"")
             .RemoteDebuggingPort(cdpPort)
-            // Chặn cache phình cho profile bền (check-account, bigseller-login). Xem BraveCachePolicy.
+            // Chặn cache phình cho profile bền (check-account, app cũ-login). Xem BraveCachePolicy.
             .DiskCacheLimit()
             .ProxyServer(proxy);
 

@@ -31,7 +31,7 @@ public sealed class HarvestRunCallbacks
 }
 
 // Partial của ScrapeViewModel: lượt chạy của app Harvest — lần lượt từng sheet của MỘT file Excel, mỗi sheet một job trong cùng
-// phiên (kho tk Shopee, khung, lưới tiến trình, Dừng dùng chung với Scrape). Không có tài khoản BigSeller / shop ở đây.
+// phiên (kho tk Shopee, khung, lưới tiến trình, Dừng dùng chung với Scrape).
 public sealed partial class ScrapeViewModel
 {
     /// <summary>Kết thúc của một sheet: đi tiếp sheet sau hay dừng cả lượt (huỷ, lỗi hạ tầng toàn cục, file đang bị khoá).</summary>
@@ -187,12 +187,9 @@ public sealed partial class ScrapeViewModel
         {
             var h = new JobHandle
             {
-                Target = null,
-                Shop = null,
                 Sheet = job.ProgressKey,
                 DataPath = job.FilePath,
                 DataSheet = job.Sheet,
-                ShopId = "",
                 Seq = Interlocked.Increment(ref s.JobSeq),
                 Cts = CancellationTokenSource.CreateLinkedTokenSource(s.MasterCts.Token),
             };
@@ -284,8 +281,8 @@ public sealed partial class ScrapeViewModel
             store.BeginResume(acct, key, label, totalRows);
             callbacks?.Changed?.Invoke(job);
 
-            var runner = new ScrapeRunner(job.FilePath, "", braveExe: null, s.SourceUserData, bigSellerAccountName: label,
-                bigSellerAccountId: acct, useHubData: false, restWindow: settings.Rest, mode: RunnerMode.Harvest)
+            var runner = new ScrapeRunner(job.FilePath, "", braveExe: null, s.SourceUserData,
+                accountId: acct, useHubData: false, restWindow: settings.Rest, mode: RunnerMode.Harvest)
             {
                 // GĐ7: extension tự đẩy Hub (app mở trang + bấm nút hộp nổi bằng chuột thật) → sink chỉ ghi done khi Hub đã nhận;
                 // outbox không nhận mục mới (worker vẫn đẩy nốt mục cũ còn trong hàng).
@@ -311,7 +308,7 @@ public sealed partial class ScrapeViewModel
             WireRunner(runner, seq, acct, label);
             pool = new SessionAccountPool(job.Sheet, frame,
                 (excludeIds, _) => Task.FromResult(s.ClaimReplacement(excludeIds)), msg => LogH(msg));
-            await runner.RunAutoAsync(pool, procs, plan.Remaining, Math.Max(1, settings.RowsPerAccount), null, ct).ConfigureAwait(false);
+            await runner.RunAutoAsync(pool, procs, plan.Remaining, Math.Max(1, settings.RowsPerAccount), ct).ConfigureAwait(false);
 
             store.FinishRun(acct, key, startRow, totalRows);
             var after = store.Find(acct, key);

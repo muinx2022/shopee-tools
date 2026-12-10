@@ -6,7 +6,7 @@ using Shopee.Workspace.Services;
 namespace Shopee.Workspace.Infrastructure;
 
 /// <summary>
-/// Lớp cơ sở dùng chung cho các ViewModel module (Scrape/Search/Update/CheckAccount/BigSeller): gom phần
+/// Lớp cơ sở dùng chung cho các ViewModel module (Scrape/Search/Update/CheckAccount/app cũ): gom phần
 /// boilerplate lặp lại ở cả 5 VM —
 ///  • <see cref="LogLines"/> (<see cref="LogBuffer"/>: giữ N dòng cuối trên UI khỏi đơ + ghi ĐẦY ĐỦ ra file),
 ///  • <see cref="Status"/> (ObservableProperty),
@@ -24,7 +24,7 @@ public abstract partial class ModuleViewModelBase : ObservableObject
     /// <summary>Nhật ký module: giữ 500 dòng cuối trên UI (khỏi đơ) + ghi ĐẦY ĐỦ ra logs\{fileName}.</summary>
     public LogBuffer LogLines { get; }
 
-    /// <summary>Kho log RIÊNG theo tk BigSeller (tạo-khi-cần) — tab log per-acc đợt sau bind vào đây; buffer bền
+    /// <summary>Kho log RIÊNG theo tk (tạo-khi-cần) — tab log per-acc đợt sau bind vào đây; buffer bền
     /// qua rebuild VM per-acc. <see cref="LogLines"/> vẫn là buffer GỘP toàn module như cũ.</summary>
     public AccountLogRegistry AccountLogs { get; }
 

@@ -29,7 +29,7 @@ public sealed class SellerAccountStoreTests : IDisposable
             {
                 Id = "shop-01", Label = "Shop Một",
                 Defaults = new SellerDefaults { StockPerVariation = 50, WeightGrams = 300, LengthCm = 20, WidthCm = 15, HeightCm = 5 },
-                Source = new SellerSource { BigSellerAccount = "bs1", Sheet = "Áo", FromRow = 2, ToRow = 200 },
+                Source = new SellerSource { Sheet = "Áo", FromRow = 2, ToRow = 200 },
                 DailyProductCap = 80,
             },
             new SellerAccount

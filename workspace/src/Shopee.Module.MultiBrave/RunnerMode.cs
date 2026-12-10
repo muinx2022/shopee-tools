@@ -2,14 +2,11 @@ using Shopee.Core.Harvest;
 
 namespace Shopee.Modules.MultiBrave;
 
-/// <summary>Chế độ chạy của engine MultiBrave. Một PROCESS chỉ chạy một chế độ (exe Scrape / exe Harvest) — đặt bằng
-/// <see cref="MultiBraveRuntime.SetMode"/> lúc khởi động, trước khi dựng <see cref="ScrapeRunner"/>.</summary>
+/// <summary>Chế độ chạy của engine MultiBrave. Chỉ còn một chế độ (app Harvest); giữ enum để các chỗ truyền
+/// <see cref="RunnerMode"/> không đổi chữ ký — đặt bằng <see cref="MultiBraveRuntime.SetMode"/> lúc khởi động.</summary>
 public enum RunnerMode
 {
-    /// <summary>Bấm Scrape của BigSeller (extension <c>shopee-scrape</c>) — mặc định, hành vi cũ.</summary>
-    Scrape,
-    /// <summary>Lấy JSON <c>get_pc</c> của Shopee (extension <c>shopee-harvest</c>), giao <see cref="IHarvestSink"/>;
-    /// không BigSeller (không cookie/token, không Product Copy, không video).</summary>
+    /// <summary>Lấy JSON <c>get_pc</c> của Shopee (extension <c>shopee-harvest</c>), giao <see cref="IHarvestSink"/>.</summary>
     Harvest,
 }
 

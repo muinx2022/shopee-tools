@@ -3,8 +3,8 @@ namespace Shopee.Core.Coordination;
 /// <summary>
 /// Nhịp sống của SUẤT ĐƠN HÀNG (xem <see cref="MachineSlots"/>): đăng ký máy trên Hub + nhận lệnh update app,
 /// cho chế độ <b>Shopee</b> (chỉ đơn hàng) và nhánh đơn hàng của chế độ <b>Full</b>.
-/// <para>CỐ Ý chỉ có heartbeat: KHÔNG poll /fleet, KHÔNG claim assignment, KHÔNG giành lease BigSeller — suất
-/// này không làm việc BigSeller (Hub cũng chặn cứng ở <c>ClaimNext</c>/<c>CreateAssignment</c>). Việc đẩy đơn/
+/// <para>CỐ Ý chỉ có heartbeat: KHÔNG poll /fleet, KHÔNG claim assignment, KHÔNG giành lease app cũ — suất
+/// này không làm việc app cũ (Hub cũng chặn cứng ở <c>ClaimNext</c>/<c>CreateAssignment</c>). Việc đẩy đơn/
 /// phiếu + khoá tài khoản đơn hàng vẫn đi đường cũ qua <see cref="CoordinationRuntime.Client"/>.</para>
 /// <para>Dùng CHUNG <see cref="HubClient"/> với suất workspace (chế độ Full chạy 2 suất trong 1 process — KHÔNG
 /// dựng thêm <see cref="HttpCoordinationHub"/> hay HttpClient thứ hai). Hệ quả: header <c>X-Machine-Id</c> của

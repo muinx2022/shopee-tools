@@ -9,10 +9,10 @@ namespace Shopee.Core.Infrastructure;
 /// và không bao giờ bị xoá → cache phình + profile mồ côi tích tụ vô hạn.
 ///
 /// Ba nhóm việc, đều BEST-EFFORT (mọi lỗi bị nuốt, không chặn khởi động):
-///  1) DỌN CACHE mọi profile Brave của app (persistent-data, shared, check-account, bigseller) — xoá
+///  1) DỌN CACHE mọi profile Brave của app (persistent-data, shared, check-account, app cũ) — xoá
 ///     Default\Cache, Safe Browsing, component_crx_cache, GPU/shader cache… GIỮ cookie/đăng nhập.
 ///  2) XOÁ PROFILE MỒ CÔI: thư mục theo account.Id không còn trong kho tài khoản (đã xoá/nhập lại → Id mới),
-///     và các bản clone lane "-p{n}" của BigSeller (tạm thời, seed cookie mỗi lần chạy).
+///     và các bản clone lane "-p{n}" của app cũ (tạm thời, seed cookie mỗi lần chạy).
 ///  3) XOÁ RÁC DI SẢN: %AppData%\ShopeeStatApp\profiles (app cũ, không còn dùng) + file tạm ssck_*.db rò ở %TEMP%.
 ///
 /// AN TOÀN ĐA-INSTANCE: chỉ chạy khi đây là ShopeeWorkspace DUY NHẤT trên máy (các instance khác có thể đang
@@ -93,15 +93,11 @@ public static class StartupJanitor
         // 2) Profile NGUỒN COOKIE (shared\profiles) — key = account.Id. Chỉ dùng để đọc cookie nên cache là
         //    rác 100%; xoá cache + xoá mồ côi.
         freed += SweepAccountProfiles(Path.Combine(shared, "profiles"), live, deleteOrphans);
-        // 3) Profile BigSeller (persistent-data\bigseller-profiles) — dọn cache + xoá clone lane "-p{n}".
-        freed += SweepBigSellerProfiles(Path.Combine(persistent, "bigseller-profiles"));
-        // 4) Profile login BigSeller (bigseller-login) — chỉ dọn cache (kho tk BigSeller riêng, không xoá base).
-        freed += PruneAllProfileCaches(Path.Combine(SuitePaths.Root, "bigseller-login"));
-        // 5) Profile check-account (theo username) — CHỈ dọn cache, KHÔNG xoá cả profile (xem lý do ở hàm).
+        // 3) Profile check-account (theo username) — CHỈ dọn cache, KHÔNG xoá cả profile (xem lý do ở hàm).
         freed += PruneCheckAccountProfiles(Path.Combine(SuitePaths.Root, "check-account", "profiles"));
-        // 6) Rác di sản app cũ ShopeeStatApp\profiles (KHÔNG đụng tasks.db/settings.json).
+        // 4) Rác di sản app cũ ShopeeStatApp\profiles (KHÔNG đụng tasks.db/settings.json).
         freed += SweepLegacyStatProfiles();
-        // 7) File tạm rò ở %TEMP%.
+        // 5) File tạm rò ở %TEMP%.
         freed += SweepTempJunk();
 
         if (freed > 0)
@@ -132,32 +128,6 @@ public static class StartupJanitor
             }
         }
         return freed;
-    }
-
-    // ── Profile BigSeller: xoá clone lane "-p{n}", dọn cache các base ──
-    private static long SweepBigSellerProfiles(string root)
-    {
-        if (!Directory.Exists(root)) return 0;
-        long freed = 0;
-        foreach (var dir in SafeEnumerateDirectories(root))
-        {
-            var name = Path.GetFileName(dir);
-            if (IsLaneClone(name))
-                freed += BraveCachePolicy.DeleteDirBestEffort(dir);   // lane phụ: seed cookie mỗi lần chạy, không cần giữ
-            else
-                freed += BraveCachePolicy.PruneProfileCache(dir);
-        }
-        return freed;
-    }
-
-    /// <summary>Tên profile clone lane có hậu tố "-p&lt;số&gt;" (vd "&lt;id&gt;-p1"). Xem UpdateProductRunner.</summary>
-    private static bool IsLaneClone(string name)
-    {
-        var idx = name.LastIndexOf("-p", StringComparison.Ordinal);
-        if (idx < 0 || idx + 2 >= name.Length) return false;
-        for (var i = idx + 2; i < name.Length; i++)
-            if (!char.IsDigit(name[i])) return false;
-        return true;
     }
 
     // ── check-account\profiles (theo username): CHỈ dọn cache, KHÔNG xoá cả profile ──

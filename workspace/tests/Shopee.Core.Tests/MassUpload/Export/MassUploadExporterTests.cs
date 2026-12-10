@@ -973,11 +973,11 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         _shopee = (_, skus, _) => Task.FromResult(new SellerShopBySkuResponse(false, null,
             skus.Contains(SkuOf(a)) ? [new SellerShopProduct(5, "SP", SkuOf(a), "live", null, null, null, null, null, T0, null)] : []));
 
-        // Chưa đồng bộ đủ ⇒ không chống trùng được với SP đã có trên shop (vd đăng qua BigSeller): DỪNG hỏi, chưa tạo lượt / ghi file.
+        // Chưa đồng bộ đủ ⇒ không chống trùng được với SP đã có trên shop (vd đăng bằng công cụ khác): DỪNG hỏi, chưa tạo lượt / ghi file.
         var ex = await Assert.ThrowsAsync<ShopeeShopNotReadyException>(() => Run(Request(Advanced) with { ShopeeShopId = TplShop }));
         Assert.Equal(ShopeeShopNotReadyKind.NeverSynced, ex.Kind);
         Assert.Contains("chưa đồng bộ lần nào", ex.Message);
-        Assert.Contains("vd SP đăng qua BigSeller", ex.Message);
+        Assert.Contains("vd SP đăng bằng công cụ khác", ex.Message);
         Assert.Empty(await _store.ListBatchesAsync());
         Assert.Equal(0, _fetchCalls);
 
@@ -1002,7 +1002,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         var ex = await Assert.ThrowsAsync<ShopeeShopNotReadyException>(() => Run(req));
         Assert.Equal(ShopeeShopNotReadyKind.NotLinked, ex.Kind);
         Assert.Contains("chưa gắn shop Shopee", ex.Message);
-        Assert.Contains("vd SP đăng qua BigSeller", ex.Message);
+        Assert.Contains("vd SP đăng bằng công cụ khác", ex.Message);
         Assert.Empty(_shopeeCalls);                                                       // không có shop_id: không hỏi Hub
         Assert.Empty(await _store.ListBatchesAsync());
 

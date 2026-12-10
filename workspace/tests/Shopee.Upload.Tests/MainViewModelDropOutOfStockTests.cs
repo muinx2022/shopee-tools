@@ -71,7 +71,6 @@ public sealed class MainViewModelDropOutOfStockTests : IDisposable
 
     private sealed class NoImportPrompts : IImportPrompts
     {
-        public bool ConfirmShops(ShopImportPlan plan) => true;
         public string? PickPasswordFile() => null;
         public OverwriteChoice AskOverwrite(int accounts, int fields) => OverwriteChoice.Cancel;
         public void ShowSummary(string title, string text, bool isError = false) { }
@@ -96,7 +95,7 @@ public sealed class MainViewModelDropOutOfStockTests : IDisposable
     }
 
     private MainViewModel NewVm(FakeExport export) =>
-        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, new NoImportPrompts(), null,
+        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, new NoImportPrompts(),
             export, new FakePrompts(), showBrowserFeatures: false);
 
     [Fact]

@@ -32,7 +32,7 @@ public sealed record ExportSource(IReadOnlyList<ExportSourceRow> Items, IReadOnl
 /// </summary>
 public static class ExportSourceReader
 {
-    /// <summary>Cột SKU khi sheet KHÔNG có dòng tiêu đề: cột D, như <c>BigSellerColumnMap.SkuColumn</c>.</summary>
+    /// <summary>Cột SKU khi sheet KHÔNG có dòng tiêu đề: cột D, như mã cũ.</summary>
     public const int DefaultSkuColumn = 4;
 
     /// <param name="readEdits">false = bỏ qua các cột "dữ liệu đã sửa" (GĐ8d): không dò cột, không phát hiện cột trùng, <see cref="ExportSource.Edit"/> = null. Dành cho

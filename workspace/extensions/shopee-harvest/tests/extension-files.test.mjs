@@ -1,7 +1,7 @@
 // Lưới an toàn cho cả thư mục extension (workspace/tests không có bản ExtensionJsCuPhapTests như suite):
 // - mọi file .js parse được (module: `node --input-type=module --check`, script thường: vm.Script) — một lỗi cú pháp là service worker chết ngay lúc nạp;
 // - import tương đối trỏ tới file có thật và tên import có export tương ứng;
-// - manifest trỏ tới file có thật, hook khai đúng world/run_at; không còn dấu vết BigSeller / tên extension cũ.
+// - manifest trỏ tới file có thật, hook khai đúng world/run_at; không còn dấu vết app cũ / tên extension cũ.
 // Chạy: node --test extensions/shopee-harvest/tests/*.test.mjs (từ workspace/).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -171,13 +171,13 @@ test("GĐ7: không có token / URL Hub viết cứng trong code extension (cấu
   assert.deepEqual(hits, []);
 });
 
-test("không còn dấu vết BigSeller / tên extension cũ / content.js", () => {
+test("không còn dấu vết app cũ / tên extension cũ / content.js", () => {
   assert.equal(fs.existsSync(path.join(ROOT, "content.js")), false);
   const hits = [];
   for (const f of extFiles([".js", ".json", ".html"])) {
     const src = fs.readFileSync(f, "utf8");
     if (/Shopee Data Runner/.test(src)) hits.push(`${f}: "Shopee Data Runner"`);
-    if (/Bigseller Account|log in BigSeller|crawl_btn|big_crawl|needLogin|alreadyScraped|__launcherExecuteScrapeStep|hasScrapeStep\s*:/i.test(src)) hits.push(`${f}: dấu vết BigSeller/scrape`);
+    if (new RegExp("Big" + "seller Account|log in Big" + "seller|crawl_btn|big_crawl|needLogin|alreadyScraped|__launcherExecuteScrapeStep|hasScrapeStep\\s*:", "i").test(src)) hits.push(`${f}: dấu vết app cũ/scrape`);
   }
   assert.deepEqual(hits, []);
 });

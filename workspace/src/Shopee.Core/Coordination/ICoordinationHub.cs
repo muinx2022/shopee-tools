@@ -2,19 +2,19 @@ using Shopee.Core.Scrape;
 
 namespace Shopee.Core.Coordination;
 
-/// <summary>Thao tác có thể khoá/điều phối trên một (tài khoản BigSeller + shop). Tên viết-thường của từng
+/// <summary>Thao tác có thể khoá/điều phối trên một (tài khoản + shop). Tên viết-thường của từng
 /// hằng PHẢI khớp <see cref="AssignmentOps"/> — <c>HttpCoordinationHub.OpStr</c> gửi lên Hub bằng
 /// <c>ToLowerInvariant()</c>, lệch một chữ là khoá lease/ledger không khớp việc Hub giao.
 /// <see cref="Harvest"/> (app Shopee Harvest) có khoá + ledger RIÊNG, không trùng tiến độ <see cref="Scrape"/>.</summary>
 public enum CoordOp { Scrape, Import, Update, Rewrite, Harvest }
 
 /// <summary>
-/// Khoá định danh một đơn vị việc: (BigSellerAccount.Id, BigSellerShop.Id, op). Mang kèm Sheet
+/// Khoá định danh một đơn vị việc: (app cũ, app cũ, op). Mang kèm Sheet
 /// (=ShopeeDataSheet) để nối với tiến độ scrape. <see cref="Id"/> dùng làm khoá file/bản ghi.
 /// </summary>
-public readonly record struct CoordKey(string BigsellerId, string ShopId, string Sheet, CoordOp Op)
+public readonly record struct CoordKey(string AccountId, string ShopId, string Sheet, CoordOp Op)
 {
-    public string Id => $"{BigsellerId}__{ShopId}__{Op.ToString().ToLowerInvariant()}";
+    public string Id => $"{AccountId}__{ShopId}__{Op.ToString().ToLowerInvariant()}";
 }
 
 /// <summary>Kết quả xin khoá: cấp (Granted) / bị máy khác giữ (Blocked) / hub tắt (Off=cấp luôn).</summary>
@@ -42,7 +42,7 @@ public sealed record LeaseAttempt(AcquireResult Result, ILeaseHandle? Handle)
 public sealed class LeaseRecord
 {
     public string Key { get; set; } = "";
-    public string BigsellerId { get; set; } = "";
+    public string AccountId { get; set; } = "";
     public string ShopId { get; set; } = "";
     public string Sheet { get; set; } = "";
     public string Op { get; set; } = "";
@@ -57,7 +57,7 @@ public sealed class LeaseRecord
 public sealed class WorkLedgerRecord
 {
     public string Key { get; set; } = "";
-    public string BigsellerId { get; set; } = "";
+    public string AccountId { get; set; } = "";
     public string ShopId { get; set; } = "";
     public string Sheet { get; set; } = "";
     public string Op { get; set; } = "";

@@ -99,11 +99,11 @@ public sealed class MachineRoleInfo
     public string Role { get; set; } = MachineRoles.Off;
 }
 
-/// <summary>Một việc Hub giao: (tài khoản BigSeller + shop + op) → máy đích hoặc theo vai trò.</summary>
+/// <summary>Một việc Hub giao: (tài khoản + shop + op) → máy đích hoặc theo vai trò.</summary>
 public sealed class Assignment
 {
     public string Id { get; set; } = "";
-    public string BigsellerId { get; set; } = "";
+    public string AccountId { get; set; } = "";
     public string ShopId { get; set; } = "";
     public string Sheet { get; set; } = "";
     public string Op { get; set; } = "";                 // xem AssignmentOps: scrape | import | update | rewrite | search
@@ -134,7 +134,7 @@ public sealed class Assignment
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public string CoordId => $"{BigsellerId}__{ShopId}__{Op}";
+    public string CoordId => $"{AccountId}__{ShopId}__{Op}";
 }
 
 public sealed record SetRoleRequest(string MachineId, string Role);
@@ -143,7 +143,7 @@ public sealed record SetRoleRequest(string MachineId, string Role);
 // int vào giữa sẽ nuốt nhầm đối số Payload (string) → vỡ build. Sau Payload thì mọi call-site cũ giữ nguyên.
 // RestMinSec/RestMaxSec thêm ở CUỐI (cùng lý do như 3 param trên: mọi call-site cũ truyền positional).
 public sealed record CreateAssignmentRequest(
-    string BigsellerId, string ShopId, string Sheet, string Op, string? TargetMachineId, bool Pinned,
+    string AccountId, string ShopId, string Sheet, string Op, string? TargetMachineId, bool Pinned,
     int StartRow = 0, int EndRow = 0, string Payload = "",
     int Processes = 0, int FrameSize = 0, int ReloadSeconds = 0,
     int RestMinSec = 0, int RestMaxSec = 0);
@@ -214,21 +214,21 @@ public sealed record ResumeMineResponse(int Requeued);
 /// <summary>Hub đặt TAY trạng thái sổ hoàn thành cho 1 (shop+op): completed = ✓ xong; stopped = ■ dừng;
 /// idle = chưa chạy (XOÁ bản ghi + tiến độ dòng → scrape giao lại + chạy lại từ đầu).</summary>
 public sealed record SetLedgerStatusRequest(
-    string Key, string BigsellerId, string ShopId, string Sheet, string Op, string Status);
+    string Key, string AccountId, string ShopId, string Sheet, string Op, string Status);
 
 /// <summary>Client bấm "Cào lại dòng đã bỏ" → Hub bỏ các dòng trong sổ bỏ-qua khỏi vùng phủ + xoá sổ + đưa
-/// status về stopped. Mang đủ (BigsellerId, ShopId, Sheet, Op) như <see cref="SetLedgerStatusRequest"/> dù hub
+/// status về stopped. Mang đủ (AccountId, ShopId, Sheet, Op) như <see cref="SetLedgerStatusRequest"/> dù hub
 /// chỉ tra theo <paramref name="Key"/>: giữ 2 request cùng hình dạng để đọc log Hub còn biết là việc nào.
 /// <para><paramref name="Rows"/> = sổ dòng bỏ-qua ĐANG CÓ Ở CLIENT: hub union với sổ của mình rồi mới khoét.
 /// Thiếu nó thì mọi dòng bỏ TRƯỚC khi hub có cột skipped (không backfill) làm nút thành no-op im lặng —
 /// hub trả OK mà không khoét gì, client xoá sổ local, lượt fold sau phủ lại → mất dấu vĩnh viễn.</para></summary>
 public sealed record ReopenSkippedRequest(
-    string Key, string BigsellerId, string ShopId, string Sheet, string Op, List<int>? Rows = null);
+    string Key, string AccountId, string ShopId, string Sheet, string Op, List<int>? Rows = null);
 
 // ── Request / Response ────────────────────────────────────────────────────────
 
 public sealed record LeaseAcquireRequest(
-    string Key, string BigsellerId, string ShopId, string Sheet, string Op,
+    string Key, string AccountId, string ShopId, string Sheet, string Op,
     string MachineId, string Hostname, bool Force);
 
 public sealed record LeaseAcquireResponse(bool Granted, string? BlockedByHostname);
@@ -282,9 +282,9 @@ public sealed record MachineLeaveRequest(string MachineId);
 //
 // ĐỔI 11/08/2026 — gương MANG THÊM 3 Ô ĐĂNG NHẬP: Password, VerifyEmail, VerifyEmailPassword.
 //   Vì sao: máy MỚI kéo danh bạ về chỉ tạo được bản ghi RỖNG mật khẩu ⇒ phải gõ tay 3 ô cho từng tài khoản trên
-//   từng máy. Đường BigSeller vốn đã đồng bộ Password + EmailPassword y hệt (FileStoreConfigService
+//   từng máy. Đường app cũ vốn đã đồng bộ Password + EmailPassword y hệt (FileStoreConfigService
 //   .UpdateSharedAccountFields) nên tư thế bảo mật của hệ thống không đổi về CHẤT.
-//   Lưu DẠNG THƯỜNG (đúng mức đang lưu ở client và ở đường BigSeller). Đường truyền là HTTPS + X-Api-Token.
+//   Lưu DẠNG THƯỜNG (đúng mức đang lưu ở client và ở đường app cũ). Đường truyền là HTTPS + X-Api-Token.
 //   COOKIE VẪN TUYỆT ĐỐI KHÔNG ĐẨY: cookie là phiên đăng nhập sống, dùng lại được ngay không cần verify —
 //   rủi ro khác hẳn mật khẩu, và không giải quyết được vấn đề "máy mới phải gõ tay" nào cả.
 
@@ -632,15 +632,3 @@ public sealed record OrdersCommandAckRequest(string Id, string Status, string? E
 
 public sealed record FilePutResponse(bool Ok, int Version, string? Conflict);
 
-/// <summary>Kết quả upsert acc BigSeller từ client lên hub (POST /bigseller/upsert): số acc mới thêm, số acc đã
-/// có được cập nhật (field chung hoặc shop), tổng số shop mới thêm. Hub KHÔNG bao giờ xoá acc/shop.</summary>
-public sealed record BigSellerUpsertResult(int Added, int Updated, int ShopsAdded);
-
-/// <summary>Client nhờ Hub đăng nhập lại 1 acc BigSeller (gặp verify/mất phiên). <see cref="MachineId"/> để Hub
-/// ghi log biết máy nào xin. CỐ Ý không có mật khẩu: credential nằm SẴN trên hub, đừng đẩy qua dây.</summary>
-public sealed record BigSellerReloginRequest(string AccountId, string MachineId);
-
-/// <summary>Trạng thái phiên login trên Hub. <see cref="Status"/> = idle|running|needsOtp|success|failed
-/// (nguyên văn LoginState.Status). <see cref="Accepted"/> = Hub vừa BẮT ĐẦU phiên mới cho lượt xin này
-/// (false = đã có phiên đang chạy → client cứ chờ phiên đó).</summary>
-public sealed record BigSellerReloginResponse(bool Accepted, string Status, string Message);

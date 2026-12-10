@@ -1,7 +1,7 @@
 /**
  * Shopee Harvest — HỘP NỔI góc dưới phải trên trang SP Shopee (content script world ISOLATED, nạp sau panel-core.js).
  *
- * Giống hộp của extension BigSeller: người dùng (hoặc app Harvest, bằng chuột thật qua CDP) bấm "Lấy dữ liệu" thì background
+ * Người dùng (hoặc app Harvest, bằng chuột thật qua CDP) bấm "Lấy dữ liệu" thì background
  * mới lấy JSON get_pc đã bắt của SP đang xem, làm sạch, đẩy Hub và gửi kết quả về hộp. Hộp chỉ là giao diện: KHÔNG giữ dữ
  * liệu SP, KHÔNG gọi mạng.
  * - Shadow DOM ĐÓNG: CSS của trang không vướng vào hộp, script trang không đọc được nội dung hộp.

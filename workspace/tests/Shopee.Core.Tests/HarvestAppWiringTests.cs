@@ -1,4 +1,3 @@
-using Shopee.Core.BigSeller;
 using Shopee.Core.Browser;
 using Shopee.Core.Coordination;
 using Shopee.Core.Harvest;
@@ -126,8 +125,6 @@ public sealed class HarvestAppWiringTests
     {
         Assert.Equal(["ShopeeScrape", "ShopeeWorkspace", "ShopeeSuite"],
             BraveFleet.SweepPeerProcessNames(@"C:\x\persistent-data\profiles"));
-        Assert.Equal(["ShopeeUpdate", "ShopeeWorkspace", "ShopeeSuite"],
-            BraveFleet.SweepPeerProcessNames(@"C:\x\persistent-data\bigseller-profiles"));
         Assert.Equal(["ShopeeWorkspace", "ShopeeScrape", "ShopeeUpdate", "ShopeeSuite", "ShopeeHarvest"],
             BraveFleet.SweepPeerProcessNames(@"C:\x\persistent-data"));
     }
@@ -140,7 +137,6 @@ public sealed class HarvestAppWiringTests
         Assert.Contains("ShopeeHarvest", BraveFleet.SweepPeerProcessNames(SuitePathsPersistent()));
         // Root riêng của Scrape / Update KHÔNG chứa harvest-profiles → không cần đếm Harvest (giữ nguyên nhánh cũ).
         Assert.DoesNotContain("ShopeeHarvest", BraveFleet.SweepPeerProcessNames(Path.Combine(SuitePathsPersistent(), "profiles")));
-        Assert.DoesNotContain("ShopeeHarvest", BraveFleet.SweepPeerProcessNames(Path.Combine(SuitePathsPersistent(), "bigseller-profiles")));
     }
 
     private static string SuitePathsPersistent() =>
@@ -482,40 +478,4 @@ public sealed class HarvestAppWiringTests
         Assert.Equal(" | ", Show(HarvestDoneRebuild.Build(5, 4, items, Done())));
     }
 
-    // ── Nạp lại cấu hình workbook chung (chỉ app Harvest gọi) ──
-
-    [Fact]
-    public void SharedWorkbook_ReloadIfExternalChange_NapBanMoi_DocLoiThiGiuBanCu()
-    {
-        SharedWorkbookStore.Disable();                                  // process này ghi → không tính là đổi ngoài
-        Assert.False(SharedWorkbookStore.ReloadIfExternalChange());
-
-        var path = SharedWorkbookStore.ConfigPath;
-        var other = new SharedWorkbookState { Enabled = false, SourceName = "do-app-scrape.xlsx", MergedRowCount = 7 };
-        Shopee.Core.Infrastructure.JsonAtomicFile.Save(path, other);
-        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(5));
-        var fired = 0;
-        void OnChanged() => fired++;
-        SharedWorkbookStore.Changed += OnChanged;
-        try
-        {
-            Assert.True(SharedWorkbookStore.ReloadIfExternalChange());
-            Assert.Equal("do-app-scrape.xlsx", SharedWorkbookStore.Snapshot().SourceName);
-            Assert.Equal(1, fired);
-
-            var good = File.ReadAllText(path);
-            File.WriteAllText(path, "{ hỏng");
-            var tLoi = DateTime.UtcNow.AddMinutes(10);
-            File.SetLastWriteTimeUtc(path, tLoi);
-            Assert.False(SharedWorkbookStore.ReloadIfExternalChange());   // đọc lỗi → giữ bản cũ
-            Assert.Equal("do-app-scrape.xlsx", SharedWorkbookStore.Snapshot().SourceName);
-            File.WriteAllText(path, good);
-            File.SetLastWriteTimeUtc(path, tLoi);                     // CÙNG mốc với lần đọc lỗi
-            Assert.True(SharedWorkbookStore.ReloadIfExternalChange());    // mốc chưa bị "tiêu" → nhịp sau nạp được
-        }
-        finally { SharedWorkbookStore.Changed -= OnChanged; SharedWorkbookStore.Disable(); }
-    }
 }
-
-
-

@@ -11,13 +11,13 @@ public sealed class RowRange
 }
 
 /// <summary>
-/// Tiến độ scrape của một (tài khoản BigSeller + sheet): các dòng ĐÃ cào xong (gộp khoảng), danh sách
-/// tài khoản Shopee đang được "đặt chỗ" cho BigSeller này, dòng cao nhất đã tới, và trạng thái lượt
+/// Tiến độ scrape của một (tài khoản + sheet): các dòng ĐÃ cào xong (gộp khoảng), danh sách
+/// tài khoản Shopee đang được "đặt chỗ" cho app cũ này, dòng cao nhất đã tới, và trạng thái lượt
 /// chạy gần nhất. Dùng cho Resume (chạy tiếp đúng phần thiếu) + Thống kê + giữ/nhả tk Shopee.
 /// </summary>
 public sealed class ScrapeProgress
 {
-    public string AccountId { get; set; } = "";      // tài khoản BigSeller
+    public string AccountId { get; set; } = "";      // tài khoản
     public string Sheet { get; set; } = "";
     public string AccountName { get; set; } = "";    // tên hiển thị (tiện cho thống kê)
 
@@ -32,8 +32,8 @@ public sealed class ScrapeProgress
     /// Chạy (reset) xoá sạch; Tiếp tục (resume) giữ nguyên.</summary>
     public List<int> SkippedRows { get; set; } = [];
 
-    /// <summary>"Khung" tk Shopee được cấp cố định cho tk BigSeller này lúc bắt đầu chạy (reset). Engine
-    /// CHỈ xoay vòng trong khung → BigSeller chỉ thấy ngần ấy thiết bị ổn định → không bị đá phiên. Resume
+    /// <summary>"Khung" tk Shopee được cấp cố định cho tk này lúc bắt đầu chạy (reset). Engine
+    /// CHỈ xoay vòng trong khung → app cũ chỉ thấy ngần ấy thiết bị ổn định → không bị đá phiên. Resume
     /// giữ NGUYÊN khung này (không phơi tk mới). Reset (Run) cấp khung mới.</summary>
     public List<string> FrameAccountIds { get; set; } = [];
 
@@ -47,7 +47,7 @@ public sealed class ScrapeProgress
 
 /// <summary>
 /// Kho tiến độ scrape dùng chung, lưu tại %AppData%\ShopeeSuite\shared\scrape-progress.json.
-/// Khoá theo (AccountId BigSeller + Sheet). Thread-safe; lưu nguyên tử (file tạm → move).
+/// Khoá theo (AccountId app cũ + Sheet). Thread-safe; lưu nguyên tử (file tạm → move).
 /// </summary>
 public sealed class ScrapeProgressStore
 {
@@ -55,7 +55,7 @@ public sealed class ScrapeProgressStore
     public static ScrapeProgressStore Shared => _shared.Value;
 
     /// <summary>Tiến độ của chế độ Harvest — CÙNG khuôn nhưng file RIÊNG (<c>harvest-progress.json</c>): dòng đã lấy
-    /// JSON không được đánh dấu là dòng đã cào BigSeller và ngược lại.</summary>
+    /// JSON không được đánh dấu là dòng đã cào app cũ và ngược lại.</summary>
     private static readonly Lazy<ScrapeProgressStore> _harvest = new(() => new ScrapeProgressStore("harvest-progress.json"));
     public static ScrapeProgressStore Harvest => _harvest.Value;
 
@@ -315,7 +315,7 @@ public sealed class ScrapeProgressStore
         Changed?.Invoke();
     }
 
-    /// <summary>Lưu "khung" tk Shopee cho (BigSeller + sheet) — gọi lúc reset sau khi đã cấp khung mới.</summary>
+    /// <summary>Lưu "khung" tk Shopee cho (app cũ + sheet) — gọi lúc reset sau khi đã cấp khung mới.</summary>
     public void SaveFrame(string accountId, string sheet, IEnumerable<string> ids)
     {
         lock (_lock)
@@ -327,7 +327,7 @@ public sealed class ScrapeProgressStore
         Changed?.Invoke();
     }
 
-    /// <summary>Khung tk Shopee đã lưu của (BigSeller + sheet) — rỗng nếu chưa có (resume đọc để giữ khung cũ).</summary>
+    /// <summary>Khung tk Shopee đã lưu của (app cũ + sheet) — rỗng nếu chưa có (resume đọc để giữ khung cũ).</summary>
     public IReadOnlyList<string> GetFrame(string accountId, string sheet)
     {
         lock (_lock)
@@ -348,7 +348,7 @@ public sealed class ScrapeProgressStore
         }
     }
 
-    /// <summary>Xoá hẳn tiến độ của 1 (BigSeller + sheet).</summary>
+    /// <summary>Xoá hẳn tiến độ của 1 (app cũ + sheet).</summary>
     public void Clear(string accountId, string sheet)
     {
         lock (_lock)

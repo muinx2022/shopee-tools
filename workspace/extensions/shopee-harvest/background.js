@@ -9,8 +9,8 @@
  *   thì giữ trong hàng đợi riêng (xem mục "GĐ7" bên dưới).
  *
  * Phần chung (mở/reuse tab, chờ tải, settle URL, dò verify/captcha + chờ giải tay, dò lỗi mạng/proxy, overlay,
- * keepalive SW, runnerState, các hàm __launcher*) chép từ extensions/shopee-scrape/background.js (2026-11-15),
- * đã bỏ mọi phần BigSeller (bấm nút Scrape, báo mất đăng nhập, bỏ qua SP đã cào…). Sửa hành vi chung thì soi cả hai bản.
+ * keepalive SW, runnerState, các hàm __launcher*) chép từ extension cào cũ (2026-11-15, đã gỡ khỏi repo),
+ * đã bỏ mọi phần của luồng cũ (bấm nút Scrape, báo mất đăng nhập, bỏ qua SP đã cào…).
  */
 
 // shared/ chép NGUYÊN từ extensions/shopee-scrape/shared/ (2026-11-15) — sửa thì sửa cả hai bản.

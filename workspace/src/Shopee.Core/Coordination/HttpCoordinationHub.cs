@@ -19,11 +19,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
     private volatile FleetSnapshot _fleet = new();
     private int _foldedLedger;   // 0 = chưa fold ledger→tiến độ local; chỉ fold 1 lần khi Hub LẦN ĐẦU liên lạc được
     private int _flushedJournal;  // 0 = chưa flush journal rewrite tồn đọng; chỉ thử 1 lần khi Hub LẦN ĐẦU liên lạc được
-    private int _pulling;        // 0/1 chống chồng lấn auto-pull (client)
-    private int _pushing;        // 0/1 chống chồng lấn auto-push (hub)
-    private DateTimeOffset _lastAutoPull = DateTimeOffset.MinValue;
-    private DateTimeOffset _lastAutoPush = DateTimeOffset.MinValue;
-    private static readonly TimeSpan AutoSyncEvery = TimeSpan.FromMinutes(3);
 
     /// <summary>Tên hiển thị máy này, đọc LIVE → đổi tên trong Settings có hiệu lực ngay lượt gửi kế tiếp.</summary>
     private static string Host => MachineIdentity.Shared.DisplayName;
@@ -78,8 +73,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
             // Flush 1 LẦN các kết quả rewrite AI ghi write-ahead mà lượt trước mất mạng/503 chưa đẩy được (chống
             // mất tiền AI). Server idempotent nên vô hại nếu trùng. Nền, nuốt lỗi (lần mở app sau bù).
             if (Interlocked.Exchange(ref _flushedJournal, 1) == 0) _ = TryFlushJournalAsync();
-            _ = MaybeAutoPullAsync();   // client: kéo cấu hình/cookie MỚI từ Hub (workbook không còn sync)
-            _ = MaybeAutoPushAsync();   // hub: publish cấu hình/cookie ĐÃ ĐỔI để client kéo
             try { Changed?.Invoke(); } catch { }
             // Hub đẩy lệnh update xuống? Bắn hook (handler tự dedup + chạy nền). ĐẶT CUỐI + bọc try/catch để KHÔNG
             // chặn phần điều phối ở trên — mọi thứ khác vẫn chạy dù handler lỗi.
@@ -125,38 +118,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
         catch { return false; }
     }
 
-    /// <summary>CLIENT (không phải máy Hub) tự kéo cấu hình + cookie + AI theo Hub: NGAY khi vừa kết nối (lần
-    /// poll đầu) rồi ĐỊNH KỲ mỗi vài phút → Hub thêm tài khoản / đổi cookie SAU NÀY, client tự nhận mà KHÔNG
-    /// cần khởi động lại (workbook không còn sync — kho SP ở Postgres). Máy Hub KHÔNG kéo (giữ bản gốc). Kéo
-    /// xong ĐẨY NGƯỢC cookie MỚI HƠN (token máy
-    /// này tự login/refresh) lên kho — BigSeller xoay token, mọi máy phải hội tụ về token mới nhất, nếu không
-    /// mỗi máy 1 phiên cũ chết dần ("mất cookie" luân phiên). Có chốt chống chồng lấn + giãn theo chu kỳ.</summary>
-    private async Task MaybeAutoPullAsync()
-    {
-        if (HubServerConfigStore.Shared.Current.Enabled) return;              // máy Hub: giữ cookie gốc, không kéo
-        if (CoordinationRuntime.ConfigSync is not { } sync) return;
-        if ((DateTimeOffset.UtcNow - _lastAutoPull) < AutoSyncEvery) return;  // chưa tới chu kỳ
-        if (Interlocked.Exchange(ref _pulling, 1) == 1) return;               // đang kéo → bỏ lượt này
-        try { await sync.PullAccountsAsync(); await sync.PushCookiesIfNewerAsync(); }
-        catch { }
-        finally { _lastAutoPull = DateTimeOffset.UtcNow; Interlocked.Exchange(ref _pulling, 0); }
-    }
-
-    /// <summary>MÁY HUB tự publish cấu hình + cookie ĐÃ ĐỔI lên Hub định kỳ (Hub là nguồn sự thật
-    /// cho CẤU HÌNH; client chỉ nhận). Riêng COOKIE là 2 CHIỀU theo "token mới hơn thắng": publish xong còn
-    /// KÉO VỀ cookie client vừa tự đăng nhập (client đẩy lên qua PushCookiesIfNewerAsync) → login ở BẤT KỲ
-    /// máy nào cũng lan ra mọi máy trong ~2 chu kỳ. Có chốt chống chồng lấn + giãn theo chu kỳ.</summary>
-    private async Task MaybeAutoPushAsync()
-    {
-        if (!HubServerConfigStore.Shared.Current.Enabled) return;            // chỉ máy Hub publish
-        if (CoordinationRuntime.ConfigSync is not { } sync) return;
-        if ((DateTimeOffset.UtcNow - _lastAutoPush) < AutoSyncEvery) return; // chưa tới chu kỳ
-        if (Interlocked.Exchange(ref _pushing, 1) == 1) return;              // đang đẩy → bỏ lượt này
-        try { await sync.PushAsync(); await sync.PullCookiesIfNewerAsync(); }
-        catch { }
-        finally { _lastAutoPush = DateTimeOffset.UtcNow; Interlocked.Exchange(ref _pushing, 0); }
-    }
-
     public async Task<LeaseAttempt> AcquireAsync(CoordKey key, bool force, CancellationToken ct)
     {
         try
@@ -183,7 +144,7 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
 
     public void PublishProgress(CoordKey key, int from, int to) => _ = TryPublish(new WorkLedgerRecord
     {
-        Key = key.Id, BigsellerId = key.BigsellerId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
+        Key = key.Id, AccountId = key.AccountId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
         Completed = [new RowRange { From = from, To = to }], LastRowReached = to,
         Status = LedgerStatus.Running, LastMachineId = _machineId, LastHostname = Host, LastRunAt = DateTimeOffset.Now,
     });
@@ -193,14 +154,14 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
     /// mình đang thiếu SP, thay vì thấy "✔ Hoàn thành toàn bộ".</summary>
     public void PublishSkipped(CoordKey key, int row) => _ = TryPublish(new WorkLedgerRecord
     {
-        Key = key.Id, BigsellerId = key.BigsellerId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
+        Key = key.Id, AccountId = key.AccountId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
         Completed = [new RowRange { From = row, To = row }], Skipped = [row], LastRowReached = row,
         Status = LedgerStatus.Running, LastMachineId = _machineId, LastHostname = Host, LastRunAt = DateTimeOffset.Now,
     });
 
     public void PublishCompletion(CoordKey key, string status, int lastRow) => _ = TryPublish(new WorkLedgerRecord
     {
-        Key = key.Id, BigsellerId = key.BigsellerId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
+        Key = key.Id, AccountId = key.AccountId, ShopId = key.ShopId, Sheet = key.Sheet, Op = OpStr(key.Op),
         LastRowReached = lastRow, Status = status,
         LastMachineId = _machineId, LastHostname = Host, LastRunAt = DateTimeOffset.Now,
     });
@@ -226,7 +187,7 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
         try
         {
             await _client.SetLedgerStatusAsync(new SetLedgerStatusRequest(
-                key.Id, key.BigsellerId, key.ShopId, key.Sheet, OpStr(key.Op), status));
+                key.Id, key.AccountId, key.ShopId, key.Sheet, OpStr(key.Op), status));
         }
         catch { }
     }
@@ -391,14 +352,14 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
                 // Completed (dòng đã làm) lên ledger để Thống kê xem "dòng nào đã import/update"; nhưng ĐÓ KHÔNG phải
                 // tiến độ scrape → nếu fold vào ScrapeProgressStore thì scrape sẽ tưởng các dòng ấy đã cào xong → BỎ SÓT khi Tiếp tục.
                 if (r.Op != ledgerOp) continue;
-                if (string.IsNullOrEmpty(r.BigsellerId) || (r.Completed.Count == 0 && r.Skipped.Count == 0)) continue;
+                if (string.IsNullOrEmpty(r.AccountId) || (r.Completed.Count == 0 && r.Skipped.Count == 0)) continue;
                 foreach (var rr in r.Completed)
-                    store.MarkCompleted(r.BigsellerId, r.Sheet ?? "", rr.From, rr.To);
+                    store.MarkCompleted(r.AccountId, r.Sheet ?? "", rr.From, rr.To);
                 // Sổ dòng bỏ qua đi kèm vùng phủ: không fold thì máy này thấy "✔ Hoàn thành toàn bộ" trong khi
                 // máy kia đã bỏ mất mấy dòng. MarkSkipped idempotent (dedup + tự kéo dòng vào vùng phủ).
                 foreach (var row in r.Skipped)
-                    store.MarkSkipped(r.BigsellerId, r.Sheet ?? "", row);
-                var key = (r.BigsellerId, r.Sheet ?? "");
+                    store.MarkSkipped(r.AccountId, r.Sheet ?? "", row);
+                var key = (r.AccountId, r.Sheet ?? "");
                 if (!completedBySheet.TryGetValue(key, out var cl)) completedBySheet[key] = cl = [];
                 cl.AddRange(r.Completed);
                 if (!skippedBySheet.TryGetValue(key, out var sl)) skippedBySheet[key] = sl = [];
@@ -411,34 +372,34 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
         catch { }
     }
 
-    /// <summary>Kéo ledger TƯƠI của ĐÚNG 1 (tài khoản BigSeller + sheet) scrape từ Hub → fold vào tiến độ local
+    /// <summary>Kéo ledger TƯƠI của ĐÚNG 1 (tài khoản + sheet) scrape từ Hub → fold vào tiến độ local
     /// NGAY trước khi resume. Nhờ đó MÁY TIẾP QUẢN (khi máy trước rớt net giữa chừng) chỉ scrape phần thật sự
     /// CÒN THIẾU chung, KHÔNG làm lại phần máy kia đã đẩy lên Hub. Khác <see cref="SyncIntoProgressAsync"/> (fold
     /// TOÀN BỘ, chỉ 1 lần lúc mở app). MarkCompleted là union nên chỉ CỘNG thêm dòng đã xong, không xoá. Best-
     /// effort: offline → giữ tiến độ local như cũ. Chỉ fold record op=scrape (import/update không đẩy Completed).</summary>
-    public async Task FoldScrapeLedgerAsync(string bigsellerId, string sheet)
+    public async Task FoldScrapeLedgerAsync(string accountId, string sheet)
     {
-        if (string.IsNullOrEmpty(bigsellerId)) return;
+        if (string.IsNullOrEmpty(accountId)) return;
         try
         {
             var completed = new List<RowRange>();
             var skipped = new HashSet<int>();
             foreach (var r in await _client.AllLedgerAsync())
             {
-                if (r.Op != AssignmentOps.Scrape || r.BigsellerId != bigsellerId) continue;
+                if (r.Op != AssignmentOps.Scrape || r.AccountId != accountId) continue;
                 if (r.Completed.Count == 0 && r.Skipped.Count == 0) continue;
                 if (!string.Equals(r.Sheet ?? "", sheet ?? "", StringComparison.OrdinalIgnoreCase)) continue;
                 foreach (var rr in r.Completed)
-                    ScrapeProgressStore.Shared.MarkCompleted(r.BigsellerId, r.Sheet ?? "", rr.From, rr.To);
+                    ScrapeProgressStore.Shared.MarkCompleted(r.AccountId, r.Sheet ?? "", rr.From, rr.To);
                 // Như SyncIntoProgressAsync: sổ dòng bỏ qua phải theo cùng vùng phủ, kẻo máy tiếp quản resume
                 // xong lại báo "✔ Hoàn thành toàn bộ" trong khi vẫn thiếu đúng ngần ấy SP.
                 foreach (var row in r.Skipped)
-                    ScrapeProgressStore.Shared.MarkSkipped(r.BigsellerId, r.Sheet ?? "", row);
+                    ScrapeProgressStore.Shared.MarkSkipped(r.AccountId, r.Sheet ?? "", row);
                 completed.AddRange(r.Completed);
                 skipped.UnionWith(r.Skipped);
             }
             // Gỡ sổ bỏ qua local các dòng Hub đã coi là xong (máy khác cào lại) — chống "nút ma" khoét nhầm.
-            ScrapeProgressStore.Shared.UnmarkResolvedSkipped(bigsellerId, sheet ?? "", completed, skipped);
+            ScrapeProgressStore.Shared.UnmarkResolvedSkipped(accountId, sheet ?? "", completed, skipped);
         }
         catch { }
     }
@@ -455,7 +416,7 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
             // Gửi KÈM sổ dòng của client: hub union với sổ của mình rồi khoét — nhờ đó dòng bỏ TRƯỚC khi hub
             // có cột skipped (không backfill) vẫn khoét được, nút không thành no-op im lặng.
             await _client.ReopenSkippedLedgerAsync(new ReopenSkippedRequest(
-                key.Id, key.BigsellerId, key.ShopId, key.Sheet, OpStr(key.Op), [.. rows]));
+                key.Id, key.AccountId, key.ShopId, key.Sheet, OpStr(key.Op), [.. rows]));
             return true;
         }
         catch { return false; }
@@ -466,12 +427,12 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
 
     internal static string OpStr(CoordOp op) => op.ToString().ToLowerInvariant();
 
-    /// <summary>Dựng request xin lease. Khoá (<see cref="CoordKey.Id"/>) LUÔN chứa bigsellerId nên vẫn duy nhất theo
-    /// (bigseller, shop, op). Riêng <see cref="CoordOp.Harvest"/> gửi trường <c>BigsellerId</c> RỖNG: Hub
-    /// (<c>AccountOwnersLocked</c>/<c>AcquireLease</c>) bỏ qua lease có bigseller_id rỗng khi xét "acc BigSeller đang
-    /// do máy nào giữ" → lease harvest không ghim acc BigSeller về một máy (harvest không dùng cookie BigSeller).</summary>
+    /// <summary>Dựng request xin lease. Khoá (<see cref="CoordKey.Id"/>) LUÔN chứa accountId nên vẫn duy nhất theo
+    /// (app cũ, shop, op). Riêng <see cref="CoordOp.Harvest"/> gửi trường <c>AccountId</c> RỖNG: Hub
+    /// (<c>AccountOwnersLocked</c>/<c>AcquireLease</c>) bỏ qua lease có account_id rỗng khi xét "acc app cũ đang
+    /// do máy nào giữ" → lease harvest không ghim acc app cũ về một máy (harvest không dùng cookie app cũ).</summary>
     internal static LeaseAcquireRequest BuildLeaseRequest(CoordKey key, string machineId, string host, bool force) =>
-        new(key.Id, key.Op == CoordOp.Harvest ? "" : key.BigsellerId, key.ShopId, key.Sheet, OpStr(key.Op),
+        new(key.Id, key.Op == CoordOp.Harvest ? "" : key.AccountId, key.ShopId, key.Sheet, OpStr(key.Op),
             machineId, host, force);
 }
 

@@ -13,7 +13,7 @@ public sealed record ScrapeAccountSpec(
     string Sheet, string ShopeeProfileDir = "");
 
 /// <summary>Kho tk Shopee DÙNG CHUNG cho auto-run: worker mượn 1 tk (nghỉ lâu nhất) TRƯỚC mỗi khối,
-/// chạy xong TRẢ về kho → xoay vòng toàn kho, cho tk nghỉ luân phiên. Nhiều job BigSeller chia sẻ cùng
+/// chạy xong TRẢ về kho → xoay vòng toàn kho, cho tk nghỉ luân phiên. Nhiều job app cũ chia sẻ cùng
 /// kho mà không tk nào bị 2 cửa sổ dùng một lúc (mượn = lấy khỏi kho). "Số process" = số worker (cửa sổ)
 /// chạy song song, KHÔNG còn = số tk dùng.</summary>
 public interface IScrapeAccountPool
@@ -40,8 +40,7 @@ public sealed class ScrapeRunner
     private readonly string _braveExe;
     private readonly string _sourceUserData;
     private readonly string _workbookPath;
-    private readonly string _bigSellerAccountName;
-    private readonly string _bigSellerAccountId;
+    private readonly string _hubAccountId;
     private readonly bool _useHubData;
     // Khoảng nghỉ giữa 2 link (giây) của CẢ lượt chạy — cấu hình máy hoặc tham số Hub giao; mang xuống engine
     // qua InstanceConfig. null lúc dựng → Default (120–240s) = hành vi cũ.
@@ -66,19 +65,10 @@ public sealed class ScrapeRunner
     /// liệu (cào lỗi giữa khối, hoặc kẹt <see cref="MaxStallRetries"/> lần liên tiếp). Handler ngoài phải GHI
     /// NHẬN (skip-ledger) — bất biến: mọi dòng trong vùng phủ = cào OK HOẶC có tên trong sổ bỏ qua.</summary>
     public event Action<int, string>? RowSkipped;
-    /// <summary>(lý do) — tk BigSeller mất phiên ("log in first"). Toàn bộ job tk này bị dừng; cần đăng nhập lại BigSeller.</summary>
-    public event Action<string>? BigSellerNeedLogin;
     /// <summary>(lý do) — LỖI HẠ TẦNG TOÀN CỤC (key proxy chết): mọi tk Shopee đều hỏng như nhau nên job đã bị
     /// DỪNG NGAY — không cooldown, không vá bằng tk khác, KHÔNG bỏ qua dòng nào. Job coi như kết thúc ở trạng
     /// thái LỖI: handler ngoài lấy lý do này báo 'failed' lên Hub.</summary>
     public event Action<string>? JobFatal;
-
-    /// <summary>(rowNumber, link, jsonData) — phát khi một sản phẩm Shopee được cào thành công để phục vụ fan-out cào đa tài khoản.</summary>
-
-    public event Func<int, string, string, Task>? ProductScraped;
-
-    /// <summary>Id tk BigSeller mà runner này chạy cho (chỉ đọc) — để handler ngoài lọc đúng runner của tk mình quan tâm.</summary>
-    public string BigSellerAccountId => _bigSellerAccountId;
 
     /// <summary>Chế độ của runner (mặc định Scrape). Phải trùng <see cref="MultiBraveRuntime.Mode"/> của process.</summary>
     public RunnerMode Mode => _mode;
@@ -88,9 +78,9 @@ public sealed class ScrapeRunner
     /// bỏ qua ở Scrape.</summary>
     public HarvestRunOptions? Harvest { get; set; }
 
-    public ScrapeRunner(string workbookPath, string videoOutputDir, string? braveExe = null, string sourceUserData = "", string bigSellerAccountName = "",
-        string bigSellerAccountId = "", bool useHubData = false, Shopee.Core.Scrape.ScrapeRestWindow? restWindow = null,
-        RunnerMode mode = RunnerMode.Scrape)
+    public ScrapeRunner(string workbookPath, string videoOutputDir, string? braveExe = null, string sourceUserData = "",
+        string accountId = "", bool useHubData = false, Shopee.Core.Scrape.ScrapeRestWindow? restWindow = null,
+        RunnerMode mode = RunnerMode.Harvest)
     {
         // Phần tra cứu extension tĩnh của engine (thư mục nạp, probe, đọc tiến độ) theo chế độ PROCESS — runner khác
         // chế độ process sẽ nạp nhầm extension. Chặn sớm thay vì chạy sai.
@@ -99,12 +89,11 @@ public sealed class ScrapeRunner
                 $"ScrapeRunner chế độ {mode} nhưng process đang ở chế độ {MultiBraveRuntime.Mode} — gọi MultiBraveRuntime.SetMode trước.");
         _mode = mode;
         _restWindow = restWindow ?? Shopee.Core.Scrape.ScrapeRestWindow.Default;
-        // Workbook giữ PER-INSTANCE (mang qua InstanceConfig) để chạy song song nhiều BigSeller mỗi
-        // workbook khác nhau. VideoOutputDir dùng chung mọi BigSeller nên vẫn để static.
+        // Workbook giữ PER-INSTANCE (mang qua InstanceConfig) để chạy song song nhiều app cũ mỗi
+        // workbook khác nhau. VideoOutputDir dùng chung mọi app cũ nên vẫn để static.
         _workbookPath = workbookPath;
-        _bigSellerAccountName = bigSellerAccountName;
         // Hub-mode: link/tổng-dòng đọc từ kho Hub theo accountId (thay workbook). Mang qua InstanceConfig.
-        _bigSellerAccountId = bigSellerAccountId ?? "";
+        _hubAccountId = accountId ?? "";
         _useHubData = useHubData;
         if (!string.IsNullOrWhiteSpace(videoOutputDir)) ScrapeNativeSettings.VideoOutputDir = videoOutputDir;
         _braveExe = braveExe ?? BrowserLauncher.Detect(BrowserKind.Brave)
@@ -122,7 +111,7 @@ public sealed class ScrapeRunner
     //    chung) → DỪNG cả job (JobFatal), không vá/không bỏ dòng. workerCount = số cửa sổ Brave song song. ──
     public async Task RunAutoAsync(
         IScrapeAccountPool pool, int workerCount, IReadOnlyList<(int from, int to)> segments,
-        int rowsPerChunk, string? bigSellerCookieFile, CancellationToken ct)
+        int rowsPerChunk, CancellationToken ct)
     {
         if (segments.Count == 0 || workerCount <= 0) return;
         if (_mode == RunnerMode.Harvest && Harvest?.Sink is null)
@@ -151,16 +140,14 @@ public sealed class ScrapeRunner
         var workers = Math.Max(1, workerCount);
         var work = new WorkAllocator(segments, per, workers);
 
-        // CTS phạm vi 1 job tk BigSeller: nếu 1 worker thấy "log in first" (mất phiên) → cancel để DỪNG
+        // CTS phạm vi 1 job tk: nếu 1 worker thấy "log in first" (mất phiên) → cancel để DỪNG
         // mọi worker cùng tk (vá/retry vô nghĩa khi token đã chết). Linked với ct ngoài (nút Dừng).
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        // Đếm login-first LIÊN TIẾP toàn job (CHỈ reset khi một dòng thật sự cào xong) — dừng job khi chạm ngưỡng.
-        var needLoginStreak = new NeedLoginStreak(MaxNeedLoginBeforeStop);
         // Lý do DỪNG JOB vì lỗi hạ tầng TOÀN CỤC (key proxy chết). Worker gặp trước ghi vào đây (một lần) rồi
         // cancel jobCts để mọi worker khác dừng theo; sau khi tất cả dừng, runner báo ra ngoài qua JobFatal.
         var jobFatal = new string?[1];
         var tasks = Enumerable.Range(1, workers)
-            .Select(slot => AutoWorkerAsync(slot, work, pool, bigSellerCookieFile, jobCts, needLoginStreak, jobFatal))
+            .Select(slot => AutoWorkerAsync(slot, work, pool, jobCts, jobFatal))
             .ToArray();
         await Task.WhenAll(tasks);
 
@@ -188,12 +175,6 @@ public sealed class ScrapeRunner
     // (cứu phần còn lại của khối). 1-2 lần có thể do captcha/proxy nhất thời nên vẫn retry.
     private const int MaxStallRetries = 3;
 
-    // "Log in BigSeller first" từ 1 instance có thể là glitch lẻ (1 proxy/lần mở bị từ chối) nên KHÔNG dừng
-    // job ngay. Dừng cả job khi login-first xảy ra LIÊN TIẾP tới ngưỡng này mà KHÔNG dòng nào cào xong xen
-    // giữa (server đã đá phiên: cookie vẫn nằm trong browser nhưng vô hiệu → re-import cũng vô ích). Dưới
-    // ngưỡng: trả phần dở thành vá + thử lại bằng tk Shopee khác, KHÔNG nuke mẻ. Reset duy nhất: có dòng xong thật.
-    private const int MaxNeedLoginBeforeStop = 3;
-
     // Giãn khởi động giữa các lane: phóng tất cả Brave cùng lúc (thundering herd) làm nghẽn CPU,
     // chậm mở CDP port và khiến service worker MV3 dựng đồng loạt bị throttle → probe timeout.
     // Lệch mỗi lane ~1.5s khi BẮT ĐẦU (chỉ 1 lần lúc ramp-up; sau đó vẫn giữ đủ N lane song song).
@@ -207,8 +188,8 @@ public sealed class ScrapeRunner
     private static readonly SemaphoreSlim WarmupGate = new(Math.Max(1, WarmupSlots), Math.Max(1, WarmupSlots));
 
     private async Task AutoWorkerAsync(
-        int slot, WorkAllocator work, IScrapeAccountPool pool, string? cookieFile,
-        CancellationTokenSource jobCts, NeedLoginStreak needLoginStreak, string?[] jobFatal)
+        int slot, WorkAllocator work, IScrapeAccountPool pool,
+        CancellationTokenSource jobCts, string?[] jobFatal)
     {
         var ct = jobCts.Token;
         var key = "P" + slot;
@@ -249,34 +230,9 @@ public sealed class ScrapeRunner
 
                     SlotAssigned?.Invoke(key, spec.Label, $"{R(from)}–{R(to)}");
                     InstanceLog?.Invoke(key, $"→ tk {spec.Label}, dòng {R(from)}–{R(to)}{(isPatch ? " [vá]" : "")}");
-                    var res = await RunChunkAsync(spec, key, from, to, cookieFile, ct, needLoginStreak).ConfigureAwait(false);
+                    var res = await RunChunkAsync(spec, key, from, to, ct).ConfigureAwait(false);
 
                     if (ct.IsCancellationRequested) { pool.Release(spec); break; }
-
-                    // "Log in first" từ 1 instance: có thể chỉ là glitch lẻ nên KHÔNG nuke cả job ngay — trả phần
-                    // dở thành vá + thử lại bằng tk Shopee khác. Lỗi này KHÔNG do tk Shopee → trả tk về kho
-                    // (Release), không cooldown. Chuỗi chỉ reset khi có dòng cào xong thật; chunk lỗi proxy /
-                    // không cào được gì KHÔNG reset. CHỈ dừng khi login-first LIÊN TIẾP tới ngưỡng (phiên chết thật).
-                    if (res.NeedLogin)
-                    {
-                        var lastDoneNl = res.LastCompletedRow;
-                        if (lastDoneNl >= from) RowsCompleted?.Invoke(from, Math.Min(lastDoneNl, to));
-                        var nlFrom = Math.Max(from, lastDoneNl + 1);
-                        if (nlFrom <= to) work.AddPatch(nlFrom, to, stall);
-
-                        // Chống nhiễu 1 nhịp: xác nhận qua ngưỡng liên tiếp.
-                        pool.Release(spec);   // tk Shopee không lỗi → về kho
-                        if (needLoginStreak.RecordNeedLogin(out var streak))
-                        {
-                            InstanceLog?.Invoke(key, $"⛔ {res.Reason} — login-first {streak} lần liên tiếp, chưa dòng nào cào xong → phiên BigSeller bị đá → DỪNG job, cần đăng nhập lại.");
-                            BigSellerNeedLogin?.Invoke(res.Reason);
-                            try { jobCts.Cancel(); } catch { }
-                            break;
-                        }
-                        InstanceLog?.Invoke(key,
-                            $"⚠ {res.Reason} (lần {streak}/{MaxNeedLoginBeforeStop}, chưa có dòng nào xong) — thử lại bằng tk khác.");
-                        continue;
-                    }
 
                     // Phân loại tk lỗi (luật thuần ScrapeFailurePolicy.Decide): CAPTCHA → loại khỏi kho (xử lý
                     // sau); lỗi HẠ TẦNG TOÀN CỤC → dừng cả job; PROXY/lỗi khác → cho nghỉ rồi tự quay lại kho;
@@ -377,14 +333,13 @@ public sealed class ScrapeRunner
             "video" => $"Đang tải video dòng {row}…",
             "waiting" => $"Xong dòng {harvest.ShowRow(cfg.LastCompletedRow)} · chờ link kế…",
             "paused" => cfg.LastRunnerMessage ?? $"Tạm dừng (dòng {row})",
-            "needlogin" => $"⚠ BigSeller mất phiên (dòng {row})",
             "stopped" => "Đã dừng",
             "finished" => "Xong",
             _ => $"Đang xử lý dòng {row}…",
         };
     }
 
-    internal readonly record struct ChunkResult(bool Errored, string Reason, int LastCompletedRow, bool IsCaptcha, bool NeedLogin = false);
+    internal readonly record struct ChunkResult(bool Errored, string Reason, int LastCompletedRow, bool IsCaptcha);
 
     /// <summary>Dòng cuối ĐÃ scrape xong của 1 chunk (đọc từ cfg do engine ghi per-row). Toán nằm ở
     /// <see cref="Shopee.Core.Scrape.ScrapeChunkMath.ClampLastDone"/> (thuần, có test) — nhớ: giá trị LỚN HƠN
@@ -395,15 +350,13 @@ public sealed class ScrapeRunner
     /// <summary>Chạy 1 khối dòng với 1 account (mở Brave → đăng nhập → extension → đóng). Đọc
     /// cfg.RunnerPhase/LastRunnerMessage sau khi xong để biết captcha/proxy lỗi.</summary>
     private async Task<ChunkResult> RunChunkAsync(
-        ScrapeAccountSpec spec, string key, int from, int to, string? cookieFile, CancellationToken ct,
-        NeedLoginStreak? needLoginStreak = null)
+        ScrapeAccountSpec spec, string key, int from, int to, CancellationToken ct)
     {
         BraveInstanceSession? session = null;
         var cfg = BuildConfig(spec, from, to);
-        cfg.WorkbookPath = _workbookPath;   // per-instance workbook (chạy song song nhiều BigSeller)
+        cfg.WorkbookPath = _workbookPath;
         cfg.UseHubData = _useHubData;   // hub-mode: đọc link/tổng-dòng từ kho Hub thay vì workbook
-        cfg.HubAccountId = _bigSellerAccountId;   // khoá kho Hub theo tk BigSeller (TÁCH khỏi AccountId auto-login)
-        cfg.BigSellerAccountName = _bigSellerAccountName;   // để overlay hiện "Bigseller Account: …"
+        cfg.HubAccountId = _hubAccountId;   // khoá kho Hub theo tài khoản
         var port = ScrapePorts.Shared.Allocate();
         var windowSlotHeld = false;
         // Sổ dòng bỏ qua ĐÃ báo ra ngoài của chunk này (cfg mới toanh mỗi chunk nên không lẫn chunk khác).
@@ -438,7 +391,6 @@ public sealed class ScrapeRunner
             session.WarmupAcquire = WarmupGate.WaitAsync;
             session.WarmupRelease = () => WarmupGate.Release();
 
-            session.ProductScraped += (r, u, j) => ProductScraped?.Invoke(r, u, j) ?? Task.CompletedTask;
             _sessions[key] = session;
             session.StatusChanged += () =>
             {
@@ -470,15 +422,9 @@ public sealed class ScrapeRunner
                     var lo = reportedRow + 1;
                     reportedRow = lc;
                     RowsCompleted?.Invoke(lo, lc);
-                    // Cào được 1 DÒNG = phiên BigSeller CÒN SỐNG → reset chuỗi đếm login-first (đây là reset DUY NHẤT).
-                    // Nhờ vậy vài instance báo login-first lẻ KHÔNG dồn bộ đếm tới ngưỡng khi các instance khác vẫn
-                    // cào ngon. Chỉ dừng nếu login-first dồn mà KHÔNG dòng nào xong.
-                    needLoginStreak?.RecordRowCompleted();
                 }
             };
-            if (_mode == RunnerMode.Harvest)
-                session.HarvestOptions = Harvest;   // Harvest: không cookie BigSeller
-            else if (!string.IsNullOrWhiteSpace(cookieFile)) session.SetBigSellerCookieFile(cookieFile);
+            session.HarvestOptions = Harvest;
             // Import session Shopee đã đăng nhập (profile Edge của tk) → khỏi login form → tránh captcha.
             session.SetShopeeSessionProfileDir(spec.ShopeeProfileDir);
             session.ApplyConfig(cfg);
@@ -539,8 +485,6 @@ public sealed class ScrapeRunner
         var proxy = msg.Contains("proxy", StringComparison.OrdinalIgnoreCase);
 
         // LastCompletedRow=0 là placeholder — caller ghi đè bằng `with { LastCompletedRow = … }`.
-        if (string.Equals(phase, "needlogin", StringComparison.OrdinalIgnoreCase))
-            return new ChunkResult(true, string.IsNullOrWhiteSpace(msg) ? "BigSeller mất đăng nhập — cần đăng nhập lại" : msg, 0, false, NeedLogin: true);
         // Trang /verify/traffic/error còn sau khi đã đổi IP → đóng Brave tài khoản này, kho đưa tài khoản khác.
         // Phải đứng TRƯỚC luật "verify" = captcha, kẻo câu log bị coi là captcha và xóa profile.
         if (string.Equals(phase, "traffic-switch", StringComparison.OrdinalIgnoreCase))
@@ -590,108 +534,6 @@ public sealed class ScrapeRunner
     /// của app Scrape). Scrape: null → giữ mặc định cũ của <c>InstanceConfig.EnsureProfileRelativePath</c>.</summary>
     internal static string? ProfileRelativePathOverride(RunnerMode mode, string accountId) =>
         mode == RunnerMode.Harvest ? Path.Combine(MultiBraveRuntime.ProfileSubRoot(mode), accountId) : null;
-
-    /// <summary>
-    /// "Cào lại SP lỗi" của Scrape Multi: mở 1 Brave (tk Shopee <paramref name="spec"/>, profile bền như scrape thường),
-    /// lần lượt mở từng URL và lấy JSON <c>shopee-api-data-*</c> do extension "Product Copy" của BigSeller tự ghi khi
-    /// trang tải. KHÔNG bấm nút scrape (không tạo thêm bản trùng trên Lead), KHÔNG chạy runner/tiến độ/video/workbook.
-    /// <paramref name="onResult"/>(url, json) gọi sau MỖI URL: json = null nếu không lấy được (KHÔNG được gửi "{}").
-    /// Trả false nếu dừng giữa chừng vì không dùng tiếp được (chưa đăng nhập Shopee / captcha / mất tab).
-    /// </summary>
-    public async Task<bool> FetchShopeeApiJsonAsync(
-        ScrapeAccountSpec spec, IReadOnlyList<string> urls, Action<string> log,
-        Func<string, string?, Task> onResult, CancellationToken ct)
-    {
-        // Nguồn JSON ở đây là localStorage do Product Copy (BigSeller) ghi — Harvest không nạp Product Copy.
-        if (_mode != RunnerMode.Scrape)
-            throw new InvalidOperationException("FetchShopeeApiJsonAsync (cào lại JSON qua Product Copy) chỉ dùng ở chế độ Scrape.");
-        if (urls.Count == 0) return true;
-        BraveInstanceSession? session = null;
-        var cfg = BuildConfig(spec, 1, 1);
-        var port = ScrapePorts.Shared.Allocate();
-        var windowSlotHeld = false;
-        try
-        {
-            await BraveFleet.AcquireWindowSlotAsync(log, ct).ConfigureAwait(false);
-            windowSlotHeld = true;
-
-            session = new BraveInstanceSession(port, log);
-            session.SetShopeeSessionProfileDir(spec.ShopeeProfileDir);
-            session.ApplyConfig(cfg);
-
-            log($"Mở Brave (tk Shopee {spec.Label}) để lấy lại JSON {urls.Count} URL…");
-            await session.StartForApiFetchAsync(_braveExe, _sourceUserData, ct).ConfigureAwait(false);
-            if (!await session.EnsureShopeeLoggedInAsync(ct).ConfigureAwait(false))
-            {
-                log("✘ Không đăng nhập được Shopee (captcha/OTP hoặc sai tài khoản) — dừng, các mục vẫn nằm trong sổ lỗi.");
-                return false;
-            }
-
-            var rnd = new Random();
-            for (var i = 0; i < urls.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var url = urls[i];
-                // Thử URL gốc trong sổ trước; không ra JSON thì thử thêm URL sạch (bỏ đuôi lạ như "%7DD") nếu khác.
-                var candidates = new List<string> { url };
-                if (Shopee.Core.Scrape.ShopeeApiDataHelper.CanonicalProductUrl(url) is { } canonical)
-                    candidates.Add(canonical);
-
-                string? json = null;
-                var targetId = Shopee.Core.Scrape.ShopeeApiDataHelper.TryExtractShopeeItemId(url);
-                if (string.IsNullOrWhiteSpace(targetId))
-                {
-                    log($"[{i + 1}/{urls.Count}] Không nhận ra item id trong URL → không kiểm tra khớp được, bỏ qua (thêm tay).");
-                }
-                else
-                {
-                    foreach (var tryUrl in candidates)
-                    {
-                        // Xoá dữ liệu cũ TRƯỚC khi mở để không dính JSON của sản phẩm khác còn trong localStorage.
-                        await PageCdpHelper.ClearShopeeApiDataAsync(port, tryUrl, ct).ConfigureAwait(false);
-                        var landed = await PageCdpHelper.NavigateAsync(port, tryUrl, ct).ConfigureAwait(false);
-                        if (landed is null)
-                        {
-                            log("✘ Brave không còn tab nào để mở trang — dừng.");
-                            return false;
-                        }
-                        if (Shopee.Core.Scrape.ShopeeApiDataHelper.IsBlockedPageUrl(landed))
-                        {
-                            log($"✘ Shopee chuyển sang trang đăng nhập/captcha/traffic ({landed}) — dừng, giải tay hoặc đổi tk rồi bấm lại.");
-                            return false;
-                        }
-
-                        // CHỈ chờ extension tự ghi khi trang tải (không bấm scrape). Không có thì tải lại 1 lần rồi chờ tiếp.
-                        var raw = await PageCdpHelper.ExtractShopeeApiDataAsync(port, tryUrl, ct, maxAttempts: 20).ConfigureAwait(false);
-                        if (raw is null)
-                        {
-                            await PageCdpHelper.ReloadAsync(port, ct).ConfigureAwait(false);
-                            raw = await PageCdpHelper.ExtractShopeeApiDataAsync(port, tryUrl, ct, maxAttempts: 15).ConfigureAwait(false);
-                        }
-                        var decompressed = Shopee.Core.Scrape.ShopeeApiDataHelper.TryDecompress(raw);
-                        if (!string.IsNullOrWhiteSpace(decompressed) && decompressed.Trim() != "{}")
-                        {
-                            json = decompressed;
-                            break;
-                        }
-                    }
-                }
-
-                await onResult(url, json).ConfigureAwait(false);
-
-                if (i < urls.Count - 1)
-                    await Task.Delay(TimeSpan.FromSeconds(rnd.Next(6, 13)), ct).ConfigureAwait(false);
-            }
-            return true;
-        }
-        finally
-        {
-            try { if (session is not null) await session.StopAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-            try { session?.Dispose(); } catch { }
-            if (windowSlotHeld) BraveFleet.ReleaseWindowSlot();
-            ScrapePorts.Shared.Free(port);
-        }
-    }
 
     /// <summary>Dừng mọi phiên đang chạy (đóng Brave + lưu tiến độ).</summary>
     public async Task StopAllAsync()

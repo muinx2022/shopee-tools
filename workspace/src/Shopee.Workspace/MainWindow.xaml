@@ -205,7 +205,7 @@
                             Visibility="{Binding ActualWidth, ElementName=StatusBarRoot,
                                          Converter={StaticResource WiderThan}, ConverterParameter=1240}">
                     <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding ShowScrape, Converter={StaticResource BoolToVis}}">
+                                Visibility="{Binding ShowWorkspaceStatus, Converter={StaticResource BoolToVis}}">
                         <Rectangle Style="{StaticResource statusSep}" />
                         <Border Style="{StaticResource statusSeg}">
                             <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.MachineText}" />
@@ -262,19 +262,6 @@
                             <TextBlock Style="{StaticResource statusText}" Text="{Binding ShopeeStatusVm.OutboxPendingText}" />
                         </Button>
                     </StackPanel>
-                </StackPanel>
-
-                <!-- Cụm đếm chính (Workspace): tk BigSeller · shop — app Harvest không có (ShowBigSellerStatus) -->
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
-                            Visibility="{Binding ShowBigSellerStatus, Converter={StaticResource BoolToVis}}">
-                    <Rectangle Style="{StaticResource statusSep}" />
-                    <Border Style="{StaticResource statusSeg}">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.BigSellerText}" />
-                            <TextBlock Style="{StaticResource statusDotSep}" Text="·" Margin="7,0" />
-                            <TextBlock Style="{StaticResource statusText}" Text="{Binding WorkspaceStatus.ShopText}" />
-                        </StackPanel>
-                    </Border>
                 </StackPanel>
 
                 <!-- Cụm đếm phụ (Workspace): acc Shopee · proxy — ẩn khi hẹp -->

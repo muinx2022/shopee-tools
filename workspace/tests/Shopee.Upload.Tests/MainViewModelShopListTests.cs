@@ -32,9 +32,8 @@ public sealed class MainViewModelShopListTests : IDisposable
             Accounts = accounts.Select(a => new SellerAccount { Id = a.Id, Label = a.Label, ShopeeShopId = a.ShopId, Enabled = a.Enabled }).ToList(),
         }, browserChecks: false).Saved);
 
-    private MainViewModel NewVm(FakeHub hub, FakeMoShop? mo = null, bool confirm = true, IImportPrompts? prompts = null,
-        Func<IReadOnlyList<BigSellerShopInfo>>? bigSeller = null, bool browser = false) =>
-        new(NewStore(), a => a(), q => { _confirms.Add(q); _onConfirm?.Invoke(); return confirm; }, prompts: prompts, bigSellerShops: bigSeller, showBrowserFeatures: browser,
+    private MainViewModel NewVm(FakeHub hub, FakeMoShop? mo = null, bool confirm = true, IImportPrompts? prompts = null, bool browser = false) =>
+        new(NewStore(), a => a(), q => { _confirms.Add(q); _onConfirm?.Invoke(); return confirm; }, prompts: prompts, showBrowserFeatures: browser,
             shopeeShops: hub, now: () => Now, delay: (_, _) => Task.CompletedTask, moShop: mo);
 
     private static SellerShopInfo Shop(long id, string name, long? ordersShop = null) =>
@@ -807,22 +806,21 @@ public sealed class MainViewModelShopListTests : IDisposable
 
     private sealed class YesPrompts : IImportPrompts
     {
-        public bool ConfirmShops(ShopImportPlan plan) => true;
         public string? PickPasswordFile() => null;
         public OverwriteChoice AskOverwrite(int accounts, int fields) => OverwriteChoice.Cancel;
         public void ShowSummary(string title, string text, bool isError = false) { }
     }
 
     [Fact]
-    public void NhapShopTuBigSeller_ThemXongChonDongMoi()
+    public void ThemShop_ChonDongMoiOManDongBo()
     {
         StdAccounts();
-        var vm = NewVm(StdHub(), prompts: new YesPrompts(), bigSeller: () => [new BigSellerShopInfo("bs1", "BS Một", "Shop Mới Nhập", "SheetX")]);
+        var vm = NewVm(StdHub(), prompts: new YesPrompts());
         vm.IsSyncScreen = true;
 
-        vm.ImportShopsCommand.Execute(null);
+        vm.AddCommand.Execute(null);
 
-        var f = vm.Accounts.Single(a => a.Label == "Shop Mới Nhập");
+        var f = vm.Accounts[^1];
         Assert.Same(f, vm.Selected);
         Assert.Same(f, vm.SelectedSyncRow!.Account);
         Assert.Contains(vm.SyncRows, r => ReferenceEquals(r.Account, f));

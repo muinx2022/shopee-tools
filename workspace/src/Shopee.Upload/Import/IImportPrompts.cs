@@ -1,11 +1,8 @@
 namespace Shopee.Upload.Import;
 
-/// <summary>Các hộp thoại của hai nút nhập (GĐ5c). App thật: <see cref="WpfImportPrompts"/>; test tiêm bản giả.</summary>
+/// <summary>Các hộp thoại của nút nhập (GĐ5c). App thật: <see cref="WpfImportPrompts"/>; test tiêm bản giả.</summary>
 public interface IImportPrompts
 {
-    /// <summary>Bảng xem trước "Nhập shop từ BigSeller". true = user bấm Thêm.</summary>
-    bool ConfirmShops(ShopImportPlan plan);
-
     /// <summary>Chọn file .xlsx mật khẩu. null = huỷ.</summary>
     string? PickPasswordFile();
 

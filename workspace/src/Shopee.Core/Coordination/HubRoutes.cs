@@ -199,27 +199,16 @@ public static class HubRoutes
     /// (đã đánh dấu legacy, đang soak để gỡ). Auth Client.</summary>
     public const string SellerShopOrdersShops = "/api/seller-shops/orders-shops";
 
-    // ── Cấu hình BigSeller (client → hub upsert) ──
-    /// <summary>Client đẩy (upsert) acc/shop BigSeller của máy mình lên hub — client giờ là nguồn phát sinh
-    /// acc/shop; hub gộp KHÔNG XÓA (kẻo lượt pull mirror-xoá acc client vừa thêm).</summary>
-    public const string BigSellerUpsert = "/bigseller/upsert";
-
-    /// <summary>POST = client NHỜ hub đăng nhập lại 1 acc BigSeller (gặp verify code / mất phiên) — hub tự login
-    /// (captcha AI + tự đọc mã OTP từ hòm thư) rồi ghi cookie vào kho, client kéo về. GET <c>?accountId=</c> = đọc
-    /// trạng thái phiên login đó. Như <see cref="BigSellerUpsert"/>, CỐ Ý nằm ngoài tiền tố <c>config/</c> nên
-    /// không dính chặn <c>AllowClientConfigPush</c>. Mật khẩu KHÔNG đi qua dây — client chỉ gửi AccountId.</summary>
-    public const string BigSellerRelogin = "/bigseller/relogin";
-
     // ── Cấu hình DÙNG CHUNG của module Đơn hàng (khối GSheet) ──
     /// <summary>GET = client kéo cấu hình GSheet dùng chung về; POST = client đẩy bản vừa sửa ở Cài đặt lên.
     /// CỐ Ý đặt NGOÀI tiền tố <c>config/</c> (đường file) để không dính chặn <c>AllowClientConfigPush</c> —
-    /// đây là đường hợp lệ để client góp cấu hình, như <see cref="BigSellerUpsert"/>.</summary>
+    /// đây là đường hợp lệ để client góp cấu hình.</summary>
     public const string OrdersConfig = "/orders-config";
 
     // ── Gương danh bạ tài khoản Đơn hàng + lệnh hub → suất đơn hàng ──
     /// <summary>Client đẩy GƯƠNG danh bạ tài khoản Đơn hàng của máy mình (login + shop con + trạng thái phiên +
     /// 3 ô đăng nhập từ 11/08/2026; KHÔNG cookie). Hub thay TOÀN BỘ danh bạ của đúng máy đó — trừ 3 ô đăng nhập,
-    /// nơi ô rỗng không xoá giá trị đang giữ. Như <see cref="BigSellerUpsert"/>, CỐ Ý nằm ngoài tiền tố
+    /// nơi ô rỗng không xoá giá trị đang giữ. Như app cũ, CỐ Ý nằm ngoài tiền tố
     /// <c>config/</c> nên không dính chặn <c>AllowClientConfigPush</c>.</summary>
     public const string OrdersAccounts = "/orders/accounts";
 

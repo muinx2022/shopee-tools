@@ -3,13 +3,13 @@
 namespace Shopee.Workspace.Infrastructure;
 
 /// <summary>
-/// Kho <see cref="LogBuffer"/> RIÊNG theo TỪNG tài khoản BigSeller (key = Account.Id), tạo-khi-cần, thread-safe.
+/// Kho <see cref="LogBuffer"/> RIÊNG theo TỪNG tài khoản (key = Account.Id), tạo-khi-cần, thread-safe.
 /// Chạy nhiều tk song song thì log của mỗi tk đi vào buffer + file RIÊNG (tab log per-acc đợt sau bind vào),
 /// thay vì trộn chung một chỗ như buffer gộp <see cref="LogBuffer"/> của module.
 ///
 /// <para>Vì sao là REGISTRY (buffer sống ở đây, KHÔNG đặt trên VM per-acc): VM per-acc
 /// (ScrapeTargetViewModel/UpdateRunTargetViewModel) bị <see cref="ObservableProjection{TSource,TItem}"/> DỰNG LẠI
-/// mỗi khi kho BigSeller đổi cấu trúc → buffer đặt trên đó sẽ MẤT (log tươi biến mất giữa lượt chạy). Registry
+/// mỗi khi kho app cũ đổi cấu trúc → buffer đặt trên đó sẽ MẤT (log tươi biến mất giữa lượt chạy). Registry
 /// sống theo module VM (<see cref="ModuleViewModelBase"/>) nên buffer BỀN qua rebuild.</para>
 /// </summary>
 public sealed class AccountLogRegistry

@@ -10,7 +10,7 @@ namespace OpenMultiBraveLauncherV3;
 /// <item><see cref="BraveProcessController"/> — phóng/kill/teardown tiến trình Brave.</item>
 /// <item><see cref="KiotProxyRotator"/> — chọn &amp; xoay proxy KiotProxy.</item>
 /// <item><see cref="ShopeeSessionBootstrapper"/> — đưa profile vào trạng thái đã đăng nhập Shopee.</item>
-/// <item><see cref="BigSellerTokenGuard"/> — giữ <c>muc_token</c> BigSeller sống.</item>
+/// <item>app cũ — giữ <c>muc_token</c> app cũ sống.</item>
 /// <item><see cref="SessionMonitor"/> — hai đồng hồ giám sát (kẹt runner / proxy chết) + đồng bộ tiến độ.</item>
 /// </list>
 /// Phần thân của phiên chia theo trách nhiệm sang các file partial: <c>.RunnerLoop</c> (vòng chạy runner),
@@ -26,7 +26,6 @@ internal sealed partial class BraveInstanceSession : IDisposable, ISessionMonito
     private readonly BraveProcessController _brave;
     private readonly KiotProxyRotator _proxy;
     private readonly ShopeeSessionBootstrapper _shopee;
-    private readonly BigSellerTokenGuard _bigSeller;
     private readonly SessionMonitor _monitor;
 
     private DirectoryInfo? _profileRoot;
@@ -45,8 +44,7 @@ internal sealed partial class BraveInstanceSession : IDisposable, ISessionMonito
     public event Action<string>? LogLine;
     public event Action? ExtensionProgressSynced;
     /// <summary>Runner loop kết thúc (xong / dừng / lỗi) — dùng cho chạy lượt.</summary>
-    public event Action<string>? RunnerLoopEnded;
-    public event Func<int, string, string, Task>? ProductScraped;
+    public event Action<string>? RunnerLoopEnded;
 
     // Cổng warmup (do ScrapeRunner cấp): GIỚI HẠN số instance đang "dựng SW" (cold-start) ĐỒNG THỜI.
     // Acquire trước khi chờ SW (onBeforeExtensionReady), THẢ ngay khi SW lên (onAfterExtensionReady) —
@@ -82,14 +80,10 @@ internal sealed partial class BraveInstanceSession : IDisposable, ISessionMonito
             _cdpClient, _cookieService, () => _config, () => _running,
             ct => WaitForCdpReadyAsync(cancellationToken: ct), Log,
             () => ExtensionProgressSynced?.Invoke());
-        _bigSeller = new BigSellerTokenGuard(cdpPort, () => _config, () => _running, Log);
         _monitor = new SessionMonitor(this, cdpPort, _proxy);
     }
 
     public void ApplyConfig(InstanceConfig config) => _config = config;
-
-    // ── Cookie BigSeller (uỷ quyền cho BigSellerTokenGuard) ────────────────────────────────────────
-    public void SetBigSellerCookieFile(string? cookieFile) => _bigSeller.SetCookieFile(cookieFile);
 
     // ── Đăng nhập Shopee (uỷ quyền cho ShopeeSessionBootstrapper) ──────────────────────────────────
     /// <summary>Thư mục profile (Edge) ĐÃ đăng nhập Shopee của tk này — để import nguyên session (SPC_ST/

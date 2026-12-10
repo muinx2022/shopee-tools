@@ -12,7 +12,7 @@ namespace Shopee.Workspace.Modules.Harvest;
 
 /// <summary>
 /// Màn chính của app Harvest: chọn MỘT file Excel (nhớ qua lần mở sau), mỗi sheet một dòng (tổng link · đã có · còn phải lấy ·
-/// bỏ qua/lỗi · tiến độ lượt), tick sheet nào thì chạy sheet đó (mặc định tick hết). Không có tài khoản BigSeller / shop: "shop"
+/// bỏ qua/lỗi · tiến độ lượt), tick sheet nào thì chạy sheet đó (mặc định tick hết). Không có tài khoản / shop: "shop"
 /// gửi Hub là tên sheet. Lượt chạy do <see cref="ScrapeViewModel.RunHarvestAsync"/> làm (kho tk Shopee, khung, lưới tiến trình,
 /// log); màn này lo file, sheet, số đếm, cấu hình và 3 số Hub.
 /// </summary>

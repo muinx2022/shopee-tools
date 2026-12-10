@@ -385,7 +385,7 @@ public sealed partial class MainViewModel
                 }
                 catch (ShopeeShopNotReadyException notReady) when (!attempt.AllowUnsyncedShopee)
                 {
-                    // GĐ10: shop chưa gắn / chưa đồng bộ → mặc định DỪNG (không chống trùng được với SP đã có trên shop, vd đăng qua BigSeller).
+                    // GĐ10: shop chưa gắn / chưa đồng bộ → mặc định DỪNG (không chống trùng được với SP đã có trên shop, vd đăng bằng công cụ khác).
                     // Đồng bộ chỉ hơi cũ (quá 24 giờ) → hỏi, mặc định CÓ. Sổ SKU đã xuất vẫn chặn dù chọn Có.
                     var stale = notReady.Kind == ShopeeShopNotReadyKind.Stale;
                     var text = stale

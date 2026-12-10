@@ -387,7 +387,7 @@
                         <Run Text="Shop" />
                         <Run Text="{Binding Accounts.Count, Mode=OneWay, StringFormat='({0})'}" Foreground="{StaticResource TextMutedBrush}" />
                     </TextBlock>
-                    <!-- Thêm / Bật-Tắt / Xoá / Nhập BigSeller chuyển sang màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt (GĐ5) giữ nguyên ở đây. -->
+                    <!-- Thêm / Bật-Tắt / Xoá chuyển sang màn Đồng bộ Shopee (plan 2026-12-01 W2); app còn phần trình duyệt (GĐ5) giữ nguyên ở đây. -->
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10"
                                 Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
                         <Button Command="{Binding AddCommand}" Margin="0,0,6,0" ToolTip="Thêm shop (mã tự sinh)" AutomationProperties.Name="Thêm shop">
@@ -405,10 +405,8 @@
                             </StackPanel>
                         </Button>
                     </StackPanel>
-                    <!-- GĐ5c: chỉ thêm/điền vào form, chưa lưu. -->
+                    <!-- GĐ5c: chỉ điền vào form, chưa lưu. -->
                     <WrapPanel Grid.Row="2" Margin="0,0,0,10" Visibility="{Binding ShowBrowserFeatures, Converter={StaticResource BoolToVis}}">
-                        <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,6,6" AutomationProperties.Name="Nhập shop từ BigSeller"
-                                ToolTip="Mỗi shop trong cấu hình BigSeller chưa có trong danh sách → thêm một shop, điền sẵn file Excel nguồn + sheet (xem trước rồi mới thêm, chưa lưu)" />
                         <Button Command="{Binding ImportPasswordsCommand}" Content="Nhập mật khẩu từ Excel" Margin="0,0,0,6"
                                 ToolTip="Đọc cột ACC, Pass, mail, pass Mail của file .xlsx rồi điền vào tài khoản khớp (chưa lưu)" />
                     </WrapPanel>
@@ -650,10 +648,6 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Style="{StaticResource field}" Width="180" Visibility="{Binding DataContext.ShowBrowserFeatures, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                                    <TextBlock Style="{StaticResource fieldLabel}" Text="TK BigSeller" />
-                                    <TextBox Text="{Binding BigSellerAccount, UpdateSourceTrigger=PropertyChanged}" />
-                                </StackPanel>
                                 <StackPanel Grid.Column="1" Style="{StaticResource field}">
                                     <TextBlock Style="{StaticResource fieldLabel}" Text="Sheet" />
                                     <ComboBox IsEditable="True" Text="{Binding Sheet, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Sheet"
@@ -748,7 +742,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- ── Trái: danh sách GỘP (plan 2026-12-01 W1): shop trong danh sách của app (kể cả shop tắt) + shop đã đồng bộ trên Hub mà chưa thêm vào danh sách.
-                 Thêm / Bật-Tắt / Xoá / Nhập BigSeller ở đây (chuyển từ tab Xuất Excel). ── -->
+                 Thêm / Bật-Tắt / Xoá ở đây (chuyển từ tab Xuất Excel). ── -->
             <Border Style="{StaticResource card}">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -779,9 +773,6 @@
                                 <TextBlock Text="Xoá" />
                             </StackPanel>
                         </Button>
-                        <!-- GĐ5c: chỉ thêm/điền vào form, chưa lưu; thêm xong chọn dòng mới. -->
-                        <Button Command="{Binding ImportShopsCommand}" Content="Nhập shop từ BigSeller" Margin="0,0,0,6" AutomationProperties.Name="Nhập shop từ BigSeller"
-                                ToolTip="Mỗi shop trong cấu hình BigSeller chưa có trong danh sách → thêm một shop, điền sẵn file Excel nguồn + sheet (xem trước rồi mới thêm, chưa lưu)" />
                     </WrapPanel>
                     <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
                         <Ellipse Style="{StaticResource spinner}" Width="14" Height="14" StrokeThickness="2.5" StrokeDashArray="7.2 7.2" Margin="0,0,6,0" VerticalAlignment="Center"

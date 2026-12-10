@@ -1135,7 +1135,7 @@
         <Setter Property="Padding" Value="0" />
     </Style>
 
-    <!-- ══════════ LIST TÀI KHOẢN (dùng chung Workspace + Cấu hình BigSeller) ══════════ -->
+    <!-- ══════════ LIST TÀI KHOẢN (dùng chung Workspace + Cấu hình app cũ) ══════════ -->
     <!-- Thẻ con acctCard: hover xám nhẹ, CHỌN = nền thẻ + viền cam. Item bỏ nền/khung mặc định. -->
     <Style x:Key="acctListItem" TargetType="{x:Type ListBoxItem}">
         <Setter Property="Padding" Value="0" />
@@ -1166,7 +1166,7 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <!-- Chấm tròn 6px đầu thẻ tài khoản: xám khi thường, CAM khi thẻ đang chọn. Dùng chung Workspace + BigSeller. -->
+    <!-- Chấm tròn 6px đầu thẻ tài khoản: xám khi thường, CAM khi thẻ đang chọn. Dùng chung Workspace + app cũ. -->
     <Style x:Key="acctDot" TargetType="{x:Type Ellipse}">
         <Setter Property="Width" Value="6" />
         <Setter Property="Height" Value="6" />

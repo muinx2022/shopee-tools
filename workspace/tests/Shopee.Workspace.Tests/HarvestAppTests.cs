@@ -10,7 +10,7 @@ namespace Shopee.Workspace.Tests;
 /// <summary>
 /// GĐ5 — exe Shopee Harvest: vai trò + đối số, kho tiến độ/cấu hình RIÊNG theo vai trò, profile Brave tách khỏi Scrape,
 /// mutex chặn 2 bản, runtime outbox (sink báo UI + Nudge, đóng app có giới hạn thời gian). Các vai trò cũ giữ nguyên.
-/// GĐ6 — Harvest chạy theo file Excel tự chọn, không BigSeller: tập đã xong toàn cục, màn chọn file / sheet, shell 3 tab.
+/// GĐ6 — Harvest chạy theo file Excel tự chọn: tập đã xong toàn cục, màn chọn file / sheet, shell 3 tab.
 /// </summary>
 [Collection("Sequential")]
 public sealed class HarvestAppTests
@@ -25,46 +25,10 @@ public sealed class HarvestAppTests
             WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
 
             Assert.True(WorkspaceAppConfig.IsHarvest);
-            Assert.True(WorkspaceAppConfig.IsScrapeOnly);     // dùng lại màn scrape-only
-            Assert.True(WorkspaceAppConfig.ShowScrape);
-            Assert.False(WorkspaceAppConfig.ShowImportUpdate);
-            Assert.False(WorkspaceAppConfig.IsImportUpdateOnly);
             Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
             Assert.EndsWith("/Assets/harvest-icon.ico", WorkspaceAppConfig.WindowIcon);
         }
-        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Full); }
-    }
-
-    [Theory]
-    [InlineData(WorkspaceRole.Full)]
-    [InlineData(WorkspaceRole.Scrape)]
-    [InlineData(WorkspaceRole.ImportUpdate)]
-    public void VaiTroCu_KhongPhaiHarvest(WorkspaceRole role)
-    {
-        try
-        {
-            WorkspaceAppConfig.Initialize(role);
-            Assert.False(WorkspaceAppConfig.IsHarvest);
-            Assert.DoesNotContain("harvest", WorkspaceAppConfig.WindowIcon);
-            Assert.NotEqual("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
-        }
-        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Full); }
-    }
-
-    /// <summary>ShopeeWorkspace.exe không gói extension shopee-harvest → không có đối số vào vai trò Harvest; chỉ
-    /// ShopeeHarvest.exe (gọi <c>Program.Run(WorkspaceRole.Harvest)</c>) mới vào được.</summary>
-    [Theory]
-    [InlineData("--harvest")]
-    [InlineData("--HARVEST")]
-    [InlineData("--role harvest")]
-    [InlineData("--role Harvest")]
-    [InlineData("--foo --harvest")]
-    [InlineData("--role")]                   // thiếu giá trị
-    [InlineData("harvest")]                  // thiếu --
-    public void InitializeFromArgs_KhongVaoHarvest_VeFull(string commandLine)
-    {
-        WorkspaceAppConfig.InitializeFromArgs(commandLine.Split(' '));
-        Assert.Equal(WorkspaceRole.Full, WorkspaceAppConfig.Role);
+        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
     }
 
     // ── Kho theo vai trò ────────────────────────────────────────────────────────────────────────────────────────
@@ -80,18 +44,6 @@ public sealed class HarvestAppTests
         Assert.NotSame(ScrapeTargetConfigStore.Shared, targets);
     }
 
-    [Theory]
-    [InlineData(WorkspaceRole.Full)]
-    [InlineData(WorkspaceRole.Scrape)]
-    [InlineData(WorkspaceRole.ImportUpdate)]
-    public void RoleStores_VaiTroCu_DungKhoShared(WorkspaceRole role)
-    {
-        var (progress, targets, op) = RoleStores.For(role);
-        Assert.Same(ScrapeProgressStore.Shared, progress);
-        Assert.Same(ScrapeTargetConfigStore.Shared, targets);
-        Assert.Equal(CoordOp.Scrape, op);
-    }
-
     [Fact]
     public void RoleStores_DocTheoVaiTroHienHanh()
     {
@@ -101,24 +53,19 @@ public sealed class HarvestAppTests
             Assert.Same(ScrapeProgressStore.Harvest, RoleStores.ScrapeProgress);
             Assert.Same(ScrapeTargetConfigStore.Harvest, RoleStores.ScrapeTargets);
 
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Scrape);
-            Assert.Same(ScrapeProgressStore.Shared, RoleStores.ScrapeProgress);
-            Assert.Same(ScrapeTargetConfigStore.Shared, RoleStores.ScrapeTargets);
         }
-        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Full); }
+        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
     }
 
     // ── Profile Brave tách biệt ─────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void ProfileHarvest_NamDuoiHarvestProfiles_KhacScrape()
+    public void ProfileHarvest_NamDuoiHarvestProfiles()
     {
-        Assert.Equal("profiles", MultiBraveRuntime.ProfileSubRoot(RunnerMode.Scrape));
         Assert.Equal("harvest-profiles", MultiBraveRuntime.ProfileSubRoot(RunnerMode.Harvest));
 
         Assert.Equal(Path.Combine("harvest-profiles", "acc-1"), ScrapeRunner.ProfileRelativePathOverride(RunnerMode.Harvest, "acc-1"));
-        // Scrape: không ghi đè → InstanceConfig tự đặt "profiles/<id>" như cũ.
-        Assert.Null(ScrapeRunner.ProfileRelativePathOverride(RunnerMode.Scrape, "acc-1"));
+        // Không ghi đè → InstanceConfig tự đặt "profiles/<id>" (mặc định của lớp cấu hình).
         var cfg = new OpenMultiBraveLauncherV3.InstanceConfig { Id = "acc-1" };
         cfg.EnsureProfileRelativePath();
         Assert.Equal(Path.Combine("profiles", "acc-1"), cfg.ProfileRelativePath);
@@ -362,7 +309,7 @@ public sealed class HarvestAppTests
         {
             Dialogs.Service = oldDialogs;
             HarvestRuntime.SetCurrentForTest(null);
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -454,7 +401,7 @@ public sealed class HarvestAppTests
         {
             Dialogs.Service = oldDialogs;
             HarvestRuntime.SetCurrentForTest(null);
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -584,7 +531,7 @@ public sealed class HarvestAppTests
         Assert.Contains("RecordDone: true,", body);
         Assert.Contains("FailureSink: rt.Outbox,", body);
         Assert.Contains("RunId: runId,", body);
-        Assert.Contains("bigSellerAccountId: acct", body);                         // account_id gửi Hub = hằng "harvest"
+        Assert.Contains("accountId: acct", body);                         // account_id gửi Hub = hằng "harvest"
         Assert.Contains("mode: RunnerMode.Harvest", body);
         Assert.Contains("plan.Remaining", body);
         Assert.DoesNotContain("BeginFresh(", body);                                 // Chạy không xoá tập đã có
@@ -592,18 +539,10 @@ public sealed class HarvestAppTests
         Assert.Equal("harvest", HarvestSource.AccountId);
     }
 
-    /// <summary>Đường Scrape (tài khoản BigSeller) không còn nhánh Harvest nào; engine ghi tập đã xong theo cờ RecordDone.</summary>
+    /// <summary>Engine ghi tập đã xong theo cờ RecordDone; hết khối xả chuỗi notProduct trước CompleteBlock.</summary>
     [Fact]
-    public void NoiDay_DuongScrape_KhongConNhanhHarvest()
+    public void NoiDay_Engine_GhiDoneTheoCoRecordDone_XaChuoiNotProduct()
     {
-        var vm = Src(Path.Combine("src", "Shopee.Workspace", "Modules", "Scrape", "ScrapeViewModel.cs"));
-        var run = Between(vm, "private async Task RunOneJobAsync", "/// <summary>Tạo + phóng 1 job");
-        foreach (var harvestCode in new[] { "IsHarvest", "HarvestRuntime", "HarvestWorkbook", "HarvestDone", "var harvest", "RunnerMode.Harvest" })
-        {
-            Assert.DoesNotContain(harvestCode, run);
-            Assert.DoesNotContain(harvestCode, Between(vm, "private bool StartJob", "/// <summary>true nếu đang có job LIVE"));
-        }
-        Assert.DoesNotContain("IsHarvest", Between(vm, "private static bool ValidateTarget", "[RelayCommand(CanExecute = nameof(IsBusy))]"));
         var proc = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRowProcessor.cs"));
         Assert.Contains("_options.RecordDone);", Between(proc, "var harvested = new HarvestedItem(", "var saveError"));
         var loop = Src(Path.Combine("src", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
@@ -612,10 +551,6 @@ public sealed class HarvestAppTests
         Assert.True(flushLine.Success, "phải GỌI (không comment) FlushPendingNotProductAsync");
         Assert.True(flushLine.Index < loop.IndexOf("processor.CompleteBlock(totalLinks, sheet);", StringComparison.Ordinal),
             "hết khối phải xả chuỗi notProduct chưa tới ngưỡng TRƯỚC CompleteBlock");
-        Assert.DoesNotContain("BigSeller", Between(loop, "var accountHeader =", ";"));
-        var app = Src(Path.Combine("src", "Shopee.Workspace", "App.xaml.cs"));
-        var hooks = Between(app, "private void RunShutdownHooks()", "private static void HookBindingTrace()");
-        Assert.Contains("BigSellerStore.Shared.Save()", Between(hooks, "if (!WorkspaceAppConfig.IsHarvest)", "}"));
     }
 
     [Fact]
@@ -631,7 +566,7 @@ public sealed class HarvestAppTests
         Assert.DoesNotContain("Thread.Sleep", Src(Path.Combine("src", "Shopee.Core", "Harvest", "HarvestWorkbookReader.cs")));
     }
 
-    // ── Shell: Harvest không có gì của BigSeller; Scrape giữ nguyên tab + danh sách tài khoản ──
+    // ── Shell Harvest ──
 
     private static readonly object AppGate = new();
 
@@ -653,7 +588,7 @@ public sealed class HarvestAppTests
                 body();
             }
             catch (Exception ex) { error = ex; }
-            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Full); }
+            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -706,16 +641,13 @@ public sealed class HarvestAppTests
     }
 
     [Fact]
-    public void ShellHarvest_BaTab_KhongCoBigSeller_ManChinhChonFileExcel()
+    public void ShellHarvest_BaTab_ManChinhChonFileExcel()
     {
         OnSta(() =>
         {
             WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var shell = new ViewModels.ShellViewModel();
             Assert.Equal(["Lấy dữ liệu", "Tài khoản & Proxy", "Cài đặt"], shell.Tabs.Select(t => t.Title));
-            Assert.DoesNotContain(RibbonTexts(shell), s => s.Contains("BigSeller", StringComparison.OrdinalIgnoreCase));
-            Assert.False(shell.ShowBigSellerStatus);
-            Assert.Throws<InvalidOperationException>(() => shell.BigSeller);
             Assert.NotNull(shell.Harvest);
             Assert.Same(shell.Harvest, shell.CurrentScreen);
 
@@ -729,10 +661,9 @@ public sealed class HarvestAppTests
             Assert.Contains("Đẩy lại mục lỗi", texts);
             Assert.Contains("Chạy / Tiếp tục", texts);
             Assert.Contains("Cài đặt Hub", texts);
-            Assert.DoesNotContain(texts, s => s.Contains("BigSeller", StringComparison.OrdinalIgnoreCase));
 
             // Tab Cài đặt: MỘT màn "Cài đặt" riêng của Harvest — Kết nối Hub ở đầu, rồi Hiệu năng / Thu phóng / Kho tk / Extension;
-            // không có AI, không BigSeller.
+            // không có AI.
             var settingsTab = shell.Tabs.Single(t => t.Title == "Cài đặt");
             var screens = settingsTab.Groups.SelectMany(g => g.Items).OfType<ViewModels.RibbonScreenItem>().ToList();
             var only = Assert.Single(screens);
@@ -751,7 +682,6 @@ public sealed class HarvestAppTests
                          "Thu phóng giao diện", "Kho tài khoản Shopee & Proxy", "Nạp lại từ DB", "Extension Shopee Harvest", "Mở thư mục" })
                 Assert.Contains(must, setTexts);
             Assert.DoesNotContain(setTexts, s => System.Text.RegularExpressions.Regex.IsMatch(s ?? "", @"\bAI\b|OpenAI|Anthropic|Gemini|API key|Prompt"));
-            Assert.DoesNotContain(setTexts, s => s.Contains("BigSeller", StringComparison.OrdinalIgnoreCase));
             // Kết nối Hub là nhóm ĐẦU của màn (nút "Cài đặt Hub" mở màn này là thấy ngay).
             var hubTop = TopOf(setView, "Kết nối Hub");
             Assert.All(new[] { "Hiệu năng", "Thu phóng giao diện", "Kho tài khoản Shopee & Proxy", "Extension Shopee Harvest" },
@@ -868,7 +798,7 @@ public sealed class HarvestAppTests
         }
         finally
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -978,7 +908,7 @@ public sealed class HarvestAppTests
         }
         finally
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Full);
+            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -1332,7 +1262,7 @@ public sealed class HarvestAppTests
     public void NoiDay_HarvestChiDungClientHub_KhoCauHinhRieng()
     {
         var app = Src(Path.Combine("src", "Shopee.Workspace", "App.xaml.cs"));
-        var harvestStart = Between(app, "if (WorkspaceAppConfig.IsHarvest)", "// Kiểm tra Brave");
+        var harvestStart = Between(app, "// Chặn bản thứ hai", "// Kiểm tra Brave");
         Assert.Contains("CoordinationRuntime.ClientOnly = true;", harvestStart);
         Assert.Contains("CoordinationRuntime.ClientStore = Modules.Harvest.HarvestHubPort.Store;", harvestStart);
         Assert.True(app.IndexOf("CoordinationRuntime.ClientStore = ", StringComparison.Ordinal)
@@ -1343,39 +1273,6 @@ public sealed class HarvestAppTests
             Modules.Harvest.HarvestHubPort.Store.FilePath);
         Assert.NotEqual(Shopee.Core.Infrastructure.SuitePaths.RootFile("hub-client.json"), Modules.Harvest.HarvestHubPort.Store.FilePath);
         Assert.Equal(Modules.Harvest.HarvestHubPort.Store.FilePath, Modules.Harvest.HarvestHubPort.Instance.ConfigPath);
-    }
-
-    [Fact]
-    public void ShellScrape_VanDuTab_VaDanhSachTaiKhoan()
-    {
-        OnSta(() =>
-        {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Scrape);
-            var shell = new ViewModels.ShellViewModel();
-            Assert.Equal(["Workspace", "Cấu hình BigSeller", "Tài khoản & Proxy", "Cài đặt"], shell.Tabs.Select(t => t.Title));
-            Assert.Contains("Scrape Multi", RibbonTexts(shell));
-            Assert.DoesNotContain("Kết nối Hub", RibbonTexts(shell));                // mục Hub mới chỉ có ở Harvest
-            Assert.Null(shell.HarvestHub);
-            Assert.Null(shell.HarvestSettings);
-            // Màn Cài đặt của app Scrape vẫn là màn chung, CÒN nhóm AI.
-            var setScreen = Assert.Single(shell.Tabs.Single(t => t.Title == "Cài đặt").Groups.SelectMany(g => g.Items)
-                .OfType<ViewModels.RibbonScreenItem>());
-            var local = Assert.IsType<Modules.Settings.LocalSettingsViewModel>(setScreen.ScreenVm);
-            var localView = new Modules.Settings.LocalSettingsView { DataContext = local };
-            localView.Measure(new System.Windows.Size(1000, 2000));
-            localView.Arrange(new System.Windows.Rect(0, 0, 1000, 2000));
-            localView.UpdateLayout();
-            var localTexts = VisibleTexts(localView);
-            Assert.Contains("AI", localTexts);
-            Assert.Contains("OpenAI model / API key", localTexts);
-            Assert.Null(shell.Harvest);
-            Assert.True(shell.ShowBigSellerStatus);
-            Assert.Same(shell.Workspace, shell.CurrentScreen);
-            var count = Shopee.Core.BigSeller.BigSellerStore.Shared.Accounts.Count;
-            Assert.Equal(count, shell.Workspace.Accounts.Count);
-            Assert.Equal(count, shell.Workspace.Scrape.ScrapeTargets.Count);
-            Assert.Equal(count, shell.BigSeller.Items.Count);
-        });
     }
 
     // ── Bộ đếm tổng kết cuối khối qua watchdog mở lại ─────────────────────────────────────────────────────────

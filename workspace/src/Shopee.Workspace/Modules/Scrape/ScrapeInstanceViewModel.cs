@@ -14,8 +14,8 @@ public sealed partial class ScrapeInstanceViewModel : ObservableObject
     public string Key { get; }
     public ShopeeAccount? Account { get; }   // null với dòng process auto
 
-    /// <summary>Màu nền dòng theo tk BigSeller (mỗi tk BigSeller 1 màu) — để dễ phân biệt các process cùng
-    /// 1 tk BigSeller khi chạy nhiều tk song song. null = không tô (mặc định).</summary>
+    /// <summary>Màu nền dòng theo tk (mỗi tk 1 màu) — để dễ phân biệt các process cùng
+    /// 1 tk khi chạy nhiều tk song song. null = không tô (mặc định).</summary>
     public Brush? AccountBrush { get; }
 
     /// <summary>Manual: dòng theo 1 account.</summary>
@@ -27,7 +27,7 @@ public sealed partial class ScrapeInstanceViewModel : ObservableObject
         _accountName = account.Username;
     }
 
-    /// <summary>Auto: dòng theo 1 process/slot (accountBrush = màu tk BigSeller của process này).</summary>
+    /// <summary>Auto: dòng theo 1 process/slot (accountBrush = màu tk của process này).</summary>
     public ScrapeInstanceViewModel(string key, string label, Brush? accountBrush = null)
     {
         Key = key;

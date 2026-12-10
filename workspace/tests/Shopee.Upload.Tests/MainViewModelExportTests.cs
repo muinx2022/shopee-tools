@@ -1,4 +1,3 @@
-using Shopee.Core.BigSeller;
 using Shopee.Core.Coordination;
 using Shopee.Core.MassUpload.Export;
 using Shopee.Core.MassUpload.Images;
@@ -190,7 +189,6 @@ public sealed class MainViewModelExportTests : IDisposable
 
     private sealed class NoImportPrompts : IImportPrompts
     {
-        public bool ConfirmShops(ShopImportPlan plan) => true;
         public string? PickPasswordFile() => null;
         public OverwriteChoice AskOverwrite(int accounts, int fields) => OverwriteChoice.Cancel;
         public void ShowSummary(string title, string text, bool isError = false) { }
@@ -200,9 +198,9 @@ public sealed class MainViewModelExportTests : IDisposable
         new(batchId, files, 2, 3, 0, [new ExportSourceLink(5, "https://shopee.vn/x-i.1.5")], [],
             [new ExportMissingTemplate(100011, [new ExportSourceRow(7, "https://shopee.vn/y-i.1.7", 7, "B00007")])], [], [], [], [], 0, [], true);
 
-    private MainViewModel NewVm(FakeExport export, FakePrompts prompts, Func<IReadOnlyList<BigSellerShopInfo>>? bs = null,
+    private MainViewModel NewVm(FakeExport export, FakePrompts prompts,
         FakeShopee? shopee = null, UploadUiState? ui = null) =>
-        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, new NoImportPrompts(), bs,
+        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, new NoImportPrompts(),
             export, prompts, showBrowserFeatures: false, shopeeShops: shopee, uiState: ui, now: () => At.AddHours(1));
 
     /// <summary>GĐ10: Hub giả của màn "SP trên Shopee".</summary>
@@ -327,7 +325,7 @@ public sealed class MainViewModelExportTests : IDisposable
         var factoryCalls = 0;
         var vm = new MainViewModel(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true,
             (_, _) => { factoryCalls++; throw new InvalidOperationException("không được mở Brave"); },
-            new NoImportPrompts(), null, new FakeExport(), new FakePrompts(), showBrowserFeatures: false);
+            new NoImportPrompts(), new FakeExport(), new FakePrompts(), showBrowserFeatures: false);
 
         Assert.False(vm.OpenBraveCommand.CanExecute(null));
         Assert.False(vm.OpenAndLoginCommand.CanExecute(null));
@@ -342,7 +340,7 @@ public sealed class MainViewModelExportTests : IDisposable
     {
         WriteConfig();
         var vm = new MainViewModel(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null,
-            new NoImportPrompts(), null, new FakeExport(), new FakePrompts());
+            new NoImportPrompts(), new FakeExport(), new FakePrompts());
 
         Assert.True(vm.ShowBrowserFeatures);
         Assert.Contains(vm.Errors, e => e.Contains("proxy tĩnh sai", StringComparison.Ordinal));
@@ -508,33 +506,6 @@ public sealed class MainViewModelExportTests : IDisposable
         await vm.LoadSheetsAsync();
         Assert.Equal(wb, vm.Selected.WorkbookPath);
         Assert.Equal(["Áo", "Quần"], vm.SheetNames);
-    }
-
-    [Fact]
-    public void NhapShop_DienFileExcelNguon_ShopMoiVaShopDaCoDangTrong_KhongGhiDe()
-    {
-        var shops = new List<BigSellerShopInfo>
-        {
-            new("bs1", "BS Một", "Shop A", "SheetA", @"D:\bs1.xlsx"),
-            new("bs1", "BS Một", "Shop B", "SheetB", @"D:\bs1.xlsx"),
-            new("bs1", "BS Một", "Shop C", "SheetC", @"D:\bs1.xlsx"),
-        };
-        var vm = NewVm(new FakeExport(), new FakePrompts(), () => shops);
-        vm.AddCommand.Execute(null);
-        vm.Selected!.BigSellerAccount = "bs1";
-        vm.Selected.Sheet = "SheetB";
-        vm.AddCommand.Execute(null);
-        vm.Selected!.BigSellerAccount = "bs1";
-        vm.Selected.Sheet = "SheetC";
-        vm.Selected.WorkbookPath = @"D:\rieng.xlsx";
-
-        vm.ImportShopsCommand.Execute(null);
-
-        var byS = vm.Accounts.ToDictionary(a => a.Sheet);
-        Assert.Equal(@"D:\bs1.xlsx", byS["SheetA"].WorkbookPath);   // shop mới
-        Assert.Equal(@"D:\bs1.xlsx", byS["SheetB"].WorkbookPath);   // shop đã có, ô trống
-        Assert.Equal(@"D:\rieng.xlsx", byS["SheetC"].WorkbookPath); // đã có giá trị → giữ
-        Assert.Equal(3, vm.Accounts.Count);
     }
 
     [Fact]
@@ -792,12 +763,11 @@ a_1.xlsx"]) with
     }
 
     [Fact]
-    public void KhoaAnh_TaiKhoanMoiCoNgay_ThemVaNhapShop()
+    public void KhoaAnh_TaiKhoanMoiCoNgay_Them()
     {
-        var vm = NewVm(new FakeExport(), new FakePrompts(),
-            () => [new BigSellerShopInfo("bs1", "BS", "Shop Nhập", "Sheet1", @"D:.xlsx")]);
+        var vm = NewVm(new FakeExport(), new FakePrompts());
         vm.AddCommand.Execute(null);
-        vm.ImportShopsCommand.Execute(null);
+        vm.AddCommand.Execute(null);
 
         Assert.Equal(2, vm.Accounts.Count);
         Assert.All(vm.Accounts, a => Assert.Matches("^[0-9a-f]{32}$", a.ImageKey));
@@ -1290,7 +1260,7 @@ a_1.xlsx"]) with
         WriteConfig();
         var ui = new UploadUiState(Path.Combine(_dir, "ui-state.json"));
         MainViewModel BrowserVm() => new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null,
-            new NoImportPrompts(), null, new FakeExport(), new FakePrompts(), showBrowserFeatures: true, uiState: ui);
+            new NoImportPrompts(), new FakeExport(), new FakePrompts(), showBrowserFeatures: true, uiState: ui);
 
         ui.SaveScreen("ShopeeSync");
         Assert.Equal(AppScreen.Config, BrowserVm().Screen);       // browser mode không có màn đồng bộ
@@ -1321,7 +1291,7 @@ a_1.xlsx"]) with
     {
         // Browser mode (còn kiểm proxy): có key Kiot chung mà vùng còn "random" → cảnh báo mới sau khi sửa ô.
         var vm = new MainViewModel(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null,
-            new NoImportPrompts(), null, new FakeExport(), new FakePrompts(), showBrowserFeatures: true);
+            new NoImportPrompts(), new FakeExport(), new FakePrompts(), showBrowserFeatures: true);
         Assert.False(vm.ShowWarningsPanel);
         var changed = new List<string?>();
         vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);

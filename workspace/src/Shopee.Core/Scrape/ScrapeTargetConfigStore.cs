@@ -3,13 +3,13 @@ using Shopee.Core.Infrastructure;
 namespace Shopee.Core.Scrape;
 
 /// <summary>
-/// Cấu hình scrape RIÊNG của một tài khoản BigSeller (đích scrape) do người dùng đặt ở mục Shopee
+/// Cấu hình scrape RIÊNG của một tài khoản (đích scrape) do người dùng đặt ở mục Shopee
 /// Scrape: shop/sheet đang chọn, có tick chạy không, và các tham số dòng/process. Tách khỏi tiến độ
 /// (<see cref="ScrapeProgress"/>) vì đây là "cài đặt người dùng" cần GIỮ LẠI qua reload + khởi động lại.
 /// </summary>
 public sealed class ScrapeTargetConfig
 {
-    public string AccountId { get; set; } = "";       // tài khoản BigSeller
+    public string AccountId { get; set; } = "";       // tài khoản
     public string? SelectedShopId { get; set; }        // shop (↔ sheet) đang chọn
     public bool IsSelected { get; set; }               // có tick để chạy không
 
@@ -17,14 +17,14 @@ public sealed class ScrapeTargetConfig
     public int EndRow { get; set; }
     public int RowsPerAccount { get; set; } = 60;
     public int MaxProcess { get; set; } = 2;
-    /// <summary>Số tk Shopee được "đóng khung" cố định cho tk BigSeller này (chỉ xoay vòng trong khung
-    /// → BigSeller chỉ thấy ngần ấy thiết bị ổn định → không bị đá phiên). Cấp lúc bắt đầu chạy.</summary>
+    /// <summary>Số tk Shopee được "đóng khung" cố định cho tk này (chỉ xoay vòng trong khung
+    /// → app cũ chỉ thấy ngần ấy thiết bị ổn định → không bị đá phiên). Cấp lúc bắt đầu chạy.</summary>
     public int FrameSize { get; set; } = 10;
 }
 
 /// <summary>
 /// Kho cấu hình đích scrape, lưu tại %AppData%\ShopeeSuite\shared\scrape-targets.json, khoá theo
-/// AccountId (BigSeller). Thread-safe; lưu nguyên tử (file tạm → move). Cùng phong cách với
+/// AccountId (app cũ). Thread-safe; lưu nguyên tử (file tạm → move). Cùng phong cách với
 /// <see cref="ScrapeProgressStore"/>.
 /// </summary>
 public sealed class ScrapeTargetConfigStore
@@ -58,7 +58,7 @@ public sealed class ScrapeTargetConfigStore
         }
     }
 
-    /// <summary>Lấy cấu hình đã lưu của 1 tài khoản BigSeller — null nếu chưa từng lưu.</summary>
+    /// <summary>Lấy cấu hình đã lưu của 1 tài khoản — null nếu chưa từng lưu.</summary>
     public ScrapeTargetConfig? Find(string accountId)
     {
         lock (_lock)
@@ -68,7 +68,7 @@ public sealed class ScrapeTargetConfigStore
         }
     }
 
-    /// <summary>Lưu (upsert) cấu hình của 1 tài khoản BigSeller.</summary>
+    /// <summary>Lưu (upsert) cấu hình của 1 tài khoản.</summary>
     public void Save(ScrapeTargetConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.AccountId)) return;

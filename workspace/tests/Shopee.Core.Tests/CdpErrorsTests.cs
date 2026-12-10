@@ -33,7 +33,7 @@ public sealed class CdpErrorsTests
     [Fact]
     public void LoiThat_TraFalse()
     {
-        Assert.False(CdpErrors.IsTransientNavigationError("Failed, log in BigSeller first"));
+        Assert.False(CdpErrors.IsTransientNavigationError("Failed, log in first"));
         Assert.False(CdpErrors.IsTransientNavigationError("CDP result thieu."));
     }
 

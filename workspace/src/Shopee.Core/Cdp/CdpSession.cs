@@ -148,7 +148,7 @@ public sealed class CdpSession : IAsyncDisposable
 
     /// <summary>GET chuỗi qua HttpClient CHIA SẺ (<see cref="AppServices.DirectHttp"/>, no-proxy) thay vì
     /// <c>new HttpClient</c> mỗi lần gọi — 3 điểm poll CDP (/json, /json/version) bị gọi lặp mỗi 3s suốt phiên
-    /// login (BigSellerLoginRunner) → churn client làm cạn socket/TIME_WAIT. Timeout 3s per-call qua CTS linked
+    /// login (app cũ) → churn client làm cạn socket/TIME_WAIT. Timeout 3s per-call qua CTS linked
     /// (KHÔNG đụng Timeout 15s của client chung). Semantics lỗi giữ nguyên: timeout → OperationCanceledException.</summary>
     private static async Task<string> GetDirectStringAsync(string url, CancellationToken ct)
     {

@@ -4,7 +4,7 @@ namespace Shopee.Core.Tests;
 
 /// <summary>
 /// Test cho luật gộp <c>--disable-features</c> ở <see cref="BraveArgs"/> — bất biến dùng CHUNG cho cả 5 nơi app
-/// phóng trình duyệt (orders cầu nối + POC, Search, scrape, BrowserLauncher, BigSeller runner):
+/// phóng trình duyệt (orders cầu nối + POC, Search, scrape, BrowserLauncher, runner cũ):
 /// ĐÚNG MỘT cờ <c>--disable-features</c>, luôn có nhóm chặn tải model AI on-device (~4 GB/hồ sơ), start URL
 /// vẫn nằm cuối.
 /// </summary>
@@ -26,7 +26,7 @@ public class BraveArgsDisableFeaturesTests
     [Fact]
     public void CallSiteKhongKhaiGi_VanCoDu3FeatureChanModelAi()
     {
-        // BrowserLauncher (check tk / BigSeller login) và BigSellerBraveRunner (Update/Import) vốn KHÔNG có cờ
+        // BrowserLauncher (check tk) và runner cũ vốn KHÔNG có cờ
         // --disable-features nào → builder phải TỰ chèn, không thì hai nhánh đó vẫn tải model 4 GB.
         var args = BraveArgs.WindowRaw(@"C:\profiles\1").BuildList();
 

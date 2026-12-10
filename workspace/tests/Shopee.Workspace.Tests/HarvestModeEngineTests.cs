@@ -7,27 +7,12 @@ namespace Shopee.Workspace.Tests;
 
 /// <summary>
 /// Engine MultiBrave chế độ Harvest (GĐ3): các điểm tham số hoá theo chế độ (extension, probe, cờ Brave, đọc tiến độ),
-/// RPC bước harvest không gọi chồng, sổ dòng (sink ném → không tính dòng). Mặc định Scrape phải giữ NGUYÊN hằng cũ.
+/// RPC bước harvest không gọi chồng, sổ dòng (sink ném → không tính dòng).
 /// Không đổi <see cref="MultiBraveRuntime.Mode"/> toàn cục (test chạy song song) — dùng các overload nhận chế độ.
 /// </summary>
 public sealed class HarvestModeEngineTests
 {
     // ── Hồ sơ chế độ / probe ────────────────────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void ScrapeProfile_KeepsLegacyConstantsVerbatim()
-    {
-        var p = RunnerModeProfile.For(RunnerMode.Scrape);
-        Assert.Equal("shopee-scrape", p.ExtensionFolder);
-        Assert.Equal("Shopee Data Runner", p.ExtensionDisplayName);
-        Assert.Equal("hasScrapeStep", p.ProbeFlag);
-        // Biểu thức probe cũ (RunnerExtensionRpc trước GĐ3) — từng chữ.
-        Assert.Equal(
-            "({ hasScrapeStep: typeof globalThis.__launcherExecuteScrapeStep === 'function' && typeof globalThis.__launcherApplyFormConfig === 'function' })",
-            RunnerExtensionRpc.BuildServiceWorkerMethodExpression("probe", "null", p));
-        Assert.Equal(RunnerMode.Scrape, MultiBraveRuntime.Mode);   // mặc định process
-        Assert.Same(RunnerModeProfile.Scrape, RunnerModeProfile.Current);
-    }
 
     [Fact]
     public void HarvestProfile_UsesHarvestExtensionAndProbe()
@@ -53,11 +38,6 @@ public sealed class HarvestModeEngineTests
         var background = File.ReadAllText(Path.Combine(dir!, "background.js"));
         Assert.Contains("hasHarvestStep:", background);                       // probe qua popup trả đúng cờ này
         Assert.Contains("globalThis.__launcherExecuteHarvestStep =", background);
-
-        Assert.EndsWith(Path.Combine("extensions", "shopee-scrape"), RunnerExtensionPaths.ResolveLoadDirectory(RunnerMode.Scrape)!);
-        Assert.NotEqual(
-            RunnerExtensionPaths.TryGetLoadedExtensionId(RunnerMode.Scrape),
-            RunnerExtensionPaths.TryGetLoadedExtensionId(RunnerMode.Harvest));
     }
 
     private static JsonElement Eval(object value) =>
@@ -67,11 +47,8 @@ public sealed class HarvestModeEngineTests
     public void ReadyProbe_AcceptsOnlyTheModesFlag()
     {
         var harvestSw = Eval(new { hasHarvestStep = true });
-        var scrapeSw = Eval(new { hasScrapeStep = true });
         Assert.True(RunnerExtensionRpc.IsReadyProbeResult(harvestSw, RunnerModeProfile.Harvest.ProbeFlag));
-        Assert.False(RunnerExtensionRpc.IsReadyProbeResult(scrapeSw, RunnerModeProfile.Harvest.ProbeFlag));
-        Assert.True(RunnerExtensionRpc.IsReadyProbeResult(scrapeSw, RunnerModeProfile.Scrape.ProbeFlag));
-        Assert.False(RunnerExtensionRpc.IsReadyProbeResult(harvestSw, RunnerModeProfile.Scrape.ProbeFlag));
+        Assert.False(RunnerExtensionRpc.IsReadyProbeResult(Eval(new { hasScrapeStep = true }), RunnerModeProfile.Harvest.ProbeFlag));
         Assert.False(RunnerExtensionRpc.IsReadyProbeResult(Eval(new { hasHarvestStep = false }), "hasHarvestStep"));
     }
 
@@ -137,24 +114,6 @@ public sealed class HarvestModeEngineTests
     // ── Cờ Brave theo chế độ ────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void BraveArgs_Scrape_KeepsBigSellerBypassAndRequiresProductCopy()
-    {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
-            BraveProfileManager.BuildBraveArguments(9222, @"C:\p", "http://1.2.3.4:5", null, sourceUserData: null));
-        Assert.Contains("Product Copy", ex.Message);
-
-        var src = NewSourceUserData(("pc", "Product Copy"));
-        try
-        {
-            var args = BraveProfileManager.BuildBraveArguments(9222, @"C:\p", "http://1.2.3.4:5", null, src);
-            Assert.Contains("--proxy-bypass-list=*.bigseller.com;bigseller.com;*.bigseller.pro;bigseller.pro", args);
-            Assert.Contains("shopee-scrape", args);
-            Assert.DoesNotContain("shopee-harvest", args);
-        }
-        finally { Directory.Delete(src, recursive: true); }
-    }
-
-    [Fact]
     public void BraveArgs_Harvest_NoBypass_NoProductCopyRequirement_LoadsHarvestExtension()
     {
         var args = BraveProfileManager.BuildBraveArguments(
@@ -165,22 +124,6 @@ public sealed class HarvestModeEngineTests
         Assert.DoesNotContain("shopee-scrape", args);
     }
 
-    [Fact]
-    public void UserExtensions_HarvestLoadsNone_ScrapeUnchanged()
-    {
-        var src = NewSourceUserData(("pc", "Product Copy"), ("hv", "Shopee Harvest Runner"), ("ab", "AdBlock"),
-            ("bs", "BigSeller- Product Scraper & Promotion Management"));
-        try
-        {
-            var scrape = BraveProfileManager.CollectUserExtensions(src).Select(e => e.name).OrderBy(n => n).ToList();
-            Assert.Equal(new[] { "AdBlock", "BigSeller- Product Scraper & Promotion Management", "Product Copy", "Shopee Harvest Runner" }, scrape);
-
-            // GĐ7.2: Harvest KHÔNG nạp extension nào của Brave mặc định (log thật 20/11: "Nạp 1 extension … BigSeller- Product Scraper…").
-            Assert.Empty(BraveProfileManager.CollectUserExtensions(src, RunnerMode.Harvest));
-        }
-        finally { Directory.Delete(src, recursive: true); }
-    }
-
     // ── Mọi lệnh trong bảng handler của extension phải có biểu thức chạy TRÊN SW ──────────────────────────────────────
 
     /// <summary>Lệnh cố ý đi đường popup (SW nhận qua LAUNCHER_INVOKE). Hiện KHÔNG có lệnh nào — thêm vào đây kèm lý do nếu cần.</summary>
@@ -188,7 +131,6 @@ public sealed class HarvestModeEngineTests
 
     [Theory]
     [InlineData(RunnerMode.Harvest)]
-    [InlineData(RunnerMode.Scrape)]
     public void MoiLenhTrongBangHandlerCuaExtension_CoCaseRiengTrenSW_KhongRoiXuongDuongPopup(RunnerMode mode)
     {
         var dir = RunnerExtensionPaths.ResolveLoadDirectory(mode);
@@ -226,7 +168,7 @@ public sealed class HarvestModeEngineTests
     [Fact]
     public void BraveArgs_Harvest_WithUserExtensions_LoadsOnlyHarvestRunner_NoLog()
     {
-        var src = NewSourceUserData(("ab", "AdBlock"), ("bs", "BigSeller- Product Scraper & Promotion Management"));
+        var src = NewSourceUserData(("ab", "AdBlock"), ("bs", "Extension khác"));
         try
         {
             var logs = new List<string>();
@@ -274,7 +216,6 @@ public sealed class HarvestModeEngineTests
         }
         finally { Directory.Delete(root, recursive: true); }
 
-        Assert.Null(ExtensionProgressReader.OnlyExtensionIdForMode(RunnerMode.Scrape));
         Assert.Equal(RunnerExtensionPaths.TryGetLoadedExtensionId(RunnerMode.Harvest), ExtensionProgressReader.OnlyExtensionIdForMode(RunnerMode.Harvest));
     }
 
@@ -291,21 +232,11 @@ public sealed class HarvestModeEngineTests
     // ── Cấu hình / runner ───────────────────────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public void InstanceConfig_ModeDefaultsToScrape_AndIsNotPersisted()
+    public void InstanceConfig_ModeDefaultsToHarvest_AndIsNotPersisted()
     {
         var cfg = new InstanceConfig();
-        Assert.Equal(RunnerMode.Scrape, cfg.Mode);
-        cfg.Mode = RunnerMode.Harvest;
+        Assert.Equal(RunnerMode.Harvest, cfg.Mode);
         Assert.DoesNotContain("\"Mode\"", JsonSerializer.Serialize(cfg));
-    }
-
-    [Fact]
-    public void ScrapeRunner_RefusesModeDifferentFromProcess()
-    {
-        // Process mặc định Scrape → runner Harvest bị chặn (sẽ nạp nhầm extension).
-        Assert.Throws<InvalidOperationException>(() =>
-            new ScrapeRunner("", "", braveExe: "brave.exe", mode: RunnerMode.Harvest));
-        Assert.Equal(RunnerMode.Scrape, new ScrapeRunner("", "", braveExe: "brave.exe").Mode);
     }
 
     // ── Sổ dòng: sink rồi mới tính dòng ────────────────────────────────────────────────────────────────────────
@@ -1566,7 +1497,6 @@ public sealed class HarvestModeEngineTests
         var chunk = ScrapeRunner.Classify(x.Cfg);
         Assert.True(chunk.Errored);
         Assert.False(chunk.IsCaptcha);
-        Assert.False(chunk.NeedLogin);
         Assert.Equal(ScrapeFailureAction.StopJob, ScrapeFailurePolicy.Decide(chunk.Errored, chunk.IsCaptcha, chunk.Reason));
         Assert.Equal(chunk.Reason.Trim(), ScrapeFailurePolicy.FleetWideReason(chunk.Reason));
     }
@@ -1855,7 +1785,7 @@ public sealed class HarvestModeEngineTests
             runner.SlotAssigned += (key, _, _) => slots.Add(key);
             var pool = new CountingPool();
 
-            await runner.RunAutoAsync(pool, 3, [(2, 30)], 5, null, CancellationToken.None);
+            await runner.RunAutoAsync(pool, 3, [(2, 30)], 5, CancellationToken.None);
 
             Assert.Equal(1, sink.EnsureCalls);
             Assert.Equal(0, pool.Borrows);        // không mượn tài khoản → không worker nào chạy, không mở Brave
@@ -1866,28 +1796,8 @@ public sealed class HarvestModeEngineTests
         }
         finally
         {
-            MultiBraveRuntime.SetMode(RunnerMode.Scrape);
+            MultiBraveRuntime.SetMode(RunnerMode.Harvest);
         }
     }
 
-    // ── FetchShopeeApiJsonAsync chỉ dùng ở Scrape ───────────────────────────────────────────────────────────────
-
-    [Fact]
-    public async Task FetchShopeeApiJson_ThrowsInHarvestMode()
-    {
-        // Đổi chế độ process tạm thời: các test khác của lớp này chạy tuần tự (cùng lớp), lớp khác không đọc giá trị này.
-        MultiBraveRuntime.SetMode(RunnerMode.Harvest);
-        try
-        {
-            var runner = new ScrapeRunner("", "", braveExe: "brave.exe", mode: RunnerMode.Harvest);
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.FetchShopeeApiJsonAsync(
-                new ScrapeAccountSpec("a", "a", "", false, "", "", "", "", false, "Data"),
-                ["https://shopee.vn/product/1/2"], _ => { }, (_, _) => Task.CompletedTask, CancellationToken.None));
-            Assert.Contains("chỉ dùng ở chế độ Scrape", ex.Message);
-        }
-        finally
-        {
-            MultiBraveRuntime.SetMode(RunnerMode.Scrape);
-        }
-    }
 }

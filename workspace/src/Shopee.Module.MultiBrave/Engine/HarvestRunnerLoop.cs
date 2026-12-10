@@ -8,7 +8,7 @@ namespace OpenMultiBraveLauncherV3;
 /// VÒNG DÒNG của chế độ Harvest — bản song song của <see cref="LauncherRunnerLoop"/> (chế độ Scrape giữ nguyên, không
 /// rẽ nhánh bên trong). Cùng nguồn link, cùng cách nạp extension/đẩy trạng thái/nghỉ giữa link/captcha/traffic/proxy;
 /// khác ở chỗ mỗi dòng gọi bước <c>executeHarvestStep</c> rồi giao JSON cho <see cref="IHarvestSink"/>, và dòng CHỈ được
-/// tính xong (LastCompletedRow + setDisplayState) SAU khi sink lưu xong. Không BigSeller (không needLogin, không ghi
+/// tính xong (LastCompletedRow + setDisplayState) SAU khi sink lưu xong. Không app cũ (không needLogin, không ghi
 /// ngược token, không xoá localStorage shopee-api-data, không video, không fan-out ProductScraped).
 /// Quyết định theo từng kết quả bước nằm ở <see cref="HarvestStepPolicy"/> (thuần, có test).
 /// </summary>
@@ -91,7 +91,7 @@ internal static class HarvestRunnerLoop
         var restWindow = ScrapeRestWindow.Resolve(config.RestMinSeconds, config.RestMaxSeconds);
         BeginBlockTally(config, startRow);
 
-        // Nguồn link y như Scrape (workbook hoặc kho Hub theo HubAccountId) — xem LauncherRunnerLoop.RunAsync.
+        // Nguồn link y như Scrape (workbook hoặc kho Hub theo HubAccountId) — xem HarvestLoopHelpers.RunAsync.
         var useHubData = config.UseHubData;
         var hubAccountId = config.HubAccountId;
         var workbookPath = config.WorkbookPath;
@@ -164,12 +164,12 @@ internal static class HarvestRunnerLoop
         int? tabId = null;
         var totalLinks = items.Count;
 
-        await LauncherRunnerLoop.PushDisplayStateAsync(
+        await HarvestLoopHelpers.PushDisplayStateAsync(
             cdpPort, profileRoot, config, sheet, startRow, endRow.Value,
             0, totalLinks, null, cancellationToken).ConfigureAwait(false);
 
-        // Harvest không có tài khoản BigSeller: overlay ghi sheet đang lấy thay cho "Bigseller Account".
-        var accountHeader = LauncherRunnerLoop.BuildAccountHeader(config, "Sheet", sheet);
+        // Harvest không có tài khoản: overlay ghi sheet đang lấy thay cho "app cũ Account".
+        var accountHeader = HarvestLoopHelpers.BuildAccountHeader(config, "Sheet", sheet);
 
         var processor = new HarvestRowProcessor(config, options, breaker, log);
         var host = new LoopHost(cdpPort, profileRoot, config, sheet, startRow, endRow.Value, totalLinks, onProgress,
@@ -184,7 +184,7 @@ internal static class HarvestRunnerLoop
             tabId = tab.Value;
             log(config.LastRunnerMessage ?? "");
 
-            await LauncherRunnerLoop.PushDisplayStateAsync(
+            await HarvestLoopHelpers.PushDisplayStateAsync(
                 cdpPort, profileRoot, config, sheet, startRow, endRow.Value,
                 totalLinks, totalLinks, tabId, cancellationToken).ConfigureAwait(false);
             onProgress();
@@ -197,7 +197,7 @@ internal static class HarvestRunnerLoop
             log(doneText.Replace("\n", " · "));   // log job: vẫn thấy tổng kết dù Brave đã đóng
             if (tabId is not null)
             {
-                await LauncherRunnerLoop.TryShowOverlayAsync(cdpPort, profileRoot, tabId, doneText, cancellationToken)
+                await HarvestLoopHelpers.TryShowOverlayAsync(cdpPort, profileRoot, tabId, doneText, cancellationToken)
                     .ConfigureAwait(false);
                 try { await Task.Delay(BlockSummaryHold, cancellationToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) { /* Dừng: khối đã xong và ghi nhận, chỉ bỏ phần chờ cho người đọc */ }
@@ -224,7 +224,7 @@ internal static class HarvestRunnerLoop
                 }
             }
 
-            await LauncherRunnerLoop.PushDisplayStateAsync(
+            await HarvestLoopHelpers.PushDisplayStateAsync(
                 cdpPort, profileRoot, config, sheet, startRow, endRow.Value,
                 config.RunLog?.Count ?? 0, totalLinks, tabId, CancellationToken.None).ConfigureAwait(false);
             onProgress();
@@ -273,7 +273,7 @@ internal static class HarvestRunnerLoop
 
             var item = items[index];
             var rowNumber = item.RowNumber;
-            var sku = LauncherRunnerLoop.ExtractSkuFromRow(item.RowData, rowNumber);
+            var sku = HarvestLoopHelpers.ExtractSkuFromRow(item.RowData, rowNumber);
             // Extension neo itemId cả đầu lẫn đuôi: link dính đuôi lạ ("…i.1.2%7DD") sẽ ra notProduct → làm sạch trước.
             var link = HarvestLinks.CleanProductUrl(item.Link);
             io.CurrentLinkIndex = index + 1;
@@ -373,7 +373,7 @@ internal static class HarvestRunnerLoop
                         {
                             processor.Book.DiscardPendingPdpRows();
                             processor.DiscardPendingNotProduct();
-                            LauncherRunnerLoop.MarkTrafficBlock(config, rowNumber);
+                            HarvestLoopHelpers.MarkTrafficBlock(config, rowNumber);
                             await io.PushDisplayStateAsync(index + 1, check.TabId ?? tab.Value, cancellationToken).ConfigureAwait(false);
                             onProgress();
                             log(config.LastRunnerMessage ?? "");
@@ -538,14 +538,14 @@ internal static class HarvestRunnerLoop
         }
 
         public Task PushDisplayStateAsync(int linkIndex, int? tabId, CancellationToken cancellationToken) =>
-            LauncherRunnerLoop.PushDisplayStateAsync(
+            HarvestLoopHelpers.PushDisplayStateAsync(
                 cdpPort, profileRoot, config, sheet, startRow, endRow, linkIndex, totalLinks, tabId, cancellationToken);
 
         public Task ShowOverlayAsync(int? tabId, string text, CancellationToken cancellationToken) =>
-            LauncherRunnerLoop.TryShowOverlayAsync(cdpPort, profileRoot, tabId, text, cancellationToken);
+            HarvestLoopHelpers.TryShowOverlayAsync(cdpPort, profileRoot, tabId, text, cancellationToken);
 
         public Task SimulateRestAsync(string pageUrl, int delayMs, CancellationToken cancellationToken) =>
-            LauncherRunnerLoop.SimulateBrowsingDuringRestAsync(cdpPort, pageUrl, delayMs, cancellationToken);
+            HarvestLoopHelpers.SimulateBrowsingDuringRestAsync(cdpPort, pageUrl, delayMs, cancellationToken);
 
         public Task<RunnerExtensionRpc.BeforeNextLinkCheckResult> CheckBeforeNextLinkAsync(
             int tabId, int rowNumber, string sku, CancellationToken cancellationToken) =>
@@ -571,7 +571,7 @@ internal static class HarvestRunnerLoop
 
         public async Task ReportAsync(int? tabId, CancellationToken cancellationToken)
         {
-            await LauncherRunnerLoop.PushDisplayStateAsync(
+            await HarvestLoopHelpers.PushDisplayStateAsync(
                 cdpPort, profileRoot, config, sheet, startRow, endRow,
                 CurrentLinkIndex, totalLinks, tabId, cancellationToken).ConfigureAwait(false);
             onProgress();

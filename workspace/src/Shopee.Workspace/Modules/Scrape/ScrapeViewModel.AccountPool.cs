@@ -4,11 +4,11 @@ using Shopee.Workspace.Infrastructure;
 
 namespace Shopee.Workspace.Modules.Scrape;
 
-// Partial của ScrapeViewModel: KHO ĐÓNG KHUNG tk Shopee cấp cho MỘT job BigSeller — pure move.
+// Partial của ScrapeViewModel: KHO ĐÓNG KHUNG tk Shopee cấp cho MỘT job app cũ — pure move.
 public sealed partial class ScrapeViewModel
 {
-    // KHO ĐÓNG KHUNG cho 1 job BigSeller: nhận MỘT khung tk Shopee CỐ ĐỊNH (cấp lúc start, đã gỡ khỏi kho
-    // chung nên các job RỜI nhau), CHỈ xoay vòng TRONG khung → BigSeller chỉ thấy ngần ấy thiết bị ổn định,
+    // KHO ĐÓNG KHUNG cho 1 job app cũ: nhận MỘT khung tk Shopee CỐ ĐỊNH (cấp lúc start, đã gỡ khỏi kho
+    // chung nên các job RỜI nhau), CHỈ xoay vòng TRONG khung → app cũ chỉ thấy ngần ấy thiết bị ổn định,
     // tái dùng profile bền (import 1 lần) → KHÔNG churn → không bị đá phiên. Captcha → LOẠI khỏi khung NGAY
     // (bỏ grace) + bù tk thay thế; hết tk dư → BorrowAsync trả null → worker dừng → "hết tk → dừng job".
     private sealed class SessionAccountPool : IScrapeAccountPool

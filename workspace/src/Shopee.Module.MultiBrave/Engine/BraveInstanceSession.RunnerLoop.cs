@@ -1,13 +1,11 @@
-using Shopee.Core.BigSeller;
 using Shopee.Core.Proxy;
 using Shopee.Modules.MultiBrave;
 
 namespace OpenMultiBraveLauncherV3;
 
 /// <summary>
-/// VÒNG CHẠY RUNNER của phiên: giành quyền chạy (nguyên tử), dựng Brave + đăng nhập Shopee + token
-/// BigSeller, gọi <see cref="LauncherRunnerLoop"/>, xử lý các đường hồi phục (lỗi extension, mất phiên
-/// BigSeller giữa chừng) rồi dừng sạch. Kèm SW pinner giữ service worker sống suốt vòng chạy.
+/// VÒNG CHẠY RUNNER của phiên: giành quyền chạy (nguyên tử), dựng Brave + đăng nhập Shopee,
+/// gọi <see cref="HarvestRunnerLoop"/>, xử lý các đường hồi phục (lỗi extension) rồi dừng sạch. Kèm SW pinner giữ service worker sống suốt vòng chạy.
 /// </summary>
 internal sealed partial class BraveInstanceSession
 {
@@ -15,7 +13,7 @@ internal sealed partial class BraveInstanceSession
     private Task? _runnerLoopTask;
     private volatile bool _runnerLoopActive;
 
-    /// <summary>Tham số lượt chạy Harvest (ScrapeRunner gán khi <c>config.Mode == Harvest</c>). Scrape: null.</summary>
+    /// <summary>Tham số lượt chạy Harvest (ScrapeRunner gán khi <c>config.Mode == Harvest</c>). </summary>
     public HarvestRunOptions? HarvestOptions { get; set; }
     private Shopee.Core.Harvest.HarvestPdpBreaker? _harvestBreaker;
 
@@ -102,48 +100,29 @@ internal sealed partial class BraveInstanceSession
                     throw new InvalidOperationException(
                         "Không đăng nhập được Shopee (captcha/OTP hoặc sai tài khoản) — bỏ qua instance này.");
 
-                // Harvest: không BigSeller → bỏ auto-login, nạp cookie, ghi ngược token, tự login lại khi mất phiên.
-                var harvest = _config!.Mode == RunnerMode.Harvest;
-                var harvestOptions = harvest
-                    ? HarvestOptions ?? throw new InvalidOperationException("Chế độ Harvest thiếu HarvestOptions (sink).")
-                    : null;
-
-                // Phase 4c: TỰ đăng nhập BigSeller đầu phiên (mint token tươi KHỚP IP proxy Brave này) nếu chưa
-                // fresh (TTL) + có mật khẩu. Chạy TRƯỚC bước nạp cookie-file: thành công → token mới nằm trong
-                // browser + xuất ra file; bước nạp cookie ngay dưới thấy "browser có token sống" nên GIỮ (không
-                // đè token cũ). Lane không tự login (fresh/khác) vẫn nạp token mới từ file → cùng IP acc nên hợp lệ.
-                if (!harvest)
-                {
-                    await _bigSeller.TryAutoLoginAsync(loopToken).ConfigureAwait(false);
-
-                    // Import BigSeller cookie (nếu account có cấu hình) — qua CDP local, KHÔNG qua proxy instance.
-                    await _bigSeller.ImportCookiesIfConfiguredAsync(loopToken).ConfigureAwait(false);
-                }
+                var harvestOptions = HarvestOptions ?? throw new InvalidOperationException("Chế độ Harvest thiếu HarvestOptions (sink).");
 
                 _runnerLoopActive = true;
                 Log("Bắt đầu chạy (launcher điều khiển)…");
                 ExtensionProgressSynced?.Invoke();
 
                 var extensionRetryCount = 0;
-                var bigSellerReloginTries = 0;          // Phase 4c: số lần tự login lại khi mất phiên giữa chừng
-                const int maxBigSellerReloginTries = 2;
                 for (var proxyAttempt = 0;
                      proxyAttempt < 4 && !loopToken.IsCancellationRequested;
                      proxyAttempt++)
                 {
                     try
                     {
-                        if (harvest)
                         {
                             // Cùng các móc warmup/pinner/captcha như Scrape (nhân bản 3 lambda dưới).
                             await HarvestRunnerLoop.RunAsync(
                                 _cdpPort,
                                 profileRoot,
                                 _config!,
-                                harvestOptions!,
+                                harvestOptions,
                                 // Cầu dao sống theo PHIÊN (một khối dòng): giữ qua các lần đổi IP/mở lại profile để
                                 // mã pdpError đã bật một lần không bật lại.
-                                _harvestBreaker ??= new Shopee.Core.Harvest.HarvestPdpBreaker(harvestOptions!.PdpErrorBreakerThreshold),
+                                _harvestBreaker ??= new Shopee.Core.Harvest.HarvestPdpBreaker(harvestOptions.PdpErrorBreakerThreshold),
                                 Log,
                                 () => { RefreshRunStatusFromConfig(); ExtensionProgressSynced?.Invoke(); },
                                 loopToken,
@@ -168,39 +147,6 @@ internal sealed partial class BraveInstanceSession
                                     if (_config is not null) { _config.CaptchaError = c; RefreshRunStatusFromConfig(); }
                                 }).ConfigureAwait(false);
                         }
-                        else
-                        await LauncherRunnerLoop.RunAsync(
-                            _cdpPort,
-                            profileRoot,
-                            _config!,   // non-null: ResumeContinueAsync throw nếu _config null trước khi lên Task.Run; ApplyConfig chỉ gán non-null.
-                            Log,
-                            () => { RefreshRunStatusFromConfig(); ExtensionProgressSynced?.Invoke(); },
-                            loopToken,
-                            onBeforeExtensionReady: async () =>
-                            {
-                                StopSwPinner();
-                                await Task.Delay(400, loopToken).ConfigureAwait(false);
-                                // Vào hàng đợi cold-start SW: chỉ vài instance dựng SW cùng lúc (máy yếu đỡ nghẽn).
-                                if (WarmupAcquire is not null)
-                                {
-                                    await WarmupAcquire(loopToken).ConfigureAwait(false);
-                                    warmupHeld = true;
-                                }
-                            },
-                            onAfterExtensionReady: () =>
-                            {
-                                StartSwPinner();
-                                ReleaseWarmup();   // SW đã lên → thả cổng NGAY cho instance kế (không giữ suốt scrape)
-                                return Task.CompletedTask;
-                            },
-                            onCaptchaState: c =>
-                            {
-                                // Engine báo đang ở /verify chờ giải tay (true) hoặc đã qua captcha (false)
-                                // → cập nhật cờ + cột Trạng thái ("🚫 Captcha" ↔ về "Đang chạy — proxy").
-                                if (_config is not null) { _config.CaptchaError = c; RefreshRunStatusFromConfig(); }
-                            },
-                            onScrapeSucceeded: () => _bigSeller.WriteBackTokenAsync(loopToken),
-                            onProductScraped: (row, url, json) => ProductScraped?.Invoke(row, url, json) ?? Task.CompletedTask).ConfigureAwait(false);
 
                         if (string.Equals(_config?.RunnerPhase, "traffic-recheck", StringComparison.OrdinalIgnoreCase))
                         {
@@ -246,34 +192,7 @@ internal sealed partial class BraveInstanceSession
                         await Task.Delay(3500, loopToken).ConfigureAwait(false);
                         profileRoot = ResolveProfileRoot()
                             ?? throw new InvalidOperationException("Profile chưa sẵn sàng sau khi mở lại.");
-                        // Mở lại profile THƯỜNG GIỮ NGUYÊN cookie (Cookies SQLite bền) → token BigSeller ĐANG
-                        // SỐNG (kể cả token server VỪA XOAY lúc scrape) vẫn còn trong browser. CHỈ nạp lại từ
-                        // file khi browser THỰC SỰ mất muc_token. Nạp đè token CŨ (file) lên token đang sống =
-                        // GIẾT phiên → "log in BigSeller first". Đây CHÍNH là lý do thỉnh thoảng 1 instance (vd
-                        // 1/8 Brave) bị "login first" khi chạy nhiều Brave/1 tk: nó tình cờ restart extension
-                        // giữa chừng rồi nạp đè token cũ. App cũ KHÔNG re-import khi restart nên không bị.
-                        if (!harvest && _bigSeller.HasCookieFile)
-                            await _bigSeller.ImportCookiesIfConfiguredAsync(loopToken).ConfigureAwait(false);
                         proxyAttempt--;
-                        continue;
-                    }
-
-                    // Phase 4c: mất phiên BigSeller GIỮA CHỪNG (phase="needlogin") → TỰ đăng nhập lại (mint
-                    // token mới khớp IP proxy này) rồi CHẠY TIẾP từ dòng dừng, thay vì bỏ cả job. Chỉ khi có
-                    // mật khẩu + còn lượt; xoá TTL để ép login lại. `continue` chạy lại vòng runner; điểm tiếp
-                    // tục do `config.GetEffectiveRunRow()` quyết (dòng dừng gần nhất) — KHÔNG có cờ nào khác.
-                    if (!harvest
-                        && !loopToken.IsCancellationRequested
-                        && string.Equals(_config?.RunnerPhase, "needlogin", StringComparison.OrdinalIgnoreCase)
-                        && bigSellerReloginTries < maxBigSellerReloginTries
-                        && _bigSeller.HasPassword())
-                    {
-                        bigSellerReloginTries++;
-                        Log($"BigSeller mất phiên giữa chừng — TỰ đăng nhập lại rồi chạy tiếp ({bigSellerReloginTries}/{maxBigSellerReloginTries})…");
-                        if (!string.IsNullOrWhiteSpace(_config?.AccountId))
-                            BigSellerSessionRegistry.Invalidate(_config!.AccountId);   // ép login lại (bỏ TTL)
-                        await _bigSeller.TryAutoLoginAsync(loopToken).ConfigureAwait(false);
-                        await _bigSeller.ImportCookiesIfConfiguredAsync(loopToken).ConfigureAwait(false);
                         continue;
                     }
 

@@ -126,7 +126,7 @@ internal sealed record HarvestClickRequest(
 }
 
 /// <summary>
-/// GĐ7 — app điều khiển extension kiểu BigSeller: (1) <c>prepareHarvestClick</c>: extension mở link, nhận ngữ cảnh, chờ hộp nổi
+/// GĐ7 — app điều khiển extension kiểu app cũ: (1) <c>prepareHarvestClick</c>: extension mở link, nhận ngữ cảnh, chờ hộp nổi
 /// sẵn sàng, trả toạ độ nút (đã cuộn vào tầm nhìn); (2) app BẤM CHUỘT THẬT qua CDP vào giữa nút (event <c>isTrusted</c> — hộp bỏ
 /// qua cú bấm không thật); (3) hỏi <c>getHarvestClickResult</c> tới khi xong. Cú bấm không tới (sau
 /// <see cref="ClickAckTimeout"/> extension vẫn "pending") → hỏi lại toạ độ và bấm lại, tối đa <see cref="MaxClicks"/> lần; vẫn

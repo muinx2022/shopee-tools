@@ -3,7 +3,6 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
-using Shopee.Core.BigSeller;
 
 namespace Shopee.Core.Coordination;
 
@@ -278,34 +277,6 @@ public sealed class HubClient : IDisposable
     public async Task<List<AccountError>> ErroredAccountsAsync(CancellationToken ct = default)
         => await _http.GetFromJsonAsync<List<AccountError>>(HubRoutes.AccountsErrored, ct) ?? [];
     public Task ClearErroredAccountAsync(ClearAccountErrorRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.AccountsErroredClear, req, ct);
-
-    // ── Upsert acc/shop BigSeller client → hub (client là nguồn phát sinh; hub gộp KHÔNG xóa) ──
-    // Dùng _http (control-plane 8s): payload chỉ là danh sách acc/shop (không có workbook) → nhỏ.
-    public async Task<BigSellerUpsertResult?> PostBigSellerUpsertAsync(List<BigSellerAccount> accounts, CancellationToken ct = default)
-    {
-        var r = await _http.PostAsJsonAsync(HubRoutes.BigSellerUpsert, accounts, ct);
-        r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<BigSellerUpsertResult>(ct);
-    }
-
-    // ── Nhờ Hub đăng nhập lại 1 acc BigSeller (client gặp verify code / mất phiên) ──
-    // Dùng _http (control-plane 8s): payload chỉ 2 chuỗi, và POST chỉ KHỞI ĐỘNG phiên login (không chờ login xong).
-    // Hub CŨ chưa có route → 404 → EnsureSuccessStatusCode/GetFromJsonAsync ném; caller
-    // (BigSellerReloginCoordinator) nuốt thành null = "chưa hỏi được hub", thử lại nhịp sau.
-
-    /// <summary>Xin Hub bắt đầu đăng nhập lại acc này. Accepted=false KHÔNG phải lỗi (đã có phiên đang chạy /
-    /// hub đang bận acc khác) — cứ chờ rồi hỏi lại trạng thái.</summary>
-    public async Task<BigSellerReloginResponse?> RequestBigSellerReloginAsync(string accountId, CancellationToken ct = default)
-    {
-        var r = await _http.PostAsJsonAsync(HubRoutes.BigSellerRelogin, new BigSellerReloginRequest(accountId, _machineId), ct);
-        r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<BigSellerReloginResponse>(ct);
-    }
-
-    /// <summary>Trạng thái phiên login của acc trên Hub (chưa có phiên → Status="idle").</summary>
-    public async Task<BigSellerReloginResponse?> GetBigSellerReloginAsync(string accountId, CancellationToken ct = default)
-        => await _http.GetFromJsonAsync<BigSellerReloginResponse>(
-            $"{HubRoutes.BigSellerRelogin}?accountId={Uri.EscapeDataString(accountId)}", ct);
 
     // ── Cấu hình dùng chung module Đơn hàng (khối GSheet) ──
     // Dùng _http (control-plane 8s): payload chỉ 2 chuỗi. GET trả null khi hub CŨ chưa có route (404 →
@@ -1056,7 +1027,7 @@ public sealed class HubClient : IDisposable
     /// Tải file từ Hub xuống <paramref name="destPath"/> qua Stream, CÓ TRẦN: <paramref name="maxBytes"/> cắt GIỮA luồng (header khai bao nhiêu cũng không tin; vượt là dừng, xoá
     /// file dở, ném <see cref="InvalidDataException"/>); <paramref name="idleTimeout"/> = hạn không nhận thêm byte nào; <paramref name="totalTimeout"/> = hạn cả lượt kể từ lúc
     /// gửi request. Hết hạn (không phải do <paramref name="ct"/> huỷ) → <see cref="TimeoutException"/>. 404 → false. Mọi lỗi khác → ném, file dở bị xoá. Hàm RIÊNG, không đổi
-    /// <see cref="DownloadToFileAsync"/> (workflow BigSeller / scrape dùng hàm đó với file lớn hơn nhiều). Ghi thẳng vào <paramref name="destPath"/> (người gọi đưa đường dẫn tạm
+    /// <see cref="DownloadToFileAsync"/> (workflow app cũ / scrape dùng hàm đó với file lớn hơn nhiều). Ghi thẳng vào <paramref name="destPath"/> (người gọi đưa đường dẫn tạm
     /// riêng của mình rồi đổi tên sau khi kiểm). Dùng _bulkHttp.
     /// </summary>
     public async Task<bool> DownloadToFileLimitedAsync(string name, string destPath, long maxBytes, TimeSpan idleTimeout, TimeSpan totalTimeout, CancellationToken ct = default)

@@ -6,10 +6,7 @@ public static class Program
 {
     public static void Run(WorkspaceRole? role = null, string[]? args = null)
     {
-        if (role.HasValue)
-            WorkspaceAppConfig.Initialize(role.Value);
-        else
-            WorkspaceAppConfig.InitializeFromArgs(args);
+        WorkspaceAppConfig.Initialize(role ?? WorkspaceRole.Harvest);
 
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 

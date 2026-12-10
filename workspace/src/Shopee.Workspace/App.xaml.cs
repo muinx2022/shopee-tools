@@ -24,23 +24,12 @@ public partial class App : Application
     /// <summary>Shutdown do luồng vẽ chết — đúng một lần. Lần sau bỏ qua, không popup.</summary>
     private static int _uiShutdownOnce;
 
-    /// <summary>Quét video hub quá 30 ngày: một lần ngay sau init, rồi mỗi 6 giờ khi app còn mở.</summary>
-    private System.Threading.Timer? _hubVideoSweep;
-
     /// <summary>App Harvest: mutex chặn bản thứ hai — giữ tham chiếu suốt đời process (GC thu là mất chặn).</summary>
     private Mutex? _harvestInstance;
 
-    /// <summary>
-    /// Bọc lỗi gọi khởi tạo module Workspace — LÝ DO TỒN TẠI DUY NHẤT là để tránh lỗi nạp assembly.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void KhoiTaoUpdateProduct() => Shopee.Modules.UpdateProduct.UpdateProductRuntime.Initialize();
-
-    /// <summary>Bọc khởi tạo MultiBrave — cùng lý do với KhoiTaoUpdateProduct.</summary>
+    /// <summary>Bọc khởi tạo MultiBrave (tránh lỗi nạp assembly làm chết OnStartup).</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void KhoiTaoMultiBrave() => MultiBraveRuntime.Initialize();
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void DongUpdateProduct() => Shopee.Modules.UpdateProduct.UpdateProductRuntime.Shutdown();
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void DongMultiBrave() => MultiBraveRuntime.Shutdown();
     /// <summary>App Harvest: đặt chế độ engine của CẢ process (extension shopee-harvest, probe, profile) — phải trước mọi
@@ -52,9 +41,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        if (WorkspaceAppConfig.IsHarvest)
-        {
-            // Chặn bản thứ hai TRƯỚC mọi thứ (2 bản = 2 worker đẩy trùng chung harvest-outbox.db + chung harvest-profiles).
+        // Chặn bản thứ hai TRƯỚC mọi thứ (2 bản = 2 worker đẩy trùng chung harvest-outbox.db + chung harvest-profiles).
             _harvestInstance = HarvestSingleInstance.TryAcquire(HarvestSingleInstance.DefaultMutexName());
             if (_harvestInstance is null)
             {
@@ -65,11 +52,10 @@ public partial class App : Application
             }
             DatCheDoHarvest();
             // Harvest chỉ cần client Hub (known / đẩy SP / truyền cấu hình cho extension): KHÔNG suất workspace — không heartbeat,
-            // không poll /fleet, không fold ledger, không kéo cấu hình / cookie BigSeller, không tranh việc với app Scrape cùng máy.
+            // không poll /fleet, không fold ledger, không kéo cấu hình / cookie app cũ, không tranh việc với app Scrape cùng máy.
             Shopee.Core.Coordination.CoordinationRuntime.ClientOnly = true;
             // Cấu hình Hub RIÊNG của Harvest (harvest\hub-client.json) — không đọc / ghi hub-client.json chung của app Scrape / Update.
             Shopee.Core.Coordination.CoordinationRuntime.ClientStore = Modules.Harvest.HarvestHubPort.Store;
-        }
 
         // Kiểm tra Brave trước khi làm gì khác
         if (Shopee.Toolkit.Browser.BraveRequirement.LyDoChanKhoiDong(
@@ -106,10 +92,6 @@ public partial class App : Application
 
         // Khởi tạo engine workspace
         try { KhoiTaoMultiBrave(); } catch (Exception ex) { TryLog("MultiBraveRuntime.Init", ex); }
-        if (WorkspaceAppConfig.ShowImportUpdate)
-        {
-            try { KhoiTaoUpdateProduct(); } catch (Exception ex) { TryLog("UpdateProductRuntime.Init", ex); }
-        }
 
         try
         {
@@ -117,9 +99,7 @@ public partial class App : Application
             Shopee.Core.Browser.BraveFleet.MaxConcurrentWindows =
                 Shopee.Core.Browser.BraveFleet.WindowsForBudget(perf.UsableCpuCores, perf.UsableRamGb);
             Shopee.Core.Browser.BraveFleet.ConfigureJobLimits();
-            if (WorkspaceAppConfig.IsHarvest) Shopee.Core.Browser.BraveFleet.SetManagedSubRoot(MultiBraveRuntime.HarvestProfileSubRoot);
-            else if (WorkspaceAppConfig.IsScrapeOnly) Shopee.Core.Browser.BraveFleet.SetManagedSubRoot("profiles");
-            else if (WorkspaceAppConfig.IsImportUpdateOnly) Shopee.Core.Browser.BraveFleet.SetManagedSubRoot("bigseller-profiles");
+            Shopee.Core.Browser.BraveFleet.SetManagedSubRoot(MultiBraveRuntime.HarvestProfileSubRoot);
             var swept = Shopee.Core.Browser.BraveFleet.StartupSweep();
             if (swept > 0) TryLog("BraveFleet.StartupSweep", new Exception($"Đã dọn {swept} Brave mở cũ lúc khởi động."));
             Shopee.Core.Browser.BraveFleet.StartMaintenance();
@@ -130,32 +110,10 @@ public partial class App : Application
         // null: đẩy/kéo video và xóa video quá hạn đều không chạy. Lỗi init không được chặn cửa sổ.
         try { Shopee.Core.Coordination.CoordinationRuntime.InitForCurrentMode(); }
         catch (Exception ex) { TryLog("Coordination.Init", ex); }
-        if (WorkspaceAppConfig.IsHarvest)
-        {
-            // Outbox + worker đẩy Hub. Lỗi ở đây không chặn cửa sổ: bấm chạy sẽ báo "chưa có chỗ lưu" thay vì treo.
+        // Outbox + worker đẩy Hub. Lỗi ở đây không chặn cửa sổ: bấm chạy sẽ báo "chưa có chỗ lưu" thay vì treo.
             try { HarvestRuntime.Start(); }
             catch (Exception ex) { TryLog("HarvestRuntime.Start", ex); }
-        }
-        // Harvest không có video (chỉ lưu URL) → không quét video hub. Cũng không chạy dọn đĩa khởi động: StartupJanitor chỉ
-        // biết các thư mục profile của Scrape/Update/check-account (không dọn gì của harvest-profiles) — dọn hộ app khác là
-        // việc của chính app đó (StartupJanitor của chúng đếm ShopeeHarvest nên không dọn khi Harvest đang chạy).
-        if (!WorkspaceAppConfig.IsHarvest)
-        {
-            try
-            {
-                // Chờ 10 phút sau khi mở app mới quét video quá hạn để app khởi động nhẹ và không tranh mạng
-                _hubVideoSweep = new System.Threading.Timer(
-                    _ => SweepHubVideos(), null, TimeSpan.FromMinutes(10), TimeSpan.FromHours(6));
-            }
-            catch (Exception ex) { TryLog("HubVideoSweep", ex); }
-
-            try
-            {
-                Shopee.Core.Infrastructure.StartupJanitor.Notice = msg => TryLog("StartupJanitor", new Exception(msg));
-                Shopee.Core.Infrastructure.StartupJanitor.RunInBackground();
-            }
-            catch (Exception ex) { TryLog("StartupJanitor.Init", ex); }
-        }
+        // Không quét video hub; không chạy StartupJanitor (xem ghi chú ở HarvestRuntime) — dọn đĩa là việc của app khác.
 
         var window = new MainWindow { DataContext = new ShellViewModel() };
         MainWindow = window;
@@ -171,20 +129,6 @@ public partial class App : Application
     {
         if (System.Threading.Interlocked.Exchange(ref _shutdownHooksRan, 1) != 0) return;
 
-        try { _hubVideoSweep?.Dispose(); } catch { }
-        _hubVideoSweep = null;
-
-        // App Harvest không dùng BigSeller: KHÔNG lưu bigseller.json lúc đóng (bản trong RAM có thể cũ hơn thay đổi app Scrape vừa
-        // ghi → đè mất). Vai trò khác: như cũ.
-        if (!WorkspaceAppConfig.IsHarvest)
-        {
-            try { Shopee.Core.BigSeller.BigSellerStore.Shared.Save(); } catch { }
-            try { Shopee.Core.Scrape.VideoNotFoundStore.Shared.Save(); } catch { }
-        }
-        if (WorkspaceAppConfig.ShowImportUpdate)
-        {
-            try { DongUpdateProduct(); } catch { }
-        }
         try { DongMultiBrave(); } catch { }
         if (HarvestRuntime.Current is { } harvest)
         {
@@ -246,22 +190,6 @@ public partial class App : Application
                 finally { System.Threading.Interlocked.Decrement(ref _uiErrorDepth); }
                 return;
         }
-    }
-
-    private static void SweepHubVideos()
-    {
-        _ = SweepHubVideosAsync();
-    }
-
-    private static async Task SweepHubVideosAsync()
-    {
-        try
-        {
-            await Shopee.Core.Scrape.HubVideoMaintenance.RunExpiredSweepAsync(
-                msg => TryLog("HubVideo", new Exception(msg)),
-                CancellationToken.None);
-        }
-        catch (Exception ex) { TryLog("HubVideo", ex); }
     }
 
     private static void TryLog(string source, Exception? ex)

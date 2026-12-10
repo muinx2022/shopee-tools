@@ -4,7 +4,6 @@ using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Shopee.Core.Accounts;
-using Shopee.Core.BigSeller;
 using Shopee.Core.Browser;
 using Shopee.Core.Infrastructure;
 using Shopee.Core.Proxy;

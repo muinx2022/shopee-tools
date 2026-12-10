@@ -1,4 +1,3 @@
-using Shopee.Core.BigSeller;
 using Shopee.Core.Scrape;
 
 namespace Shopee.Core.Tests;
@@ -105,41 +104,4 @@ public sealed class ScrapeRestWindowTests
         Assert.Equal(10_000, w.NextRestMs(new Random(1)));
     }
 
-    // ===== 7. Cấu hình chạy MỚI TINH (chưa ai đụng) = mặc định =====
-    [Fact]
-    public void RunConfigMoi_MangSanMacDinh()
-    {
-        var cfg = new BigSellerRunConfig();
-        Assert.Equal(60, cfg.RestMinSeconds);
-        Assert.Equal(120, cfg.RestMaxSeconds);
-    }
-
-    /// <summary>bigseller.json CŨ (không có 2 field) → deserialize giữ nguyên khởi tạo 120/240; và kể cả nếu
-    /// giá trị về 0 bằng đường nào khác, Resolve vẫn kéo lại mặc định ⇒ hành vi mặc định không đổi.</summary>
-    [Fact]
-    public void JsonCu_ThieuField_VanNghi120Den240()
-    {
-        var cfg = System.Text.Json.JsonSerializer.Deserialize<BigSellerRunConfig>(
-            """{"StartRow":2,"EndRow":0,"Processes":3,"FrameSize":10,"RowsPerAccount":60,"ReloadSeconds":20}""")!;
-        Assert.Equal(60, cfg.RestMinSeconds);
-        Assert.Equal(120, cfg.RestMaxSeconds);
-
-        var w = ScrapeRestWindow.Resolve(cfg.RestMinSeconds, cfg.RestMaxSeconds);
-        Assert.Equal(60_000, w.MinMs);
-        Assert.Equal(120_000, w.MaxMs);
-    }
-
-    /// <summary>Khoảng nghỉ là cấu hình RIÊNG-MÁY (nằm trên <c>BigSellerAccount.RunConfig</c>) → TUYỆT ĐỐI
-    /// không được lọt vào chữ ký sync, kẻo đặt trên client là bị bản Hub đè ngược (lớp lỗi đã lặp nhiều lần).</summary>
-    [Fact]
-    public void KhoangNghi_KhongLotVaoChuKySync()
-    {
-        var a = new BigSellerAccount { Id = "acc1", Label = "A" };
-        a.RunConfig = new BigSellerRunConfig();
-        var truoc = Infrastructure.BackupService.SharedSignature(a);
-
-        a.RunConfig.RestMinSeconds = 7;
-        a.RunConfig.RestMaxSeconds = 9;
-        Assert.Equal(truoc, Infrastructure.BackupService.SharedSignature(a));
-    }
 }

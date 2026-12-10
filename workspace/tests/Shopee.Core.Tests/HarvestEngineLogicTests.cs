@@ -333,11 +333,11 @@ public sealed class HarvestEngineLogicTests
     }
 
     [Fact]
-    public void LeaseRequest_HarvestSendsEmptyBigsellerId_KeyStillScopedByBigseller()
+    public void LeaseRequest_HarvestSendsEmptyAccountId_KeyStillScopedByAccount()
     {
         var req = HttpCoordinationHub.BuildLeaseRequest(new CoordKey("bs1", "shop1", "Data", CoordOp.Harvest), "m1", "h1", false);
-        Assert.Equal("", req.BigsellerId);                 // Hub không ghim acc BigSeller theo lease harvest
-        Assert.Equal("bs1__shop1__harvest", req.Key);      // nhưng khoá vẫn duy nhất theo (bigseller, shop, op)
+        Assert.Equal("", req.AccountId);                 // Hub không ghim acc theo lease harvest
+        Assert.Equal("bs1__shop1__harvest", req.Key);      // nhưng khoá vẫn duy nhất theo (tài khoản, shop, op)
         Assert.Equal("harvest", req.Op);
         Assert.Equal(("shop1", "Data", "m1", "h1", false), (req.ShopId, req.Sheet, req.MachineId, req.Hostname, req.Force));
     }

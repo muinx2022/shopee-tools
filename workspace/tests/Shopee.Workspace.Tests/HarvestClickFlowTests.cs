@@ -6,7 +6,7 @@ using Shopee.Modules.MultiBrave;
 namespace Shopee.Workspace.Tests;
 
 /// <summary>
-/// GĐ7 — app điều khiển extension kiểu BigSeller: <see cref="HarvestClickStep"/> (chờ hộp sẵn sàng → bấm chuột thật đúng toạ
+/// GĐ7 — app điều khiển extension bằng chuột thật: <see cref="HarvestClickStep"/> (chờ hộp sẵn sàng → bấm chuột thật đúng toạ
 /// độ nút → chờ kết quả, bấm lại khi cú bấm trượt) qua IO giả; và <see cref="HarvestRowProcessor"/> ánh xạ kết quả gửi Hub
 /// của extension sang luật dòng GĐ5–GĐ6 (chỉ ghi done khi Hub đã nhận).
 /// </summary>

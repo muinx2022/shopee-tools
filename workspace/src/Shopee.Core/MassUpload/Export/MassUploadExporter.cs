@@ -180,7 +180,7 @@ public enum ShopeeShopNotReadyKind
     Stale,
 }
 
-/// <summary>(GĐ10) Shop chưa gắn / chưa đồng bộ / đồng bộ cũ: chống trùng với SP ĐÃ CÓ trên shop (vd SP đăng qua BigSeller) không đáng tin. Chưa làm
+/// <summary>(GĐ10) Shop chưa gắn / chưa đồng bộ / đồng bộ cũ: chống trùng với SP ĐÃ CÓ trên shop (vd SP đăng bằng công cụ khác) không đáng tin. Chưa làm
 /// gì (chưa tạo lượt, chưa ghi file). VM hỏi: <see cref="ShopeeShopNotReadyKind.NotLinked"/> / <see cref="ShopeeShopNotReadyKind.NeverSynced"/> mặc
 /// định KHÔNG; <see cref="ShopeeShopNotReadyKind.Stale"/> mặc định CÓ. Đồng ý thì chạy lại với
 /// <see cref="MassUploadExportRequest.AllowUnsyncedShopee"/> = true.</summary>
@@ -879,8 +879,8 @@ public sealed class MassUploadExporter
         {
             if (ask)
                 throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.NotLinked,
-                    "Shop chưa gắn shop Shopee (shop_id) và file mẫu không có shop_id — không chống trùng được với SP đã có trên shop (vd SP đăng qua " +
-                    "BigSeller). Chỉ chặn được theo sổ SKU đã xuất của máy này.");
+                    "Shop chưa gắn shop Shopee (shop_id) và file mẫu không có shop_id — không chống trùng được với SP đã có trên shop (vd SP đăng bằng " +
+                    "công cụ khác). Chỉ chặn được theo sổ SKU đã xuất của máy này.");
             notices.Add("Shop chưa gắn shop Shopee (shop_id) và file mẫu không có shop_id — KHÔNG chống trùng được với SP trên Shopee (chỉ theo sổ " +
                         "SKU đã xuất của máy này); bạn đã chọn xuất tiếp.");
         }
@@ -896,7 +896,7 @@ public sealed class MassUploadExporter
             if (ask)
                 throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.NeverSynced,
                     $"Shop Shopee {sid} chưa đồng bộ lần nào (Hub chưa chốt lượt đồng bộ đủ) — không chống trùng được với SP đã có trên shop (vd SP " +
-                    "đăng qua BigSeller). Mở Seller Centre của shop, bấm Đồng bộ trong extension rồi xuất lại.");
+                    "đăng bằng công cụ khác). Mở Seller Centre của shop, bấm Đồng bộ trong extension rồi xuất lại.");
             notices.Add($"Shop Shopee {sid} chưa chốt lượt đồng bộ đủ nào — chống trùng chỉ theo SP Hub đang có + sổ SKU đã xuất; bạn đã chọn xuất " +
                         "tiếp. Mở Seller Centre, bấm Đồng bộ trong extension.");
         }
@@ -907,7 +907,7 @@ public sealed class MassUploadExporter
             if (ask)
                 throw new ShopeeShopNotReadyException(ShopeeShopNotReadyKind.Stale,
                     $"Lần đồng bộ cuối của shop Shopee {sid2} cách đây {ageText} (lúc {syncAt.ToLocalTime():dd/MM HH:mm}) — SP đăng thêm sau đó " +
-                    "(vd qua BigSeller) chưa được thấy, có thể bị xuất trùng.", age);
+                    "(vd đăng bằng công cụ khác) chưa được thấy, có thể bị xuất trùng.", age);
             notices.Add($"Lần đồng bộ cuối của shop Shopee {sid2} cách đây {ageText} — chống trùng theo dữ liệu cũ; bạn đã chọn xuất tiếp.");
         }
         // (v7) SP chỉ bị sổ chặn (không thấy trên Shopee qua Hub): dừng hỏi user có "xuất lại" không — chưa tạo lượt, chưa ghi gì.

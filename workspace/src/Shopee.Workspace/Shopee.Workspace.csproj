@@ -39,8 +39,6 @@
 
   <ItemGroup>
     <Resource Include="..\..\assets\app-icon.ico" Link="Assets\app-icon.ico" />
-    <Resource Include="..\..\assets\scrape-icon.ico" Link="Assets\scrape-icon.ico" />
-    <Resource Include="..\..\assets\update-icon.ico" Link="Assets\update-icon.ico" />
     <Resource Include="..\..\assets\harvest-icon.ico" Link="Assets\harvest-icon.ico" />
   </ItemGroup>
 
@@ -48,22 +46,7 @@
     <ProjectReference Include="..\Shopee.Core\Shopee.Core.csproj" />
     <ProjectReference Include="..\Shopee.Module.CheckAccount\Shopee.Module.CheckAccount.csproj" />
     <ProjectReference Include="..\Shopee.Module.MultiBrave\Shopee.Module.MultiBrave.csproj" />
-    <ProjectReference Include="..\Shopee.Module.UpdateProduct\Shopee.Module.UpdateProduct.csproj" />
   </ItemGroup>
-
-  <!-- 📦 Gói kèm extension shopee-scrape vào output khi build/publish 📦 -->
-  <PropertyGroup>
-    <RepoRoot>$(MSBuildProjectDirectory)\..\..</RepoRoot>
-  </PropertyGroup>
-  <ItemGroup>
-    <ScrapeExtFiles Include="$(RepoRoot)\extensions\shopee-scrape\**\*" />
-  </ItemGroup>
-  <Target Name="BundleWorkspaceAssets" AfterTargets="Build">
-    <Copy SourceFiles="@(ScrapeExtFiles)" DestinationFiles="@(ScrapeExtFiles->'$(OutDir)extensions\shopee-scrape\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
-  </Target>
-  <Target Name="BundleWorkspaceAssetsPublish" AfterTargets="Publish">
-    <Copy SourceFiles="@(ScrapeExtFiles)" DestinationFiles="@(ScrapeExtFiles->'$(PublishDir)extensions\shopee-scrape\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
-  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Shopee.Workspace.Tests" />

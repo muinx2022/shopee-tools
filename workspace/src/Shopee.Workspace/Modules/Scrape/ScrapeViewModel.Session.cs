@@ -1,5 +1,4 @@
 using Shopee.Core.Accounts;
-using Shopee.Core.BigSeller;
 using Shopee.Modules.MultiBrave;
 using Shopee.Workspace.Infrastructure;
 
@@ -15,15 +14,15 @@ public sealed partial class ScrapeViewModel
         public readonly List<ShopeeAccount> Available = [];        // kho tk Shopee CÒN LẠI (reserve) — đã trừ các khung
         public readonly object AllocLock = new();
         public readonly CancellationTokenSource MasterCts = new(); // huỷ TOÀN phiên (Stop)
-        // Sổ job theo tk (key = BigSeller Account.Id). Tự lo lock + dedup + chốt (Finalizing cũ = _sealed nội bộ).
+        // Sổ job theo khoá tiến độ của sheet. Tự lo lock + dedup + chốt (Finalizing cũ = _sealed nội bộ).
         public readonly PerAccountJobRegistry<JobHandle> Jobs = new();
         public int JobSeq;          // tăng dần — namespace key lưới UI (thay jobIndex cũ)
         public long LruTick;        // bộ đếm vòng-LRU cấp phát tk Shopee (seed cho ClaimFrame)
 
-        // ── Cấp KHUNG tk Shopee cho 1 job BigSeller (đóng khung): lấy (và GỠ khỏi kho chung) tối đa n tk —
+        // ── Cấp KHUNG tk Shopee cho 1 job app cũ (đóng khung): lấy (và GỠ khỏi kho chung) tối đa n tk —
         // ưu tiên id đã lưu (resume giữ khung cũ), rồi bù bằng tk nghỉ lâu nhất. Khung các job RỜI nhau
-        // (mỗi tk chỉ thuộc 1 khung) → mỗi tk BigSeller chỉ phơi ngần ấy thiết bị. Mỗi tk Shopee có
-        // profile bền RIÊNG nên tái dùng trong khung = import BigSeller 1 lần rồi giữ token sống. ──
+        // (mỗi tk chỉ thuộc 1 khung) → mỗi tk chỉ phơi ngần ấy thiết bị. Mỗi tk Shopee có
+        // profile bền RIÊNG nên tái dùng trong khung = import app cũ 1 lần rồi giữ token sống. ──
         // AFFINITY: mineIds = tk "nhà" ở máy NÀY (đã có profile trusted) → ưu tiên sau preferIds; blockedIds =
         // tk đang thuộc máy KHÁC còn online → LOẠI khỏi MỌI vòng (nhường, khỏi tranh trust). Rỗng cả hai khi
         // không có Hub → thứ tự về đúng hành vi cũ (preferIds → ngẫu nhiên).
@@ -97,21 +96,12 @@ public sealed partial class ScrapeViewModel
 
     internal sealed class JobHandle
     {
-        // null = job của app Harvest (một sheet của file Excel, không có tài khoản BigSeller / shop — RunHarvestAsync).
-        public required ScrapeTargetViewModel? Target;
-        // Shop/sheet của job được CHỐT LÚC ĐĂNG KÝ (không đọc Target.SelectedShop nữa). SelectedShop là state
-        // MUTABLE: WorkspaceViewModel.PickShop / AssignmentWorker ghi đè nó giữa chừng, nên đọc muộn có thể trả
-        // shop KHÁC hẳn shop job đang cào → chip "đang scrape" nhảy sang shop khác, IsRunningLocally kết luận
-        // sai (việc Hub-giao bị báo "không khởi động được" dù đang chạy ngon).
-        public required BigSellerShop? Shop;
-        public required string Sheet;     // khóa tiến độ: tên sheet, hoặc shared:{shopId} khi workbook chung bật
+        public required string Sheet;     // khóa tiến độ của job (HarvestSheetJob.ProgressKey)
         public string DataPath = "";     // file Excel job đọc (workbook riêng hoặc file gộp)
         public string DataSheet = "";    // sheet trong file đó ("Gop" khi workbook chung bật)
-        public required string ShopId;    // = Shop.Id lúc đăng ký
         public required int Seq;
         public required CancellationTokenSource Cts;   // linked tới MasterCts → dừng RIÊNG 1 tk
         public ScrapeRunner? Runner;
         public Task Task = Task.CompletedTask;
-        public bool Force;   // Chạy đè: bỏ qua khoá hub của máy khác
     }
 }

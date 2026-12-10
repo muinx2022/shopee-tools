@@ -4,7 +4,7 @@ namespace OpenMultiBraveLauncherV3;
 
 internal static class RunnerExtensionPaths
 {
-    /// <summary>Tên extension (manifest) của chế độ process: "Shopee Data Runner" (Scrape) / "Shopee Harvest Runner".</summary>
+    /// <summary>Tên extension (manifest) của chế độ process: "Shopee Harvest Runner".</summary>
     public static string ExtensionDisplayName => RunnerModeProfile.Current.ExtensionDisplayName;
 
     /// <summary>Thư mục unpacked extension đủ file (background.js) để --load-extension.</summary>

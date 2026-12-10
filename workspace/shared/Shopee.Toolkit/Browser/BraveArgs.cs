@@ -2,7 +2,7 @@ namespace Shopee.Toolkit.Browser;
 
 /// <summary>
 /// Dựng tham số dòng lệnh cho Brave/Chromium dùng CHUNG cho mọi nơi app phóng trình duyệt — cả phía suite
-/// (Core <c>BrowserLauncher</c>, Search BraveManager, MultiBrave scrape BraveProfileManager, BigSeller runner
+/// (Core <c>BrowserLauncher</c>, Search BraveManager, MultiBrave scrape BraveProfileManager, app cũ runner
 /// Update/Import) lẫn phía orders (cầu nối Đơn hàng, POC "mở sạch"). Gộp các cờ TRÙNG LẶP về một chỗ (khối
 /// cửa sổ nền, giới hạn cache, proxy, extension, remote-debugging-port) trong khi vẫn cho từng call-site thêm
 /// cờ RIÊNG của nó qua <see cref="Add(string)"/>/<see cref="AddRange"/>. Builder chỉ nối cờ theo ĐÚNG thứ tự
@@ -163,7 +163,7 @@ public sealed class BraveArgs
     /// <c>DisableLoadExtensionCommandLineSwitch</c> = extension (cầu nối Đơn hàng / Search / scrape) ngừng nạp mà
     /// KHÔNG có thông báo lỗi nào.</para>
     /// <para>Đặt luật ở đây (chứ không sửa tay từng call-site) vì hai nơi phóng trình duyệt — BrowserLauncher và
-    /// BigSellerBraveRunner — vốn KHÔNG có cờ <c>--disable-features</c> nào, và mọi call-site tương lai cũng
+    /// app cũ — vốn KHÔNG có cờ <c>--disable-features</c> nào, và mọi call-site tương lai cũng
     /// được phủ mà không phải nhớ.</para>
     /// </summary>
     public static IReadOnlyList<string> NormalizeDisableFeatures(IReadOnlyList<string> parts)

@@ -1,4 +1,3 @@
-using Shopee.Core.BigSeller;
 using Shopee.Core.MassUpload.Seller;
 using Shopee.Upload.Forms;
 using Shopee.Upload.Import;
@@ -6,7 +5,7 @@ using static Shopee.Upload.Tests.ImportFixtures;
 
 namespace Shopee.Upload.Tests;
 
-/// <summary>Hai nút nhập GĐ5c trên màn chính, với hộp thoại GIẢ và nguồn BigSeller GIẢ (không đọc <c>bigseller.json</c> thật).</summary>
+/// <summary>Nút nhập mật khẩu GĐ5c trên màn chính, với hộp thoại GIẢ.</summary>
 public sealed class MainViewModelImportTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "upload-vm-import-tests-" + Guid.NewGuid().ToString("N"));
@@ -25,17 +24,9 @@ public sealed class MainViewModelImportTests : IDisposable
         public bool ConfirmResult = true;
         public string? File;
         public OverwriteChoice Choice = OverwriteChoice.FillEmptyOnly;
-        public int ConfirmCalls, AskCalls;
-        public ShopImportPlan? LastPlan;
+        public int AskCalls;
         public List<string> Summaries { get; } = [];
         public bool LastIsError;
-
-        public bool ConfirmShops(ShopImportPlan plan)
-        {
-            ConfirmCalls++;
-            LastPlan = plan;
-            return ConfirmResult;
-        }
 
         public string? PickPasswordFile() => File;
 
@@ -52,222 +43,8 @@ public sealed class MainViewModelImportTests : IDisposable
         }
     }
 
-    /// <summary>Tài khoản BigSeller giả CÓ email / mật khẩu — để kiểm chúng không đi tới log.</summary>
-    private static List<BigSellerAccount> BigSellerAccounts() =>
-    [
-        new()
-        {
-            Id = "bs1", Label = "BS Một", Email = "bs1@secret-mail.vn", Password = "BsPass#Secret1", EmailPassword = "BsMail#Secret1",
-            Shops = [new() { Name = "Shop A", ShopeeDataSheet = "SheetA" }, new() { Name = "Shop B", ShopeeDataSheet = "" }],
-        },
-        new()
-        {
-            Id = "bs2", Label = "BS Hai", Email = "bs2@secret-mail.vn", Password = "BsPass#Secret2",
-            Shops = [new() { Name = "Shop C", ShopeeDataSheet = "SheetC" }, new() { Name = "Shop C trùng", ShopeeDataSheet = "sheetc" }],
-        },
-    ];
-
-    private MainViewModel NewVm(FakePrompts prompts, List<BigSellerAccount>? bs = null) =>
-        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, prompts,
-            () => BigSellerShopSource.Flatten(bs ?? BigSellerAccounts()));
-
-    // ─────────────── nhập shop ───────────────
-
-    [Fact]
-    public void NhapShop_ThemDung_ChuaLuu_NhapLanHaiKhongTrung()
-    {
-        var prompts = new FakePrompts();
-        var vm = NewVm(prompts);
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Equal(3, vm.Accounts.Count);
-        var a = vm.Accounts[0];
-        Assert.Equal(("seller-1", "Shop A", "bs1", "SheetA", ProxyChoice.Shared), (a.Id, a.Label, a.BigSellerAccount, a.Sheet, a.Proxy));
-        var b = vm.Accounts[1];
-        Assert.Equal(("seller-2", "Shop B", "Shop B"), (b.Id, b.Label, b.Sheet));   // sheet rỗng → tên shop
-        Assert.Equal(("seller-3", "bs2", "SheetC"), (vm.Accounts[2].Id, vm.Accounts[2].BigSellerAccount, vm.Accounts[2].Sheet));
-        Assert.Single(prompts.LastPlan!.Skipped);   // "Shop C trùng" cùng sheet (khác hoa thường) với Shop C
-        Assert.True(vm.IsDirty);
-        Assert.False(File.Exists(FilePath));        // chưa lưu
-
-        vm.ImportShopsCommand.Execute(null);        // lần 2 (chưa lưu)
-        Assert.Equal(3, vm.Accounts.Count);
-        Assert.Empty(prompts.LastPlan!.ToAdd);
-        Assert.Equal(4, prompts.LastPlan.Existing.Count);   // cả "Shop C trùng": sheet đã thuộc tài khoản Shop C
-
-        Assert.True(vm.TrySave(), string.Join("; ", vm.Errors));
-        var again = NewVm(prompts);
-        again.ImportShopsCommand.Execute(null);     // lần 3 sau khi lưu + mở lại
-        Assert.Equal(3, again.Accounts.Count);
-        Assert.Equal(["Shop A", "Shop B", "Shop C"], again.Accounts.Select(x => x.Label));
-    }
-
-    [Fact]
-    public void NhapShop_TaiKhoanDaCoCungNguon_KhacHoaThuong_KhongThem()
-    {
-        var prompts = new FakePrompts();
-        var vm = NewVm(prompts);
-        vm.AddCommand.Execute(null);
-        vm.Selected!.Label = "Tự đặt tên";
-        vm.Selected.BigSellerAccount = " BS1 ";
-        vm.Selected.Sheet = "sheeta";
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Equal(3, vm.Accounts.Count);
-        Assert.DoesNotContain(vm.Accounts, x => x.Label == "Shop A");
-        Assert.Contains(prompts.LastPlan!.Existing, i => i.ShopName == "Shop A" && i.ExistingName == "Tự đặt tên");
-    }
-
-    [Fact]
-    public void NhapShop_Huy_KhongThemGi()
-    {
-        var prompts = new FakePrompts { ConfirmResult = false };
-        var vm = NewVm(prompts);
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Empty(vm.Accounts);
-        Assert.False(vm.IsDirty);
-        Assert.Equal(1, prompts.ConfirmCalls);
-    }
-
-    [Fact]
-    public void NhapShop_KhongLogEmailMatKhauBigSeller_IdMoiKhongDungLaiIdDaXoa()
-    {
-        var prompts = new FakePrompts();
-        var vm = NewVm(prompts);
-        vm.AddCommand.Execute(null);                 // seller-1
-        vm.DeleteCommand.Execute(null);              // seller-1 vào danh sách đã xoá
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.DoesNotContain(vm.Accounts, x => x.Id == "seller-1");
-        var all = vm.LogText + string.Join("", prompts.Summaries);
-        foreach (var s in new[] { "secret-mail", "BsPass#Secret1", "BsMail#Secret1", "BsPass#Secret2" })
-            Assert.DoesNotContain(s, all);
-        Assert.Contains("BS Một", all);
-    }
-
-    [Fact]
-    public void NhapShop_NhanBigSellerRong_BangXemTruocVaLogHienTKBigSellerN()
-    {
-        var bs = BigSellerAccounts();
-        bs[0].Label = "";
-        var prompts = new FakePrompts();
-        var vm = NewVm(prompts, bs);
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Equal("TK BigSeller 1 (bs1)", prompts.LastPlan!.ToAdd[0].AccountDisplay);
-        Assert.Contains("Shop A [TK BigSeller 1 (bs1)]", vm.LogText);
-        Assert.DoesNotContain("secret-mail", vm.LogText);
-    }
-
-    [Fact]
-    public void NhapShop_DocBigSellerLoi_BaoLoi_KhongThemGi()
-    {
-        var prompts = new FakePrompts();
-        var vm = new MainViewModel(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, prompts,
-            () => throw new BigSellerReadException("Không đọc được bigseller.json (x): file hỏng, JSON sai ở dòng 1."));
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Empty(vm.Accounts);
-        Assert.Equal(0, prompts.ConfirmCalls);
-        Assert.True(prompts.LastIsError);
-        Assert.Contains("Không đọc được bigseller.json", Assert.Single(prompts.Summaries));
-    }
-
-    [Fact]
-    public void NhapShop_KhoaNguonKhongKhop_NhungTrungTen_KhongThem_BaoCoTheDaCo()
-    {
-        var prompts = new FakePrompts();
-        var bs = BigSellerAccounts();
-        bs[1].Shops.Add(new() { Name = "Shop D", ShopeeDataSheet = "Sheet D" });
-        var vm = NewVm(prompts, bs);
-        void Add(string label, string bs = "", string sheet = "", string login = "")
-        {
-            vm.AddCommand.Execute(null);
-            vm.Selected!.Label = label;
-            vm.Selected.BigSellerAccount = bs;
-            vm.Selected.Sheet = sheet;
-            vm.Selected.ShopeeLogin = login;
-        }
-        Add("shop a");                                  // Shop A: sheet + TK BigSeller để trống
-        Add("Tự đặt", bs: "gõ tay", sheet: "x", login: "Shop B");   // Shop B: trùng tài khoản Shopee, TK BigSeller gõ tay
-        Add("Shop D mới", bs: " BS2 ", sheet: "sheet   d");          // Shop D: khoảng trắng giữa chữ / hoa thường → khớp khoá nguồn
-
-        vm.ImportShopsCommand.Execute(null);
-
-        var plan = prompts.LastPlan!;
-        Assert.Equal(["Shop C"], plan.ToAdd.Select(i => i.ShopName));
-        Assert.Equal(["Shop A", "Shop B"], plan.Possible.Select(i => i.ShopName));
-        Assert.Equal(["shop a", "Tự đặt"], plan.Possible.Select(i => i.ExistingName));
-        Assert.Contains(plan.Existing, i => i.ShopName == "Shop D" && i.ExistingName == "Shop D mới");
-        Assert.Equal(4, vm.Accounts.Count);   // chỉ thêm Shop C
-        Assert.Contains("Có thể đã có — KHÔNG thêm 2", Assert.Single(prompts.Summaries));
-    }
-
-    [Fact]
-    public void NhapShop_KhongDungIdCoThuMucProfileSanTrenDia()
-    {
-        Directory.CreateDirectory(Path.Combine(_dir, "profiles", "seller-1"));
-        var vm = NewVm(new FakePrompts());
-
-        vm.ImportShopsCommand.Execute(null);
-
-        Assert.Equal(["seller-2", "seller-3", "seller-4"], vm.Accounts.Select(a => a.Id));
-    }
-
-    [Fact]
-    public void NhapShop_KhongDungIdDaXoaOPhienTruoc_LayTuFileDaLuu()
-    {
-        var vm = NewVm(new FakePrompts());
-        vm.AddCommand.Execute(null);           // seller-1
-        Assert.True(vm.TrySave());
-        vm.DeleteCommand.Execute(null);
-        Assert.True(vm.TrySave());             // RetiredIds = [seller-1] nằm trong FILE
-        Assert.Contains("seller-1", File.ReadAllText(FilePath));
-
-        var again = NewVm(new FakePrompts());  // phiên mới: _retired rỗng, chỉ còn RetiredIds đã lưu
-        again.ImportShopsCommand.Execute(null);
-
-        Assert.DoesNotContain(again.Accounts, a => a.Id == "seller-1");
-        Assert.Equal("seller-2", again.Accounts[0].Id);
-    }
-
-    [Fact]
-    public void Nhap_GomKiemMotLan_KhongKiemTheoTungO()
-    {
-        var bs = Enumerable.Range(1, 20).Select(i => new BigSellerAccount
-        {
-            Id = $"bs{i}", Label = $"BS {i}", Shops = [new() { Name = $"Shop {i}", ShopeeDataSheet = $"S{i}" }],
-        }).ToList();
-        var path = Path.Combine(_dir, "nhieu.xlsx");
-        using (var wb = new ClosedXML.Excel.XLWorkbook())
-        {
-            var ws = wb.AddWorksheet("S");
-            Row(ws, 1, "ACC", "Pass", "mail", "pass Mail");
-            for (var i = 1; i <= 20; i++) Row(ws, i + 1, $"Shop {i}", $"Pass#{i:00}x", $"m{i}@x.vn", $"Mail#{i:00}x");
-            wb.SaveAs(path);
-        }
-        var prompts = new FakePrompts { File = path };
-        var vm = NewVm(prompts, bs);
-
-        var before = vm.RevalidateCount;
-        vm.ImportShopsCommand.Execute(null);
-        Assert.Equal(20, vm.Accounts.Count);
-        Assert.Equal(1, vm.RevalidateCount - before);
-
-        before = vm.RevalidateCount;
-        vm.ImportPasswordsCommand.Execute(null);
-        Assert.All(vm.Accounts, a => Assert.NotEqual("", a.ShopeePassword));
-        Assert.Equal(1, vm.RevalidateCount - before);
-        Assert.True(vm.IsDirty);
-        Assert.False(vm.HasErrors, string.Join("; ", vm.Errors));
-    }
+    private MainViewModel NewVm(FakePrompts prompts) =>
+        new(new SellerAccountStore(FilePath, Path.Combine(_dir, "profiles")), a => a(), _ => true, null, prompts);
 
     // ─────────────── nhập mật khẩu ───────────────
 

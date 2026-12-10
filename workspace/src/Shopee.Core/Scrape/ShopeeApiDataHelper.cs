@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace Shopee.Core.Scrape;
 
 /// <summary>
-/// Hỗ trợ giải nén dữ liệu sản phẩm Shopee PDP mà BigSeller extension lưu trữ trong window.localStorage ("shopee-api-data-...").
+/// Hỗ trợ giải nén dữ liệu sản phẩm Shopee PDP mà app cũ extension lưu trữ trong window.localStorage ("shopee-api-data-...").
 /// Dữ liệu là chuỗi Base64 chứa GZip payload của URL-encoded JSON.
 /// </summary>
 public static class ShopeeApiDataHelper
