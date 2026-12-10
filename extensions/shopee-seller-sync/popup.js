@@ -54,7 +54,7 @@ const showLast = async () => {
   const s = last.stats;
   $("last").textContent = `Lần gần nhất: ${fmt(last.at)} — ${last.ok ? "thành công" : "LỖI"}` +
     (last.shopId ? `\nShop: ${last.shopName ?? ""} (shop_id ${last.shopId})` : "") +
-    (s ? `\n${s.live} đang hoạt động, ${s.draft} bản nháp, ${s.unreadable} không đọc được, ${s.noSku} không có SKU` : "") +
+    (s ? `\n${s.live} đang hoạt động, ${s.draft} bản nháp${s.violation || s.reviewing ? `, ${s.violation ?? 0} vi phạm, ${s.reviewing ?? 0} chờ duyệt` : ""}, ${s.unreadable} không đọc được, ${s.noSku} không có SKU` : "") +
     (last.gone !== null && last.gone !== undefined ? `\nHub đánh dấu ${last.gone} SP không còn` : "") +
     (last.durationMs ? ` · đọc ${(last.durationMs / 1000).toFixed(1)} giây` : "") +
     (last.reason ? `\nLý do: ${last.reason}` : "");

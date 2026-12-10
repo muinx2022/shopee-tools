@@ -36,6 +36,10 @@ Cập nhật bản mới: chép đè thư mục, bấm nút tải lại (↻) c�
 Ngoại lệ hết trang của Bản nháp: số bản nháp chia hết cỡ trang thì trang kế (quá cuối) Shopee có thể trả `code 0` mà không có `data`; chỉ khi đã
 đọc đủ total SP khác nhau thì extension coi đó là hết danh sách (ghi log), còn lại vẫn là lỗi "thiếu data" kèm đoạn phản hồi để chẩn đoán.
 
+**Vi phạm + Chờ duyệt (từ 2026-12-11, TUỲ CHỌN):** sau Đang hoạt động + Bản nháp, đồng bộ còn đọc thêm (chỉ đọc) 4 danh sách: Đã tạm khoá / Đã xoá bởi Shopee (`get_banned_product_list`, `list_type=banned` / `deleted`), Hạn chế hiển thị
+(`search_deboosted_product_list`) và Chờ duyệt bởi Shopee (`get_reviewing_product_list`), gửi Hub với trạng thái `violation` (kèm loại con + lý do / hạn nếu dò được) và `reviewing`. Danh sách nào lỗi / dạng lạ thì bị bỏ kèm cảnh báo trong console (`CẢNH BÁO: bỏ danh sách …`)
+và đồng bộ Đang hoạt động + Bản nháp vẫn thành công như cũ; SP của danh sách bị bỏ không bị Hub đánh "không còn" (trạng thái đó không nằm trong `completeStatuses`). Log trang đầu mỗi danh sách chỉ ghi TÊN khoá để chỉnh lại sau lần chạy thật. HTTP 429 vẫn dừng cả lượt.
+
 Extension **dừng và không gửi gì** (dữ liệu cũ trên Hub giữ nguyên) khi:
 
 - lỗi ở bất kỳ trang nào (mạng, hết phiên, Shopee trả mã lỗi);

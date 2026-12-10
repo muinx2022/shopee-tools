@@ -684,7 +684,19 @@
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabAllText}" IsChecked="{Binding IsShopeeTabAll}" Margin="0,0,10,4" />
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabLiveText}" IsChecked="{Binding IsShopeeTabLive}" Margin="0,0,10,4" />
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabDraftText}" IsChecked="{Binding IsShopeeTabDraft}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabViolationText}" IsChecked="{Binding IsShopeeTabViolation}" Margin="0,0,10,4"
+                                             AutomationProperties.Name="Lọc SP vi phạm"
+                                             ToolTip="SP ở tab Vi phạm của Seller Centre: đã tạm khoá / hạn chế hiển thị / đã xoá bởi Shopee" />
+                                <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabReviewingText}" IsChecked="{Binding IsShopeeTabReviewing}" Margin="0,0,10,4"
+                                             AutomationProperties.Name="Lọc SP chờ duyệt" ToolTip="SP ở tab Chờ duyệt bởi Shopee" />
                                 <RadioButton GroupName="shopeeTab" Content="{Binding ShopeeTabGoneText}" IsChecked="{Binding IsShopeeTabGone}" Margin="0,0,16,4" />
+                            </WrapPanel>
+                            <!-- Lọc con của tab Vi phạm (chỉ hiện khi đang xem Vi phạm). -->
+                            <WrapPanel Margin="16,0,0,6" Visibility="{Binding ShowViolationSub, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Lọc loại vi phạm">
+                                <RadioButton GroupName="violSub" Content="{Binding ViolSubAllText}" IsChecked="{Binding IsViolSubAll}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="violSub" Content="{Binding ViolSubBannedText}" IsChecked="{Binding IsViolSubBanned}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="violSub" Content="{Binding ViolSubDeboostedText}" IsChecked="{Binding IsViolSubDeboosted}" Margin="0,0,10,4" />
+                                <RadioButton GroupName="violSub" Content="{Binding ViolSubDeletedText}" IsChecked="{Binding IsViolSubDeleted}" Margin="0,0,10,4" />
                             </WrapPanel>
 
                             <!-- GĐ15 đợt 2 / 2b: chọn SP → tạo yêu cầu xoá trên Hub (extension xoá thật). Hiện ở chế độ thủ công (lọc tắt, có shop) hoặc khi lọc "không bán được" đang áp được; lọc bật mà không áp được thì ẩn.
@@ -797,14 +809,21 @@
                                 <GridViewColumn Header="SKU" Width="80" DisplayMemberBinding="{Binding Sku}" />
                                 <GridViewColumn Header="itemId gốc" Width="105" DisplayMemberBinding="{Binding SourceItemId}" />
                                 <GridViewColumn Header="SKU trùng" Width="70" DisplayMemberBinding="{Binding DuplicateText}" />
-                                <GridViewColumn Header="Trạng thái" Width="110" DisplayMemberBinding="{Binding StatusText}" />
-                                <GridViewColumn Header="Giá" Width="110" DisplayMemberBinding="{Binding Price}" />
-                                <GridViewColumn Header="Tồn" Width="60" DisplayMemberBinding="{Binding Stock}" />
-                                <GridViewColumn Header="Về app" Width="85" DisplayMemberBinding="{Binding VeApp}" />
-                                <GridViewColumn Header="Bán gần nhất" Width="100" DisplayMemberBinding="{Binding LastSold}" />
-                                <GridViewColumn Header="Số đơn" Width="60" DisplayMemberBinding="{Binding OrderCount}" />
-                                <GridViewColumn Header="Tạo" Width="85" DisplayMemberBinding="{Binding Created}" />
-                                <GridViewColumn Header="Sửa" Width="85" DisplayMemberBinding="{Binding Modified}" />
+                                <!-- Độ rộng các cột dưới đây bind vào VM (0 = ẩn) theo bộ lọc trạng thái — xem ShopeeCot (MainViewModel.ShopeeViPham.cs). -->
+                                <GridViewColumn Header="Trạng thái" Width="{Binding Data.CotStatusWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding StatusText}" />
+                                <GridViewColumn Header="Vi phạm" Width="{Binding Data.CotViolCompactWidth, Source={StaticResource vmProxy}}"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ViolationCompact}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ViolationTooltip}" /></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                                <GridViewColumn Header="Loại" Width="{Binding Data.CotViolTypeWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding ViolationTypeText}" />
+                                <GridViewColumn Header="Loại vi phạm" Width="{Binding Data.CotViolKindWidth, Source={StaticResource vmProxy}}"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ViolationKindText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ViolationTooltip}" /></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                                <GridViewColumn Header="Lý do vi phạm" Width="{Binding Data.CotViolReasonWidth, Source={StaticResource vmProxy}}"><GridViewColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ViolationReasonText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ViolationTooltip}" /></DataTemplate></GridViewColumn.CellTemplate></GridViewColumn>
+                                <GridViewColumn Header="Hạn sửa / khiếu nại" Width="{Binding Data.CotViolDeadlineWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding ViolationDeadlineText}" />
+                                <GridViewColumn Header="Giá" Width="{Binding Data.CotPriceWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding Price}" />
+                                <GridViewColumn Header="Tồn" Width="{Binding Data.CotStockWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding Stock}" />
+                                <GridViewColumn Header="Về app" Width="{Binding Data.CotVeAppWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding VeApp}" />
+                                <GridViewColumn Header="Bán gần nhất" Width="{Binding Data.CotLastSoldWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding LastSold}" />
+                                <GridViewColumn Header="Số đơn" Width="{Binding Data.CotOrderCountWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding OrderCount}" />
+                                <GridViewColumn Header="Tạo" Width="{Binding Data.CotCreatedWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding Created}" />
+                                <GridViewColumn Header="Sửa" Width="{Binding Data.CotModifiedWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding Modified}" />
+                                <GridViewColumn Header="Cập nhật" Width="{Binding Data.CotUpdatedWidth, Source={StaticResource vmProxy}}" DisplayMemberBinding="{Binding Modified}" />
                                 <GridViewColumn Header="Đồng bộ" Width="85" DisplayMemberBinding="{Binding Synced}" />
                                 <GridViewColumn Header="" Width="70">
                                     <GridViewColumn.CellTemplate>

@@ -383,4 +383,81 @@ INSERT INTO seller_shop_products (shop_id, item_id, parent_sku, status, synced_a
         Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync(HubRoutes.SellerShops)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await c.PostAsJsonAsync(Url(1, "/sync"), Lo("a", 0, true))).StatusCode);
     }
+
+    // ── 2026-12-11: SP Vi phạm + Chờ duyệt ──
+
+    private static SellerShopProductItem Vp(long itemId, string type, string? reason = null, string? kind = null, DateTimeOffset? deadline = null) =>
+        Sp(itemId, "violation") with { ViolationType = type, ViolationReason = reason, ViolationKind = kind, ViolationDeadline = deadline };
+
+    private static SellerShopSyncRequest LoViPham(string syncId, bool full, params SellerShopProductItem[] items) =>
+        new(syncId, 0, true, "ngxuanmui", 214525799, full ? ["live", "draft", "violation", "reviewing"] : ["live", "draft"], [.. items]);
+
+    [PgFact]
+    public async Task ViPham_ChoDuyet_LuuCotViPham_DemTheoTrangThai_ThongKeShop_DocLai()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        var hanh = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+
+        var r = await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "live"), Vp(2, "banned", "Hàng cấm", "Nội dung", hanh), Vp(3, "deleted"), Sp(4, "reviewing")));
+
+        Assert.Equal(new Dictionary<string, long> { ["live"] = 1, ["reviewing"] = 1, ["violation"] = 2 }, r.Counts);
+        var vi = await DocHet(c, shop, status: "violation");
+        Assert.Equal([2L, 3], vi.Select(p => p.ItemId));
+        var p2 = vi[0];
+        Assert.Equal(("banned", "Nội dung", "Hàng cấm", (DateTimeOffset?)hanh), (p2.ViolationType, p2.ViolationKind, p2.ViolationReason, p2.ViolationDeadline));
+        Assert.Equal("deleted", vi[1].ViolationType);
+        Assert.Null((await DocHet(c, shop, status: "live")).Single().ViolationType);
+        var info = Assert.Single((await c.GetFromJsonAsync<SellerShopListResponse>(HubRoutes.SellerShops, Web))!.Shops, s => s.ShopId == shop);
+        Assert.Equal(2, info.Counts["violation"]);
+        Assert.Equal(1, info.Counts["reviewing"]);
+        Assert.Equal(["live", "draft", "violation", "reviewing"], info.LastCompleteStatuses);
+        // by-sku (chống xuất trùng) thấy cả SP vi phạm.
+        Assert.Equal("violation", (await BySku(c, shop, "92")).Items.Single().Status);
+    }
+
+    [PgFact]
+    public async Task ViPham_DanhSachDocHong_KhongNamTrongComplete_NenKhongBiDanhGone()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "live"), Vp(2, "banned"), Sp(3, "reviewing")));
+
+        // Lượt sau: extension không đọc được tab vi phạm / chờ duyệt → chỉ báo đủ live + draft: SP vi phạm / chờ duyệt KHÔNG bị đánh "không còn".
+        var r = await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), false, Sp(1, "live")));
+
+        Assert.Equal(0, r.Gone);
+        Assert.All(await DocHet(c, shop), p => Assert.Null(p.GoneAt));
+        // Lượt sau nữa đọc đủ vi phạm mà SP 2 không còn trong đó → bị đánh gone.
+        var r2 = await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "live"), Sp(3, "reviewing")));
+        Assert.Equal(1, r2.Gone);
+        Assert.NotNull((await DocHet(c, shop)).Single(p => p.ItemId == 2).GoneAt);
+    }
+
+    [PgFact]
+    public async Task ViPham_SpChuyenTuLiveSangViPham_DoiTrangThai_VaTroLaiLiveThiXoaTruongViPham()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "live")));
+
+        await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Vp(1, "deboosted", "Ảnh kém")));
+        var p = (await DocHet(c, shop)).Single();
+        Assert.Equal(("violation", "deboosted", "Ảnh kém"), (p.Status, p.ViolationType, p.ViolationReason));
+
+        await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "live")));
+        p = (await DocHet(c, shop)).Single();
+        Assert.Equal(("live", null, null), (p.Status, p.ViolationType, p.ViolationReason));
+    }
+
+    [PgFact]
+    public async Task ViPham_ExtensionCu_KhongTruongViPham_VanChay_VaGuiViolationKhongTruong()
+    {
+        var c = await _app.KhachCoTokenAsync();
+        var shop = ShopMoi();
+        // Extension cũ không biết loại con (hoặc Hub mới + extension lạ gửi violation trơn): vẫn lưu, loại con null.
+        var r = await Gui(c, shop, LoViPham(Guid.NewGuid().ToString("N"), true, Sp(1, "violation")));
+        Assert.Equal(1, r.Counts!["violation"]);
+        Assert.Null((await DocHet(c, shop)).Single().ViolationType);
+    }
 }

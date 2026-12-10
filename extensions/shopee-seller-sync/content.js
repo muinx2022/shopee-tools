@@ -205,7 +205,9 @@
     const s = r.snapshot.stats;
     const secs = ((r.snapshot.finishedAt - r.snapshot.startedAt) / 1000).toFixed(1);
     return `✓ Đã đồng bộ ${r.snapshot.shopName ?? ""} (shop_id ${r.snapshot.shopId}): ${s.live} đang hoạt động, ${s.draft} bản nháp` +
+      (s.violation || s.reviewing ? `, ${s.violation ?? 0} vi phạm, ${s.reviewing ?? 0} chờ duyệt` : "") +
       (s.unreadable ? `, ${s.unreadable} không đọc được` : "") + (s.noSku ? `, ${s.noSku} không có SKU` : "") +
+      ((r.snapshot.extraLists ?? []).some((l) => !l.ok) ? ` (BỎ qua danh sách: ${r.snapshot.extraLists.filter((l) => !l.ok).map((l) => l.key).join(", ")} — xem console)` : "") +
       `; Hub đánh dấu ${r.push?.response?.gone ?? 0} SP không còn · ${secs} giây`;
   };
 

@@ -15,6 +15,11 @@
     shopInfo: "/api/selleraccount/shop_info/",
     live: "/api/v3/opt/mpsku/list/v2/search_product_list",
     draft: "/api/v3/mpsku/list/v2/get_draft_product_list",
+    // Danh sách TUỲ CHỌN "Vi phạm" + "Chờ duyệt bởi Shopee" (2026-12-11; URL user xác nhận bằng DevTools, cùng kiểu query SPC_CDS + page_number + page_size + list_type):
+    // Đã tạm khoá + Đã xoá bởi Shopee = get_banned_product_list (list_type=banned / deleted); Hạn chế hiển thị = search_deboosted_product_list (list_type=deboosted); Chờ duyệt = get_reviewing_product_list (list_type=reviewing).
+    banned: "/api/v3/mpsku/list/v2/get_banned_product_list",
+    deboosted: "/api/v3/mpsku/list/v2/search_deboosted_product_list",
+    reviewing: "/api/v3/mpsku/list/v2/get_reviewing_product_list",
     // API GHI của extension: xoá bản nháp theo lô (GĐ14) và xoá SP đang bán. KHÔNG còn gọi API hiển thị (publish_product): hiển thị bản nháp nay lái giao diện Seller Centre (xem DRAFT_UI).
     deleteDraft: "/api/tool/mass_product/delete_product/",
     // GĐ15 đợt 2: xoá SP ĐANG BÁN theo yêu cầu của app — chỉ đi qua cầu nối main world (makeBridgePostJson với path này), id chỉ từ yêu cầu của Hub.
@@ -26,7 +31,14 @@
   });
   /** Query phụ của API xoá SP đang bán (đứng trước SPC_CDS như request thật của Seller Centre). */
   const DELETE_LIVE_QUERY = "version=3.1.0";
-  const STATUS = Object.freeze({ live: "live", draft: "draft" });
+  const STATUS = Object.freeze({ live: "live", draft: "draft", violation: "violation", reviewing: "reviewing" });
+  /** Các danh sách TUỲ CHỌN đọc thêm sau live + draft. `type` = loại con vi phạm gửi Hub (violationType); `listType` = tham số list_type (null = không gửi). */
+  const EXTRA_LISTS = Object.freeze([
+    Object.freeze({ key: "banned", label: "vi phạm / đã tạm khoá", path: API.banned, listType: "banned", status: STATUS.violation, type: "banned" }),
+    Object.freeze({ key: "deboosted", label: "vi phạm / hạn chế hiển thị", path: API.deboosted, listType: "deboosted", status: STATUS.violation, type: "deboosted" }),
+    Object.freeze({ key: "deleted", label: "vi phạm / đã xoá bởi Shopee", path: API.banned, listType: "deleted", status: STATUS.violation, type: "deleted" }),
+    Object.freeze({ key: "reviewing", label: "chờ duyệt", path: API.reviewing, listType: "reviewing", status: STATUS.reviewing, type: null }),
+  ]);
   /** Định danh tin nhắn giữa content script (isolated) và page-bridge.js (main world) — phải khớp hằng cùng tên trong page-bridge.js (có test). */
   const BRIDGE_TAG = "shopee-seller-sync/bridge/v1";
   const BRIDGE_TIMEOUT_MS = 65_000;       // content chờ trả lời; page-bridge tự huỷ fetch ở 60 giây
@@ -38,6 +50,7 @@
     maxPages: 400,            // trần số trang mỗi danh sách (48 SP/trang → ~19.000 SP)
     pageSizes: [48, 12],      // live: thử 48, Shopee từ chối thì 12
     draftPageSizes: [48, 20], // bản nháp: thử 48, từ chối thì 20 (cỡ trang của chính Seller Centre)
+    extraPageSizes: [48, 12], // vi phạm / chờ duyệt: thử 48, từ chối (code != 0) thì 12 (cỡ trang của chính Seller Centre) — như bản nháp
     delayMinMs: 300,
     delayMaxMs: 800,
     maxText: 500,             // khớp SellerShopLimits.MaxTextLength của Hub
@@ -325,6 +338,222 @@
   /** Mọi khoá có trong các SP thô (log để biết dạng thật của live_all). */
   const keysOf = (products) => [...new Set(products.filter(isObj).flatMap((p) => Object.keys(p)))].sort();
 
+
+  // ══ Danh sách TUỲ CHỌN: Vi phạm (banned / deboosted / deleted) + Chờ duyệt ═══════════════════════════════════════════════════════════════════════════════
+  // Chưa có mẫu JSON thật ⇒ đọc PHÒNG THỦ (dò mảng SP + tổng), ghi TÊN khoá (không bao giờ giá trị) của trang đầu vào log. Lỗi / 4xx / dạng lạ ⇒ BỎ danh sách đó (cảnh báo), đồng bộ live + bản nháp vẫn chạy
+  // như cũ; riêng HTTP 429 vẫn ném (luật hiện có). Danh sách bỏ thì trạng thái của nó KHÔNG vào completeStatuses ⇒ Hub không đánh "không còn" SP của nó.
+
+  const PRODUCT_ARRAY_KEYS = ["products", "list", "product_list", "item_list", "items", "banned_product_list", "deboosted_product_list", "reviewing_product_list", "violation_list"];
+  const TOTAL_KEYS = ["total", "total_count", "count", "total_num"];
+
+  /** Tìm mảng SP trong data: các tên khoá quen thuộc trước, rồi mảng object đầu tiên bất kỳ. Trả { rows, key } hoặc null (không thấy mảng nào). */
+  const locateRows = (data) => {
+    for (const k of PRODUCT_ARRAY_KEYS) if (Array.isArray(data[k])) return { rows: data[k], key: k };
+    for (const [k, v] of Object.entries(data)) if (Array.isArray(v) && v.every(isObj)) return { rows: v, key: k };
+    return null;
+  };
+  /** Tổng số: page_info.total (…) rồi data.total (…); không thấy → null. */
+  const locateTotal = (data) => {
+    const num = (t) => (typeof t === "string" && /^\d+$/.test(t.trim()) ? Number(t) : Number.isFinite(t) && t >= 0 ? t : null);
+    for (const src of [isObj(data.page_info) ? data.page_info : null, data]) {
+      if (!src) continue;
+      for (const k of TOTAL_KEYS) { const n = num(src[k]); if (n !== null) return n; }
+    }
+    return null;
+  };
+  /** Dòng SP có thể bọc SP thật trong một object con (product / item…): không đọc được id ở ngoài mà trong con có thì trộn con lên (con thắng). */
+  const flattenRow = (raw) => {
+    if (!isObj(raw) || rawId(raw) !== null) return raw;
+    for (const k of ["product", "item", "product_info", "item_info", "main_product", "product_detail"]) {
+      if (isObj(raw[k]) && rawId(raw[k]) !== null) return { ...raw, ...raw[k] };
+    }
+    return raw;
+  };
+  const REASON_KEY = /reason|violation|banned/i;
+  const REASON_TEXT_KEYS = ["reason", "reason_text", "name", "title", "desc", "description", "message", "text", "content"];
+  /** Chuỗi lý do từ một giá trị: chuỗi / mảng chuỗi / object có khoá chữ quen thuộc / mảng object. Rỗng → null. */
+  const reasonText = (v, depth = 0) => {
+    if (typeof v === "string") return v.trim() || null;
+    if (depth >= 2) return null;
+    if (Array.isArray(v)) { const parts = v.map((x) => reasonText(x, depth + 1)).filter(Boolean); return parts.length ? [...new Set(parts)].join("; ") : null; }
+    if (isObj(v)) {
+      for (const k of REASON_TEXT_KEYS) { const t = reasonText(v[k], depth + 1); if (t) return t; }
+    }
+    return null;
+  };
+  /** Cặp [khoá, giá trị] của dòng SP + của object con (hoặc phần tử object đầu của mảng) — vd violation_info{reason, type, deadline}. Khoá ngoài đứng trước. */
+  const flatEntries = (raw) => {
+    const out = [];
+    if (!isObj(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      out.push([k, v]);
+    }
+    for (const [k, v] of Object.entries(raw)) {
+      const sub = isObj(v) ? v : Array.isArray(v) && isObj(v[0]) ? v[0] : null;
+      if (sub) for (const [k2, v2] of Object.entries(sub)) out.push([`${k}.${k2}`, v2]);
+    }
+    return out;
+  };
+  /** Đuôi tên khoá (sau dấu chấm của khoá con). */
+  const leaf = (k) => k.slice(k.lastIndexOf(".") + 1);
+  const TIME_KEY = /time|date|deadline|_at$|ts$/i;
+  /** Lý do vi phạm: khoá chứa "reason" trước, rồi "violation" / "banned" (bỏ khoá kiểu type / category / thời gian / trạng thái / số). Chỉ lấy giá trị chữ. Không thấy → null. Tên khoá là ĐOÁN. */
+  const violationReasonOf = (raw) => {
+    const entries = flatEntries(raw);
+    const pick = (re, skip) => {
+      for (const [k, v] of entries) {
+        if (!re.test(leaf(k)) || (skip && skip.test(leaf(k)))) continue;
+        const t = text(reasonText(v));
+        if (t) return t;
+      }
+      return null;
+    };
+    return pick(/reason/i, TIME_KEY) ?? pick(/violation|banned/i, /type|category|kind|status|count|id$|^is_|_flag$|time|date|deadline|_at$|ts$/i);
+  };
+  /** Loại vi phạm (danh mục do Shopee ghi, vd "Hàng cấm"): khoá kiểu violation_type / violation_category / punish_type… giá trị CHỮ (số = mã enum, bỏ). Không thấy → null. */
+  const violationKindOf = (raw) => {
+    for (const [k, v] of flatEntries(raw)) {
+      if (/^(violation|punish\w*|banned?|suspend\w*)_?(type|category|kind|class)(_name|_text|_desc)?$/i.test(leaf(k)) || /^(type|category|kind)_?(of_)?violation$/i.test(leaf(k))) {
+        const t = text(reasonText(v));
+        if (t) return t;
+      }
+    }
+    return null;
+  };
+  /** Hạn sửa / khiếu nại: khoá kiểu deadline / due_time / appeal_time / fix_deadline / expire_time có giá trị mốc thời gian (số giây / mili-giây). Không thấy → null. */
+  const violationDeadlineOf = (raw) => {
+    for (const [k, v] of flatEntries(raw)) {
+      if (/deadline|^due_?(time|date)|appeal\w*_?(time|date|deadline)|(rectif|fix|edit|revis|modif)\w*_?(deadline|due)|expire/i.test(leaf(k))) {
+        const t = toTime(v);
+        if (t) return t;
+      }
+    }
+    return null;
+  };
+  /** Mốc cập nhật của Shopee (dự phòng khi normalizeProduct không thấy modify_time…): khoá kiểu update_time / last_update_time / mtime. */
+  const updatedAtOf = (raw) => {
+    for (const [k, v] of flatEntries(raw)) {
+      if (/^(last_)?(update|modif)\w*_?(time|at|date)$|^mtime$/i.test(leaf(k))) { const t = toTime(v); if (t) return t; }
+    }
+    return null;
+  };
+  /** Tên khoá (KHÔNG giá trị) của dòng SP: khoá ngoài + "khoá{con}" cho giá trị object / mảng object — để chỉnh lại sau lần chạy thật. */
+  const shapeKeys = (rows) => {
+    const out = new Set();
+    for (const r of rows.filter(isObj)) {
+      for (const [k, v] of Object.entries(r)) {
+        const sub = isObj(v) ? v : Array.isArray(v) && isObj(v[0]) ? v[0] : null;
+        out.add(sub ? `${k}{${Object.keys(sub).sort().join(",")}}` : k);
+      }
+    }
+    return [...out].sort();
+  };
+
+  /**
+   * Đọc MỘT danh sách tuỳ chọn (xem khối chú thích trên). Phân trang page_number (lật tới trang NGẮN hơn cỡ trang / không thêm id mới / đủ total); nếu page_info có cursor chuỗi không rỗng thì lật theo cursor.
+   * Ném SyncError (dạng lạ / lỗi code) hoặc lỗi mạng — caller (readExtraList) bắt và bỏ danh sách. Trả { rows, total, shape }.
+   */
+  const collectExtra = async (spec, { fetchJson, cds, sleep, random = Math.random, log, maxPages = LIMITS.maxPages }) => {
+    const what0 = `${spec.label} trang 1`;
+    const url = (size, n, cursor) => `${ORIGIN}${spec.path}?${cdsQuery(cds)}&page_number=${n}&page_size=${size}` +
+      (spec.listType ? `&list_type=${spec.listType}` : "") + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+    const first = await firstPage(fetchJson, (size) => url(size, 1), LIMITS.extraPageSizes, what0, log);
+    const located = locateRows(first.data);
+    const topKeys = Object.keys(first.data).sort().join(", ") || "(rỗng)";
+    const pageInfoKeys = isObj(first.data.page_info) ? Object.keys(first.data.page_info).sort().join(", ") : "(không có)";
+    const total = locateTotal(first.data);
+    if (!located) {
+      if (total === 0) { log?.(`${what0}: khoá data: ${topKeys}; total 0 — danh sách rỗng`); return { rows: [], total, shape: { topKeys, rowKeys: [] } }; }
+      throw new SyncError(`${what0}: không thấy mảng SP — khoá data: ${topKeys}; khoá page_info: ${pageInfoKeys}`);
+    }
+    const rowKeys = shapeKeys(located.rows);
+    log?.(`${what0}: khoá data: ${topKeys}; mảng SP = "${located.key}" (${located.rows.length} dòng); khoá page_info: ${pageInfoKeys}; total ${total ?? "?"}; khoá SP: ${rowKeys.join(", ") || "(không có SP)"}`);
+    const all = [...located.rows];
+    if (all.length === 0 && (total ?? 0) > 0) throw new SyncError(`${what0}: không có SP nào dù total=${total}`);
+    let pageSize = first.size;
+    if (all.length > 0 && all.length < first.size && (total === null || total > all.length)) pageSize = all.length;
+    let cursor = isObj(first.data.page_info) && typeof first.data.page_info.cursor === "string" ? first.data.page_info.cursor : "";
+    const seenIds = new Set(all.map(rawId).filter((i) => i !== null));
+    const seenCursors = new Set();
+    let page = 1;
+    let last = all.length;
+    while (last > 0 && (cursor !== "" || last >= pageSize)) {
+      if (total !== null && seenIds.size >= total && cursor === "") break;
+      if (++page > maxPages) throw new SyncError(`${spec.label}: quá ${maxPages} trang`);
+      if (cursor !== "") { if (seenCursors.has(cursor)) throw new SyncError(`${spec.label}: con trỏ trang lặp lại`); seenCursors.add(cursor); }
+      await pause(sleep, random);
+      const what = `${spec.label} trang ${page}`;
+      const json = await fetchJson(url(first.size, page, cursor));
+      if (isObj(json) && json.code === 0 && !isObj(json.data) && total !== null && seenIds.size >= total) break;   // quá cuối mà đủ total: hết
+      const data = checkOk(json, what);
+      const rows = locateRows(data)?.rows ?? [];
+      const before = seenIds.size;
+      all.push(...rows);
+      for (const r of rows) { const id = rawId(r); if (id !== null) seenIds.add(id); }
+      last = rows.length;
+      const next = isObj(data.page_info) && typeof data.page_info.cursor === "string" ? data.page_info.cursor : "";
+      cursor = rows.length === 0 ? "" : next;
+      if (rows.length > 0 && seenIds.size === before && cursor === "") break;   // trang không thêm SP mới (API bỏ qua page_number): dừng, không lặp mãi
+    }
+    return { rows: all, total, shape: { topKeys, rowKeys } };
+  };
+
+  /** Đọc + chuẩn hoá một danh sách tuỳ chọn. Trả { ok:true, spec, items, total, shape, unreadable } hoặc { ok:false, spec, error } (BỎ danh sách). 429 thì ném như luật hiện có. */
+  const readExtraList = async (spec, deps) => {
+    const { log } = deps;
+    try {
+      const r = await collectExtra(spec, deps);
+      const rows = r.rows.map(flattenRow);
+      const n = distinctIds(rows);
+      if (r.total !== null && r.total > 0 && n === 0) throw new SyncError(`${spec.label}: Shopee báo ${r.total} SP nhưng không đọc được id của SP nào`);
+      if (r.total !== null && n < r.total) throw new SyncError(`${spec.label}: chỉ đọc được ${n}/${r.total} SP khác nhau`);
+      const bad = rows.filter((x) => rawId(x) === null);
+      if (bad.length > 0 && (bad.length === rows.length || bad.length > badLimit(rows.length))) {
+        throw new SyncError(`${spec.label}: ${bad.length}/${rows.length} dòng không đọc được id (khoá dòng đầu: ${isObj(bad[0]) ? Object.keys(bad[0]).join(", ") : typeof bad[0]})`);
+      }
+      const items = [];
+      const ids = new Set();
+      for (const raw of rows) {
+        const x = normalizeProduct(raw, spec.status);
+        if (!x.item || ids.has(x.item.itemId)) continue;
+        ids.add(x.item.itemId);
+        const it = x.item;
+        if (it.name === null) it.name = text(raw.product_name ?? raw.title);
+        if (it.coverImage === null) it.coverImage = text(Array.isArray(raw.images) ? raw.images[0] : Array.isArray(raw.image_list) ? raw.image_list[0] : raw.cover);
+        if (it.modifiedAt === null) it.modifiedAt = updatedAtOf(raw);
+        if (spec.type) {
+          it.violationType = spec.type;
+          it.violationReason = violationReasonOf(raw);
+          it.violationKind = violationKindOf(raw);
+          it.violationDeadline = violationDeadlineOf(raw);
+        }
+        items.push(it);
+      }
+      return { ok: true, spec, items, total: r.total, shape: r.shape, unreadable: bad.length };
+    } catch (e) {
+      if (e instanceof Error && e.message === RATE_LIMIT_MSG) throw e;   // 429: như đồng bộ hiện tại — hỏng cả lượt
+      const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}`;
+      log?.(`CẢNH BÁO: bỏ danh sách ${spec.label} (${error}) — live + bản nháp vẫn đồng bộ`);
+      return { ok: false, spec, error };
+    }
+  };
+
+  /** Đọc tuần tự mọi danh sách tuỳ chọn (nghỉ giữa các danh sách). Mỗi trạng thái (violation / reviewing) chỉ "đọc đủ" khi MỌI danh sách của nó đọc được. */
+  const readExtraLists = async (deps) => {
+    const results = [];
+    for (const spec of EXTRA_LISTS) {
+      await pause(deps.sleep, deps.random ?? Math.random);
+      results.push(await readExtraList(spec, deps));
+    }
+    const complete = [];
+    for (const status of [STATUS.violation, STATUS.reviewing]) {
+      const mine = results.filter((r) => r.spec.status === status);
+      if (mine.length > 0 && mine.every((r) => r.ok)) complete.push(status);
+    }
+    return { results, complete };
+  };
+
+
   /** Một lần đọc đủ cả lượt (xem runSync). Ném SyncError / ShortReadError / lỗi mạng. */
   const attempt = async (deps) => {
     const { cds, log } = deps;
@@ -337,10 +566,19 @@
     checkReadableIds([...live.products, ...drafts.products]);
     checkComplete("live_all", live);
     checkComplete("bản nháp", drafts);
+    // Danh sách tuỳ chọn (Vi phạm / Chờ duyệt): lỗi thì bỏ, không phá lượt (xem readExtraLists).
+    const extra = deps.extraLists === false ? { results: [], complete: [] } : await readExtraLists(deps);
+    // Ưu tiên: vi phạm > chờ duyệt > đang hoạt động > bản nháp (SP trùng giữ bản của trạng thái ưu tiên cao hơn).
+    const rank = { [STATUS.violation]: 0, [STATUS.reviewing]: 1 };
+    const extraById = new Map();
+    for (const it of extra.results.flatMap((r) => (r.ok ? r.items : []))) {
+      const cur = extraById.get(it.itemId);
+      if (!cur || rank[it.status] < rank[cur.status]) extraById.set(it.itemId, it);
+    }
 
     const items = [];
     const ids = new Set();
-    const stats = { live: 0, draft: 0, unreadable: 0, noSku: 0, noSkuKey: 0, duplicate: 0 };
+    const stats = { live: 0, draft: 0, violation: 0, reviewing: 0, unreadable: 0, noSku: 0, noSkuKey: 0, duplicate: 0, overridden: 0 };
     for (const [list, status] of [[live.products, STATUS.live], [drafts.products, STATUS.draft]]) {
       for (const raw of list) {
         const r = normalizeProduct(raw, status);
@@ -350,6 +588,7 @@
           continue;
         }
         if (ids.has(r.item.itemId)) { stats.duplicate++; continue; }   // cùng id: trang lặp, hoặc ở cả hai tab — giữ bản đầu (live)
+        if (extraById.has(r.item.itemId)) { stats.overridden++; continue; }   // có trong vi phạm / chờ duyệt: bản đó thắng (thêm bên dưới)
         ids.add(r.item.itemId);
         if (r.noSku) stats.noSku++;
         if (r.noSkuKey) stats.noSkuKey++;
@@ -357,6 +596,13 @@
         items.push(r.item);
       }
     }
+    for (const it of extraById.values()) {
+      stats[it.status]++;
+      items.push(it);
+    }
+    const extraSummary = extra.results.map((r) => (r.ok
+      ? { key: r.spec.key, ok: true, count: r.items.length, total: r.total, unreadable: r.unreadable, topKeys: r.shape.topKeys, rowKeys: r.shape.rowKeys }
+      : { key: r.spec.key, ok: false, error: r.error }));
     // Chỉ SP KHÔNG có khoá SKU nào mới tính vào ngưỡng (SKU rỗng = SP thật không có SKU: vẫn gửi, đếm riêng vào noSku).
     if (items.length > 0 && stats.noSkuKey > badLimit(items.length)) {
       throw new SyncError(`${stats.noSkuKey}/${items.length} SP không có khoá SKU (parent_sku / sku) — có thể Shopee đã đổi tên trường SKU; ` +
@@ -367,7 +613,7 @@
     if (end.shopId !== shop.shopId) {
       throw new SyncError(`shop đã đổi giữa lượt (đầu ${shop.shopId}, cuối ${end.shopId}) — huỷ, không chốt`);
     }
-    return { shop, items, stats };
+    return { shop, items, stats, completeStatuses: [STATUS.live, STATUS.draft, ...extra.complete], extraLists: extraSummary };
   };
 
   /**
@@ -394,7 +640,7 @@
         ok: true,
         snapshot: {
           shopId: r.shop.shopId, shopName: r.shop.name, shopUserId: toId(deps.shopUserId),
-          completeStatuses: [STATUS.live, STATUS.draft], items: r.items, stats: r.stats, startedAt: started, finishedAt: now(),
+          completeStatuses: r.completeStatuses, extraLists: r.extraLists, items: r.items, stats: r.stats, startedAt: started, finishedAt: now(),
         },
       };
     } catch (e) {
@@ -2736,7 +2982,7 @@
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
-      ORIGIN, API, STATUS, LIMITS, SyncError, normalizeProduct, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
+      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, locateRows, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
       idList, draftId, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,

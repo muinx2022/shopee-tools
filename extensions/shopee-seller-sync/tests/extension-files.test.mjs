@@ -74,6 +74,7 @@ test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xo�
   const apis = [...core.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(apis, [
     "/api/selleraccount/shop_info/", "/api/v3/opt/mpsku/list/v2/search_product_list", "/api/v3/mpsku/list/v2/get_draft_product_list",
+    "/api/v3/mpsku/list/v2/get_banned_product_list", "/api/v3/mpsku/list/v2/search_deboosted_product_list", "/api/v3/mpsku/list/v2/get_reviewing_product_list",   // ĐỌC (GET) vi phạm + chờ duyệt (tuỳ chọn)
     "/api/tool/mass_product/delete_product/", "/api/v3/product/delete_product/",
     "/api/v3/product/get_product_info",                                                  // GĐ11b: ĐỌC (GET) parent_sku + video_list của một SP
     "/api/v3/opt/mpsku/list/get_product_count_limit",                                    // ĐỌC (GET) hạn mức đăng bán của shop (suất còn trống cho lượt hiển thị)

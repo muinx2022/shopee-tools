@@ -2347,4 +2347,149 @@ public sealed class MainViewModelProductManTests : IDisposable
         await lam;
         Assert.Equal(TrangThaiTaiSp.CoDuLieu, vm.TrangThaiTaiSp);
     }
+
+    // ─────────────── 2026-12-11: SP Vi phạm + Chờ duyệt (bộ lọc, lọc con, cột hiện theo bộ lọc, dòng tóm tắt) ───────────────
+
+    private static SellerShopProduct V(long id, string type, string? reason = null, string? kind = null, DateTimeOffset? deadline = null, long? price = null, bool gone = false) =>
+        new(id, "SP " + id, "B" + id, SellerShopStatuses.Violation, price, price, price is null ? null : 3, null, null, Now, gone ? Now : null, null, Now.AddDays(-1), Cu,
+            type, kind, reason, deadline);
+
+    private static FakeShopee ShopCoViPham()
+    {
+        var f = ShopDaGhep();
+        f.Products[7] = [P(1, veApp: Cu), P(2, "draft", Cu),
+            V(10, SellerShopViolationTypes.Banned, "Hàng cấm", "Nội dung", Now.AddDays(5)), V(11, SellerShopViolationTypes.Banned, "Vi phạm bản quyền"),
+            V(12, SellerShopViolationTypes.Deboosted, "Ảnh kém"), V(13, SellerShopViolationTypes.Deleted), V(14, SellerShopViolationTypes.Banned, gone: true),
+            P(20, "reviewing", Cu) with { PriceMin = null, PriceMax = null, Stock = null }];
+        f.Sales[7] = TinCay([new(1, null, 0)]);
+        return f;
+    }
+
+    [Fact]
+    public async Task ViPham_ChoDuyet_TabDemVaLoc()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+
+        Assert.Equal("Vi phạm (4)", vm.ShopeeTabViolationText);                       // 14 đã mất không tính
+        Assert.Equal("Chờ duyệt (1)", vm.ShopeeTabReviewingText);
+        Assert.Equal("Tất cả (7)", vm.ShopeeTabAllText);                              // 1 live + 1 nháp + 4 vi phạm + 1 chờ duyệt
+        vm.IsShopeeTabViolation = true;
+        Assert.Equal([10L, 11, 12, 13], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsShopeeTabReviewing = true;
+        Assert.Equal([20L], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsShopeeTabLive = true;
+        Assert.Equal([1L], vm.ShopeeProducts.Select(r => r.ItemId));                  // vi phạm KHÔNG lẫn vào "Đang hoạt động"
+        Assert.Equal("Vi phạm", MainViewModel.ShopeeStatusName(SellerShopStatuses.Violation));
+        Assert.Equal("Chờ duyệt", MainViewModel.ShopeeStatusName(SellerShopStatuses.Reviewing));
+    }
+
+    [Fact]
+    public async Task ViPham_LocCon_TamKhoa_HanChe_DaXoa_KemSo()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+        vm.IsShopeeTabViolation = true;
+
+        Assert.True(vm.ShowViolationSub);
+        Assert.Equal("Tất cả loại (4)", vm.ViolSubAllText);
+        Assert.Equal("Tạm khoá (2)", vm.ViolSubBannedText);
+        Assert.Equal("Hạn chế hiển thị (1)", vm.ViolSubDeboostedText);
+        Assert.Equal("Đã xoá bởi Shopee (1)", vm.ViolSubDeletedText);
+        vm.IsViolSubBanned = true;
+        Assert.Equal([10L, 11], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsViolSubDeleted = true;
+        Assert.Equal([13L], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.IsViolSubAll = true;
+        Assert.Equal(4, vm.ShopeeProducts.Count);
+        vm.IsShopeeTabLive = true;
+        Assert.False(vm.ShowViolationSub);
+    }
+
+    [Fact]
+    public async Task ViPham_DongHienLoaiLyDoHan_TatCaCoCotGon()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+        vm.IsShopeeTabViolation = true;
+        var r10 = vm.ShopeeProducts.Single(r => r.ItemId == 10);
+        Assert.Equal("Tạm khoá", r10.ViolationTypeText);
+        Assert.Equal("Nội dung", r10.ViolationKindText);
+        Assert.Equal("Hàng cấm", r10.ViolationReasonText);
+        Assert.Equal(MainViewModel.DayText(Now.AddDays(5)), r10.ViolationDeadlineText);
+        Assert.Equal("Tạm khoá — Hàng cấm", r10.ViolationCompact);
+        Assert.Contains("Lý do: Hàng cấm", r10.ViolationTooltip);
+        Assert.Equal("Đã xoá bởi Shopee", vm.ShopeeProducts.Single(r => r.ItemId == 13).ViolationTypeText);
+        Assert.Equal("Đã xoá bởi Shopee", vm.ShopeeProducts.Single(r => r.ItemId == 13).ViolationCompact);   // không lý do → chỉ loại
+        vm.IsShopeeTabAll = true;
+        Assert.Equal("", vm.ShopeeProducts.Single(r => r.ItemId == 1).ViolationCompact);                  // SP thường: rỗng
+        Assert.Equal("Vi phạm", vm.ShopeeProducts.Single(r => r.ItemId == 11).StatusText);
+    }
+
+    [Fact]
+    public async Task Cot_HienTheoBoLoc()
+    {
+        var vm = await MoShop(NewVm(ShopCoViPham()), 7);
+
+        // Tất cả: cột cũ + cột Vi phạm gọn, không có cột chi tiết vi phạm / Cập nhật.
+        Assert.Equal(new ShopeeCot(true, true, true, true, true, true, false, false, true), vm.CotHienThi);
+        Assert.True(vm.CotViolCompactWidth > 0 && vm.CotViolReasonWidth == 0 && vm.CotUpdatedWidth == 0 && vm.CotVeAppWidth > 0);
+        vm.IsShopeeTabLive = true;
+        Assert.Equal(new ShopeeCot(true, true, true, true, true, true, false, false, false), vm.CotHienThi);
+        Assert.Equal(0, vm.CotViolCompactWidth);
+
+        vm.IsShopeeTabViolation = true;                                               // có giá ở SP 10…: giá + tồn hiện
+        Assert.Equal(new ShopeeCot(false, false, false, false, false, false, true, true, false), vm.CotHienThi with { Price = false, Stock = false });
+        Assert.Equal((0d, 0d, 0d, 0d, 0d), (vm.CotStatusWidth, vm.CotVeAppWidth, vm.CotLastSoldWidth, vm.CotOrderCountWidth, vm.CotCreatedWidth));
+        Assert.True(vm.CotViolTypeWidth > 0 && vm.CotViolKindWidth > 0 && vm.CotViolReasonWidth > 0 && vm.CotViolDeadlineWidth > 0 && vm.CotUpdatedWidth > 0);
+        Assert.Equal(0, vm.CotModifiedWidth);                                         // "Sửa" nhường chỗ cho "Cập nhật"
+        Assert.Equal(0, vm.CotViolCompactWidth);
+
+        vm.IsShopeeTabReviewing = true;                                               // SP chờ duyệt không có giá / tồn → ẩn
+        Assert.Equal(new ShopeeCot(false, false, false, false, false, false, true, false, false), vm.CotHienThi);
+        Assert.Equal((0d, 0d, 0d), (vm.CotPriceWidth, vm.CotStockWidth, vm.CotViolReasonWidth));
+        Assert.True(vm.CotUpdatedWidth > 0);
+
+        vm.IsShopeeTabGone = true;                                                    // trở về cột cũ
+        Assert.True(vm.CotPriceWidth > 0 && vm.CotStatusWidth > 0 && vm.CotModifiedWidth > 0 && vm.CotUpdatedWidth == 0);
+    }
+
+    [Fact]
+    public void Cot_Cho_ThuanTheoTab()
+    {
+        Assert.False(ShopeeCot.Cho(ShopeeProductTab.Violation, coGia: true, coTon: true).Sales);
+        Assert.True(ShopeeCot.Cho(ShopeeProductTab.Violation, true, false).Price);
+        Assert.False(ShopeeCot.Cho(ShopeeProductTab.Violation, true, false).Stock);
+        Assert.False(ShopeeCot.Cho(ShopeeProductTab.Reviewing, false, false).Price);
+        Assert.True(ShopeeCot.Cho(ShopeeProductTab.Draft, false, false).Price);       // tab cũ: luôn đủ cột như trước
+        Assert.True(ShopeeCot.Cho(ShopeeProductTab.All, false, false).ViolationCompact);
+    }
+
+    [Fact]
+    public async Task ViPham_LocTrungSkuVaKhongBanDuoc_VanChay()
+    {
+        var f = ShopCoViPham();
+        f.Products[7] = [P(1, veApp: Cu), V(10, SellerShopViolationTypes.Banned, "R") with { ParentSku = "B1" }, P(20, "reviewing", Cu)];
+        var vm = await MoShop(NewVm(f), 7);
+
+        vm.ShopeeDuplicatesOnly = true;                                               // SP 1 (live) trùng SKU với SP 10 (vi phạm): vẫn tính là trùng
+        Assert.Equal([1L, 10], vm.ShopeeProducts.Select(r => r.ItemId));
+        vm.ShopeeDuplicatesOnly = false;
+        vm.UnsoldFilterOn = true;                                                     // "không bán được" chỉ áp cho SP đang hoạt động
+        vm.IsShopeeTabViolation = true;
+        Assert.Empty(vm.ShopeeProducts);
+        vm.IsShopeeTabAll = true;
+        vm.UnsoldFilterOn = false;
+        Assert.False(vm.ShopeeProducts.Single(r => r.ItemId == 10).CanSelect);      // vi phạm không tick xoá được
+    }
+
+    [Fact]
+    public async Task TomTat_CoViPhamVaChoDuyet_HienSo_KhongCoThiKhongHien()
+    {
+        var f = ShopCoViPham();
+        f.Shops[0] = f.Shops[0] with { Counts = new() { ["live"] = 1, ["draft"] = 1, ["violation"] = 4, ["reviewing"] = 1 } };
+        var vm = await MoShop(NewVm(f), 7);
+        Assert.Contains("Bản nháp 1 · Vi phạm 4 · Chờ duyệt 1 · Không còn 0", vm.SelectedHubShop!.CountsText);
+
+        var g = await MoShop(NewVm(ShopDaGhep()), 7);                                 // shop không có SP vi phạm: dòng tóm tắt như cũ
+        Assert.DoesNotContain("Vi phạm", g.SelectedHubShop!.CountsText);
+        Assert.DoesNotContain("Chờ duyệt", g.SelectedHubShop!.CountsText);
+    }
 }

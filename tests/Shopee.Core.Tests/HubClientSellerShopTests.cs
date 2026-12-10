@@ -189,6 +189,22 @@ public class HubClientSellerShopTests
     }
 
     [Fact]
+    public async Task GetSellerShopProducts_DocTruongViPham_HubCuKhongCoThiNull()
+    {
+        await using var hub = new HubGia();
+        hub.TraLoi = _ => (200, "{\"items\":[{\"itemId\":1,\"status\":\"violation\",\"syncedAt\":\"2026-12-11T00:00:00Z\",\"violationType\":\"banned\",\"violationKind\":\"Nội dung\",\"violationReason\":\"Hàng cấm\",\"violationDeadline\":\"2026-12-20T00:00:00Z\"}," +
+            "{\"itemId\":2,\"status\":\"live\",\"syncedAt\":\"2026-12-11T00:00:00Z\"}],\"nextAfterItemId\":null}");
+        using var client = Client(hub);
+
+        var ds = await client.GetSellerShopProductsAsync(777);
+
+        Assert.Equal(("violation", "banned", "Nội dung", "Hàng cấm"), (ds[0].Status, ds[0].ViolationType, ds[0].ViolationKind, ds[0].ViolationReason));
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero), ds[0].ViolationDeadline);
+        Assert.Equal((null, null, null), (ds[1].ViolationType, ds[1].ViolationReason, ds[1].ViolationDeadline));
+        Assert.Equal("Tạm khoá", SellerShopViolationTypes.Ten(ds[0].ViolationType));
+    }
+
+    [Fact]
     public async Task GetSellerShopProducts_ConTroKhongTien_NemInvalidOperation_Hub502_NemHttpRequestException()
     {
         await using var hub = new HubGia();

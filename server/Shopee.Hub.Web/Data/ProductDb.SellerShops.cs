@@ -59,6 +59,14 @@ public sealed partial class ProductDb
         return null;
     }
 
+    /// <summary>Trường vi phạm của một SP trước khi ghi (hàm thuần): chỉ SP trạng thái <see cref="SellerShopStatuses.Violation"/> mới giữ; loại con sai dạng → null (không từ chối cả phần — tương thích extension lạ); chữ bị cắt như tên SP.</summary>
+    internal static (string? Type, string? Kind, string? Reason, DateTimeOffset? Deadline) NormalizeViolation(SellerShopProductItem it)
+    {
+        if (it.Status != SellerShopStatuses.Violation) return (null, null, null, null);
+        var type = SellerShopLimits.IsValidStatus(it.ViolationType) ? it.ViolationType : null;
+        return (type, Cut(it.ViolationKind), Cut(it.ViolationReason), it.ViolationDeadline);
+    }
+
     /// <summary>Kiểm body lệnh chốt đọc dần (hàm thuần). null = hợp lệ. Mã lỗi: <c>body-required</c> / <c>sync-id</c> / <c>as-of</c> / <c>gone-ids</c> / <c>too-many-gone-ids</c> / <c>complete-statuses</c>.</summary>
     internal static SellerShopSyncError? ValidateSellerShopDocDanChot(SellerShopDocDanChotRequest? r)
     {
@@ -96,12 +104,15 @@ ON CONFLICT (shop_id) DO UPDATE SET
   updated_at = now();";
         const string sqlUpsert = @"
 INSERT INTO seller_shop_products (shop_id, item_id, shop_name, shop_user_id, name, parent_sku, status, price_min, price_max, stock,
-  cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id, first_seen_at)
+  cover_image, variations, shopee_created_at, shopee_modified_at, synced_at, gone_at, last_sync_id, first_seen_at,
+  violation_type, violation_kind, violation_reason, violation_deadline)
 SELECT $1, u.item_id, $2, $3, u.name, u.parent_sku, u.status, u.price_min, u.price_max, u.stock, u.cover_image, u.variations::jsonb,
-  u.created_at, u.modified_at, now(), NULL, $4, now()
+  u.created_at, u.modified_at, now(), NULL, $4, now(),
+  u.violation_type, u.violation_kind, u.violation_reason, u.violation_deadline
 FROM unnest($5::bigint[], $6::text[], $7::text[], $8::text[], $9::bigint[], $10::bigint[], $11::bigint[], $12::text[], $13::text[],
-  $14::timestamptz[], $15::timestamptz[])
-  AS u(item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations, created_at, modified_at)
+  $14::timestamptz[], $15::timestamptz[], $16::text[], $17::text[], $18::text[], $19::timestamptz[])
+  AS u(item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations, created_at, modified_at,
+       violation_type, violation_kind, violation_reason, violation_deadline)
 ON CONFLICT (shop_id, item_id) DO UPDATE SET
   shop_name = COALESCE(EXCLUDED.shop_name, seller_shop_products.shop_name),
   shop_user_id = COALESCE(EXCLUDED.shop_user_id, seller_shop_products.shop_user_id),
@@ -111,6 +122,8 @@ ON CONFLICT (shop_id, item_id) DO UPDATE SET
   status = EXCLUDED.status, price_min = EXCLUDED.price_min,
   price_max = EXCLUDED.price_max, stock = EXCLUDED.stock, cover_image = EXCLUDED.cover_image, variations = EXCLUDED.variations,
   shopee_created_at = EXCLUDED.shopee_created_at, shopee_modified_at = EXCLUDED.shopee_modified_at, synced_at = now(), gone_at = NULL, last_sync_id = EXCLUDED.last_sync_id,
+  -- Trường vi phạm: ghi đè theo lượt này (SP hết vi phạm → NULL).
+  violation_type = EXCLUDED.violation_type, violation_kind = EXCLUDED.violation_kind, violation_reason = EXCLUDED.violation_reason, violation_deadline = EXCLUDED.violation_deadline,
   -- GĐ15: first_seen_at = mốc BẮT ĐẦU đợt đang hoạt động hiện tại. Đặt lại now() khi SP quay lại hoạt động: dòng cũ đã mất (gone_at) rồi hiện
   -- lại, hoặc trạng thái cũ khác live mà mới là live. Mọi ca khác giữ mốc cũ. (Vế phải của SET đọc giá trị CŨ của dòng, nên gone_at / status ở
   -- đây là trước lượt này.)
@@ -196,6 +209,11 @@ DELETE FROM seller_shop_sync_runs WHERE shop_id = $1 AND sync_id <> $2 AND start
                 i.Variations is { ValueKind: JsonValueKind.Array } v ? v.GetRawText() : null).ToArray()));
             cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, items.Select(i => i.CreatedAt?.UtcDateTime).ToArray()));
             cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, items.Select(i => i.ModifiedAt?.UtcDateTime).ToArray()));
+            var vi = items.Select(NormalizeViolation).ToArray();
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, vi.Select(v => v.Type).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, vi.Select(v => v.Kind).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.Text, vi.Select(v => v.Reason).ToArray()));
+            cmd.Parameters.Add(Arr(NpgsqlDbType.TimestampTz, vi.Select(v => v.Deadline?.UtcDateTime).ToArray()));
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
@@ -430,7 +448,7 @@ FROM seller_shops s ORDER BY s.shop_id;";
 
     private const string SellerShopProductCols =
         "item_id, name, parent_sku, status, price_min, price_max, stock, cover_image, variations::text, synced_at, gone_at, " +
-        "shopee_created_at, shopee_modified_at, first_seen_at";
+        "shopee_created_at, shopee_modified_at, first_seen_at, violation_type, violation_kind, violation_reason, violation_deadline";
 
     private static SellerShopProduct ReadSellerShopProduct(NpgsqlDataReader rd)
     {
@@ -445,7 +463,9 @@ FROM seller_shops s ORDER BY s.shop_id;";
             rd.IsDBNull(6) ? null : rd.GetInt64(6), rd.IsDBNull(7) ? null : rd.GetString(7), variations,
             rd.GetFieldValue<DateTimeOffset>(9), rd.IsDBNull(10) ? null : rd.GetFieldValue<DateTimeOffset>(10),
             rd.IsDBNull(11) ? null : rd.GetFieldValue<DateTimeOffset>(11), rd.IsDBNull(12) ? null : rd.GetFieldValue<DateTimeOffset>(12),
-            rd.IsDBNull(13) ? null : rd.GetFieldValue<DateTimeOffset>(13));
+            rd.IsDBNull(13) ? null : rd.GetFieldValue<DateTimeOffset>(13),
+            rd.IsDBNull(14) ? null : rd.GetString(14), rd.IsDBNull(15) ? null : rd.GetString(15), rd.IsDBNull(16) ? null : rd.GetString(16),
+            rd.IsDBNull(17) ? null : rd.GetFieldValue<DateTimeOffset>(17));
     }
 
     // ── Đọc: một trang SP của shop, xếp itemId tăng. status rỗng = mọi trạng thái; includeGone=false = chỉ SP còn. ──

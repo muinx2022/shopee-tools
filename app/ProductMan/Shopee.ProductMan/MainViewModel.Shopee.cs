@@ -40,7 +40,10 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
     /// chưa có thì đếm theo SP Hub đang giữ như trước.</summary>
     public string CountsText =>
         DinhDangHoatDong(ShopeeCount, ShopeeLimit, Count(SellerShopStatuses.Live)) +
-        $" · Bản nháp {Count(SellerShopStatuses.Draft)} · Không còn {Info.GoneCount}" +
+        $" · Bản nháp {Count(SellerShopStatuses.Draft)}" +
+        (Count(SellerShopStatuses.Violation) > 0 ? $" · Vi phạm {Count(SellerShopStatuses.Violation)}" : "") +
+        (Count(SellerShopStatuses.Reviewing) > 0 ? $" · Chờ duyệt {Count(SellerShopStatuses.Reviewing)}" : "") +
+        $" · Không còn {Info.GoneCount}" +
         (Info.DuplicateSkuCount > 0 ? $" · SKU trùng {Info.DuplicateSkuCount}" : "");
 
     /// <summary>Số SP đang đăng trên Shopee do app check đơn báo (null = chưa có).</summary>
@@ -92,7 +95,7 @@ public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) 
 public enum TrangThaiTaiSp { ChuaChon, DangTai, Loi, Rong, CoDuLieu }
 
 /// <summary>Tab trạng thái của màn "Đồng bộ Shopee". <see cref="All"/> = mọi SP CÒN trên shop.</summary>
-public enum ShopeeProductTab { All, Live, Draft, Gone }
+public enum ShopeeProductTab { All, Live, Draft, Gone, Violation, Reviewing }
 
 /// <summary>Một dòng của lưới SP trên Shopee. <paramref name="selected"/> / <paramref name="onSelect"/> (GĐ15 đợt 2): ô tick chọn SP để yêu cầu xoá —
 /// lựa chọn thật nằm trong <c>HashSet</c> của <see cref="MainViewModel"/> (lưới dựng lại liên tục), dòng chỉ phản chiếu + báo ngược khi user tick.</summary>
@@ -160,6 +163,32 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
     public bool DuplicateSku { get; } = duplicateSku;
 
     public string DuplicateText => DuplicateSku ? "TRÙNG" : "";
+
+    /// <summary>"Loại" của SP vi phạm: Tạm khoá / Hạn chế hiển thị / Đã xoá bởi Shopee (rỗng nếu không phải SP vi phạm hoặc extension cũ chưa gửi loại con).</summary>
+    public string ViolationTypeText => Product.Status == SellerShopStatuses.Violation ? SellerShopViolationTypes.Ten(Product.ViolationType) : "";
+
+    /// <summary>"Loại vi phạm" Shopee ghi (danh mục); rỗng khi không có.</summary>
+    public string ViolationKindText => Product.Status == SellerShopStatuses.Violation ? Product.ViolationKind ?? "" : "";
+
+    /// <summary>"Lý do vi phạm"; rỗng khi không có.</summary>
+    public string ViolationReasonText => Product.Status == SellerShopStatuses.Violation ? Product.ViolationReason ?? "" : "";
+
+    /// <summary>"Hạn sửa / khiếu nại" (dd/MM/yyyy); rỗng khi không có.</summary>
+    public string ViolationDeadlineText => Product.Status == SellerShopStatuses.Violation && Product.ViolationDeadline is { } at ? MainViewModel.DayText(at) : "";
+
+    /// <summary>Cột "Vi phạm" gọn ở tab Tất cả: "Loại — lý do" (rỗng với SP không vi phạm).</summary>
+    public string ViolationCompact => Product.Status != SellerShopStatuses.Violation ? ""
+        : string.Join(" — ", new[] { ViolationTypeText, ViolationReasonText }.Where(x => x.Length > 0));
+
+    /// <summary>Tooltip đầy đủ của cột vi phạm: loại, loại vi phạm, lý do, hạn (mỗi mục một dòng, bỏ mục rỗng).</summary>
+    public string ViolationTooltip => Product.Status != SellerShopStatuses.Violation ? ""
+        : string.Join("\n", new[]
+        {
+            ViolationTypeText.Length > 0 ? $"Loại: {ViolationTypeText}" : "",
+            ViolationKindText.Length > 0 ? $"Loại vi phạm: {ViolationKindText}" : "",
+            ViolationReasonText.Length > 0 ? $"Lý do: {ViolationReasonText}" : "",
+            ViolationDeadlineText.Length > 0 ? $"Hạn sửa / khiếu nại: {ViolationDeadlineText}" : "",
+        }.Where(x => x.Length > 0));
 
     public string StatusText => IsGone ? $"không còn ({MainViewModel.ShopeeStatusName(Product.Status)})" : MainViewModel.ShopeeStatusName(Product.Status);
 
@@ -340,7 +369,7 @@ public sealed partial class MainViewModel
     private string _linkedSyncSummary = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsShopeeTabAll), nameof(IsShopeeTabLive), nameof(IsShopeeTabDraft), nameof(IsShopeeTabGone))]
+    [NotifyPropertyChangedFor(nameof(IsShopeeTabAll), nameof(IsShopeeTabLive), nameof(IsShopeeTabDraft), nameof(IsShopeeTabGone), nameof(IsShopeeTabViolation), nameof(IsShopeeTabReviewing), nameof(ShowViolationSub))]
     private ShopeeProductTab _shopeeTab = ShopeeProductTab.Live;      // mặc định "Đang hoạt động" (lúc mở màn VÀ mỗi lần đổi sang shop khác)
 
     /// <summary>Lọc "Chỉ SKU trùng" (trong tab đang chọn).</summary>
@@ -396,6 +425,8 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _shopeeTabLiveText = "Đang hoạt động";
     [ObservableProperty] private string _shopeeTabDraftText = "Bản nháp";
     [ObservableProperty] private string _shopeeTabGoneText = "Không còn";
+    [ObservableProperty] private string _shopeeTabViolationText = "Vi phạm";
+    [ObservableProperty] private string _shopeeTabReviewingText = "Chờ duyệt";
 
     public string SyncHintText => SyncHint;
 
@@ -534,6 +565,8 @@ public sealed partial class MainViewModel
     public bool IsShopeeTabLive { get => ShopeeTab == ShopeeProductTab.Live; set { if (value) ShopeeTab = ShopeeProductTab.Live; } }
     public bool IsShopeeTabDraft { get => ShopeeTab == ShopeeProductTab.Draft; set { if (value) ShopeeTab = ShopeeProductTab.Draft; } }
     public bool IsShopeeTabGone { get => ShopeeTab == ShopeeProductTab.Gone; set { if (value) ShopeeTab = ShopeeProductTab.Gone; } }
+    public bool IsShopeeTabViolation { get => ShopeeTab == ShopeeProductTab.Violation; set { if (value) ShopeeTab = ShopeeProductTab.Violation; } }
+    public bool IsShopeeTabReviewing { get => ShopeeTab == ShopeeProductTab.Reviewing; set { if (value) ShopeeTab = ShopeeProductTab.Reviewing; } }
 
     partial void OnShopeeTabChanged(ShopeeProductTab value) { GoFirstPage(); ApplyShopeeFilter(); }
 
@@ -557,7 +590,7 @@ public sealed partial class MainViewModel
         _shopeeAll = [];
         LoiTaiSp = "";
         TrangThaiTaiSp = value is null ? TrangThaiTaiSp.ChuaChon : TrangThaiTaiSp.DangTai;   // lớp phủ hiện NGAY, trước cả lượt đọc (đếm hiện "…" thay vì 0)
-        if (value?.ShopId != _prevHubShopId) ShopeeTab = ShopeeProductTab.Live;   // đổi sang shop khác thì về tab "Đang hoạt động" (làm mới cùng shop thì giữ tab đang xem)
+        if (value?.ShopId != _prevHubShopId) { ShopeeTab = ShopeeProductTab.Live; ShopeeViolationSub = ""; }   // đổi sang shop khác thì về tab "Đang hoạt động" (làm mới cùng shop thì giữ tab đang xem)
         _salesLoad++;                                        // hủy mọi lượt đọc số liệu bán của shop trước
         _salesCts?.Cancel();
         SetSales(null, "", loading: value?.OrdersShopId is not null, loadingDays: UnsoldDays);
@@ -594,6 +627,8 @@ public sealed partial class MainViewModel
     {
         SellerShopStatuses.Live => "Đang hoạt động",
         SellerShopStatuses.Draft => "Bản nháp",
+        SellerShopStatuses.Violation => "Vi phạm",
+        SellerShopStatuses.Reviewing => "Chờ duyệt",
         _ => status,
     };
 
@@ -1019,6 +1054,8 @@ public sealed partial class MainViewModel
         {
             ShopeeProductTab.Live => active.Where(p => p.Status == SellerShopStatuses.Live),
             ShopeeProductTab.Draft => active.Where(p => p.Status == SellerShopStatuses.Draft),
+            ShopeeProductTab.Violation => active.Where(p => p.Status == SellerShopStatuses.Violation && (ShopeeViolationSub.Length == 0 || p.ViolationType == ShopeeViolationSub)),
+            ShopeeProductTab.Reviewing => active.Where(p => p.Status == SellerShopStatuses.Reviewing),
             ShopeeProductTab.Gone => _shopeeAll.Where(p => p.GoneAt is not null),
             _ => active,
         };
@@ -1064,6 +1101,10 @@ public sealed partial class MainViewModel
         ShopeeTabLiveText = $"Đang hoạt động ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Live).ToString())})";
         ShopeeTabDraftText = $"Bản nháp ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Draft).ToString())})";
         ShopeeTabGoneText = $"Không còn ({(dang ? "…" : (_shopeeAll.Count - active.Count).ToString())})";
+        ShopeeTabViolationText = $"Vi phạm ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Violation).ToString())})";
+        ShopeeTabReviewingText = $"Chờ duyệt ({(dang ? "…" : active.Count(p => p.Status == SellerShopStatuses.Reviewing).ToString())})";
+        CapNhatViolationSubTexts(active, dang);
+        CapNhatCotHienThi(shown);
     }
 
     /// <summary>Đổ trang hiện tại (đã kẹp) từ <see cref="_filteredRows"/> vào <see cref="ShopeeProducts"/> + cập nhật chữ trang / tổng / nút.</summary>

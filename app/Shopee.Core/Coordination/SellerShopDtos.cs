@@ -95,6 +95,30 @@ public static class SellerShopStatuses
 {
     public const string Live = "live";
     public const string Draft = "draft";
+
+    /// <summary>Tab "Vi phạm" của Seller Centre (2026-12-11): loại con ở <see cref="SellerShopProductItem.ViolationType"/> (<see cref="SellerShopViolationTypes"/>). Là trạng thái RIÊNG — không bán được, vẫn chiếm suất của shop.</summary>
+    public const string Violation = "violation";
+
+    /// <summary>Tab "Chờ duyệt bởi Shopee".</summary>
+    public const string Reviewing = "reviewing";
+}
+
+/// <summary>Loại con của trạng thái <see cref="SellerShopStatuses.Violation"/> (extension gửi theo tab Shopee đã quét): Đã tạm khoá / Hạn chế hiển thị / Đã xoá bởi Shopee.</summary>
+public static class SellerShopViolationTypes
+{
+    public const string Banned = "banned";
+    public const string Deboosted = "deboosted";
+    public const string Deleted = "deleted";
+
+    /// <summary>Tên hiển thị tiếng Việt; loại lạ trả nguyên văn, rỗng trả rỗng.</summary>
+    public static string Ten(string? type) => type switch
+    {
+        Banned => "Tạm khoá",
+        Deboosted => "Hạn chế hiển thị",
+        Deleted => "Đã xoá bởi Shopee",
+        null => "",
+        _ => type,
+    };
 }
 
 /// <summary>Một SP của shop trên Seller Centre như extension đọc được. <see cref="ItemId"/> = itemId Shopee cấp trong shop (bắt buộc, &gt; 0);
@@ -102,8 +126,11 @@ public static class SellerShopStatuses
 /// trạng thái (bắt buộc, <see cref="SellerShopLimits.IsValidStatus"/>); giá VND; <see cref="Variations"/> = mảng nhóm phân loại (lấy từ
 /// <c>std_tier_variation_list</c>), lưu nguyên. <see cref="CreatedAt"/> / <see cref="ModifiedAt"/> = mốc tạo / sửa SP trên Shopee nếu extension
 /// đọc được (tên trường Shopee là ĐOÁN: <c>create_time</c> / <c>modify_time</c>…), null nếu không.</summary>
+/// <see cref="ViolationType"/> / <see cref="ViolationKind"/> / <see cref="ViolationReason"/> / <see cref="ViolationDeadline"/> (2026-12-11, chỉ có ở SP trạng thái <see cref="SellerShopStatuses.Violation"/>; null = không có / extension cũ): loại con
+/// (<see cref="SellerShopViolationTypes"/>), loại vi phạm do Shopee ghi (danh mục, chữ), lý do, hạn sửa / khiếu nại. Tên trường Shopee là ĐOÁN (dò theo khoá chứa reason / deadline…) — hiển thị rỗng khi không dò được.</summary>
 public sealed record SellerShopProductItem(long ItemId, string? Name, string? ParentSku, string? Status, long? PriceMin, long? PriceMax,
-    long? Stock, string? CoverImage, JsonElement? Variations, DateTimeOffset? CreatedAt = null, DateTimeOffset? ModifiedAt = null);
+    long? Stock, string? CoverImage, JsonElement? Variations, DateTimeOffset? CreatedAt = null, DateTimeOffset? ModifiedAt = null,
+    string? ViolationType = null, string? ViolationKind = null, string? ViolationReason = null, DateTimeOffset? ViolationDeadline = null);
 
 /// <summary>Body POST <see cref="HubRoutes.SellerShops"/>/{shopId}/sync — MỘT PHẦN của ảnh chụp đầy đủ một lượt đồng bộ.
 /// <list type="bullet">
@@ -173,7 +200,8 @@ public sealed record SellerShopListResponse(List<SellerShopInfo> Shops);
 /// đang hoạt động liên tục trên app; KHÔNG dùng <see cref="CreatedAt"/>).</summary>
 public sealed record SellerShopProduct(long ItemId, string? Name, string? ParentSku, string Status, long? PriceMin, long? PriceMax,
     long? Stock, string? CoverImage, JsonElement? Variations, DateTimeOffset SyncedAt, DateTimeOffset? GoneAt,
-    DateTimeOffset? CreatedAt = null, DateTimeOffset? ModifiedAt = null, DateTimeOffset? FirstSeenAt = null);
+    DateTimeOffset? CreatedAt = null, DateTimeOffset? ModifiedAt = null, DateTimeOffset? FirstSeenAt = null,
+    string? ViolationType = null, string? ViolationKind = null, string? ViolationReason = null, DateTimeOffset? ViolationDeadline = null);
 
 /// <summary>Một trang GET <see cref="HubRoutes.SellerShops"/>/{shopId}/products (xếp theo itemId tăng). <see cref="NextAfterItemId"/> khác
 /// null = còn trang sau: gọi lại với <c>afterItemId</c> = giá trị này.</summary>

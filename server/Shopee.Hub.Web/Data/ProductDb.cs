@@ -299,6 +299,14 @@ ALTER TABLE seller_shop_delete_requests ADD COLUMN IF NOT EXISTS progress_at tim
         // Tra SKU → dòng Product Man theo upper(btrim(sku)) (POST /products/by-skus — app Upload gắn video tra item gốc khi sổ đã xuất cục bộ thiếu). Chỉ thêm index nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: IF NOT EXISTS.
         (16, @"
 CREATE INDEX IF NOT EXISTS ix_pr_sku_upper ON product_rows (upper(btrim(sku)));"),
+        // Đồng bộ thêm SP "Vi phạm" + "Chờ duyệt" (2026-12-11): 4 cột tuỳ chọn của SP trạng thái 'violation' (violation_type = banned / deboosted / deleted; violation_kind = loại vi phạm Shopee ghi;
+        // violation_reason; violation_deadline = hạn sửa / khiếu nại). Trạng thái 'violation' / 'reviewing' là chữ tự do trong cột status nên KHÔNG cần đổi gì khác. Cột NULL cho mọi dòng cũ + extension cũ.
+        // Chỉ thêm cột nên an toàn khi deploy lên DB đã có dữ liệu. Idempotent: ADD COLUMN IF NOT EXISTS.
+        (17, @"
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_type     text;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_kind     text;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_reason   text;
+ALTER TABLE seller_shop_products ADD COLUMN IF NOT EXISTS violation_deadline timestamptz;"),
     };
 
     /// <summary>Version lớn nhất trong danh sách migration (test so với đây thay vì số cứng).</summary>

@@ -115,7 +115,7 @@ test("runSync: shop_info → live_all theo cursor → bản nháp theo page_numb
   assert.equal(s.shopUserId, 214525799);
   assert.deepEqual(s.completeStatuses, ["live", "draft"]);
   assert.equal(s.items.length, 150);
-  assert.deepEqual(s.stats, { live: 100, draft: 50, unreadable: 1, noSku: 0, noSkuKey: 0, duplicate: 1 });
+  assert.deepEqual(s.stats, { live: 100, draft: 50, violation: 0, reviewing: 0, unreadable: 1, noSku: 0, noSkuKey: 0, duplicate: 1, overridden: 0 });
   assert.equal(s.items.find((i) => i.itemId === 5).status, "live");
   // live: 3 trang 48 (cursor), nháp: 2 trang 48 — có cookie SPC_CDS trong query, cursor đúng chỗ.
   const liveCalls = shopee.calls.filter((u) => u.includes("search_product_list"));
@@ -222,10 +222,10 @@ test("syncAndPush: đọc đủ → gửi đúng ảnh chụp một lần; Hub t
 test("giãn cách giữa các trang: 300–800 ms theo random, không giãn trước trang đầu", async () => {
   const waits = [];
   const shopee = fakeShopee({ live: range(100).map((i) => draft(i, "s")) });
-  await core.runSync(deps(shopee, { sleep: async (ms) => { waits.push(ms); }, random: () => 0 }));
+  await core.runSync(deps(shopee, { extraLists: false, sleep: async (ms) => { waits.push(ms); }, random: () => 0 }));
   assert.deepEqual(waits, [300, 300]);
   const waits2 = [];
-  await core.runSync(deps(fakeShopee({ live: range(100).map((i) => draft(i, "s")) }), { sleep: async (ms) => { waits2.push(ms); }, random: () => 0.9999 }));
+  await core.runSync(deps(fakeShopee({ live: range(100).map((i) => draft(i, "s")) }), { extraLists: false, sleep: async (ms) => { waits2.push(ms); }, random: () => 0.9999 }));
   assert.deepEqual(waits2, [800, 800]);
 });
 
