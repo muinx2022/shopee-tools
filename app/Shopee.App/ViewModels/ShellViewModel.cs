@@ -178,13 +178,13 @@ public sealed partial class ShellViewModel : ObservableObject
         });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
         // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
-        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason ?? Harvest.UpdateBlockReason;
-        UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest.ConfirmUpdate();
+        UpdateGate.RemoteBlocker = () => ProductMan.UpdateBlockReason ?? Harvest!.UpdateBlockReason;
+        UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             var harvest = reason is not null && reason.StartsWith("Harvest", StringComparison.Ordinal);
             ProductMan.Tab.UpdateNotice = harvest ? null : reason;
-            Harvest.Tab.UpdateNotice = harvest ? reason : null;
+            Harvest!.Tab.UpdateNotice = harvest ? reason : null;
         });
         // Hub đổi cấu hình / kết nối lại (Cài đặt → Kết nối) → máy chủ video của Product Man chưa chạy thì dựng lại luôn.
         Shopee.Core.Coordination.CoordinationRuntime.Reconnected += () =>
