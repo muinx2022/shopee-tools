@@ -44,7 +44,7 @@ public static class ShopeeAccountSpecFactory
     /// đến từ Hub lưu path "C:\Users\&lt;user máy Hub&gt;\…") khiến client cố tạo profile dưới C:\Users\&lt;máy
     /// khác&gt;\ → "Access denied". Profile là riêng từng máy nên KHÔNG truyền xuyên máy. (= Search.LocalProfileDir cũ)</summary>
     private static string SharedProfileDir(ShopeeAccount a) =>
-        Path.Combine(SuitePaths.ModuleDir("shared"), "profiles", a.Id);
+        Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "profiles", a.Id);
 
     /// <summary>Thư mục profile (Edge) đã đăng nhập Shopee của tk cho Scrape — engine import session từ đây sang
     /// Brave để khỏi login form. ProfileRelativePath TRỐNG hoặc TUYỆT ĐỐI → dùng gốc profile CỤC BỘ theo Id
@@ -55,6 +55,6 @@ public static class ShopeeAccountSpecFactory
         var rel = a.ProfileRelativePath;
         if (string.IsNullOrWhiteSpace(rel) || Path.IsPathRooted(rel))
             return SharedProfileDir(a);
-        return Path.Combine(SuitePaths.ModuleDir("shared"), rel.Replace('/', Path.DirectorySeparatorChar));
+        return Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), rel.Replace('/', Path.DirectorySeparatorChar));
     }
 }

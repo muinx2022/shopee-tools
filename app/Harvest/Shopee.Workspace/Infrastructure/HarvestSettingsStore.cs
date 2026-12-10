@@ -41,7 +41,7 @@ public sealed class HarvestSheetRowRange
 public sealed class HarvestSettingsStore
 {
     private static readonly Lazy<HarvestSettingsStore> _shared =
-        new(() => new HarvestSettingsStore(Path.Combine(SuitePaths.ModuleDir("harvest"), "harvest-settings.json")));
+        new(() => new HarvestSettingsStore(Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "harvest-settings.json")));
 
     public static HarvestSettingsStore Shared => _shared.Value;
 

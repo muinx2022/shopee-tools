@@ -282,7 +282,7 @@ public sealed partial class ScrapeViewModel
             callbacks?.Changed?.Invoke(job);
 
             var runner = new ScrapeRunner(job.FilePath, "", braveExe: null, s.SourceUserData,
-                accountId: acct, useHubData: false, restWindow: settings.Rest, mode: RunnerMode.Harvest)
+                accountId: acct, restWindow: settings.Rest, mode: RunnerMode.Harvest)
             {
                 // GĐ7: extension tự đẩy Hub (app mở trang + bấm nút hộp nổi bằng chuột thật) → sink chỉ ghi done khi Hub đã nhận;
                 // outbox không nhận mục mới (worker vẫn đẩy nốt mục cũ còn trong hàng).

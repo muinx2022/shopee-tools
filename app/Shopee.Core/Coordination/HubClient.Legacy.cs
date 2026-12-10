@@ -66,25 +66,6 @@ public sealed partial class HubClient
         return (await r.Content.ReadFromJsonAsync<ResumeMineResponse>(ct))?.Requeued ?? 0;
     }
 
-    // ── Kho sản phẩm (Postgres — thay dần workbook Excel) ── (dùng _bulkHttp: payload dòng có thể vài MB qua tunnel)
-    // Lỗi theo convention GET/POST hiện có: non-2xx → HttpRequestException (kèm StatusCode → 503 pg-not-ready
-    // phân biệt được với mất kết nối StatusCode=null); timeout → TaskCanceledException. Lớp trên tự nuốt/chặn việc.
-    // Sheet có thể chứa dấu cách/ký tự Việt → Uri.EscapeDataString từng tham số.
-    public async Task<List<ProductSheetInfo>?> GetProductSheetsAsync(string acct, CancellationToken ct = default)
-        => await _bulkHttp.GetFromJsonAsync<List<ProductSheetInfo>>(
-            $"{HubRoutes.ProductsSheets}?acct={Uri.EscapeDataString(acct)}", ct);
-
-    public async Task<List<ProductLinkRow>?> GetProductLinksAsync(string acct, string sheet, int fromDense, int toDense, CancellationToken ct = default)
-        => await _bulkHttp.GetFromJsonAsync<List<ProductLinkRow>>(
-            $"{HubRoutes.ProductsLinks}?acct={Uri.EscapeDataString(acct)}&sheet={Uri.EscapeDataString(sheet)}&fromDense={fromDense}&toDense={toDense}", ct);
-
-    public async Task<ProductRewrittenResponse?> PostProductRewrittenAsync(ProductRewrittenRequest req, CancellationToken ct = default)
-    {
-        var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.ProductsRewritten, req, ct);
-        r.EnsureSuccessStatusCode();
-        return await r.Content.ReadFromJsonAsync<ProductRewrittenResponse>(ct);
-    }
-
     // ── Client báo acc Shopee lỗi/captcha ──
     public Task ReportErroredAccountAsync(AccountErrorRequest req, CancellationToken ct = default) => PostAsync(HubRoutes.AccountsErrored, req, ct);
     public async Task<List<AccountError>> ErroredAccountsAsync(CancellationToken ct = default)

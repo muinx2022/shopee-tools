@@ -151,9 +151,9 @@ public static class BraveFleet
             // Ổ chứa profile sắp đầy → hoãn mở cửa sổ mới (giữ slot) tới khi có chỗ. Thà kẹt-cảnh-báo còn hơn
             // ghi tới khi đầy 0 byte làm hỏng DB profile. FreeBytesFor < 0 = không đọc được → fail-open, chạy tiếp.
             var diskWarned = false;
-            for (var free = DiskSpaceGuard.FreeBytesFor(ManagedRoot);
+            for (var free = DiskSpaceGuard.FreeBytesFor(_harvestRoot ?? ManagedRoot);
                  free >= 0 && free < MinFreeDiskBytesToLaunch;
-                 free = DiskSpaceGuard.FreeBytesFor(ManagedRoot))
+                 free = DiskSpaceGuard.FreeBytesFor(_harvestRoot ?? ManagedRoot))
             {
                 ct.ThrowIfCancellationRequested();
                 if (!diskWarned)
@@ -422,6 +422,108 @@ public static class BraveFleet
     private static bool IsUnderRoot(string normalizedDir, string root) =>
         normalizedDir.Equals(root, StringComparison.OrdinalIgnoreCase) ||
         normalizedDir.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+
+    // ─────────────────────────── PHẠM VI RIÊNG CỦA HARVEST (tab Harvest trong ShopeeSuite) ───────────────────────────
+    // Harvest chạy CHUNG tiến trình với check đơn + Product Man. Quét/dọn của Harvest CHỈ đụng Brave có
+    // --user-data-dir dưới root profile CỦA HARVEST (WorkspaceRoot\persistent-data\harvest-profiles). Brave của check
+    // đơn (profile ngoài root này), của Product Man và Brave cá nhân KHÔNG BAO GIỜ bị chạm; ngược lại các lượt quét
+    // của check đơn (ManagedRoot / AddManagedRoot) không biết root này nên không giết Brave Harvest.
+
+    private static string? _harvestRoot;
+    private static Timer? _harvestTimer;
+    private static int _harvestBusy;
+
+    /// <summary>Root profile của Harvest (đã chuẩn hoá) hoặc null nếu chưa đặt.</summary>
+    internal static string? HarvestRoot => _harvestRoot;
+
+    /// <summary>Đặt root profile của Harvest — phải gọi trước <see cref="HarvestStartupSweep"/>/<see cref="StartHarvestMaintenance"/>.</summary>
+    public static void SetHarvestRoot(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        var nd = NormalizePath(path);
+        if (nd.Length > 0) _harvestRoot = nd;
+    }
+
+    /// <summary>Quét một lần lúc Harvest khởi động: giết Brave mồ côi dưới root Harvest (CHỈ root đó). Trả số tiến trình đã giết.</summary>
+    public static int HarvestStartupSweep() => SweepHarvest(Notice, killAll: true);
+
+    /// <summary>Vòng dọn nền riêng của Harvest (idempotent): chỉ quét mồ côi trong root Harvest — KHÔNG trim working set
+    /// (đó là việc của cả tiến trình, không phải của Harvest).</summary>
+    public static void StartHarvestMaintenance(int intervalMinutes = 4)
+    {
+        lock (_gateLock)
+        {
+            if (_harvestTimer is not null) return;
+            var period = TimeSpan.FromMinutes(Math.Clamp(intervalMinutes, 1, 30));
+            _harvestTimer = new Timer(_ =>
+            {
+                if (Interlocked.CompareExchange(ref _harvestBusy, 1, 0) != 0) return;
+                try { SweepHarvest(Notice, killAll: false); }
+                catch { }
+                finally { Interlocked.Exchange(ref _harvestBusy, 0); }
+            }, null, period, period);
+        }
+    }
+
+    public static void StopHarvestMaintenance()
+    {
+        lock (_gateLock)
+        {
+            _harvestTimer?.Dispose();
+            _harvestTimer = null;
+        }
+    }
+
+    /// <summary>Đóng mọi Brave Harvest còn sống dưới root Harvest (lúc thoát tab) — chỉ root Harvest.</summary>
+    public static int HarvestShutdownSweep() => SweepHarvest(Notice, killAll: true, ignoreSoleCheck: true);
+
+    private static int SweepHarvest(Action<string>? log, bool killAll, bool ignoreSoleCheck = false)
+    {
+        var root = _harvestRoot;
+        if (root is null) return 0;
+        // Một ShopeeHarvest.exe CŨ đang chạy = registry profile-sống của nó nằm ngoài tiến trình này → Brave của nó
+        // trông như mồ côi. Có peer thì KHÔNG quét (mutex dữ liệu thường đã chặn tình huống này từ trước).
+        if (!ShouldSweepHarvest(ignoreSoleCheck ? 0 : CountHarvestExe(), ignoreSoleCheck)) return 0;
+
+        var killed = 0;
+        var bayGio = DateTime.Now;
+        foreach (var p in PlatformServices.ProcessFinder.Enumerate(ManagedBrowsers, log))
+        {
+            var dir = BraveProcessReaper.ExtractUserDataDir(p.CommandLine);
+            if (dir is null || p.Pid <= 0) continue;
+            var nd = NormalizePath(dir);
+            if (!IsUnderRoot(nd, root)) continue;   // ngoài root Harvest → TUYỆT ĐỐI không đụng
+            DateTime? started = null;
+            try { started = Process.GetProcessById(p.Pid).StartTime; } catch { }
+            var tuoi = started is { } t ? bayGio - t : (TimeSpan?)null;
+            if (!HarvestSweepTargets(nd, root, tuoi, killAll, ActiveProfiles.Keys)) continue;
+            if (BraveProcessReaper.TryKillTree(p.Pid)) killed++;
+        }
+        if (killed > 0) log?.Invoke($"🧹 Harvest: đã dọn {killed} tiến trình Brave mồ côi.");
+        return killed;
+    }
+
+    /// <summary>Quyết định THUẦN của lượt quét Harvest: tiến trình có <c>--user-data-dir</c> = <paramref name="normalizedDir"/> có bị giết không.
+    /// Chỉ khi nằm dưới <paramref name="harvestRoot"/> VÀ là mồ côi theo <see cref="LaMoCoiCanGiet"/>; ngoài root (Brave check đơn, Product Man,
+    /// Brave cá nhân) luôn false.</summary>
+    internal static bool HarvestSweepTargets(string normalizedDir, string harvestRoot, TimeSpan? tuoi, bool killAll, IEnumerable<string> hoSoDangHoatDong) =>
+        !string.IsNullOrEmpty(harvestRoot) && IsUnderRoot(normalizedDir, harvestRoot)
+        && LaMoCoiCanGiet(normalizedDir, tuoi, killAll, [harvestRoot], [], hoSoDangHoatDong);
+
+    /// <summary>Có app Harvest CŨ (<c>ShopeeHarvest.exe</c>) đang chạy song song không → lượt quét Harvest của Suite phải bỏ qua.</summary>
+    internal static bool ShouldSweepHarvest(int soTienTrinhShopeeHarvestExe, bool ignoreSoleCheck) => ignoreSoleCheck || soTienTrinhShopeeHarvestExe == 0;
+
+    private static int CountHarvestExe()
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName("ShopeeHarvest");
+            try { return procs.Length; }
+            finally { foreach (var p in procs) p.Dispose(); }
+        }
+        catch { return 0; }
+    }
 
     // ─────────────────────────── CẤU HÌNH TRẦN CỨNG (JOB OBJECT) ───────────────────────────
 

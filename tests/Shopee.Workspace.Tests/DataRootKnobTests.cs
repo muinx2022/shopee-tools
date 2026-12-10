@@ -1,18 +1,17 @@
 namespace Shopee.Workspace.Tests;
 
 /// <summary>
-/// Chốt chặn: exe/test thuộc nhóm Workspace (Harvest, Product Man) PHẢI mang knob <c>Shopee.DataRoot=Workspace</c> trong
-/// runtimeconfig (khai ở csproj của từng project, KHÔNG ở props chung). Mất knob âm thầm = gốc dữ liệu đổi sang
-/// <c>%AppData%\ShopeeSuite</c> và dữ liệu Harvest/Product Man "biến mất".
+/// Chốt chặn (GĐ4): Harvest là tab trong ShopeeSuite nên KHÔNG mang knob <c>Shopee.DataRoot</c> — Root là ShopeeSuite, còn dữ liệu Harvest
+/// vẫn ở <c>%AppData%\ShopeeBackend\Workspace</c> qua <c>SuitePaths.WorkspaceRoot</c> (xem HarvestAccountStoreTests.DuongDanHarvest_...).
 /// </summary>
 public class DataRootKnobTests
 {
     [Fact]
-    public void GocDuLieu_LaWorkspace_KhiCoKnobTrongRuntimeConfig()
+    public void KhongCoKnob_RootLaSuite_WorkspaceRootVanLaKhoCu()
     {
-        Assert.True(Shopee.Core.Infrastructure.SuitePaths.IsWorkspaceRoot,
-            "thiếu RuntimeHostConfigurationOption Shopee.DataRoot=Workspace trong csproj của project này");
+        Assert.False(Shopee.Core.Infrastructure.SuitePaths.IsWorkspaceRoot);
+        Assert.EndsWith("ShopeeSuite", Shopee.Core.Infrastructure.SuitePaths.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith(Path.Combine("ShopeeBackend", "Workspace"),
-            Shopee.Core.Infrastructure.SuitePaths.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+            Shopee.Core.Infrastructure.SuitePaths.WorkspaceRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
     }
 }

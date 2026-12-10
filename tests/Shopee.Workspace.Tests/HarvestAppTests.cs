@@ -20,15 +20,10 @@ public sealed class HarvestAppTests
     [Fact]
     public void Initialize_RoleHarvest_ConfiguresCorrectly()
     {
-        try
-        {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
-
-            Assert.True(WorkspaceAppConfig.IsHarvest);
-            Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
-            Assert.EndsWith("/Assets/harvest-icon.ico", WorkspaceAppConfig.WindowIcon);
-        }
-        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
+        // Harvest chạy chung process với Suite: vai trò là HẰNG, không có Initialize để ai đó đặt lại.
+        Assert.Equal(WorkspaceRole.Harvest, WorkspaceAppConfig.Role);
+        Assert.True(WorkspaceAppConfig.IsHarvest);
+        Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
     }
 
     // ── Kho theo vai trò ────────────────────────────────────────────────────────────────────────────────────────
@@ -47,14 +42,8 @@ public sealed class HarvestAppTests
     [Fact]
     public void RoleStores_DocTheoVaiTroHienHanh()
     {
-        try
-        {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
-            Assert.Same(ScrapeProgressStore.Harvest, RoleStores.ScrapeProgress);
-            Assert.Same(ScrapeTargetConfigStore.Harvest, RoleStores.ScrapeTargets);
-
-        }
-        finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
+        Assert.Same(ScrapeProgressStore.Harvest, RoleStores.ScrapeProgress);
+        Assert.Same(ScrapeTargetConfigStore.Harvest, RoleStores.ScrapeTargets);
     }
 
     // ── Profile Brave tách biệt ─────────────────────────────────────────────────────────────────────────────────
@@ -246,7 +235,6 @@ public sealed class HarvestAppTests
         var dialogs = new YesDialogs();
         try
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var file = Workbook(dir, "links.xlsx",
                 ("Shop A", ["https://shopee.vn/a-i.77.1", "https://shopee.vn/b-i.77.2"]),
                 ("Shop B", ["https://shopee.vn/product/77/1", "https://shopee.vn/c-i.77.3"]));
@@ -309,7 +297,6 @@ public sealed class HarvestAppTests
         {
             Dialogs.Service = oldDialogs;
             HarvestRuntime.SetCurrentForTest(null);
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -326,7 +313,6 @@ public sealed class HarvestAppTests
         var dialogs = new YesDialogs();
         try
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var links = Enumerable.Range(1, 6).Select(i => $"https://shopee.vn/a-i.77.{i}").ToArray();   // Excel dòng 2..7
             var file = Workbook(dir, "links.xlsx", ("Shop A", links), ("Shop B", links));
             using (var wb = new ClosedXML.Excel.XLWorkbook(file))
@@ -342,8 +328,7 @@ public sealed class HarvestAppTests
 
             var settings = new HarvestSettingsStore(Path.Combine(dir, "harvest-settings.json"));
             settings.Current.WorkbookPath = file;
-            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort(),
-                suiteHubConfigPath: Path.Combine(dir, "khong-co.json"));
+            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort());
             await vm.RefreshCommand.ExecuteAsync(null);
             var (a, b, c) = (vm.Sheets[0], vm.Sheets[1], vm.Sheets[2]);
             Assert.Equal((2, 0, 6, 1, 5), (a.FromRow, a.ToRow, a.TotalLinks, a.HaveCount, a.TodoCount));   // mặc định: dòng dữ liệu đầu → hết
@@ -373,8 +358,7 @@ public sealed class HarvestAppTests
             var reopened = new HarvestSettingsStore(settings.FilePath);
             Assert.Equal((4, 6), (reopened.Current.SheetRanges[a.Key].FromRow, reopened.Current.SheetRanges[a.Key].ToRow));
             Assert.False(reopened.Current.SheetRanges.ContainsKey(b.Key));
-            var vm2 = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), reopened, hub: new FakeHubPort(),
-                suiteHubConfigPath: Path.Combine(dir, "khong-co.json"));
+            var vm2 = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), reopened, hub: new FakeHubPort());
             await vm2.RefreshCommand.ExecuteAsync(null);
             Assert.Equal((4, 6, 3), (vm2.Sheets[0].FromRow, vm2.Sheets[0].ToRow, vm2.Sheets[0].TotalLinks));
             Assert.Equal((1, 2), (vm2.Sheets[2].FromRow, vm2.Sheets[2].ToRow));
@@ -401,7 +385,6 @@ public sealed class HarvestAppTests
         {
             Dialogs.Service = oldDialogs;
             HarvestRuntime.SetCurrentForTest(null);
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -559,8 +542,7 @@ public sealed class HarvestAppTests
         var loop = Src(Path.Combine("app", "Harvest", "Shopee.Module.MultiBrave", "Engine", "HarvestRunnerLoop.cs"));
         Assert.Contains("HarvestWorkbookReader.TotalDataRowsAsync(workbookPath, sheet, ct)", loop);
         Assert.Contains("HarvestWorkbookReader.FetchLinksAsync(workbookPath, sheet, startRow, endRow, ct)", loop);
-        Assert.Contains("endRow = useHubData", loop);
-        Assert.Contains("var fetch = useHubData", loop);
+        Assert.DoesNotContain("useHubData", loop);   // kho Hub /products/* đã gỡ — chỉ còn đọc workbook
         Assert.DoesNotContain("ScrapeWorkbook.FetchLinks(", loop);
         Assert.DoesNotContain("ScrapeWorkbook.TotalDataRows(", loop);
         Assert.DoesNotContain("Thread.Sleep", Src(Path.Combine("app", "Shopee.Core", "Harvest", "HarvestWorkbookReader.cs")));
@@ -577,18 +559,11 @@ public sealed class HarvestAppTests
         {
             try
             {
-                lock (AppGate)
-                {
-                    if (System.Windows.Application.Current is null)
-                    {
-                        try { new App().InitializeComponent(); }
-                        catch (InvalidOperationException) { /* lớp test khác vừa tạo App */ }
-                    }
-                }
+                TestAppHost.EnsureApplication();
                 body();
             }
             catch (Exception ex) { error = ex; }
-            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
+           
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -621,37 +596,17 @@ public sealed class HarvestAppTests
         return texts;
     }
 
-    private static List<string> RibbonTexts(ViewModels.ShellViewModel shell)
-    {
-        var texts = new List<string>();
-        foreach (var tab in shell.Tabs)
-        {
-            texts.Add(tab.Title);
-            foreach (var g in tab.Groups)
-            {
-                texts.Add(g.Title);
-                foreach (var item in g.Items)
-                {
-                    if (item is ViewModels.RibbonScreenItem s) { texts.Add(s.Title); texts.Add(s.ToolTip ?? ""); }
-                    if (item is ViewModels.RibbonActionItem a) { texts.Add(a.Title); texts.Add(a.ToolTip ?? ""); }
-                }
-            }
-        }
-        return texts;
-    }
-
     [Fact]
-    public void ShellHarvest_BaTab_ManChinhChonFileExcel()
+    public void MainHarvest_BaTrang_ManChinhChonFileExcel()
     {
         OnSta(() =>
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
-            var shell = new ViewModels.ShellViewModel();
-            Assert.Equal(["Lấy dữ liệu", "Tài khoản & Proxy", "Cài đặt"], shell.Tabs.Select(t => t.Title));
-            Assert.NotNull(shell.Harvest);
-            Assert.Same(shell.Harvest, shell.CurrentScreen);
+            var opened = 0;
+            var main = new ViewModels.HarvestMainViewModel(openAppSettings: () => opened++);
+            Assert.Equal(["Lấy dữ liệu", "Tài khoản & Proxy", "Cài đặt"], main.Pages.Select(t => t.Title));
+            Assert.Same(main.Harvest, main.CurrentScreen);
 
-            var view = new Modules.Harvest.HarvestView { DataContext = shell.Harvest };
+            var view = new Modules.Harvest.HarvestView { DataContext = main.Harvest };
             view.Measure(new System.Windows.Size(1500, 1000));
             view.Arrange(new System.Windows.Rect(0, 0, 1500, 1000));
             view.UpdateLayout();
@@ -660,38 +615,33 @@ public sealed class HarvestAppTests
             Assert.Contains("Lấy lại nếu dữ liệu cũ hơn", texts);
             Assert.Contains("Đẩy lại mục lỗi", texts);
             Assert.Contains("Chạy / Tiếp tục", texts);
-            Assert.Contains("Cài đặt Hub", texts);
 
-            // Tab Cài đặt: MỘT màn "Cài đặt" riêng của Harvest — Kết nối Hub ở đầu, rồi Hiệu năng / Thu phóng / Kho tk / Extension;
-            // không có AI.
-            var settingsTab = shell.Tabs.Single(t => t.Title == "Cài đặt");
-            var screens = settingsTab.Groups.SelectMany(g => g.Items).OfType<ViewModels.RibbonScreenItem>().ToList();
-            var only = Assert.Single(screens);
-            Assert.Equal("Cài đặt", only.Title);
-            var settings = Assert.IsType<Modules.Harvest.HarvestSettingsViewModel>(only.ScreenVm);
-            Assert.Same(shell.HarvestSettings, settings);
-            Assert.Same(settings.Hub, shell.HarvestHub);
-            Assert.DoesNotMatch(@"\bAI\b|OpenAI|API key", only.ToolTip ?? "");
-
+            var settings = main.Settings;
+            Assert.Same(settings, main.Pages.Single(p => p.Title == "Cài đặt").Screen);
             var setView = new Modules.Harvest.HarvestSettingsView { DataContext = settings };
             setView.Measure(new System.Windows.Size(1200, 2400));
             setView.Arrange(new System.Windows.Rect(0, 0, 1200, 2400));
             setView.UpdateLayout();
             var setTexts = VisibleTexts(setView);
-            foreach (var must in new[] { "Kết nối Hub", "Lấy cấu hình từ Shopee Suite", "Kiểm tra kết nối", "Hiệu năng", "Lưu hiệu năng",
-                         "Thu phóng giao diện", "Kho tài khoản Shopee & Proxy", "Nạp lại từ DB", "Extension Shopee Harvest", "Mở thư mục" })
+            foreach (var must in new[] { "Kết nối Hub", "Kiểm tra kết nối", "Hiệu năng", "Lưu hiệu năng",
+                         "Kho tài khoản Shopee & Proxy", "Nạp lại", "Extension Shopee Harvest", "Mở thư mục" })
                 Assert.Contains(must, setTexts);
-            Assert.DoesNotContain(setTexts, s => System.Text.RegularExpressions.Regex.IsMatch(s ?? "", @"\bAI\b|OpenAI|Anthropic|Gemini|API key|Prompt"));
-            // Kết nối Hub là nhóm ĐẦU của màn (nút "Cài đặt Hub" mở màn này là thấy ngay).
+            // Thu phóng giao diện là của Suite, không còn trong Harvest; không có AI.
+            Assert.DoesNotContain("Thu phóng giao diện", setTexts);
+            Assert.DoesNotContain(setTexts, s => System.Text.RegularExpressions.Regex.IsMatch(s ?? "", @"AI|OpenAI|Anthropic|Gemini|API key|Prompt"));
             var hubTop = TopOf(setView, "Kết nối Hub");
-            Assert.All(new[] { "Hiệu năng", "Thu phóng giao diện", "Kho tài khoản Shopee & Proxy", "Extension Shopee Harvest" },
+            Assert.All(new[] { "Hiệu năng", "Kho tài khoản Shopee & Proxy", "Extension Shopee Harvest" },
                 t => Assert.True(TopOf(setView, t) > hubTop, $"{t} phải nằm dưới Kết nối Hub"));
-            SaveRender(setView, 1200, 2400, "harvest-settings.png");
 
-            // Nút "Cài đặt Hub" ở màn Lấy dữ liệu → tab Cài đặt, màn Cài đặt của Harvest.
-            shell.Harvest!.GoToHubSettingsCommand.Execute(null);
-            Assert.Same(settingsTab, shell.SelectedTab);
-            Assert.Same(settings, shell.CurrentScreen);
+            // Nút "Cài đặt Hub" ở màn Lấy dữ liệu → mở Cài đặt CỦA APP (Suite), không còn trang Hub riêng.
+            main.Harvest.GoToHubSettingsCommand.Execute(null);
+            Assert.Equal(1, opened);
+
+            // Chọn trang qua thanh điều hướng.
+            main.SelectPageCommand.Execute(main.Pages[1]);
+            Assert.Same(main.Accounts, main.CurrentScreen);
+            Assert.True(main.Pages[1].IsActive);
+            Assert.False(main.Pages[0].IsActive);
         });
     }
 
@@ -741,14 +691,12 @@ public sealed class HarvestAppTests
             settings.Current.WorkbookPath = file;
             settings.Current.RestMinSeconds = 60;
             settings.Current.RestMaxSeconds = 120;
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings,
-                hub: new FakeHubPort(), suiteHubConfigPath: Path.Combine(dir, "khong-co.json"));
+                hub: new FakeHubPort());
             await vm.RefreshCommand.ExecuteAsync(null);
             Assert.All(vm.Sheets, s => Assert.NotEqual("", s.Warning));             // ca có ghi chú dài
             OnSta(() =>
             {
-                WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
                 const double w = 1000, h = 700;
                 var view = new Modules.Harvest.HarvestView { DataContext = vm };
                 LayoutLikeWindow(view, w, h);
@@ -798,7 +746,6 @@ public sealed class HarvestAppTests
         }
         finally
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -851,14 +798,12 @@ public sealed class HarvestAppTests
             settings.Current.WorkbookPath = file;
             settings.Current.RestMinSeconds = 1200;
             settings.Current.RestMaxSeconds = 2400;
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings,
-                hub: new FakeHubPort(), suiteHubConfigPath: Path.Combine(dir, "khong-co.json"));
+                hub: new FakeHubPort());
             await vm.RefreshCommand.ExecuteAsync(null);
             Assert.Equal(12, vm.Sheets.Count);
             OnSta(() =>
             {
-                WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
                 var outDir = Environment.GetEnvironmentVariable("HARVEST_RENDER_DIR");
                 foreach (var (widthPx, dpi) in new[] { (1100, 96.0), (1100, 120.0), (1900, 96.0), (1900, 120.0) })
                 {
@@ -908,7 +853,6 @@ public sealed class HarvestAppTests
         }
         finally
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -930,26 +874,9 @@ public sealed class HarvestAppTests
 
     private sealed class FakeHubPort : Modules.Harvest.IHarvestHubPort
     {
-        public Shopee.Core.Coordination.HubClientConfig Saved { get; private set; } = new();
-        public int Reconnects { get; private set; }
-        public int Saves { get; private set; }
-        public bool FailSave { get; set; }
-        public bool ConnectOnReconnect { get; set; } = true;
-        public string ConfigPath => @"C:\gia\harvest\hub-client.json";
-        public Shopee.Core.Coordination.HubClientConfig Current => Saved.Clone();
-        public bool Save(Shopee.Core.Coordination.HubClientConfig config)
-        {
-            Saves++;
-            if (FailSave) return false;
-            Saved = config.Clone();
-            return true;
-        }
-        public bool Reconnect()
-        {
-            Reconnects++;
-            Connected = ConnectOnReconnect && Saved.IsConfigured && !string.IsNullOrWhiteSpace(Saved.ApiToken);
-            return Connected;
-        }
+        public Shopee.Core.Coordination.HubClientConfig Config { get; set; } = new();
+        public string ConfigPath => @"C:\gia\ShopeeSuite\hub-client.json";
+        public Shopee.Core.Coordination.HubClientConfig Current => Config.Clone();
         public bool Connected { get; set; }
         public string MachineId => "may-test";
     }
@@ -984,8 +911,7 @@ public sealed class HarvestAppTests
                 ("C", ["https://shopee.vn/a-i.1.3"]));
             var settings = new HarvestSettingsStore(Path.Combine(dir, "harvest-settings.json"));
             settings.Current.WorkbookPath = file;
-            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort(),
-                suiteHubConfigPath: Path.Combine(dir, "khong-co.json"));
+            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort());
             await vm.RefreshCommand.ExecuteAsync(null);
             var changed = new List<string?>();
             vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
@@ -1003,171 +929,6 @@ public sealed class HarvestAppTests
             Assert.Equal(3, new HarvestSettingsStore(settings.FilePath).Current.UncheckedSheetKeys.Count);   // nhớ qua lần mở sau
             vm.AllSheetsChecked = true;
             Assert.Empty(new HarvestSettingsStore(settings.FilePath).Current.UncheckedSheetKeys);
-        }
-        finally { try { Directory.Delete(dir, true); } catch { } }
-    }
-
-    [Fact]
-    public async Task HubHarvest_LuuNapLai_NoiLaiNgay_TuKiemTra_TokenKhongHienLai()
-    {
-        var port = new FakeHubPort();
-        var http = HubGia();
-        var hub = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: KhongCo(), checkHandler: http);
-        Assert.False(hub.IsConnected);
-        Assert.StartsWith("Chưa nối Hub", hub.Status);
-        Assert.Contains(@"harvest\hub-client.json", hub.ConfigNote);                 // nói rõ file RIÊNG của Harvest
-        var saved = new List<Modules.Harvest.HarvestHubSaveResult>();
-        hub.Saved += saved.Add;
-
-        hub.BaseUrl = "https://hub.test/ ";
-        hub.Token = "bi-mat-123";
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(("https://hub.test", "bi-mat-123", true), (port.Saved.BaseUrl, port.Saved.ApiToken, port.Saved.Enabled));
-        Assert.Equal(1, port.Reconnects);                                            // nối lại ngay, không mở lại app
-        Assert.True(hub.IsConnected);
-        Assert.True(hub.StatusOk);                                                   // N1: tự kiểm tra sau Lưu, token đúng → xanh
-        Assert.Equal("Kết nối Hub tốt (token đúng).", hub.CheckResult);
-        Assert.True(Assert.Single(saved).Ok);
-        Assert.Equal("", hub.Token);                                                 // token đã lưu không hiện lại
-        Assert.DoesNotContain("bi-mat-123", hub.Status + hub.TokenNote + hub.CheckResult);
-
-        // Mở lại màn: URL từ cấu hình đã lưu, token ẩn; Lưu lại CÙNG URL không gõ token → giữ token cũ.
-        var again = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: KhongCo(), checkHandler: http);
-        Assert.Equal(("https://hub.test", ""), (again.BaseUrl, again.Token));
-        Assert.Contains("để trống nếu giữ nguyên", again.TokenNote);
-        await again.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(("https://hub.test", "bi-mat-123"), (port.Saved.BaseUrl, port.Saved.ApiToken));
-        Assert.Equal("", again.UrlWarning);
-        Assert.Contains("https://hub.test", again.PermissionNote);                   // khác Hub mặc định → nhắc cấp quyền ext
-    }
-
-    /// <summary>V1: đổi sang URL khác URL đã lưu → KHÔNG tự gửi token cũ (Lưu đòi nhập lại; Kiểm tra chỉ gọi /health).</summary>
-    [Fact]
-    public async Task HubHarvest_DoiUrl_KhongGuiTokenCu_BatNhapLai()
-    {
-        var port = new FakeHubPort();
-        port.Save(new Shopee.Core.Coordination.HubClientConfig { Enabled = true, BaseUrl = "https://hub.test", ApiToken = "bi-mat-123" });
-        var http = HubGia();
-        var hub = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: KhongCo(), checkHandler: http);
-        hub.BaseUrl = "https://hub-la.test";
-        Assert.Contains("nhập token cho Hub này", hub.TokenNote);
-        await hub.CheckCommand.ExecuteAsync(null);
-        Assert.Empty(http.TokensSent);                                               // không gửi token cũ sang Hub khác
-        Assert.Contains("chưa có token", hub.CheckResult);
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal("https://hub.test", port.Saved.BaseUrl);                        // không lưu
-        Assert.Contains("Chưa có token cho URL này", hub.Status);
-        Assert.False(hub.StatusOk);
-
-        hub.Token = "token-moi";
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(("https://hub-la.test", "token-moi"), (port.Saved.BaseUrl, port.Saved.ApiToken));
-    }
-
-    /// <summary>V1: luật URL chung với extension — chỉ https, hoặc http tới localhost / 127.0.0.1. http ra ngoài máy: cảnh báo rõ,
-    /// không lưu, Kiểm tra KHÔNG gửi token. Hub mặc định / localhost: không cần nhắc cấp quyền extension.</summary>
-    [Fact]
-    public async Task HubHarvest_UrlHttpRaNgoai_CanhBao_KhongGuiToken_KhongLuu()
-    {
-        var port = new FakeHubPort();
-        var http = HubGia("bi-mat-123");
-        var hub = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: KhongCo(), checkHandler: http);
-        hub.BaseUrl = "http://192.168.1.5:8088";
-        hub.Token = "bi-mat-123";
-        Assert.Contains("http ra ngoài máy", hub.UrlWarning);
-        await hub.CheckCommand.ExecuteAsync(null);
-        Assert.Empty(http.TokensSent);
-        Assert.Contains("KHÔNG gửi token", hub.CheckResult);
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(0, port.Saves);
-        Assert.Contains("http ra ngoài máy", hub.Status);
-
-        hub.BaseUrl = "http://localhost:8088";
-        Assert.Equal(("", ""), (hub.UrlWarning, hub.PermissionNote));
-        hub.BaseUrl = Shopee.Core.Coordination.HubDefaults.BaseUrl + "/duong/dan?x=1";
-        Assert.Equal(("", ""), (hub.UrlWarning, hub.PermissionNote));
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(Shopee.Core.Coordination.HubDefaults.BaseUrl, port.Saved.BaseUrl);   // chuẩn hoá về gốc như extension
-
-        Assert.True(HarvestHubUrl.TryNormalize("https://Hub.Test:8443/api/", out var o, out _, out _));
-        Assert.Equal("https://hub.test:8443", o);
-        Assert.False(HarvestHubUrl.TryNormalize("http://10.0.0.2", out _, out _, out var outside));
-        Assert.True(outside);
-        Assert.False(HarvestHubUrl.TryNormalize("ftp://hub.test", out _, out _, out outside));
-        Assert.False(outside);
-        Assert.True(HarvestHubUrl.TryNormalize("http://127.0.0.1:8088", out _, out _, out _));
-    }
-
-    /// <summary>V4 + N1: lưu hỏng → báo lỗi, không nối lại, không "Đã nối"; token sai → báo rõ, không xanh, màn chính không báo "đã nối".</summary>
-    [Fact]
-    public async Task HubHarvest_LuuHong_TokenSai_BaoRo_KhongXanh()
-    {
-        var port = new FakeHubPort { FailSave = true };
-        var hub = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: KhongCo(), checkHandler: HubGia("token-dung"));
-        var results = new List<Modules.Harvest.HarvestHubSaveResult>();
-        hub.Saved += results.Add;
-        hub.BaseUrl = "https://hub.test";
-        hub.Token = "token-sai";
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Contains("Không lưu được cấu hình Hub", hub.Status);
-        Assert.DoesNotContain("Đã", hub.Status);
-        Assert.Equal(0, port.Reconnects);
-        Assert.False(hub.StatusOk);
-        Assert.False(Assert.Single(results).Ok);
-
-        port.FailSave = false;
-        await hub.SaveCommand.ExecuteAsync(null);
-        Assert.Equal(1, port.Reconnects);
-        Assert.False(hub.StatusOk);                                                  // token sai → không xanh
-        Assert.Contains("token sai", hub.Status);
-        Assert.DoesNotContain("token-sai", hub.Status + hub.CheckResult);
-
-        var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(),
-            new HarvestSettingsStore(Path.Combine(Path.GetTempPath(), "hs-" + Guid.NewGuid().ToString("N") + ".json")),
-            hub: port, suiteHubConfigPath: KhongCo());
-        Assert.True(vm.IsHubConnected);                                              // client có (chưa biết kết quả kiểm tra)
-        vm.OnHubSaved(results[^1]);
-        Assert.False(vm.IsHubConnected);
-        Assert.Contains("Hub chưa dùng được", vm.HubStatus);
-        Assert.Contains("token sai", vm.HubStatus);
-    }
-
-    [Fact]
-    public async Task HubHarvest_LayTuShopeeSuite_ChiKhiBam_BaCauBao_LuuMoiDung()
-    {
-        var dir = NewTempDir();
-        try
-        {
-            var suite = Path.Combine(dir, "hub-client.json");
-            var port = new FakeHubPort();
-            var hub = new Modules.Harvest.HarvestHubViewModel(port, suiteConfigPath: suite, checkHandler: HubGia("tok-suite"));
-            hub.ImportFromSuiteCommand.Execute(null);                                // N3: thiếu file
-            Assert.Contains("Không thấy file cấu hình Hub của Shopee Suite", hub.Status);
-            File.WriteAllText(suite, "{ hong");
-            hub.ImportFromSuiteCommand.Execute(null);                                // N3: file hỏng
-            Assert.Contains("bị hỏng", hub.Status);
-            File.WriteAllText(suite, "{\"Enabled\":true,\"BaseUrl\":\"https://api.suite.test/\",\"ApiToken\":\"\"}");
-            hub.ImportFromSuiteCommand.Execute(null);                                // N3: thiếu token
-            Assert.Contains("không có token", hub.Status);
-            Assert.False(port.Saved.IsConfigured);
-
-            File.WriteAllText(suite, "{\"Enabled\":true,\"BaseUrl\":\"https://api.suite.test/\",\"ApiToken\":\"tok-suite\"}");
-            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), new HarvestSettingsStore(Path.Combine(dir, "s.json")),
-                hub: port, suiteHubConfigPath: suite);
-            Assert.False(vm.IsHubConnected);
-            Assert.Contains("Lấy cấu hình từ Shopee Suite", vm.HubStatus);           // chỉ GỢI Ý, không tự đọc file của Suite
-            Assert.Equal(0, port.Reconnects);
-            Assert.False(port.Saved.IsConfigured);
-
-            hub.ImportFromSuiteCommand.Execute(null);
-            Assert.Equal("https://api.suite.test", hub.BaseUrl);
-            Assert.Equal("", hub.Token);                                             // token Suite giữ ẩn
-            Assert.False(port.Saved.IsConfigured);                                   // chưa Lưu thì chưa ghi gì
-            await hub.SaveCommand.ExecuteAsync(null);
-            Assert.Equal(("https://api.suite.test", "tok-suite"), (port.Saved.BaseUrl, port.Saved.ApiToken));
-            vm.OnHubSaved(new Modules.Harvest.HarvestHubSaveResult(true, "ok"));
-            Assert.True(vm.IsHubConnected);
-            Assert.Equal("Đã nối Hub: https://api.suite.test", vm.HubStatus);
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
@@ -1190,11 +951,10 @@ public sealed class HarvestAppTests
             HarvestRuntime.SetCurrentForTest(rt);
             var settings = new HarvestSettingsStore(Path.Combine(dir, "s.json"));
             settings.Current.WorkbookPath = file;
-            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort { Connected = true },
-                suiteHubConfigPath: KhongCo());
+            var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(), settings, hub: new FakeHubPort { Connected = true });
             await vm.RefreshCommand.ExecuteAsync(null);
             var before = Volatile.Read(ref asked);
-            vm.OnHubSaved(new Modules.Harvest.HarvestHubSaveResult(true, "ok"));
+            vm.OnHubChanged();
             for (var i = 0; i < 100 && (Volatile.Read(ref asked) == before || vm.IsScanning); i++) await Task.Delay(50);
             Assert.True(Volatile.Read(ref asked) > before, "lưu Hub xong phải quét lại file");
             Assert.Equal((1, 1), (vm.Sheets[0].HaveCount, vm.Sheets[0].TodoCount));
@@ -1212,7 +972,7 @@ public sealed class HarvestAppTests
     {
         var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(),
             new HarvestSettingsStore(Path.Combine(Path.GetTempPath(), "hs-" + Guid.NewGuid().ToString("N") + ".json")),
-            hub: new FakeHubPort(), suiteHubConfigPath: KhongCo());
+            hub: new FakeHubPort());
         Assert.Equal("Ảnh trên máy: đã lưu 0 SP (0 ảnh) · video: đã lưu 0", vm.MediaLine);
         Assert.Equal("", vm.MediaLowDisk);
 
@@ -1232,10 +992,10 @@ public sealed class HarvestAppTests
     {
         var vm = new Modules.Harvest.HarvestViewModel(new Modules.Scrape.ScrapeViewModel(),
             new HarvestSettingsStore(Path.Combine(Path.GetTempPath(), "hs-" + Guid.NewGuid().ToString("N") + ".json")),
-            hub: new FakeHubPort(), suiteHubConfigPath: KhongCo());
+            hub: new FakeHubPort());
         Assert.False(vm.IsHubConnected);
         Assert.StartsWith("Chưa nối Hub", vm.HubStatus);
-        Assert.Contains("Cài đặt → Kết nối Hub", vm.HubStatus);
+        Assert.Contains("Cài đặt của app", vm.HubStatus);
         var opened = 0;
         vm.OpenHubSettings = () => opened++;
         vm.GoToHubSettingsCommand.Execute(null);
@@ -1255,24 +1015,6 @@ public sealed class HarvestAppTests
         var down = new FakeHttp(_ => throw new HttpRequestException("No such host"));
         Assert.False((await Modules.Harvest.HarvestHubCheck.CheckAsync("https://hub.test", "x", down)).Ok);
         Assert.False((await Modules.Harvest.HarvestHubCheck.CheckAsync("abc", "x", ok)).Ok);
-    }
-
-    /// <summary>V2: Harvest dùng kho cấu hình Hub RIÊNG (harvest\hub-client.json), gán cho CoordinationRuntime trước init; app chỉ-client.</summary>
-    [Fact]
-    public void NoiDay_HarvestChiDungClientHub_KhoCauHinhRieng()
-    {
-        var app = Src(Path.Combine("app", "Harvest", "Shopee.Workspace", "App.xaml.cs"));
-        var harvestStart = Between(app, "// Chặn bản thứ hai", "// Kiểm tra Brave");
-        Assert.Contains("CoordinationRuntime.ClientOnly = true;", harvestStart);
-        Assert.Contains("CoordinationRuntime.ClientStore = Modules.Harvest.HarvestHubPort.Store;", harvestStart);
-        Assert.True(app.IndexOf("CoordinationRuntime.ClientStore = ", StringComparison.Ordinal)
-                    < app.IndexOf("CoordinationRuntime.InitForCurrentMode();", StringComparison.Ordinal));
-        var rt = Src(Path.Combine("app", "Shopee.Core", "Coordination", "CoordinationRuntime.cs"));
-        Assert.Contains("InitClientOnlyFromConfig();", Between(rt, "public static void Init()", "if (!ClientOnly) InitOrdersSlot();"));   // ClientOnly: chỉ dựng client, bỏ suất đơn hàng
-        Assert.Equal(Path.Combine(Shopee.Core.Infrastructure.SuitePaths.ModuleDir("harvest"), "hub-client.json"),
-            Modules.Harvest.HarvestHubPort.Store.FilePath);
-        Assert.NotEqual(Shopee.Core.Infrastructure.SuitePaths.RootFile("hub-client.json"), Modules.Harvest.HarvestHubPort.Store.FilePath);
-        Assert.Equal(Modules.Harvest.HarvestHubPort.Store.FilePath, Modules.Harvest.HarvestHubPort.Instance.ConfigPath);
     }
 
     // ── Bộ đếm tổng kết cuối khối qua watchdog mở lại ─────────────────────────────────────────────────────────

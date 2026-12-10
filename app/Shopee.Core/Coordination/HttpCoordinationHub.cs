@@ -18,7 +18,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
     private readonly Timer _poller;
     private volatile FleetSnapshot _fleet = new();
     private int _foldedLedger;   // 0 = chưa fold ledger→tiến độ local; chỉ fold 1 lần khi Hub LẦN ĐẦU liên lạc được
-    private int _flushedJournal;  // 0 = chưa flush journal rewrite tồn đọng; chỉ thử 1 lần khi Hub LẦN ĐẦU liên lạc được
 
     /// <summary>Tên hiển thị máy này, đọc LIVE → đổi tên trong Settings có hiệu lực ngay lượt gửi kế tiếp.</summary>
     private static string Host => MachineIdentity.Shared.DisplayName;
@@ -71,9 +70,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
             // kịp lắng nghe). Poller 12s tự chạy ở tick thành công đầu tiên.
             // Fold ledger 1 LẦN (resume xuyên máy); auto-pull cấu hình/cookie/AI thì chạy ĐỊNH KỲ (xem dưới).
             if (Interlocked.Exchange(ref _foldedLedger, 1) == 0) _ = SyncIntoProgressAsync();
-            // Flush 1 LẦN các kết quả rewrite AI ghi write-ahead mà lượt trước mất mạng/503 chưa đẩy được (chống
-            // mất tiền AI). Server idempotent nên vô hại nếu trùng. Nền, nuốt lỗi (lần mở app sau bù).
-            if (Interlocked.Exchange(ref _flushedJournal, 1) == 0) _ = TryFlushJournalAsync();
             try { Changed?.Invoke(); } catch { }
             // Hub đẩy lệnh update xuống? Bắn hook (handler tự dedup + chạy nền). ĐẶT CUỐI + bọc try/catch để KHÔNG
             // chặn phần điều phối ở trên — mọi thứ khác vẫn chạy dù handler lỗi.
@@ -82,18 +78,6 @@ public sealed class HttpCoordinationHub : ICoordinationHub, IUpdateAckSink, IDis
                 try { UpdateRequested?.Invoke(this, reqAt); } catch { }
         }
         catch { /* offline: giữ snapshot cũ, không ném */ }
-    }
-
-    /// <summary>Đẩy các kết quả rewrite AI tồn đọng (write-ahead journal) lên Hub — chạy 1 lần khi vừa kết nối
-    /// được Hub. Best-effort: nuốt lỗi (mất mạng giữa chừng → lần mở app sau flush tiếp; journal bền qua restart).</summary>
-    private async Task TryFlushJournalAsync()
-    {
-        try
-        {
-            var n = await PendingRewriteJournal.TryFlushAsync(_client);
-            if (n > 0) DiagLog?.Invoke($"↻ đã đẩy {n} tên-sửa (rewrite) tồn đọng lên Hub");
-        }
-        catch { }
     }
 
     /// <summary>Bắn NGAY 1 heartbeat (kèm MaxBrave hiện tại) — gọi khi user đổi cấu hình hiệu năng để Hub thấy

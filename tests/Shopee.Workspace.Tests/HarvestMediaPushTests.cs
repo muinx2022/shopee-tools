@@ -36,7 +36,6 @@ public sealed partial class HarvestMediaPushTests : IDisposable
     {
         Dialogs.Service = _oldDialogs;
         HarvestRuntime.SetCurrentForTest(null);
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
         try { Directory.Delete(_dir, true); } catch { }
     }
 
@@ -734,7 +733,6 @@ public sealed partial class HarvestMediaPushTests : IDisposable
     {
         var dialogs = new FakeDialogs();
         Dialogs.Service = dialogs;
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
         var file = Path.Combine(_dir, "links.xlsx");
         using (var wb = new ClosedXML.Excel.XLWorkbook())
         {
@@ -770,7 +768,6 @@ public sealed partial class HarvestMediaPushTests : IDisposable
         await vm.PushMediaCommand.ExecuteAsync(null);
         Assert.Contains("Kiểm lại cả SP đã đẩy", dialogs.Asked[0]);
         Assert.Contains("SP kiểm lại", dialogs.Asked[0]);
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
     }
 
     [Fact]
@@ -847,7 +844,6 @@ public sealed partial class HarvestMediaPushTests : IDisposable
         var port = new FakePort();
         OnSta(() =>
         {
-            WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
             var vm = NewVm(NewRuntime(port));
             var view = new HarvestView { DataContext = vm };
             view.Measure(new System.Windows.Size(1300, 900));
@@ -893,18 +889,11 @@ public sealed partial class HarvestMediaPushTests : IDisposable
         {
             try
             {
-                lock (AppGate)
-                {
-                    if (System.Windows.Application.Current is null)
-                    {
-                        try { new App().InitializeComponent(); }
-                        catch (InvalidOperationException) { /* lớp test khác vừa tạo App */ }
-                    }
-                }
+                TestAppHost.EnsureApplication();
                 body();
             }
             catch (Exception ex) { error = ex; }
-            finally { WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest); }
+           
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();

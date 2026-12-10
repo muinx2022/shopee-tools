@@ -37,14 +37,7 @@ public sealed class InstanceConfig
     /// workbook khác nhau — thay cho biến static dùng chung).</summary>
     public string WorkbookPath { get; set; } = "";
 
-    /// <summary>Tk lấy link scrape từ kho Hub (Postgres) thay vì <see cref="WorkbookPath"/>. Bật →
-    /// LauncherRunnerLoop nạp link/tổng-dòng qua HubClient theo <see cref="HubAccountId"/>. RIÊNG-MÁY: chỉ mang
-    /// từ ScrapeRunner sang engine trong 1 lượt chạy (không persist — không đưa vào chữ ký sync).</summary>
-    public bool UseHubData { get; set; }
-
-    /// <summary>Id tk dùng KHOÁ kho Hub khi <see cref="UseHubData"/> bật (tham số acct của
-    /// /products/*). TÁCH khỏi <see cref="AccountId"/> (vốn là khoá auto-login app cũ trong scrape) để
-    /// KHÔNG chạm luồng đăng nhập hiện có — cờ này chỉ đổi NGUỒN DỮ LIỆU link.</summary>
+    /// <summary>Khoá tài khoản/job của lượt chạy (đi cùng SP lỗi/đẩy Hub). TÁCH khỏi <see cref="AccountId"/> (khoá auto-login).</summary>
     public string HubAccountId { get; set; } = "";
 
     /// <summary>Chế độ của lượt chạy (Scrape = hành vi cũ). RIÊNG-LƯỢT-CHẠY: ScrapeRunner đặt khi dựng config, KHÔNG

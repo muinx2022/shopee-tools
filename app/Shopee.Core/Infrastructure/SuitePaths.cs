@@ -47,12 +47,12 @@ public static class SuitePaths
     }
 
     /// <summary>
-    /// %AppData%\ShopeeBackend\Data\shopee_data.db — DB chung với ShopeeBackend.
-    /// KHÔNG theo data-dir.txt vì đây là DB của app khác; đường dẫn này luôn cố định.
+    /// %AppData%\ShopeeBackend\Data\shopee_data.db — DB của app ShopeeBackend cũ. Harvest CHỈ ĐỌC file này MỘT LẦN để nhập tài khoản + proxy
+    /// vào kho riêng (<c>harvest\accounts.json</c>, xem <c>HarvestAccountRepo</c>); không bao giờ ghi. Theo <c>data-dir.txt</c> khi có (test cách ly →
+    /// trỏ vào thư mục test, không đụng DB thật của máy); bình thường cố định ở %AppData%.
     /// </summary>
     public static string ShopeeBackendDbPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "ShopeeBackend", "Data", "shopee_data.db");
+        ResolveAppDataBase(), "ShopeeBackend", "Data", "shopee_data.db");
 
     /// <summary>
     /// true khi <see cref="Root"/> đã bị <c>data-dir.txt</c> chuyển sang thư mục khác (test, bản chạy cách ly).

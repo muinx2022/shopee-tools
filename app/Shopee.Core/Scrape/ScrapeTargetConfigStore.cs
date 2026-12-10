@@ -44,7 +44,7 @@ public sealed class ScrapeTargetConfigStore
 
     private ScrapeTargetConfigStore(string fileName)
     {
-        FilePath = Path.Combine(SuitePaths.ModuleDir("shared"), fileName);
+        FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), fileName);
         Load();
     }
 

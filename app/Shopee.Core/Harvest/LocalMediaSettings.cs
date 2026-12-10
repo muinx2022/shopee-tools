@@ -47,7 +47,7 @@ public sealed class LocalMediaSettingsStore
     private static readonly Lazy<LocalMediaSettingsStore> SharedLazy = new(() => new LocalMediaSettingsStore());
     public static LocalMediaSettingsStore Shared => SharedLazy.Value;
 
-    public static string DefaultPath() => Path.Combine(SuitePaths.ModuleDir("shared"), "local-media.json");
+    public static string DefaultPath() => Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "local-media.json");
 
     private readonly object _lock = new();
 

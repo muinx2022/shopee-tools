@@ -1,3 +1,4 @@
+using System.IO;
 using Shopee.Workspace.Infrastructure;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -17,8 +18,6 @@ namespace Shopee.Workspace.Modules.Settings;
 public sealed partial class LocalSettingsViewModel : ObservableObject
 {
     // ---- Hiệu năng ----
-    /// <summary>Thu phóng giao diện hiện tại (%).</summary>
-    public string ZoomText => UiZoom.PercentText;
     public int CpuCoresMax => BraveFleet.CpuCores;
     public int RamGbMax => BraveFleet.TotalRamGb;
     public string MachineInfo => $"Máy: CPU {BraveFleet.CpuCores} nhân · RAM {BraveFleet.TotalRamGb} GB";
@@ -30,13 +29,6 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
 
     partial void OnUsableCpuChanged(int value) => OnPropertyChanged(nameof(ComputedMaxInfo));
     partial void OnUsableRamGbChanged(int value) => OnPropertyChanged(nameof(ComputedMaxInfo));
-
-    [RelayCommand]
-    private void ZoomIn() => UiZoom.Step(1);
-    [RelayCommand]
-    private void ZoomOut() => UiZoom.Step(-1);
-    [RelayCommand]
-    private void ZoomReset() => UiZoom.Reset();
 
     [RelayCommand]
     private void SavePerformance()
@@ -83,7 +75,6 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
         _nameRewritePrompt = cfg.NameRewritePrompt;
         _descriptionPrompt = cfg.DescriptionPrompt;
 
-        UiZoom.Changed += () => OnPropertyChanged(nameof(ZoomText));
         RefreshStoreStatus();
     }
 
@@ -106,12 +97,12 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
     }
 
     // ---- Kho tài khoản ----
-    /// <summary>Đường dẫn DB ShopeeBackend dùng chung (chỉ đọc).</summary>
+    /// <summary>File kho tài khoản + proxy của Harvest (chỉ hiển thị).</summary>
     public bool ShowShopeeAccountPoolSettings => true;
-    public string ShopeeDbPath => SuitePaths.ShopeeBackendDbPath;
+    public string ShopeeDbPath => Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "accounts.json");
 
     [ObservableProperty] private string _storeStatus = "";
-    public string? LockStatus => AccountStore.Shared.ReadOnlyReason;
+    public string? LockStatus => AccountStore.Shared.LoadError;
 
     public void RefreshStoreStatus()
     {

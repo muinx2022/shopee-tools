@@ -14,7 +14,7 @@ public sealed class VideoNotFoundStore
     private static readonly Lazy<VideoNotFoundStore> _shared = new(() => new VideoNotFoundStore());
     public static VideoNotFoundStore Shared => _shared.Value;
 
-    private static readonly string FilePath = Path.Combine(SuitePaths.ModuleDir("shared"), "videos-not-on-hub.json");
+    private static readonly string FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "videos-not-on-hub.json");
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private static readonly TimeSpan Ttl = TimeSpan.FromHours(24);
 

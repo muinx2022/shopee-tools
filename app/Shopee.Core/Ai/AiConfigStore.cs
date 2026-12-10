@@ -9,7 +9,7 @@ public sealed class AiConfigStore
     private static readonly Lazy<AiConfigStore> _shared = new(() => new AiConfigStore());
     public static AiConfigStore Shared => _shared.Value;
 
-    private static readonly string FilePath = Path.Combine(SuitePaths.ModuleDir("shared"), "ai.json");
+    private static readonly string FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "ai.json");
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
     private readonly object _lock = new();

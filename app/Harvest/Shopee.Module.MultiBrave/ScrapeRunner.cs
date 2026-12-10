@@ -41,7 +41,6 @@ public sealed class ScrapeRunner
     private readonly string _sourceUserData;
     private readonly string _workbookPath;
     private readonly string _hubAccountId;
-    private readonly bool _useHubData;
     // Khoảng nghỉ giữa 2 link (giây) của CẢ lượt chạy — cấu hình máy hoặc tham số Hub giao; mang xuống engine
     // qua InstanceConfig. null lúc dựng → Default (120–240s) = hành vi cũ.
     private readonly Shopee.Core.Scrape.ScrapeRestWindow _restWindow;
@@ -79,22 +78,21 @@ public sealed class ScrapeRunner
     public HarvestRunOptions? Harvest { get; set; }
 
     public ScrapeRunner(string workbookPath, string videoOutputDir, string? braveExe = null, string sourceUserData = "",
-        string accountId = "", bool useHubData = false, Shopee.Core.Scrape.ScrapeRestWindow? restWindow = null,
+        string accountId = "", Shopee.Core.Scrape.ScrapeRestWindow? restWindow = null,
         RunnerMode mode = RunnerMode.Harvest)
     {
         // Phần tra cứu extension tĩnh của engine (thư mục nạp, probe, đọc tiến độ) theo chế độ PROCESS — runner khác
         // chế độ process sẽ nạp nhầm extension. Chặn sớm thay vì chạy sai.
         if (mode != MultiBraveRuntime.Mode)
             throw new InvalidOperationException(
-                $"ScrapeRunner chế độ {mode} nhưng process đang ở chế độ {MultiBraveRuntime.Mode} — gọi MultiBraveRuntime.SetMode trước.");
+                $"ScrapeRunner chế độ {mode} nhưng process đang ở chế độ {MultiBraveRuntime.Mode} — chế độ process chỉ có Harvest.");
         _mode = mode;
         _restWindow = restWindow ?? Shopee.Core.Scrape.ScrapeRestWindow.Default;
         // Workbook giữ PER-INSTANCE (mang qua InstanceConfig) để chạy song song nhiều app cũ mỗi
         // workbook khác nhau. VideoOutputDir dùng chung mọi app cũ nên vẫn để static.
         _workbookPath = workbookPath;
-        // Hub-mode: link/tổng-dòng đọc từ kho Hub theo accountId (thay workbook). Mang qua InstanceConfig.
+        // Khoá tài khoản/job của lượt chạy (mang qua InstanceConfig).
         _hubAccountId = accountId ?? "";
-        _useHubData = useHubData;
         if (!string.IsNullOrWhiteSpace(videoOutputDir)) ScrapeNativeSettings.VideoOutputDir = videoOutputDir;
         _braveExe = braveExe ?? BrowserLauncher.Detect(BrowserKind.Brave)
             ?? throw new FileNotFoundException("Không tìm thấy brave.exe. Hãy cài Brave Browser.");
@@ -355,8 +353,7 @@ public sealed class ScrapeRunner
         BraveInstanceSession? session = null;
         var cfg = BuildConfig(spec, from, to);
         cfg.WorkbookPath = _workbookPath;
-        cfg.UseHubData = _useHubData;   // hub-mode: đọc link/tổng-dòng từ kho Hub thay vì workbook
-        cfg.HubAccountId = _hubAccountId;   // khoá kho Hub theo tài khoản
+        cfg.HubAccountId = _hubAccountId;
         var port = ScrapePorts.Shared.Allocate();
         var windowSlotHeld = false;
         // Sổ dòng bỏ qua ĐÃ báo ra ngoài của chunk này (cfg mới toanh mỗi chunk nên không lẫn chunk khác).

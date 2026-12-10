@@ -3,39 +3,34 @@ using Shopee.Core.Infrastructure;
 namespace Shopee.Core.Accounts;
 
 /// <summary>
-/// Kho tài khoản Shopee dùng chung cho toàn Workspace. Nguồn: DB chung ShopeeBackend (bảng Accounts)
-/// + overlay riêng của app này (%Root%\shared\accounts-overlay.json).
-/// API công khai giữ nguyên so với bản gốc (Accounts, Find, Add, Remove, ReplaceAll, Save, Changed).
-/// Thêm: Reload(), ReadOnlyReason.
+/// Kho tài khoản Shopee của Harvest: file RIÊNG <c>&lt;WorkspaceRoot&gt;\harvest\accounts.json</c> (xem <see cref="HarvestAccountRepo"/>;
+/// lần đầu tự nhập MỘT LẦN từ DB ShopeeBackend cũ nếu có). Sửa thẳng ở màn Tài khoản &amp; Proxy.
+/// API công khai: Accounts, Find, Add, Remove, ReplaceAll, Reload, Save, SaveOverlayOnly, Changed.
 /// </summary>
 public sealed class AccountStore
 {
-    private static readonly Lazy<AccountStore> _shared = new(() => new AccountStore());
+    private static readonly Lazy<AccountStore> _shared = new(() => new AccountStore(HarvestAccountRepo.Shared));
     public static AccountStore Shared => _shared.Value;
 
-    private readonly ShopeeBackendDbRepo _repo;
+    private readonly HarvestAccountRepo _repo;
     private readonly object _lock = new();
     private readonly List<ShopeeAccount> _accounts = [];
-    private List<DbAccountRow> _baseline = [];
-    private bool _loadFailed;
 
     /// <summary>Phát khi danh sách thay đổi (thêm/xóa/lưu/nạp lại) để các ViewModel khác làm mới.</summary>
     public event Action? Changed;
 
-    /// <summary>
-    /// Lý do khoá ghi (null = ghi được). Khi không null: Add/Remove/ReplaceAll/Save trả false,
-    /// nhưng overlay (LastUsedTick, Disabled, CaptchaUrl…) vẫn ghi được.
-    /// </summary>
-    public string? ReadOnlyReason => _repo.ReadOnlyReason;
+    /// <summary>Lỗi nạp file (null = ổn). Có lỗi thì mọi thao tác ghi trả false, KHÔNG ghi đè file hỏng.</summary>
+    public string? LoadError => _repo.LoadError;
 
-    private AccountStore() : this(null, null, null) { }
-
-    /// <summary>Constructor dành cho test (inject đường dẫn DB, overlay, hàm kiểm tiến trình).</summary>
-    public AccountStore(string? dbPath, string? overlayPath, Func<bool>? isShopeeBackendRunning)
+    internal AccountStore(HarvestAccountRepo repo)
     {
-        _repo = new ShopeeBackendDbRepo(dbPath, overlayPath, isShopeeBackendRunning);
+        _repo = repo;
         Load();
     }
+
+    /// <summary>Constructor dành cho test (inject file kho + DB/overlay cũ để thử nhập một lần).</summary>
+    public AccountStore(string accountsFile, string? legacyDbPath = null, string? legacyOverlayPath = null)
+        : this(new HarvestAccountRepo(accountsFile, legacyDbPath ?? Path.Combine(Path.GetTempPath(), "no-such-shopee_data.db"), legacyOverlayPath)) { }
 
     public IReadOnlyList<ShopeeAccount> Accounts
     {
@@ -89,10 +84,10 @@ public sealed class AccountStore
         }
     }
 
-    /// <summary>Nạp lại từ DB (dùng khi user bấm "Nạp lại từ DB" hoặc app kích hoạt lại).</summary>
+    /// <summary>Nạp lại từ file.</summary>
     public void Reload()
     {
-        lock (_lock) LoadLocked();
+        lock (_lock) { _repo.Reload(); LoadLocked(); }
         Changed?.Invoke();
     }
 
@@ -107,43 +102,26 @@ public sealed class AccountStore
         lock (_lock) return SaveLocked();
     }
 
-    /// <summary>Ghi captcha / vòng xoay / Disabled. Không ghi username, mật khẩu, cookie vào DB.</summary>
+    /// <summary>Ghi captcha / vòng xoay / Disabled (cùng file; giữ tên cũ cho chỗ gọi — không phát <see cref="Changed"/>).</summary>
     public bool SaveOverlayOnly()
     {
-        lock (_lock)
-        {
-            if (_loadFailed) return false;
-            return _repo.SaveOverlayOnly(_repo.BuildOverlay(_accounts));
-        }
+        lock (_lock) return _repo.SaveAccounts(_accounts);
     }
 
     private void LoadLocked()
     {
         _accounts.Clear();
-        var (list, rows, error) = _repo.LoadSnapshot();
-        _loadFailed = error is not null;
-        _baseline = rows;
-        if (_loadFailed) return;
-        foreach (var a in list) { a.EnsureProfilePath(); _accounts.Add(a); }
+        foreach (var a in _repo.GetAccounts()) { a.EnsureProfilePath(); _accounts.Add(a); }
     }
 
     private bool SaveLocked()
     {
         try
         {
-            if (_loadFailed) return false;
-            var overlay = _repo.BuildOverlay(_accounts);
-            var (dbOk, overlayOk, _) = _repo.SaveAccounts(_accounts, overlay, _baseline, _loadFailed);
-            if (dbOk) _baseline = _repo.ReadAccountRows();
-            // Thành công khi DB không cần ghi (hoặc ghi xong) và overlay ghi được.
-            // Khi ShopeeBackend đang mở mà Diff có lệnh DB, dbOk = false → caller khôi phục object.
-            var ok = dbOk && overlayOk;
+            var ok = _repo.SaveAccounts(_accounts);
             if (ok) Changed?.Invoke();
             return ok;
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 }

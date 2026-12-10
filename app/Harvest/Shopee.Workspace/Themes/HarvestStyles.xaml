@@ -1,0 +1,76 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:c="clr-namespace:Shopee.Workspace.Controls">
+    <!-- ══════════════════════════════════════════════════════════════════════════════════════════════
+         Phần RIÊNG của Harvest khi chạy như tab trong Shopee Suite (GĐ4). Theme + Icons của Suite đã nằm ở Application nên
+         file này CHỈ chứa thứ Suite không có — và CHỈ được nạp vào tab Harvest + cửa sổ của Harvest (không đụng phần còn lại của app):
+           • PathIcon của Harvest là kiểu RIÊNG (Shopee.Workspace.Controls) — Suite chỉ tạo style cho PathIcon của Suite, nên không
+             có file này thì icon của Harvest không có template → vô hình.
+           • Nút primary / success / danger / destructive: phần đổi màu icon lồng bên trong nhắm PathIcon của Harvest.
+           • subtle + 3 icon chỉ Harvest dùng.
+         ══════════════════════════════════════════════════════════════════════════════════════════════ -->
+
+    <Geometry x:Key="IconSkipNext">M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z</Geometry>
+    <Geometry x:Key="IconStatusDone">M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z</Geometry>
+    <Geometry x:Key="IconStatusPending">M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z</Geometry>
+
+    <Style TargetType="{x:Type c:PathIcon}">
+        <Setter Property="Width" Value="12" />
+        <Setter Property="Height" Value="12" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type c:PathIcon}">
+                    <Path Data="{TemplateBinding Data}" Fill="{TemplateBinding Foreground}"
+                          Stretch="Uniform" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="primary" TargetType="{x:Type Button}" BasedOn="{StaticResource {x:Type Button}}">
+        <Style.Resources>
+            <Style TargetType="{x:Type c:PathIcon}" BasedOn="{StaticResource {x:Type c:PathIcon}}">
+                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            </Style>
+        </Style.Resources>
+    </Style>
+    <Style x:Key="success" TargetType="{x:Type Button}" BasedOn="{StaticResource {x:Type Button}}">
+        <Style.Resources>
+            <Style TargetType="{x:Type c:PathIcon}" BasedOn="{StaticResource {x:Type c:PathIcon}}">
+                <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+            </Style>
+        </Style.Resources>
+    </Style>
+    <Style x:Key="danger" TargetType="{x:Type Button}" BasedOn="{StaticResource {x:Type Button}}">
+        <Style.Resources>
+            <Style TargetType="{x:Type c:PathIcon}" BasedOn="{StaticResource {x:Type c:PathIcon}}">
+                <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+            </Style>
+        </Style.Resources>
+    </Style>
+    <Style x:Key="destructive" TargetType="{x:Type Button}" BasedOn="{StaticResource danger}" />
+
+    <Style x:Key="subtle" TargetType="{x:Type Button}" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="{DynamicResource SubtleBrush}" />
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="Padding" Value="8,2" />
+    </Style>
+
+    <!-- Mục điều hướng của tab Harvest (Lấy dữ liệu | Tài khoản & Proxy | Cài đặt): chữ phẳng, mục đang chọn có gạch cam dưới. -->
+    <Style x:Key="harvestNav" TargetType="{x:Type Button}" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0,0,0,3" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Padding" Value="14,6" />
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="MinHeight" Value="34" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+</ResourceDictionary>

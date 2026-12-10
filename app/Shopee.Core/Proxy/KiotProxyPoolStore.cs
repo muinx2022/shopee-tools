@@ -4,30 +4,31 @@ using Shopee.Core.Infrastructure;
 namespace Shopee.Core.Proxy;
 
 /// <summary>
-/// Kho KiotProxy dùng chung, nguồn: bảng Proxies của DB ShopeeBackend.
+/// Kho proxy của Harvest — chung file <c>harvest\accounts.json</c> với <see cref="AccountStore"/> (nhập một lần từ DB cũ).
 /// Giữ nguyên API công khai (Keys, Count, ProxyForAccount, ReplaceAll, Changed).
 /// Logic xoay vòng ProxyForAccount giữ nguyên.
 /// </summary>
 public sealed class KiotProxyPoolStore
 {
-    private static readonly Lazy<KiotProxyPoolStore> _shared = new(() => new KiotProxyPoolStore());
+    private static readonly Lazy<KiotProxyPoolStore> _shared = new(() => new KiotProxyPoolStore(HarvestAccountRepo.Shared));
     public static KiotProxyPoolStore Shared => _shared.Value;
 
-    private readonly ShopeeBackendDbRepo _repo;
+    private readonly HarvestAccountRepo _repo;
     private readonly object _lock = new();
     private readonly List<string> _keys = [];
 
     /// <summary>Phát khi kho đổi (lưu/nạp lại) để UI làm mới.</summary>
     public event Action? Changed;
 
-    private KiotProxyPoolStore() : this(null, null, null) { }
-
-    /// <summary>Constructor dành cho test.</summary>
-    public KiotProxyPoolStore(string? dbPath, string? overlayPath, Func<bool>? isShopeeBackendRunning)
+    internal KiotProxyPoolStore(HarvestAccountRepo repo)
     {
-        _repo = new ShopeeBackendDbRepo(dbPath, overlayPath, isShopeeBackendRunning);
+        _repo = repo;
         Load();
     }
+
+    /// <summary>Constructor dành cho test.</summary>
+    public KiotProxyPoolStore(string accountsFile)
+        : this(new HarvestAccountRepo(accountsFile, Path.Combine(Path.GetTempPath(), "no-such-shopee_data.db"))) { }
 
     /// <summary>Danh sách entry (Address từ bảng Proxies, Id != 'none', Address != ''), theo thứ tự rowid.</summary>
     public IReadOnlyList<string> Keys
@@ -60,10 +61,10 @@ public sealed class KiotProxyPoolStore
         }
     }
 
-    /// <summary>Nạp lại từ DB (dùng khi user bấm "Nạp lại từ DB").</summary>
+    /// <summary>Nạp lại từ file.</summary>
     public void Reload()
     {
-        lock (_lock) LoadLocked();
+        lock (_lock) { _repo.Reload(); LoadLocked(); }
         Changed?.Invoke();
     }
 
@@ -75,8 +76,7 @@ public sealed class KiotProxyPoolStore
     private void LoadLocked()
     {
         _keys.Clear();
-        var (list, _) = _repo.LoadProxyKeys();
-        _keys.AddRange(list);
+        _keys.AddRange(_repo.GetProxies());
     }
 
     /// <summary>
@@ -109,7 +109,7 @@ public sealed class KiotProxyPoolStore
     {
         try
         {
-            var (ok, _) = _repo.SaveProxies(_keys);
+            var ok = _repo.SaveProxies(_keys);
             if (ok) Changed?.Invoke();
             return ok;
         }

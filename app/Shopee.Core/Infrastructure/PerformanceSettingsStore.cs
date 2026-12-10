@@ -20,7 +20,7 @@ public sealed class PerformanceSettingsStore
     private static readonly Lazy<PerformanceSettingsStore> _shared = new(() => new PerformanceSettingsStore());
     public static PerformanceSettingsStore Shared => _shared.Value;
 
-    private static readonly string FilePath = Path.Combine(SuitePaths.ModuleDir("shared"), "performance.json");
+    private static readonly string FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "performance.json");
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
     private readonly object _lock = new();

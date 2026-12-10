@@ -26,7 +26,7 @@ public sealed class ScrapeMultiConfigStore
     private static readonly Lazy<ScrapeMultiConfigStore> _shared = new(() => new ScrapeMultiConfigStore());
     public static ScrapeMultiConfigStore Shared => _shared.Value;
 
-    private static readonly string FilePath = Path.Combine(SuitePaths.ModuleDir("shared"), "scrape-multi-config.json");
+    private static readonly string FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "scrape-multi-config.json");
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
     private readonly object _lock = new();

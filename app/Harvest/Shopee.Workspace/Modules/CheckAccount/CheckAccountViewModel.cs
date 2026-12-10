@@ -19,13 +19,13 @@ namespace Shopee.Workspace.Modules.CheckAccount;
 /// </summary>
 public sealed partial class CheckAccountViewModel : ModuleViewModelBase
 {
-    private static readonly string DataDir = SuitePaths.ModuleDir("check-account");
+    private static readonly string DataDir = SuitePaths.WorkspaceModuleDir("check-account");
     private static readonly string OkFilePath = Path.Combine(DataDir, "tk-ok.txt");
     private static readonly string SettingsPath = Path.Combine(DataDir, "check-settings.json");
     // Profile bền theo tài khoản — layout (<dir>/Default) nên copy thẳng sang kho chung được.
     private static readonly string ProfilesRoot = Path.Combine(DataDir, "profiles");
     // Profile dùng chung của cả suite (account trong kho chung trỏ vào đây).
-    private static readonly string SharedProfilesDir = Path.Combine(SuitePaths.ModuleDir("shared"), "profiles");
+    private static readonly string SharedProfilesDir = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "profiles");
 
     // Trạng thái proxy theo từng kiotproxy key: IP hiện tại + mốc (epoch ms) được đổi tiếp.
     private readonly Dictionary<string, (string? ip, long next)> _proxyState = new(StringComparer.Ordinal);

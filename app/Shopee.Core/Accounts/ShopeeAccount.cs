@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Shopee.Core.Accounts;
 
 /// <summary>
@@ -46,15 +48,18 @@ public sealed class ShopeeAccount
     public bool HubOwned { get; set; }
 
     /// <summary>Username (phần trước dấu '|') — chỉ để hiển thị.</summary>
+    [JsonIgnore]
     public string Username =>
         string.IsNullOrEmpty(ShopeeAccountLogin) ? "" : ShopeeAccountLogin.Split('|')[0].Trim();
 
+    [JsonIgnore]
     public string DisplayName =>
         !string.IsNullOrWhiteSpace(Label) ? Label
         : !string.IsNullOrWhiteSpace(Username) ? Username
         : "Account " + Id[..Math.Min(8, Id.Length)];
 
     /// <summary>Mô tả proxy ngắn gọn để hiển thị trong lưới.</summary>
+    [JsonIgnore]
     public string ProxySummary =>
         !string.IsNullOrWhiteSpace(KiotProxyKey) ? $"Kiot …{Tail(KiotProxyKey)} ({Region})"
         : !string.IsNullOrWhiteSpace(ManualProxy) ? ManualProxy

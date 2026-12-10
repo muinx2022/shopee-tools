@@ -1,7 +1,7 @@
 namespace Shopee.Core.Coordination;
 
 // CHỈ CÓ Ở Shopee.Core của workspace — KHÔNG biên dịch trong Hub, KHÔNG nằm trong bản suite.
-// Route của app cũ (giao việc / khoá việc / sổ hoàn thành / vai trò / kho SP /products/sheets|links|rewritten) mà Hub ĐÃ GỠ.
+// Route của app cũ (giao việc / khoá việc / sổ hoàn thành / vai trò) mà Hub ĐÃ GỠ.
 // Tách riêng để HubRoutes.cs (Hub link) giữ đúng bảng route Hub phục vụ. GĐ2b đã bỏ route search-products, harvested-products/rows và phần kho SP không còn ai gọi.
 public static partial class HubRoutes
 {
@@ -31,10 +31,6 @@ public static partial class HubRoutes
     public const string AssignmentsResume = "/assignments/resume";
     public const string AssignmentsResumeMine = "/assignments/resume-mine";
 
-    // ── Kho sản phẩm (Postgres — thay dần workbook Excel) ──
-    public const string ProductsSheets = "/products/sheets";
-    public const string ProductsLinks = "/products/links";
-    public const string ProductsRewritten = "/products/rewritten";
     // ── RESUME per-SP (tiến độ Import/Update bền xuyên kill) ──
     // ── Trang "📦 Dữ liệu" (mọi shop) — client desktop thao tác qua các route này ──
 }

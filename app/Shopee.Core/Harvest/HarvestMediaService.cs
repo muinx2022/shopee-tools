@@ -81,7 +81,7 @@ public sealed class HarvestMediaService : IDisposable
     }
 
     /// <summary>Đường dẫn hàng đợi bền mặc định (<c>harvest\media-queue.json</c>).</summary>
-    public static string DefaultQueuePath() => Path.Combine(SuitePaths.ModuleDir("harvest"), "media-queue.json");
+    public static string DefaultQueuePath() => Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "media-queue.json");
 
     // ── Hàng đợi ────────────────────────────────────────────────────────────────────────────────────────────────────────
 

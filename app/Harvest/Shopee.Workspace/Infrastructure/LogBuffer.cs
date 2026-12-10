@@ -33,7 +33,7 @@ public sealed class LogBuffer : ObservableCollection<string>
     public LogBuffer(string fileName, int cap = 500)
     {
         _cap = Math.Max(50, cap);
-        FilePath = Path.Combine(SuitePaths.ModuleDir("logs"), fileName);
+        FilePath = Path.Combine(SuitePaths.WorkspaceModuleDir("logs"), fileName);
         // Đẩy hàng đợi ra file mỗi 1s (gộp nhiều dòng 1 lần ghi) — nền, best-effort.
         _flush = new Timer(_ => Flush(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }

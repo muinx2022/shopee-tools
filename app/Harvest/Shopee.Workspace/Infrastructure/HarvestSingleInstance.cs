@@ -19,7 +19,7 @@ public static class HarvestSingleInstance
         return @"Global\ShopeeHarvest-" + hash;
     }
 
-    public static string DefaultMutexName() => MutexName(SuitePaths.Root);
+    public static string DefaultMutexName() => MutexName(SuitePaths.WorkspaceRoot);
 
     /// <summary>Giữ mutex suốt đời process. Trả null nếu đã có bản khác giữ (hoặc không mở được mutex — coi như đang
     /// chạy cho an toàn). Bản giữ chết thì OS tự huỷ mutex → bản sau mở được.</summary>

@@ -78,10 +78,10 @@
                         </StackPanel>
                     </Button>
                     <Button Margin="8,0,0,0" Command="{Binding ReloadFromDbCommand}"
-                            ToolTip="Nạp lại tài khoản và proxy từ DB ShopeeBackend.">
+                            ToolTip="Nạp lại tài khoản và proxy từ file kho của Harvest.">
                         <StackPanel Orientation="Horizontal">
                             <c:PathIcon Data="{StaticResource IconSync}" />
-                            <TextBlock Style="{StaticResource btnLabel}" Text="Nạp lại từ DB" />
+                            <TextBlock Style="{StaticResource btnLabel}" Text="Nạp lại" />
                         </StackPanel>
                     </Button>
 
@@ -109,7 +109,7 @@
                             </Button>
                         </Grid>
                         <TextBlock Style="{StaticResource caption}" Margin="0,2,0,6" TextWrapping="Wrap"
-                                   Text="Mỗi dòng 1 KiotProxy key hoặc host:port. Lúc chạy: acc thứ i → proxy thứ (i mod số proxy). Kho này ghi vào DB chung với ShopeeBackend." />
+                                   Text="Mỗi dòng 1 KiotProxy key hoặc host:port. Lúc chạy: acc thứ i → proxy thứ (i mod số proxy). Kho proxy lưu riêng trong Harvest (harvest\accounts.json)." />
                         <TextBox Style="{StaticResource mono}" Height="90" AcceptsReturn="True" TextWrapping="NoWrap"
                                  VerticalScrollBarVisibility="Auto"
                                  Text="{Binding ProxyPoolText, UpdateSourceTrigger=PropertyChanged}" />

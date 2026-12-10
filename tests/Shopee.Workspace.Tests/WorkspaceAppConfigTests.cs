@@ -8,12 +8,10 @@ public sealed class WorkspaceAppConfigTests
     [Fact]
     public void Initialize_RoleHarvest_ConfiguresCorrectly()
     {
-        WorkspaceAppConfig.Initialize(WorkspaceRole.Harvest);
 
         Assert.Equal(WorkspaceRole.Harvest, WorkspaceAppConfig.Role);
         Assert.True(WorkspaceAppConfig.IsHarvest);
         Assert.Equal("Shopee Harvest", WorkspaceAppConfig.WindowTitle);
-        Assert.EndsWith("/Assets/harvest-icon.ico", WorkspaceAppConfig.WindowIcon);
     }
 
     [Fact]

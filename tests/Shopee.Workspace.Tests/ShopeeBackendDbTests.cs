@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+﻿﻿using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using Shopee.Core.Accounts;
 using Shopee.Core.Infrastructure;
@@ -63,273 +63,32 @@ public class BuildLoginLineTests
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//  SplitLoginLine
+//  Kho tài khoản + proxy RIÊNG của Harvest (accounts.json) + nhập MỘT LẦN từ shopee_data.db (chỉ đọc)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-public class SplitLoginLineTests
-{
-    // 1. Cookie không đổi → trả lại originalCookie nguyên văn (dạng "SPC_F=x")
-    [Fact]
-    public void Unchanged_SpcFFormat_ReturnsOriginal()
-    {
-        var original = "SPC_F=mytoken";
-        var line = ShopeeBackendDbFuncs.BuildLoginLine("alice", "pass", original);
-        var (user, pass, cookie) = ShopeeBackendDbFuncs.SplitLoginLine(line, original);
-        Assert.Equal("alice", user);
-        Assert.Equal("pass", pass);
-        Assert.Equal(original, cookie);   // nguyên văn, không chuẩn hoá
-    }
-
-    // 2. Cookie không đổi → trả lại originalCookie nguyên văn (chỉ giá trị, không prefix)
-    [Fact]
-    public void Unchanged_RawValue_ReturnsOriginal()
-    {
-        var original = "rawvalue123";
-        var line = ShopeeBackendDbFuncs.BuildLoginLine("alice", "pass", original);
-        var (_, _, cookie) = ShopeeBackendDbFuncs.SplitLoginLine(line, original);
-        Assert.Equal(original, cookie);   // nguyên văn
-    }
-
-    // 3. Cookie mới → chuẩn hoá về "SPC_F=<value>"
-    [Fact]
-    public void NewCookie_NormalizesToSpcF()
-    {
-        var original = "SPC_F=oldtoken";
-        // line chứa newtoken — khác original
-        var line = "alice|pass|.shopee.vn=SPC_F=newtoken";
-        var (_, _, cookie) = ShopeeBackendDbFuncs.SplitLoginLine(line, original);
-        Assert.Equal("SPC_F=newtoken", cookie);
-    }
-
-    // 4. Không có phần cookie → ""
-    [Fact]
-    public void NoCookie_ReturnsEmpty()
-    {
-        var (_, _, cookie) = ShopeeBackendDbFuncs.SplitLoginLine("alice|pass", "SPC_F=old");
-        Assert.Equal("", cookie);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//  Diff
-// ═══════════════════════════════════════════════════════════════════════════════
-
-public class DiffTests
-{
-    private static DbAccountRow Row(string id, string user, string pass, string cookie) =>
-        new() { Id = id, Username = user, Password = pass, Cookie = cookie, ProfileName = "prof", Status = "Ready" };
-
-    private static ShopeeAccount Acc(string id, string user, string pass, string cookie) =>
-        new()
-        {
-            Id = id,
-            ShopeeAccountLogin = ShopeeBackendDbFuncs.BuildLoginLine(user, pass, cookie),
-            Label = user, RequireProxy = true, OpenWithShopeeAccount = true,
-            ProfileRelativePath = $"profiles/{id}",
-        };
-
-    // 1. Thêm tài khoản mới → Insert
-    [Fact]
-    public void NewAccount_GeneratesInsert()
-    {
-        var cmds = ShopeeBackendDbFuncs.Diff([], [Acc("id1", "u1", "p1", "")]);
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Insert, cmds[0].Kind);
-        Assert.Equal("id1", cmds[0].Row.Id);
-        Assert.Equal("Ready", cmds[0].Row.Status);
-    }
-
-    // 2. Sửa password → Update
-    [Fact]
-    public void ChangedPassword_GeneratesUpdate()
-    {
-        var before = new[] { Row("id1", "u1", "oldpass", "") };
-        var after = new[] { Acc("id1", "u1", "newpass", "") };
-        var cmds = ShopeeBackendDbFuncs.Diff(before, after);
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Update, cmds[0].Kind);
-        // ProfileName và Status giữ nguyên từ dòng cũ
-        Assert.Equal("prof", cmds[0].Row.ProfileName);
-        Assert.Equal("Ready", cmds[0].Row.Status);
-    }
-
-    // 3. Xoá tài khoản → Delete
-    [Fact]
-    public void RemovedAccount_GeneratesDelete()
-    {
-        var before = new[] { Row("id1", "u1", "p1", "") };
-        var cmds = ShopeeBackendDbFuncs.Diff(before, []);
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Delete, cmds[0].Kind);
-        Assert.Equal("id1", cmds[0].Row.Id);
-    }
-
-    [Fact]
-    public void Merge_KeepsRowAddedAfterLoad_AndDoesNotRewritePipePassword()
-    {
-        var baseline = new[] { Row("id1", "u1", "pa|ss", "SPC_F=x") };
-        var current = new[]
-        {
-            Row("id1", "u1", "pa|ss", "SPC_F=x"),
-            Row("idx", "extra", "p", ""),
-        };
-        var acc = Acc("id1", "u1", "pa|ss", "SPC_F=x");
-        var cmds = ShopeeBackendDbFuncs.Merge(baseline, current, [acc]);
-        Assert.Empty(cmds);
-    }
-
-    [Fact]
-    public void EmptyUsernameRow_IsNotDeleted()
-    {
-        var before = new[] { Row("id1", "u1", "p1", ""), Row("id3", "", "", "") };
-        var cmds = ShopeeBackendDbFuncs.Diff(before, []);
-        Assert.Single(cmds);
-        Assert.Equal("id1", cmds[0].Row.Id);
-    }
-
-    // 4. Chỉ đổi trường overlay (vd Label) → 0 lệnh
-    [Fact]
-    public void OverlayOnlyChange_GeneratesNoDiff()
-    {
-        var before = new[] { Row("id1", "u1", "p1", "") };
-        var afterAcc = Acc("id1", "u1", "p1", "");
-        afterAcc.Label = "new-label";
-        var cmds = ShopeeBackendDbFuncs.Diff(before, [afterAcc]);
-        Assert.Empty(cmds);
-    }
-
-    // 5. Không bao giờ sinh Delete toàn bảng — chỉ Delete theo Id
-    [Fact]
-    public void AllDeleted_GeneratesIndividualDeletes()
-    {
-        var before = new[] { Row("id1", "u1", "p1", ""), Row("id2", "u2", "p2", "") };
-        var cmds = ShopeeBackendDbFuncs.Diff(before, []);
-        Assert.Equal(2, cmds.Count);
-        Assert.All(cmds, c => Assert.Equal(DbCommandKind.Delete, c.Kind));
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//  DiffProxies
-// ═══════════════════════════════════════════════════════════════════════════════
-
-public class DiffProxiesTests
-{
-    private static DbProxyRow Proxy(string id, string name, string address) =>
-        new() { Id = id, Name = name, Address = address };
-
-    // 1. Dòng "none" không bao giờ bị xoá/sửa
-    [Fact]
-    public void NoneRow_NeverTouched()
-    {
-        // none có Address khác rỗng để đảm bảo bộ lọc Address không che lỗi
-        var before = new[] { Proxy("none", "Không proxy", "addr-of-none") };
-        var cmds = ShopeeBackendDbFuncs.DiffProxies(before, ["key1"]);
-        Assert.DoesNotContain(cmds, c => c.Row.Id == "none");
-    }
-
-    // 2. Dòng còn trong danh sách → giữ nguyên Name (không Update)
-    [Fact]
-    public void ExistingKey_Unchanged_GeneratesNothing()
-    {
-        var before = new[] { Proxy("g1", "Kiot …abcd", "keyabcd") };
-        var cmds = ShopeeBackendDbFuncs.DiffProxies(before, ["keyabcd"]);
-        Assert.Empty(cmds);
-    }
-
-    // 3. Key mới → Insert với Name="Kiot …<4 ký tự cuối>"
-    [Fact]
-    public void NewKey_GeneratesInsert()
-    {
-        var cmds = ShopeeBackendDbFuncs.DiffProxies([], ["newkey1234"]);
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Insert, cmds[0].Kind);
-        Assert.Equal("Kiot \u20261234", cmds[0].Row.Name);
-        Assert.Equal("newkey1234", cmds[0].Row.Address);
-    }
-
-    // 4. Key mất → Delete
-    [Fact]
-    public void MissingKey_GeneratesDelete()
-    {
-        var before = new[] { Proxy("g1", "Kiot …abcd", "keyabcd") };
-        var cmds = ShopeeBackendDbFuncs.DiffProxies(before, []);
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Delete, cmds[0].Kind);
-        Assert.Equal("g1", cmds[0].Row.Id);
-    }
-
-    // 5. Dòng Address rỗng không tính vào diff
-    [Fact]
-    public void EmptyAddressRow_IgnoredInDiff()
-    {
-        var before = new[]
-        {
-            Proxy("none", "Không proxy", ""),
-            Proxy("g1", "KQ empty", ""),
-        };
-        var cmds = ShopeeBackendDbFuncs.DiffProxies(before, ["realkey"]);
-        // chỉ Insert realkey, không Delete g1 (g1 không có Address nên không tham gia diff)
-        Assert.Single(cmds);
-        Assert.Equal(DbCommandKind.Insert, cmds[0].Kind);
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//  Tích hợp trên SQLite tạm
-// ═══════════════════════════════════════════════════════════════════════════════
-
-public class IntegrationDbTests : IDisposable
+public class HarvestAccountStoreTests : IDisposable
 {
     // Schema đúng của ShopeeBackend (DataManager.cs)
     private const string CreateAccountsTable =
         "CREATE TABLE IF NOT EXISTS Accounts (Id TEXT PRIMARY KEY, Username TEXT, Password TEXT, Cookie TEXT, ProfileName TEXT, Status TEXT)";
     private const string CreateProxiesTable =
         "CREATE TABLE IF NOT EXISTS Proxies (Id TEXT PRIMARY KEY, Name TEXT, Address TEXT)";
-    private const string CreateCategoriesTable =
-        "CREATE TABLE IF NOT EXISTS Categories (Id TEXT PRIMARY KEY, Name TEXT)";
 
-    private readonly string _tempDir;
+    private readonly string _dir;
 
-    public IntegrationDbTests()
+    public HarvestAccountStoreTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "ShopeeWsTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_tempDir);
+        _dir = Path.Combine(Path.GetTempPath(), "ShopeeWsTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
     }
 
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
-        try { Directory.Delete(_tempDir, true); } catch { }
+        try { Directory.Delete(_dir, true); } catch { }
     }
 
-    /// <summary>Tạo DB mới tại path, tuỳ chọn có dữ liệu mẫu.</summary>
-    private static void CreateTestDb(string dbPath, bool withData = false)
-    {
-        using var conn = OpenDb(dbPath);
-        Exec(conn, CreateAccountsTable);
-        Exec(conn, CreateProxiesTable);
-        Exec(conn, CreateCategoriesTable);
-        Exec(conn, "INSERT INTO Categories VALUES ('cat1', 'TestCategory')");
-
-        if (withData)
-        {
-            Exec(conn, "INSERT INTO Accounts VALUES ('id1','user1','pass1','SPC_F=tok1','profile1','Ready')");
-            Exec(conn, "INSERT INTO Accounts VALUES ('id2','user2','pass2','','profile2','Active')");
-            Exec(conn, "INSERT INTO Accounts VALUES ('id3','','','','','')"); // Username rỗng
-            Exec(conn, "INSERT INTO Proxies VALUES ('none','Không proxy','')");
-            Exec(conn, "INSERT INTO Proxies VALUES ('g2','Kiot …pty','')");   // Address rỗng
-            Exec(conn, "INSERT INTO Proxies VALUES ('g3','Kiot …1234','key1234')");
-            Exec(conn, "INSERT INTO Proxies VALUES ('g4','Kiot …5678','key5678')");
-        }
-    }
-
-    private static SqliteConnection OpenDb(string path)
-    {
-        var conn = new SqliteConnection($"Data Source={path}");
-        conn.Open();
-        return conn;
-    }
+    private string Path_(string name) => Path.Combine(_dir, name);
 
     private static void Exec(SqliteConnection conn, string sql)
     {
@@ -338,186 +97,131 @@ public class IntegrationDbTests : IDisposable
         cmd.ExecuteNonQuery();
     }
 
-    private static long CountRows(string dbPath, string table)
+    /// <summary>DB giả (bản sao tạm, KHÔNG phải DB thật của máy) có dữ liệu mẫu.</summary>
+    private string MakeLegacyDb()
     {
-        SqliteConnection.ClearAllPools();
-        using var conn = OpenDb(dbPath);
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT COUNT(*) FROM {table}";
-        return (long)cmd.ExecuteScalar()!;
-    }
-
-    private static string HashDb(string dbPath)
-    {
-        SqliteConnection.ClearAllPools();
-        var bytes = File.ReadAllBytes(dbPath);
-        return Convert.ToHexString(SHA256.HashData(bytes));
-    }
-
-    private string NewDb(string name) => Path.Combine(_tempDir, name + ".db");
-    private string NewOverlay(string name) => Path.Combine(_tempDir, name + "-overlay.json");
-
-    // ─── Test 1: Nạp với dữ liệu hỗn hợp ────────────────────────────────────
-
-    [Fact]
-    public void Load_WithMixedData_FiltersEmptyUsername()
-    {
-        var db = NewDb("t1"); var ov = NewOverlay("t1");
-        CreateTestDb(db, withData: true);
-        SqliteConnection.ClearAllPools();
-
-        var store = new AccountStore(db, ov, () => false);
-        Assert.Equal(2, store.Accounts.Count);  // id3 (Username rỗng) bị bỏ
-    }
-
-    [Fact]
-    public void Load_ProxyKeys_FiltersNoneAndEmptyAddress()
-    {
-        var db = NewDb("t1p"); var ov = NewOverlay("t1p");
-        CreateTestDb(db, withData: true);
-        SqliteConnection.ClearAllPools();
-
-        var repo = new ShopeeBackendDbRepo(db, ov, () => false);
-        var (keys, error) = repo.LoadProxyKeys();
-        Assert.Null(error);
-        Assert.Equal(2, keys.Count);
-        Assert.Contains("key1234", keys);
-        Assert.Contains("key5678", keys);
-    }
-
-    // ─── Test 2: Thêm / Sửa / Xoá qua AccountStore ────────────────────────────
-
-    [Fact]
-    public void AddChangePwdDelete_DbHasExact3Changes_MetaUnchanged()
-    {
-        var db = NewDb("t2"); var ov = NewOverlay("t2");
-        CreateTestDb(db, withData: true);
-        SqliteConnection.ClearAllPools();
-
-        var store = new AccountStore(db, ov, () => false);
-
-        // Thêm 1 tk mới
-        var newAcc = new ShopeeAccount
+        var db = Path_("legacy.db");
+        using (var conn = new SqliteConnection($"Data Source={db}"))
         {
-            Id = "id99",
-            ShopeeAccountLogin = "newuser|newpass",
-            Label = "new", RequireProxy = true, OpenWithShopeeAccount = true,
-            ProfileRelativePath = "profiles/id99",
-        };
-        Assert.True(store.Add(newAcc));
-
-        // Sửa password id1
-        var accounts = store.Accounts.ToList();
-        var acc1 = accounts.First(a => a.Id == "id1");
-        acc1.ShopeeAccountLogin = "user1|newpassword|.shopee.vn=SPC_F=tok1";
-        Assert.True(store.ReplaceAll(accounts));
-
-        // Xoá id2
-        Assert.True(store.Remove("id2"));
-
-        // Kiểm DB trực tiếp
+            conn.Open();
+            Exec(conn, CreateAccountsTable);
+            Exec(conn, CreateProxiesTable);
+            Exec(conn, "INSERT INTO Accounts VALUES ('id1','user1','pass1','SPC_F=tok1','profile1','Ready')");
+            Exec(conn, "INSERT INTO Accounts VALUES ('id2','user2','pass2','','profile2','Active')");
+            Exec(conn, "INSERT INTO Accounts VALUES ('id3','','','','','')");   // Username rỗng → bỏ
+            Exec(conn, "INSERT INTO Proxies VALUES ('none','Không proxy','')");
+            Exec(conn, "INSERT INTO Proxies VALUES ('g2','Kiot …pty','')");      // Address rỗng → bỏ
+            Exec(conn, "INSERT INTO Proxies VALUES ('g3','Kiot …1234','key1234')");
+            Exec(conn, "INSERT INTO Proxies VALUES ('g4','Kiot …5678','key5678')");
+        }
         SqliteConnection.ClearAllPools();
-        var repo = new ShopeeBackendDbRepo(db, ov, () => false);
-        var rows = repo.ReadAccountRows();
-
-        Assert.Equal(2, rows.Count(r => r.Username.Length > 0)); // id1 + id99
-        Assert.Contains(rows, r => r.Id == "id3"); // Username rỗng không bị xoá
-        Assert.DoesNotContain(rows, r => r.Id == "id2");
-
-        // id1: ProfileName/Status giữ nguyên
-        var row1 = rows.First(r => r.Id == "id1");
-        Assert.Equal("profile1", row1.ProfileName);
-        Assert.Equal("Ready", row1.Status);
-
-        // Bảng Categories không đổi
-        SqliteConnection.ClearAllPools();
-        Assert.Equal(1, CountRows(db, "Categories"));
+        return db;
     }
 
-    // ─── Test 3: Khoá khi ShopeeBackend chạy ─────────────────────────────────
-
-    [Fact]
-    public void Add_WhenLocked_ReturnsFalse_DbUnchanged()
+    private static string Hash(string path)
     {
-        var db = NewDb("t3"); var ov = NewOverlay("t3");
-        CreateTestDb(db, withData: false);
-        using (var conn = OpenDb(db))
-            Exec(conn, "INSERT INTO Accounts VALUES ('id1','user1','pass1','','','Ready')");
         SqliteConnection.ClearAllPools();
-
-        var hashBefore = HashDb(db);
-
-        // Giả lập ShopeeBackend đang chạy
-        var store = new AccountStore(db, ov, () => true);
-        Assert.NotNull(store.ReadOnlyReason);
-
-        var newAcc = new ShopeeAccount
-        {
-            Id = "id99", ShopeeAccountLogin = "newuser|newpass",
-            Label = "new", RequireProxy = true, OpenWithShopeeAccount = true,
-            ProfileRelativePath = "profiles/id99",
-        };
-        var added = store.Add(newAcc);
-        Assert.False(added);
-
-        // DB không đổi
-        SqliteConnection.ClearAllPools();
-        Assert.Equal(hashBefore, HashDb(db));
+        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
     }
 
     [Fact]
-    public void Save_WhenLocked_WritesOverlay_DbUnchanged()
+    public void LanDau_NhapMotLan_TuDb_GiuNguyenId_BoDongRong_DbKhongDoi()
     {
-        var db = NewDb("t4"); var ov = NewOverlay("t4");
-        CreateTestDb(db, withData: false);
-        using (var conn = OpenDb(db))
-            Exec(conn, "INSERT INTO Accounts VALUES ('id1','user1','pass1','','','Ready')");
-        SqliteConnection.ClearAllPools();
+        var db = MakeLegacyDb();
+        var before = Hash(db);
+        var file = Path_("harvest-accounts.json");
 
-        // Load không khoá để lấy account
-        var store = new AccountStore(db, ov, () => false);
-        var acc = store.Accounts[0];
+        var store = new AccountStore(file, db, Path_("khong-co-overlay.json"));
+        Assert.Null(store.LoadError);
+        Assert.Equal(["id1", "id2"], store.Accounts.Select(a => a.Id));          // id3 (Username rỗng) bị bỏ, Id giữ nguyên
+        Assert.Equal("user1", store.Find("id1")!.Username);
+        Assert.True(File.Exists(file));                                           // đã ghi kho riêng
 
-        // Dùng repo trực tiếp với khoá để kiểm SaveAccounts
-        var repo = new ShopeeBackendDbRepo(db, ov, () => true);
-        var overlay = new Dictionary<string, AccountOverlayEntry>
-        {
-            ["id1"] = new AccountOverlayEntry { Label = "test", Disabled = true }
-        };
-        var hashBefore = HashDb(db);
-        var (dbOk, overlayOk, reason) = repo.SaveAccounts([acc], overlay);
+        var pool = new Shopee.Core.Proxy.KiotProxyPoolStore(file);
+        Assert.Equal(["key1234", "key5678"], pool.Keys);                          // 'none' + địa chỉ rỗng bị bỏ
 
-        Assert.True(dbOk);         // chỉ overlay → thành công dù ShopeeBackend đang mở
-        Assert.Null(reason);
-        Assert.True(overlayOk);
-        Assert.True(File.Exists(ov));
-        SqliteConnection.ClearAllPools();
-        Assert.Equal(hashBefore, HashDb(db));
+        Assert.Equal(before, Hash(db));                                           // DB cũ KHÔNG bị ghi
     }
 
-    // ─── Test 4: DB không tồn tại ─────────────────────────────────────────────
-
     [Fact]
-    public void LoadAccounts_DbNotExist_ReturnsZeroAndError_NoFileCreated()
+    public void LanSau_DocKhoRieng_KhongDocLaiDb_KhiXoaTrongKhoDbVanNguyen()
     {
-        var notExist = Path.Combine(_tempDir, "nonexistent.db");
-        var ov = NewOverlay("t5");
-        var repo = new ShopeeBackendDbRepo(notExist, ov, () => false);
-        var (accounts, error) = repo.LoadAccounts();
+        var db = MakeLegacyDb();
+        var file = Path_("a.json");
+        var first = new AccountStore(file, db, Path_("no.json"));
+        Assert.True(first.Remove("id1"));
 
-        Assert.Empty(accounts);
-        Assert.NotNull(error);
-        Assert.False(File.Exists(notExist));  // KHÔNG tạo file DB
+        // Mở lại: file đã có → không nhập lại (id1 không "hồi sinh" từ DB).
+        var second = new AccountStore(file, db, Path_("no.json"));
+        Assert.Equal(["id2"], second.Accounts.Select(a => a.Id));
     }
 
-    // ─── Test 5: SuitePaths.Root ──────────────────────────────────────────────
+    [Fact]
+    public void ThemSuaXoa_LuuVaoKhoRieng_TaiLaiThayDuoc_ProxyVaTaiKhoanKhongDeNhau()
+    {
+        var file = Path_("b.json");
+        // Trong app hai kho dùng CHUNG một repo (Shared) — test dựng repo chung y như vậy.
+        var repo = new HarvestAccountRepo(file, Path_("khong-co.db"), Path_("khong-co.json"));
+        var store = new AccountStore(repo);          // không DB cũ → rỗng
+        Assert.Empty(store.Accounts);
+        var acc = new ShopeeAccount { Id = "n1", Label = "N1", ShopeeAccountLogin = ShopeeBackendDbFuncs.BuildLoginLine("nuser", "npass", "SPC_F=abc") };
+        Assert.True(store.Add(acc));
+        var pool = new Shopee.Core.Proxy.KiotProxyPoolStore(repo);
+        Assert.True(pool.ReplaceAll(["kiot-key-1"]));
+        acc.Label = "N1-moi";
+        Assert.True(store.Save());                   // ghi lại tài khoản: proxy trong cùng file KHÔNG bị mất
+
+        var reopened = new AccountStore(file);
+        Assert.Equal("N1-moi", reopened.Find("n1")!.Label);
+        Assert.Equal(["kiot-key-1"], new Shopee.Core.Proxy.KiotProxyPoolStore(file).Keys);
+        Assert.True(reopened.Remove("n1"));
+        Assert.Empty(new AccountStore(file).Accounts);
+    }
 
     [Fact]
-    public void SuitePathsRoot_EndsWithShopeeBackendWorkspace()
+    public void FileHong_BaoLoi_VaKhongGhiDe()
     {
-        var root = SuitePaths.Root;
-        Assert.True(
-            root.EndsWith(Path.Combine("ShopeeBackend", "Workspace"), StringComparison.OrdinalIgnoreCase),
-            $"Thực tế: {root}");
+        var file = Path_("c.json");
+        File.WriteAllText(file, "{ hong");
+        var store = new AccountStore(file);
+        Assert.NotNull(store.LoadError);
+        Assert.False(store.Add(new ShopeeAccount { Id = "x", ShopeeAccountLogin = "u|p" }));
+        Assert.Equal("{ hong", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void DbKhongTonTai_KhongTaoFileDb_KhoRong()
+    {
+        var notExist = Path_("nonexistent.db");
+        var store = new AccountStore(Path_("d.json"), notExist, Path_("no.json"));
+        Assert.Empty(store.Accounts);
+        Assert.False(File.Exists(notExist));
+    }
+
+    [Fact]
+    public void OverlayCu_DuocApDungKhiNhap()
+    {
+        var db = MakeLegacyDb();
+        var ov = Path_("ov.json");
+        File.WriteAllText(ov, "{\"Accounts\":{\"id1\":{\"Label\":\"Shop A\",\"KiotProxyKey\":\"k9\",\"Disabled\":true}}}");
+        var store = new AccountStore(Path_("e.json"), db, ov);
+        var a = store.Find("id1")!;
+        Assert.Equal(("Shop A", "k9", true), (a.Label, a.KiotProxyKey, a.Disabled));
+        Assert.Equal("user2", store.Find("id2")!.Label);   // chưa có overlay → nhãn = username
+    }
+
+    /// <summary>Chốt chặn: không knob nào → mọi đường dẫn của Harvest nằm dưới %AppData%\ShopeeBackend\Workspace (ở test: data-dir.txt trỏ vào thư mục test).</summary>
+    [Fact]
+    public void DuongDanHarvest_NamDuoiWorkspaceRoot_KhongTheoRootSuite()
+    {
+        var ws = SuitePaths.WorkspaceRoot;
+        Assert.EndsWith(Path.Combine("ShopeeBackend", "Workspace"), ws.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+        Assert.False(SuitePaths.IsWorkspaceRoot);   // Harvest chạy trong Suite: KHÔNG có knob
+        Assert.StartsWith(ws, SuitePaths.WorkspaceModuleDir("harvest"), StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(ws, SuitePaths.WorkspaceModuleDir("shared"), StringComparison.OrdinalIgnoreCase);
+        Assert.NotEqual(SuitePaths.Root, ws);
+        Assert.StartsWith(ws, Shopee.Core.Harvest.LocalMediaSettingsStore.Shared.FilePath, StringComparison.OrdinalIgnoreCase);
+        // DB cũ theo data-dir.txt trong test → cách ly, KHÔNG trỏ vào %AppData% thật
+        Assert.StartsWith(Path.GetDirectoryName(Path.GetDirectoryName(ws))!, SuitePaths.ShopeeBackendDbPath, StringComparison.OrdinalIgnoreCase);
     }
 }

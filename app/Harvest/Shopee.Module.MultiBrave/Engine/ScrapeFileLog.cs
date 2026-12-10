@@ -12,7 +12,7 @@ internal static class ScrapeFileLog
     private const long MaxBytes = 5 * 1024 * 1024;
     private static int _writeCount;
 
-    private static string LogPath => Path.Combine(SuitePaths.ModuleDir("logs"), "scrape.log");
+    private static string LogPath => Path.Combine(SuitePaths.WorkspaceModuleDir("logs"), "scrape.log");
 
     public static void Write(string? instance, string message)
     {

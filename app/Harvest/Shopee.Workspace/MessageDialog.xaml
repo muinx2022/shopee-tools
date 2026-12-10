@@ -1,4 +1,4 @@
-﻿<Window x:Class="Shopee.Workspace.MessageDialog"
+<Window x:Class="Shopee.Workspace.MessageDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         SizeToContent="WidthAndHeight" WindowStartupLocation="CenterOwner"
@@ -9,6 +9,13 @@
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/ShopeeWorkspace;component/Themes/HarvestStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
     <StackPanel Margin="24,22,24,18">
         <StackPanel Orientation="Horizontal">
             <TextBlock x:Name="IconText" FontFamily="{StaticResource EmojiFont}" FontSize="26"

@@ -20,14 +20,6 @@
                 <TextBlock Text="{Binding RamGbMax, StringFormat= / {0} GB}" VerticalAlignment="Center" Margin="8,0,0,0"/>
             </StackPanel>
             <Button Content="Lưu hiệu năng" Command="{Binding SavePerformanceCommand}" HorizontalAlignment="Left" Margin="0,0,0,12"/>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
-                <TextBlock Text="Thu phóng:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <TextBlock Text="{Binding ZoomText}" VerticalAlignment="Center" Margin="0,0,16,0" FontFamily="Consolas"/>
-                <Button Content="−" Command="{Binding ZoomOutCommand}" Width="28" Margin="0,0,4,0"/>
-                <Button Content="100%" Command="{Binding ZoomResetCommand}" Margin="0,0,4,0"/>
-                <Button Content="+" Command="{Binding ZoomInCommand}" Width="28"/>
-            </StackPanel>
-
             <Separator Margin="0,0,0,16"/>
 
             <TextBlock Text="AI" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,8"/>
@@ -59,12 +51,12 @@
             <StackPanel Visibility="{Binding ShowShopeeAccountPoolSettings, Converter={StaticResource BoolToVis}}">
                 <Separator Margin="0,0,0,16"/>
                 <TextBlock Text="Kho tài khoản &amp; Proxy" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,8"/>
-                <TextBlock Text="DB ShopeeBackend dùng chung:" Margin="0,0,0,4"/>
+                <TextBlock Text="Kho tài khoản + proxy của Harvest:" Margin="0,0,0,4"/>
                 <TextBox Text="{Binding ShopeeDbPath, Mode=OneWay}" IsReadOnly="True"
                          FontFamily="Consolas" FontSize="11" Margin="0,0,0,8"/>
                 <TextBlock Text="{Binding StoreStatus}" Margin="0,0,0,4"/>
                 <TextBlock Text="{Binding LockStatus}" TextWrapping="Wrap" Foreground="#9B1C1C" Margin="0,0,0,8"/>
-                <Button Content="Nạp lại từ DB" Command="{Binding ReloadStoreCommand}" HorizontalAlignment="Left"/>
+                <Button Content="Nạp lại" Command="{Binding ReloadStoreCommand}" HorizontalAlignment="Left"/>
             </StackPanel>
 
         </StackPanel>

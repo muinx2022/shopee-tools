@@ -72,7 +72,7 @@ public sealed class HarvestOutbox : IHarvestSink, IHarvestFailureSink
     public string DbPath => _dbPath;
 
     /// <summary>Đường dẫn mặc định: <c>&lt;SuitePaths.Root&gt;\harvest\harvest-outbox.db</c> (tạo thư mục nếu chưa có).</summary>
-    public static string DefaultDbPath() => Path.Combine(SuitePaths.ModuleDir("harvest"), "harvest-outbox.db");
+    public static string DefaultDbPath() => Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "harvest-outbox.db");
 
     /// <param name="log">Log một dòng cho các tình huống đáng biết nhưng không phải lỗi (vd bỏ link gốc quá dài).</param>
     public HarvestOutbox(string dbPath, long minFreeBytes = DefaultMinFreeBytes, TimeSpan? busyBudget = null,

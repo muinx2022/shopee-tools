@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- GĐ2b: thư viện UI của Harvest (exe là Shopee.Harvest → ShopeeHarvest.exe; ShopeeWorkspace.exe không còn). -->
+    <!-- GĐ4: thư viện UI + engine của Harvest, hiện thành tab "Harvest" trong ShopeeSuite (exe ShopeeHarvest.exe không còn). -->
     <OutputType>Library</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
@@ -22,12 +22,6 @@
        với WPF ở hàng loạt kiểu (Control / TextBox / Brush / Timer / Application). Gỡ 2 using đó; WindowFit
        gọi System.Windows.Forms.Screen bằng tên đầy đủ. Đồng thời THÊM LẠI System.IO + System.Net.Http:
        danh sách implicit của SDK desktop không có 2 cái này. -->
-  <!-- Thư viện WPF không được có ApplicationDefinition (MC1002): App.xaml là Page; Program.Run vẫn new App().InitializeComponent(). -->
-  <ItemGroup>
-    <ApplicationDefinition Remove="App.xaml" />
-    <Page Include="App.xaml" />
-  </ItemGroup>
-
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />

@@ -77,8 +77,8 @@ public sealed partial class ScrapeViewModel
         try
         {
             // Thư mục profile theo chế độ process (Scrape: profiles; Harvest: harvest-profiles — không xoá profile của app Scrape).
-            var braveProfile = Path.Combine(SuitePaths.ModuleDir("persistent-data"), MultiBraveRuntime.ProfileSubRoot(MultiBraveRuntime.Mode), accountId);
-            var cookieProfile = Path.Combine(SuitePaths.ModuleDir("shared"), "profiles", accountId);
+            var braveProfile = Path.Combine(SuitePaths.WorkspaceModuleDir("persistent-data"), MultiBraveRuntime.ProfileSubRoot(MultiBraveRuntime.Mode), accountId);
+            var cookieProfile = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "profiles", accountId);
             var freed = BraveCachePolicy.DeleteDirBestEffort(braveProfile)
                       + BraveCachePolicy.DeleteDirBestEffort(cookieProfile);
             var leftover = Directory.Exists(braveProfile) || Directory.Exists(cookieProfile);

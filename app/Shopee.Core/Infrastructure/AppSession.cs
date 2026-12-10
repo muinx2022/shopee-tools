@@ -47,7 +47,7 @@ public sealed class AppSession
     public AppSession(AppSessionOptions options) => _options = options;
 
     public static string BaseDirectory { get; } = AppContext.BaseDirectory;
-    private static string RuntimeSessionsRoot => SuitePaths.ModuleDir("runtime-sessions");
+    private static string RuntimeSessionsRoot => SuitePaths.WorkspaceModuleDir("runtime-sessions");
 
     public string SessionId { get; private set; } = "";
     public string RootDirectory { get; private set; } = "";
@@ -74,7 +74,7 @@ public sealed class AppSession
     public static string ResolvePersistentDataPath(params string[] parts)
     {
         var all = new string[parts.Length + 1];
-        all[0] = SuitePaths.ModuleDir("persistent-data");
+        all[0] = SuitePaths.WorkspaceModuleDir("persistent-data");
         Array.Copy(parts, 0, all, 1, parts.Length);
         return Path.Combine(all);
     }

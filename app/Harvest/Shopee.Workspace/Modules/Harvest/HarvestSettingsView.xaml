@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:hv="clr-namespace:Shopee.Workspace.Modules.Harvest"
              x:Name="Root">
-    <!-- Màn "Cài đặt" DUY NHẤT của app Harvest: Kết nối Hub (đầu) · Lưu ảnh & video trên máy · Hiệu năng · Thu phóng · Kho tài khoản & Proxy · Extension.
+    <!-- Màn "Cài đặt" DUY NHẤT của app Harvest: Kết nối Hub (đầu) · Lưu ảnh & video trên máy · Hiệu năng · Kho tài khoản & Proxy · Extension.
          Không có AI (màn chung LocalSettingsView của app Scrape / Update giữ nguyên). -->
     <UserControl.Resources>
         <Style x:Key="groupTitle" TargetType="{x:Type TextBlock}">
@@ -88,33 +88,20 @@
                 </StackPanel>
             </Border>
 
-            <!-- 4. Thu phóng giao diện. -->
-            <Border Style="{StaticResource group}" DataContext="{Binding General}">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource groupTitle}" Text="Thu phóng giao diện" />
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{Binding ZoomText}" VerticalAlignment="Center" Margin="0,0,16,0" FontFamily="Consolas" />
-                        <Button Content="−" Command="{Binding ZoomOutCommand}" Width="32" Margin="0,0,4,0" />
-                        <Button Content="100%" Command="{Binding ZoomResetCommand}" Margin="0,0,4,0" />
-                        <Button Content="+" Command="{Binding ZoomInCommand}" Width="32" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- 5. Kho tài khoản Shopee & Proxy (DB dùng chung với app Scrape). -->
+            <!-- 5. Kho tài khoản Shopee & Proxy (file kho riêng của Harvest). -->
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Kho tài khoản Shopee &amp; Proxy" />
-                    <TextBlock Text="DB ShopeeBackend dùng chung:" Margin="0,0,0,4" />
+                    <TextBlock Text="Kho tài khoản + proxy của Harvest:" Margin="0,0,0,4" />
                     <TextBox Text="{Binding ShopeeDbPath, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="11" Margin="0,0,0,8" />
                     <TextBlock Text="{Binding StoreStatus}" Margin="0,0,0,4" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding LockStatus}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,0,0,8"
                                Visibility="{Binding LockStatus, Converter={StaticResource StringToVis}}" />
-                    <Button Content="Nạp lại từ DB" Command="{Binding ReloadStoreCommand}" HorizontalAlignment="Left" />
+                    <Button Content="Nạp lại" Command="{Binding ReloadStoreCommand}" HorizontalAlignment="Left" />
                 </StackPanel>
             </Border>
 
-            <!-- 6. Extension shopee-harvest cạnh exe (cài lên máy khác: Load unpacked). -->
+            <!-- 6. Extension shopee-harvest cạnh app (cài lên máy khác: Load unpacked). -->
             <Border Style="{StaticResource group}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Extension Shopee Harvest" />

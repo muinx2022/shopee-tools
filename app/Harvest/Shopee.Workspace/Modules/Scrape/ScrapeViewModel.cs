@@ -82,4 +82,13 @@ public sealed partial class ScrapeViewModel : ModuleViewModelBase
         }
         // KHÔNG null _session ở đây — luồng chạy lượt lo (sau khi job drain xong).
     }
+
+    /// <summary>Thoát app: huỷ lượt đang chạy + dừng mọi runner (đóng Brave của Harvest) rồi chờ lượt dọn xong (có hạn). Gọi trên UI thread.</summary>
+    public async Task StopForShutdownAsync(TimeSpan wait)
+    {
+        if (!IsBusy) return;
+        try { await Stop(); } catch { }
+        var until = DateTime.UtcNow + wait;
+        while (IsBusy && DateTime.UtcNow < until) await Task.Delay(100);
+    }
 }

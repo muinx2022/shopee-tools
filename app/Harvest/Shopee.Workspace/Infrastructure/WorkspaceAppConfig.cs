@@ -1,22 +1,18 @@
 namespace Shopee.Workspace.Infrastructure;
 
-/// <summary>Vai trò process. Sau khi gộp app (GĐ1) chỉ còn Harvest; giữ enum để chỗ gọi cũ (và GĐ2 gộp tiếp) không vỡ.</summary>
+/// <summary>Vai trò (chỉ còn Harvest). Giữ enum để <see cref="RoleStores"/> và test cũ không vỡ; KHÔNG còn trạng thái toàn cục để đặt lại.</summary>
 public enum WorkspaceRole
 {
-    /// <summary>App Shopee Harvest (exe <c>ShopeeHarvest</c>): lấy JSON SP Shopee lưu Hub.</summary>
+    /// <summary>Harvest: lấy JSON SP Shopee lưu Hub.</summary>
     Harvest
 }
 
 public static class WorkspaceAppConfig
 {
-    public static WorkspaceRole Role { get; private set; } = WorkspaceRole.Harvest;
+    /// <summary>Luôn Harvest — hằng, không ai đặt lại được (Harvest chạy chung process với Suite).</summary>
+    public static WorkspaceRole Role => WorkspaceRole.Harvest;
 
-    public static void Initialize(WorkspaceRole role) => Role = role;
-
-    /// <summary>Process là app Shopee Harvest (luôn đúng — chỉ còn một vai trò).</summary>
-    public static bool IsHarvest => Role == WorkspaceRole.Harvest;
-
-    public static string WindowIcon => "pack://application:,,,/ShopeeWorkspace;component/Assets/harvest-icon.ico";
+    public static bool IsHarvest => true;
 
     public static string WindowTitle => "Shopee Harvest";
 }

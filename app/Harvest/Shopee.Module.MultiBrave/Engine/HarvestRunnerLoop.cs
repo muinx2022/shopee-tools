@@ -21,7 +21,7 @@ internal static class HarvestRunnerLoop
 
     // Workbook: đọc qua HarvestWorkbookReader (chép byte vào RAM rồi đóng handle; app Update đang ghi → chờ huỷ được trong
     // khối, quá hạn ném HarvestWorkbookLockedException — tiền tố riêng → ScrapeFailurePolicy dừng job, KHÔNG cooldown tk) thay
-    // cho ScrapeWorkbook.Open (giữ FileStream tới GC) — CÙNG quy tắc lọc / đánh số dòng, cùng thông điệp với ScrapeLinkSource.
+    // cho ScrapeWorkbook.Open (giữ FileStream tới GC) — quy tắc lọc / đánh số dòng của ScrapeWorkbook.
     internal static async Task<int> WorkbookEndRowAsync(string workbookPath, string sheet, int startRow, CancellationToken ct)
     {
         var total = await HarvestWorkbookReader.TotalDataRowsAsync(workbookPath, sheet, ct).ConfigureAwait(false);
@@ -91,30 +91,20 @@ internal static class HarvestRunnerLoop
         var restWindow = ScrapeRestWindow.Resolve(config.RestMinSeconds, config.RestMaxSeconds);
         BeginBlockTally(config, startRow);
 
-        // Nguồn link: workbook hoặc kho Hub theo HubAccountId.
-        var useHubData = config.UseHubData;
-        var hubAccountId = config.HubAccountId;
+        // Nguồn link: workbook Excel do app tự chọn (kho Hub /products/* đã gỡ khỏi Hub).
         var workbookPath = config.WorkbookPath;
-        if (!useHubData && (string.IsNullOrWhiteSpace(workbookPath) || !File.Exists(workbookPath)))
+        if (string.IsNullOrWhiteSpace(workbookPath) || !File.Exists(workbookPath))
             throw new InvalidOperationException(
                 "File Excel không tồn tại — chọn lại file ở màn Lấy dữ liệu.");
 
         var endRow = config.EndRow;
         if (endRow is null || endRow < startRow)
-            endRow = useHubData
-                ? await ScrapeLinkSource.ResolveEndRowAsync(
-                    workbookPath, sheet, startRow, cancellationToken, useHubData, hubAccountId)
-                : await WorkbookEndRowAsync(workbookPath, sheet, startRow, cancellationToken).ConfigureAwait(false);
+            endRow = await WorkbookEndRowAsync(workbookPath, sheet, startRow, cancellationToken).ConfigureAwait(false);
 
         config.EndRow = endRow;
 
-        log(useHubData
-            ? $"Đang tải dữ liệu (kho Hub): {sheet} dòng {options.Row(startRow)}–{options.Row(endRow.Value)}… (nghỉ giữa link {restWindow})"
-            : $"Đang tải dữ liệu: {sheet} dòng {options.Row(startRow)}–{options.Row(endRow.Value)}… (nghỉ giữa link {restWindow})");
-        var fetch = useHubData
-            ? await ScrapeLinkSource.FetchSheetLinksAsync(
-                workbookPath, sheet, startRow, endRow.Value, cancellationToken, useHubData, hubAccountId)
-            : await WorkbookLinksAsync(workbookPath, sheet, startRow, endRow.Value, cancellationToken).ConfigureAwait(false);
+        log($"Đang tải dữ liệu: {sheet} dòng {options.Row(startRow)}–{options.Row(endRow.Value)}… (nghỉ giữa link {restWindow})");
+        var fetch = await WorkbookLinksAsync(workbookPath, sheet, startRow, endRow.Value, cancellationToken).ConfigureAwait(false);
         var items = fetch.Items;
 
         if (fetch.SkippedMissingProductName > 0)

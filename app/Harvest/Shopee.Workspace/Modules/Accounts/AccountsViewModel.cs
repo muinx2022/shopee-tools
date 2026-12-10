@@ -176,12 +176,12 @@ public sealed partial class AccountsViewModel : ObservableObject
 
     // ── Vai trò máy: client chỉ-xem + xử-lý-captcha; Hub/standalone full quản lý ──
     /// <summary>Client (đã nối Hub, KHÔNG phải máy Hub) → khóa quản lý danh sách (thêm/import/xóa/sửa/proxy).</summary>
-    /// <summary>true khi ShopeeBackend đang chạy (khoá ghi DB).</summary>
-    public bool IsReadOnlyMode => AccountStore.Shared.ReadOnlyReason is not null;
-    /// <summary>Sửa tài khoản/proxy được khi ShopeeBackend không mở.</summary>
+    /// <summary>true khi file kho (harvest\accounts.json) đọc hỏng → khoá ghi để khỏi ghi đè.</summary>
+    public bool IsReadOnlyMode => AccountStore.Shared.LoadError is not null;
+    /// <summary>Sửa tài khoản/proxy được khi file kho đọc ổn.</summary>
     public bool IsFullEditMode => !IsReadOnlyMode;
     /// <summary>Lý do khoá ghi (null = ghi được).</summary>
-    public string? ReadOnlyReason => AccountStore.Shared.ReadOnlyReason;
+    public string? ReadOnlyReason => AccountStore.Shared.LoadError;
     // ── Xử lý captcha THỦ CÔNG (double-click mở Brave bằng ĐÚNG profile acc, giải rồi đóng) ──
     private BrowserLauncher? _checkLauncher;
     private string? _checkingId;
@@ -201,7 +201,7 @@ public sealed partial class AccountsViewModel : ObservableObject
         try
         {
             var proxy = await ResolveProxyAsync(acc);
-            var profileDir = Path.Combine(SuitePaths.ModuleDir("shared"), "profiles", acc.Id);
+            var profileDir = Path.Combine(SuitePaths.WorkspaceModuleDir("shared"), "profiles", acc.Id);
             Directory.CreateDirectory(profileDir);
             var url = !string.IsNullOrWhiteSpace(acc.CaptchaUrl) ? acc.CaptchaUrl! : "https://shopee.vn";
             var hasLogin = !string.IsNullOrWhiteSpace(acc.ShopeeAccountLogin);
@@ -465,13 +465,13 @@ public sealed partial class AccountsViewModel : ObservableObject
     {
         if (jobRunning)
         {
-            Status = "DB có thể đã đổi, bấm Nạp lại sau khi dừng job.";
+            Status = "Kho có thể đã đổi, bấm Nạp lại sau khi dừng job.";
             return;
         }
         ReloadFromDb();
     }
 
-    /// <summary>Nạp lại tài khoản và proxy từ DB ShopeeBackend (nút "Nạp lại từ DB").</summary>
+    /// <summary>Nạp lại tài khoản và proxy từ file kho của Harvest (nút "Nạp lại").</summary>
     [RelayCommand]
     private void ReloadFromDb()
     {

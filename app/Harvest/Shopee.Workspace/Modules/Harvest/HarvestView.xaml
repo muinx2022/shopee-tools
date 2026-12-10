@@ -220,7 +220,7 @@
             <DockPanel Margin="0,0,0,4">
                 <Button DockPanel.Dock="Right" Style="{StaticResource actionBtn}" Margin="8,0,0,0" VerticalAlignment="Top"
                         Command="{Binding GoToHubSettingsCommand}"
-                        ToolTip="Mở Cài đặt → Kết nối Hub (URL, token, kiểm tra kết nối).">
+                        ToolTip="Mở Cài đặt của app (URL, token Hub).">
                     <TextBlock Style="{StaticResource btnLabel}" Text="Cài đặt Hub" />
                 </Button>
                 <StackPanel VerticalAlignment="Center">
