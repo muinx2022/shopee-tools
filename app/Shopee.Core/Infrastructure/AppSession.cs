@@ -84,19 +84,26 @@ public sealed class AppSession
         try { _portLock?.Dispose(); } catch { }
         _portLock = null;
 
-        if (string.IsNullOrWhiteSpace(RootDirectory) || !Directory.Exists(RootDirectory))
+        // Đặt lại phiên NGAY: Cleanup xong thì Initialize phải chạy lại được (module bị khởi động lại — vd "Thử lại" sau khi dựng dở — không được dính
+        // RootDirectory cũ làm Initialize bỏ qua: phiên không có thư mục / block cổng nào mà vẫn tưởng đã khởi tạo).
+        var root = RootDirectory;
+        SessionId = "";
+        RootDirectory = "";
+        PortOffset = 0;
+
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             return;
 
         try
         {
-            ClearReadOnlyAttributes(RootDirectory);
-            Directory.Delete(RootDirectory, recursive: true);
+            ClearReadOnlyAttributes(root);
+            Directory.Delete(root, recursive: true);
         }
         catch
         {
             try
             {
-                File.WriteAllText(Path.Combine(RootDirectory, ".delete-on-next-start"), DateTimeOffset.Now.ToString("O"));
+                File.WriteAllText(Path.Combine(root, ".delete-on-next-start"), DateTimeOffset.Now.ToString("O"));
             }
             catch { }
         }

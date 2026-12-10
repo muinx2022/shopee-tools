@@ -22,6 +22,17 @@ public sealed class HarvestModuleTests
         if (error is not null) throw new AggregateException(error);
     }
 
+    private static void PumpUntil(Func<bool> done, int ms = 60000)
+    {
+        var d = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && sw.ElapsedMilliseconds < ms)
+        {
+            d.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+            Thread.Sleep(20);
+        }
+    }
+
     private static string UniqueMutex() => @"Local\ShopeeHarvest-test-" + Guid.NewGuid().ToString("N");
 
     private static HarvestModule NewModule(string mutex, Func<Window?, bool>? ask = null) => new(new HarvestModuleOptions
@@ -119,6 +130,103 @@ public sealed class HarvestModuleTests
             module.Init();                                // sau Shutdown không khởi động lại
             Assert.False(module.IsRunning);
         });
+    }
+
+    /// <summary>B2: khởi động dở sau khi engine đã dựng → Thử lại phải bắt đầu SẠCH: đúng một worker outbox, phiên MultiBrave mới (thư mục mới), block cổng giữ lại.</summary>
+    [Fact]
+    public void KhoiDongDoSauEngine_ThuLai_MotWorkerDuyNhat_PhienMoi_BlockCongKhoaLai()
+    {
+        OnSta(() =>
+        {
+            var module = new HarvestModule(new HarvestModuleOptions
+            {
+                MutexName = UniqueMutex,
+                StartEngine = true,
+                OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+                CurrentHubConfig = () => new HubClientConfig(),
+            });
+            HarvestRuntime? first = null;
+            string firstDir = "";
+            var attempts = 0;
+            module.AfterEngineStartedForTest = () =>
+            {
+                if (attempts++ > 0) return;
+                first = HarvestRuntime.Current;
+                firstDir = Shopee.Modules.MultiBrave.MultiBraveRuntime.SessionRootDirectory;
+                Assert.NotNull(first);
+                Assert.True(first!.Worker.IsRunning);
+                Assert.True(Directory.Exists(firstDir));
+                throw new InvalidOperationException("dựng dở");
+            };
+            try
+            {
+                module.Init();
+                Assert.True(module.Tab.IsStarting);               // khởi động nền: màn chưa dựng
+                Assert.Null(module.Tab.Main);
+                PumpUntil(() => module.Tab.IsBlocked);
+
+                Assert.Contains("dựng dở", module.Tab.BlockedMessage);
+                Assert.False(module.Tab.IsStarting);
+                Assert.False(first!.Worker.IsRunning);             // worker của lượt dở đã dừng
+                Assert.Null(HarvestRuntime.Current);
+                Assert.Equal("", Shopee.Modules.MultiBrave.MultiBraveRuntime.SessionRootDirectory);   // phiên đã hoàn tác (Initialize chạy lại được)
+                Assert.False(Directory.Exists(firstDir));
+
+                module.Tab.RetryCommand.Execute(null);
+                PumpUntil(() => module.Tab.Main is not null);
+
+                Assert.NotNull(module.Tab.Main);
+                Assert.False(module.Tab.IsStarting);
+                var second = HarvestRuntime.Current;
+                Assert.NotNull(second);
+                Assert.NotSame(first, second);
+                Assert.True(second!.Worker.IsRunning);
+                Assert.False(first.Worker.IsRunning);              // đúng MỘT worker đang chạy
+                var secondDir = Shopee.Modules.MultiBrave.MultiBraveRuntime.SessionRootDirectory;
+                Assert.NotEqual("", secondDir);
+                Assert.NotEqual(firstDir, secondDir);               // phiên mới
+                Assert.True(Directory.Exists(secondDir));
+                var lockPath = Path.Combine(Shopee.Core.Infrastructure.SuitePaths.WorkspaceModuleDir("runtime-sessions"), "_port-locks",
+                    $"block-{Shopee.Modules.MultiBrave.MultiBraveRuntime.SessionPortOffset / Shopee.Core.Infrastructure.AppSession.PortBlockSize}.lock");
+                Assert.True(File.Exists(lockPath));
+                Assert.Throws<IOException>(() => new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None));   // block cổng đang bị GIỮ
+            }
+            finally { module.Shutdown(); }
+            Assert.False(HarvestRuntime.Current?.Worker.IsRunning ?? false);
+        });
+    }
+
+    /// <summary>B4: đang đóng thì lệnh Chạy bị từ chối (không mở Brave mới giữa lúc dọn Brave), không hộp thoại.</summary>
+    [Fact]
+    public void SauShutdown_LenhChayBiTuChoi_KhongHopThoai()
+    {
+        OnSta(() =>
+        {
+            var module = NewModule(UniqueMutex());
+            module.Init();
+            var scrape = module.Tab.Main!.Scrape;
+            Assert.False(scrape.ShuttingDown);
+            module.Shutdown();
+            Assert.True(scrape.ShuttingDown);
+            var settings = new Shopee.Workspace.Modules.Scrape.HarvestRunSettings(1, 1, 1, Shopee.Core.Scrape.ScrapeRestWindow.Resolve(1, 2), 7);
+            var run = scrape.RunHarvestAsync([], settings);
+            PumpUntil(() => run.IsCompleted, 5000);
+            Assert.True(run.IsCompletedSuccessfully);
+            Assert.Contains("đang đóng", scrape.Status);
+            Assert.False(scrape.IsBusy);
+        });
+    }
+
+    /// <summary>B6: máy chứa Hub — dòng báo lệch + cổng đọc Hub dùng cấu hình client THẬT (localhost + token server), không phải file client thô.</summary>
+    [Fact]
+    public void HubPortCurrent_LaCauHinhClientThat_TrenMayChuHubLaLocalhost()
+    {
+        // Cấu hình singleton của máy chủ Hub không đổi được trong test → chốt DÂY NỐI: cổng đọc Hub của tab phải đi đúng đường client thật dùng.
+        var thatSu = CoordinationRuntime.ResolveClientConfig();
+        var cur = Shopee.Workspace.Modules.Harvest.HarvestHubPort.Instance.Current;
+        Assert.Equal(thatSu.BaseUrl, cur.BaseUrl);
+        Assert.Equal(thatSu.ApiToken, cur.ApiToken);
+        Assert.Equal(thatSu.IsConfigured, cur.IsConfigured);
     }
 
     [Fact]

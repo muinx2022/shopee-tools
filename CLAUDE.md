@@ -20,6 +20,8 @@ Riêng repo này (chốt 2026-08-02, nới phần subagent 2026-08-04):
 - Build: `dotnet build` project bị ảnh hưởng; sửa nhiều project thì build cả solution (`dotnet build ShopeeTools.sln`). Chạy test TỪNG project một (song song gây chập chờn).
 - Gốc dữ liệu theo knob runtimeconfig `Shopee.DataRoot=Workspace`: khai trong csproj test Workspace/Core.Workspace (Product Man và Harvest là tab trong Suite, không knob: dữ liệu ở `SuitePaths.WorkspaceRoot`) — KHÔNG đặt ở `Directory.Build.props` (mất knob = dữ liệu "biến mất"). Xem `DataRootKnobTests`.
 
+- Vẽ giao diện: ShopeeSuite mặc định vẽ bằng PHẦN MỀM (`RenderMode.SoftwareOnly`, như exe Harvest cũ — nhiều Brave chạy cùng làm GPU/DWM reset 0x88980406, vẽ GPU thì app đóng). Muốn vẽ bằng GPU: đặt biến môi trường `SHOPEESUITE_HARDWARE_RENDER=1`; `SHOPEESUITE_SOFTWARE_RENDER=1` (cũ) vẫn ép phần mềm.
+
 # Deploy
 
 - **Hub web** (`server/Shopee.Hub.Web`) chạy trên VM Ubuntu — systemd service `shopee-hub`, thư mục `/opt/shopee-hub`, health `curl 127.0.0.1:8088/health` (public: `https://api.schedra.net/health`). SSH từ máy dev đã cài key + alias: **`ssh vps-muinx`** (vào thẳng, không cần mật khẩu; alias trong `~/.ssh/config` của máy dev). Quy trình: `dotnet publish server/Shopee.Hub.Web -c Release -p:PublishProfile=linux-x64` → scp `Shopee.Hub.Web.dll` (+ `wwwroot/app.css` nếu đổi, nhớ bump `app.css?v=N` trong `Components/App.razor`) lên `vps-muinx:/tmp/` → sudo backup bản cũ + `install` vào `/opt/shopee-hub` + `systemctl restart shopee-hub` (bước sudo cần mật khẩu — hỏi user) → check health.

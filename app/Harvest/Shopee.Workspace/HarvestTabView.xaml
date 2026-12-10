@@ -83,6 +83,10 @@
             </Border>
         </Grid>
 
+        <Border Grid.Row="1" Padding="32" VerticalAlignment="Top" Visibility="{Binding IsStarting, Converter={StaticResource BoolToVis}}">
+            <TextBlock Style="{StaticResource h2}" Text="Đang khởi động Harvest…" />
+        </Border>
+
         <Border Grid.Row="1" Padding="32" VerticalAlignment="Top" Visibility="{Binding IsBlocked, Converter={StaticResource BoolToVis}}">
             <StackPanel MaxWidth="640" HorizontalAlignment="Left">
                 <TextBlock Style="{StaticResource h2}" Text="Harvest chưa chạy" />

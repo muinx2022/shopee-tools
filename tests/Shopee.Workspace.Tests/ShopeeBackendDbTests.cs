@@ -210,6 +210,90 @@ public class HarvestAccountStoreTests : IDisposable
         Assert.Equal("user2", store.Find("id2")!.Label);   // chưa có overlay → nhãn = username
     }
 
+    // ── Nhập một lần hỏng: KHÔNG khoá chỉ-đọc; đọc từng phần độc lập; báo + nhập lại tay ──
+
+    [Fact]
+    public void DbThieuBangProxy_VanNhapTaiKhoan_BaoMotPhan_KhoGhiDuoc_KhongGhiFile_NhapLaiSauKhiSuaDb()
+    {
+        var db = Path_("thieu-proxy.db");
+        using (var conn = new SqliteConnection($"Data Source={db}"))
+        {
+            conn.Open();
+            Exec(conn, CreateAccountsTable);
+            Exec(conn, "INSERT INTO Accounts VALUES ('id1','user1','pass1','SPC_F=tok1','profile1','Ready')");
+        }
+        SqliteConnection.ClearAllPools();
+        var file = Path_("f.json");
+        var repo = new HarvestAccountRepo(file, db, Path_("khong-co.json"));
+        var store = new AccountStore(repo);
+
+        Assert.Null(store.LoadError);                              // KHÔNG chỉ-đọc
+        Assert.Equal(["id1"], store.Accounts.Select(a => a.Id));   // tài khoản vẫn nhập được dù proxy hỏng
+        Assert.Contains("Chỉ nhập được một phần", store.ImportNotice);
+        Assert.Contains("proxy", store.ImportNotice);
+        Assert.False(File.Exists(file));                           // nhập dở KHÔNG ghi file → mở lần sau tự thử lại
+        Assert.True(store.CanReimport);
+
+        // Sửa DB (thêm bảng Proxies) rồi nhập lại thủ công → đủ, ghi file, hết báo, hết nhập lại.
+        using (var conn = new SqliteConnection($"Data Source={db}"))
+        {
+            conn.Open();
+            Exec(conn, CreateProxiesTable);
+            Exec(conn, "INSERT INTO Proxies VALUES ('g3','Kiot','key1234')");
+        }
+        SqliteConnection.ClearAllPools();
+        var pool = new Shopee.Core.Proxy.KiotProxyPoolStore(repo);
+        Assert.Empty(pool.Keys);
+        var (ok, _) = store.Reimport();
+        Assert.True(ok);
+        Assert.Null(store.ImportNotice);
+        Assert.True(File.Exists(file));
+        Assert.Equal(["key1234"], pool.Keys);                      // kho proxy chung repo nạp lại theo
+        Assert.False(store.CanReimport);
+    }
+
+    [Fact]
+    public void DbKhongDocDuocHoanToan_KhoRongGhiDuoc_CoThongBao_NhapTayLuuDuoc_RoiHetNhapLai()
+    {
+        var db = Path_("khong-phai-sqlite.db");
+        File.WriteAllText(db, "day khong phai sqlite");
+        var file = Path_("g.json");
+        var store = new AccountStore(file, db, Path_("khong-co.json"));
+
+        Assert.Null(store.LoadError);
+        Assert.Empty(store.Accounts);
+        Assert.StartsWith("Không nhập được tài khoản từ ShopeeBackend", store.ImportNotice);
+        Assert.Contains("Nhập lại", store.ImportNotice);
+        Assert.True(store.CanReimport);
+
+        Assert.True(store.Add(new ShopeeAccount { Id = "tay1", ShopeeAccountLogin = "u|p" }));   // ghi được
+        Assert.Null(store.ImportNotice);                                                            // người dùng đã nhập tay: hết báo
+        Assert.False(store.CanReimport);                                                            // và KHÔNG ghi đè được nữa
+        var (ok, msg) = store.Reimport();
+        Assert.False(ok);
+        Assert.Contains("không nhập lại", msg);
+        Assert.Equal(["tay1"], new AccountStore(file, db, Path_("khong-co.json")).Accounts.Select(a => a.Id));
+    }
+
+    [Fact]
+    public void OverlayHong_BaoNhanVaKeyKiotSeMat_NhapLaiThiApDungOverlay()
+    {
+        var db = MakeLegacyDb();
+        var ov = Path_("ov-hong.json");
+        File.WriteAllText(ov, "{ hong");
+        var file = Path_("h.json");
+        var store = new AccountStore(file, db, ov);
+        Assert.Equal(["id1", "id2"], store.Accounts.Select(a => a.Id));
+        Assert.Contains("ov-hong.json", store.ImportNotice);              // báo đúng file overlay hỏng (nhãn / key Kiot / cờ Tắt sẽ mất)
+        Assert.False(File.Exists(file));                                  // chưa ghi: lần mở sau tự thử lại
+
+        File.WriteAllText(ov, "{\"Accounts\":{\"id1\":{\"Label\":\"Shop A\",\"KiotProxyKey\":\"k9\"}}}");   // sửa overlay rồi nhập lại tay
+        var (ok, _) = store.Reimport();
+        Assert.True(ok);
+        Assert.Equal(("Shop A", "k9"), (store.Find("id1")!.Label, store.Find("id1")!.KiotProxyKey));
+        Assert.True(File.Exists(file));
+    }
+
     /// <summary>Chốt chặn: không knob nào → mọi đường dẫn của Harvest nằm dưới %AppData%\ShopeeBackend\Workspace (ở test: data-dir.txt trỏ vào thư mục test).</summary>
     [Fact]
     public void DuongDanHarvest_NamDuoiWorkspaceRoot_KhongTheoRootSuite()

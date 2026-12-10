@@ -24,6 +24,7 @@ public sealed class KiotProxyPoolStore
     {
         _repo = repo;
         Load();
+        _repo.Reimported += () => { lock (_lock) LoadLocked(); Changed?.Invoke(); };   // nhập lại từ ShopeeBackend → kho proxy nạp lại
     }
 
     /// <summary>Constructor dành cho test.</summary>

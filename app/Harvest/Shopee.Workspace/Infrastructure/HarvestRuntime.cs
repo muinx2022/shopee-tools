@@ -277,6 +277,15 @@ public sealed class HarvestRuntime
         return rt;
     }
 
+    /// <summary>Gỡ runtime hiện hành và DỪNG worker + vòng nền của nó (khởi động dở bị huỷ — "Thử lại" dựng bản mới, không để hai worker cùng đẩy một outbox). Không ném; chờ tối đa <paramref name="cap"/>.</summary>
+    internal static void StopAndClearCurrent(TimeSpan cap)
+    {
+        var rt = Current;
+        Current = null;
+        if (rt is null) return;
+        try { Task.Run(() => rt.ShutdownAsync(TimeSpan.FromMilliseconds(500))).Wait(cap); } catch { /* đang huỷ khởi động */ }
+    }
+
     public Task<HarvestOutboxStats> GetStatsAsync() => Worker.GetStatsAsync();
 
     public Task<int> RequeueFailedAsync() => Worker.RequeueFailedAsync();

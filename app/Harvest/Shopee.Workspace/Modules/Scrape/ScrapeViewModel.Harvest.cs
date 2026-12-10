@@ -71,6 +71,7 @@ public sealed partial class ScrapeViewModel
     public async Task RunHarvestAsync(IReadOnlyList<HarvestSheetJob> sheets, HarvestRunSettings settings,
         HarvestRunCallbacks? callbacks = null)
     {
+        if (ShuttingDown) { Warn("Harvest đang đóng — không bắt đầu lượt mới.", silent: true); return; }   // silent: không mở hộp thoại giữa lúc đóng
         if (IsBusy) { Warn("Đang chạy — bấm Dừng trước."); return; }
         if (sheets.Count == 0) { Warn("Tick chọn ít nhất 1 sheet."); return; }
         if (HarvestRuntime.Current is not { } rt)

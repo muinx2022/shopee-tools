@@ -163,6 +163,7 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
   thoát khi đang xuất không còn kẹt 8 giây (`UiThreadWait` bơm UI, UploadStore đóng sạch); link SP chỉ mở lên cửa sổ Xem khi nó rảnh và đang ở đúng shop (`IMoCuaSoXem.MoTrangAsync(url, sellerShopId)`), không thì trình duyệt mặc định;
   máy chủ video tự dựng lại khi Hub đổi (`CoordinationRuntime.Reconnected`) + dòng cảnh báo trên thanh trạng thái Suite; lỗi Product Man hiện ở hộp thoại / crash log của Suite vẫn qua bộ che key/mật khẩu (`ErrorRedaction`).
   Còn lại: đường trình duyệt riêng chỉ gỡ phần UI/launcher; mã VM cũ + lớp login trong Core còn (test cũ dùng) — dọn ở GĐ sau.
+  **Sửa vòng phản biện 2 (10/12):** cổng cập nhật chỉ nhìn "người dùng sửa" (`HasUserEdits`; tự gắn shop theo tên không còn hoãn cập nhật vĩnh viễn); Hub thấy ack `deferred: <lý do>` (không terminal) kể cả lúc hoãn muộn sau "restarting"; đóng app khoá cửa sổ + chặn đóng lần hai, xuất Excel đang chạy không hỏi/mở thư mục lúc đóng; bộ che lỗi dùng bản chụp bí mật (an toàn mọi luồng) và gỡ SAU khi dọn; `ApplyAfterPrepareAsync` bắt buộc khai `userInitiated`; cờ Mở shop theo mã lượt; dòng báo Hub/cập nhật tự tính lại khi Hub đổi / hết việc dở; Hub-host dùng `CoordinationRuntime.ResolveClientConfig()`.
 
 ### GĐ4 — Harvest thành module
 - `Shopee.Harvest.Engine` (MultiBrave chỉ còn Harvest) + `Shopee.Harvest` (UI: phần Harvest của ScrapeViewModel, Modules\Harvest, Accounts, CheckAccount nhẹ, Settings Harvest).
@@ -172,6 +173,7 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
   Dữ liệu **vẫn ở `%AppData%\ShopeeBackend\Workspace`** (`SuitePaths.WorkspaceRoot`, mutex cũ → app Harvest cũ đang mở thì tab báo + "Thử lại"). Kho tài khoản + proxy riêng `harvestccounts.json`
   (nhập MỘT LẦN, chỉ đọc, từ `shopee_data.db` + `sharedccounts-overlay.json` nếu có; sửa trong tab "Tài khoản & Proxy"). Hub dùng `CoordinationRuntime` của Suite (Hub riêng của Harvest bỏ; file `harvest\hub-client.json` cũ chỉ dùng để báo lệch).
   `BraveFleet` có phạm vi Harvest riêng (chỉ `persistent-data\harvest-profiles`); chưa chạy thử 3 module cùng lúc trên máy thật.
+  **Sửa vòng phản biện 2 (10/12):** nhập một lần từ `shopee_data.db` hỏng KHÔNG còn khoá chỉ-đọc (đọc tài khoản/proxy/overlay độc lập, rỗng thì vẫn ghi được, báo ở tab + nút "Nhập lại từ ShopeeBackend" chỉ khi kho chưa lưu gì); khởi động dở rồi "Thử lại" hoàn tác đủ (worker outbox, phiên MultiBrave/block cổng); Suite mặc định vẽ phần mềm (`SHOPEESUITE_HARDWARE_RENDER=1` để vẽ GPU); thoát: đơn hàng dừng SONG SONG với Harvest/Product Man (hạn riêng), lệnh Chạy bị chặn khi đang đóng; quét Brave/dọn phiên/nhập SQLite chạy nền, tab hiện "Đang khởi động…" tới khi xong; cổng/báo lệch Hub dùng cấu hình client thật (máy chủ Hub = localhost). Chưa làm: `key` cố định cho extension `shopee-harvest` (đổi ID thêm lần nữa → mất state extension trong profile; cần người dùng đồng ý).
 
 ### GĐ5 — Chuyển dữ liệu, phát hành, xoá exe cũ
 - Lần chạy đầu (khi exe Harvest/Product Man cũ **không chạy**): chép `harvest\*`, `upload\*`, `shared\{harvest-progress, harvest-targets,

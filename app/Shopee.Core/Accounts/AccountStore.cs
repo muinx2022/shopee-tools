@@ -22,11 +22,32 @@ public sealed class AccountStore
     /// <summary>Lỗi nạp file (null = ổn). Có lỗi thì mọi thao tác ghi trả false, KHÔNG ghi đè file hỏng.</summary>
     public string? LoadError => _repo.LoadError;
 
+    /// <summary>Lần nhập MỘT LẦN từ ShopeeBackend cũ hỏng / chưa đủ (kho vẫn ghi được). null = ổn. Xem <see cref="HarvestAccountRepo.ImportNotice"/>.</summary>
+    public string? ImportNotice => _repo.ImportNotice;
+
+    /// <summary>Còn bấm "Nhập lại từ ShopeeBackend" được (kho chưa lưu gì, DB cũ còn đó).</summary>
+    public bool CanReimport => _repo.CanReimport;
+
     internal AccountStore(HarvestAccountRepo repo)
     {
         _repo = repo;
         Load();
+        _repo.Reimported += () => { lock (_lock) LoadLocked(); };
     }
+
+    /// <summary>Nhập lại từ ShopeeBackend cũ khi kho còn chưa lưu gì (không bao giờ ghi đè phần người dùng đã sửa). Phát <see cref="Changed"/>.</summary>
+    public (bool Ok, string Message) Reimport()
+    {
+        var r = _repo.Reimport();
+        Changed?.Invoke();
+        return r;
+    }
+
+    /// <summary>Dựng kho dùng chung (đọc <c>accounts.json</c> hoặc nhập MỘT LẦN từ SQLite) TRÊN LUỒNG NỀN — gọi trước khi UI chạm <see cref="Shared"/> để không treo giao diện. Không ném.</summary>
+    public static Task WarmUpAsync() => Task.Run(() =>
+    {
+        try { _ = Shared; _ = Shopee.Core.Proxy.KiotProxyPoolStore.Shared; } catch { /* lỗi sẽ hiện lúc dùng */ }
+    });
 
     /// <summary>Constructor dành cho test (inject file kho + DB/overlay cũ để thử nhập một lần).</summary>
     public AccountStore(string accountsFile, string? legacyDbPath = null, string? legacyOverlayPath = null)

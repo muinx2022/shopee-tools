@@ -36,11 +36,25 @@
             </StackPanel>
         </Grid>
 
-        <Border Grid.Row="1" Margin="0,0,0,12" Padding="10,8" CornerRadius="6"
-                Background="#FDECEC" BorderBrush="#E8B4B4" BorderThickness="1"
-                Visibility="{Binding IsReadOnlyMode, Converter={StaticResource BoolToVis}}">
-            <TextBlock Text="{Binding ReadOnlyReason}" TextWrapping="Wrap" Foreground="#9B1C1C" />
-        </Border>
+        <StackPanel Grid.Row="1">
+            <Border Margin="0,0,0,12" Padding="10,8" CornerRadius="6"
+                    Background="#FDECEC" BorderBrush="#E8B4B4" BorderThickness="1"
+                    Visibility="{Binding IsReadOnlyMode, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding ReadOnlyReason}" TextWrapping="Wrap" Foreground="#9B1C1C" />
+            </Border>
+            <!-- Nhập một lần từ ShopeeBackend cũ hỏng / chưa đủ: kho vẫn ghi được; nhập tay hoặc "Nhập lại" (chỉ khi kho chưa lưu gì). -->
+            <Border Margin="0,0,0,12" Padding="10,8" CornerRadius="6"
+                    Background="#FFF6E0" BorderBrush="#E8D29A" BorderThickness="1"
+                    Visibility="{Binding HasImportNotice, Converter={StaticResource BoolToVis}}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource primary}" Margin="12,0,0,0" VerticalAlignment="Center"
+                            Command="{Binding ReimportCommand}" ToolTip="Đọc lại shopee_data.db + accounts-overlay.json cũ (chỉ khi kho chưa lưu gì)">
+                        <TextBlock Style="{StaticResource btnLabel}" Margin="0" Text="Nhập lại từ ShopeeBackend" />
+                    </Button>
+                    <TextBlock Text="{Binding ImportNotice}" TextWrapping="Wrap" Foreground="#7A5A00" VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+        </StackPanel>
 
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>

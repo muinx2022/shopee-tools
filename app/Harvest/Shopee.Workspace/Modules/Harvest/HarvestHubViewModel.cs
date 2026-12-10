@@ -26,7 +26,8 @@ public sealed class HarvestHubPort : IHarvestHubPort
     public static readonly HarvestHubPort Instance = new();
 
     public string ConfigPath => HubClientConfigStore.Shared.FilePath;
-    public HubClientConfig Current => HubClientConfigStore.Shared.Current;
+    /// <summary>Cấu hình client THẬT đang dùng (máy chủ Hub → localhost + token server), không phải file client thô.</summary>
+    public HubClientConfig Current => CoordinationRuntime.ResolveClientConfig();
     public bool Connected => CoordinationRuntime.Client is not null;
     public string MachineId => MachineIdentity.Shared.MachineId;
 

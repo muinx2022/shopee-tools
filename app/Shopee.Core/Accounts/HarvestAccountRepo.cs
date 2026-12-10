@@ -133,6 +133,17 @@ internal sealed class HarvestAccountRepo
     /// <summary>Lần nạp gần nhất vừa nhập từ DB cũ (cho log/thông báo).</summary>
     public bool ImportedFromLegacy { get; private set; }
 
+    /// <summary>Lần nhập MỘT LẦN từ DB ShopeeBackend / overlay cũ hỏng hoặc chưa đủ (khoá DB, thiếu bảng, đổi schema, overlay không đọc được…): lý do + gợi ý. null = ổn.
+    /// KHÁC <see cref="LoadError"/>: kho vẫn GHI ĐƯỢC (rỗng hoặc phần đọc được) — người dùng nhập tay hoặc bấm "Nhập lại". Dữ liệu nhập dở KHÔNG được ghi ra file
+    /// (nên lần mở sau còn tự thử lại); sửa tay lần đầu ghi file ra và kho coi như đã dùng (hết nhập lại, tránh ghi đè).</summary>
+    public string? ImportNotice { get; private set; }
+
+    /// <summary>Còn nhập lại được từ DB cũ: kho CHƯA có file <c>accounts.json</c> (chưa ai lưu gì), file không hỏng và <c>shopee_data.db</c> còn đó.</summary>
+    public bool CanReimport { get { lock (_lock) return LoadError is null && !File.Exists(_filePath) && File.Exists(_legacyDbPath); } }
+
+    /// <summary>Bắn sau <see cref="Reimport"/> xong (kho vừa đổi nội dung) — <see cref="AccountStore"/> / <see cref="Shopee.Core.Proxy.KiotProxyPoolStore"/> nạp lại bộ nhớ đệm. Bắn NGOÀI khoá.</summary>
+    public event Action? Reimported;
+
     public HarvestAccountRepo(string? filePath = null, string? legacyDbPath = null, string? legacyOverlayPath = null)
     {
         _filePath = filePath ?? Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "accounts.json");
@@ -150,6 +161,7 @@ internal sealed class HarvestAccountRepo
         {
             LoadError = null;
             ImportedFromLegacy = false;
+            ImportNotice = null;
             if (File.Exists(_filePath))
             {
                 var loaded = JsonAtomicFile.TryLoad<HarvestAccountsFile>(_filePath, JsonOpts);
@@ -163,19 +175,68 @@ internal sealed class HarvestAccountRepo
 
             _data = new();
             if (!File.Exists(_legacyDbPath)) return;   // máy mới: bắt đầu rỗng
-            try
-            {
-                _data = ImportLegacy();
-                ImportedFromLegacy = true;
-                if (!JsonAtomicFile.Save(_filePath, _data, JsonOpts))
-                    LoadError = $"Nhập xong từ DB cũ nhưng không ghi được {_filePath}.";
-            }
-            catch (Exception ex)
-            {
-                _data = new();
-                LoadError = $"Lỗi nhập tài khoản từ DB ShopeeBackend cũ: {ex.Message}";
-            }
+            ImportLegacyLocked();
         }
+    }
+
+    /// <summary>Nhập lại từ <c>shopee_data.db</c> + overlay cũ — CHỈ khi kho chưa có file (<see cref="CanReimport"/>): chưa ai lưu gì thì không có gì để ghi đè. Trả (đã nhập đủ?, câu báo).</summary>
+    public (bool Ok, string Message) Reimport()
+    {
+        (bool, string) result;
+        lock (_lock)
+        {
+            if (LoadError is not null) return (false, "Kho đang bị khoá (file hỏng) — không nhập lại.");
+            if (File.Exists(_filePath)) return (false, "Kho đã có dữ liệu đã lưu — không nhập lại để khỏi ghi đè phần đã sửa.");
+            if (!File.Exists(_legacyDbPath)) return (false, $"Không thấy {_legacyDbPath}.");
+            ImportNotice = null;
+            ImportedFromLegacy = false;
+            _data = new();
+            ImportLegacyLocked();
+            result = ImportNotice is null
+                ? (true, $"Đã nhập {_data.Accounts.Count} tài khoản + {_data.Proxies.Count} proxy từ ShopeeBackend.")
+                : (false, ImportNotice);
+        }
+        try { Reimported?.Invoke(); } catch { /* người nghe hỏng */ }
+        return result;
+    }
+
+    /// <summary>Nhập MỘT LẦN, đọc từng phần ĐỘC LẬP (tài khoản / proxy / overlay): phần nào hỏng thì ghi vào <see cref="ImportNotice"/> và bỏ RIÊNG phần đó. Chỉ khi đọc ĐỦ mới ghi
+    /// file (từ đó kho là của người dùng). Nhập dở giữ trong bộ nhớ, KHÔNG ghi file → lần mở sau tự thử lại. Gọi trong khoá; không ném.</summary>
+    private void ImportLegacyLocked()
+    {
+        var issues = new List<string>();
+        var overlay = ReadLegacyOverlay(out var overlayIssue);
+        if (overlayIssue is not null) issues.Add($"không đọc được {Path.GetFileName(_legacyOverlayPath)} ({overlayIssue}) — nhãn, key Kiot, cờ Tắt của tài khoản sẽ không có");
+
+        List<ShopeeAccount>? accounts = null;
+        try
+        {
+            accounts = ShopeeBackendDbFuncs.Compose(ReadAccountRows(), overlay);
+            foreach (var a in accounts) a.EnsureProfilePath();
+        }
+        catch (Exception ex) { issues.Add($"không đọc được tài khoản ({ex.Message})"); }
+
+        List<string>? proxies = null;
+        try
+        {
+            proxies = ReadProxyRows()
+                .Where(r => !string.Equals(r.Id, "none", StringComparison.OrdinalIgnoreCase) && r.Address.Length > 0)
+                .Select(r => r.Address)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception ex) { issues.Add($"không đọc được proxy ({ex.Message})"); }
+
+        _data = new HarvestAccountsFile { Accounts = accounts ?? [], Proxies = proxies ?? [] };
+        ImportedFromLegacy = accounts is not null || proxies is not null;
+        if (issues.Count > 0)
+        {
+            ImportNotice = (accounts is null && proxies is null ? "Không nhập được tài khoản từ ShopeeBackend: " : "Chỉ nhập được một phần từ ShopeeBackend: ")
+                           + string.Join("; ", issues) + " — nhập tay hoặc bấm Nhập lại.";
+            return;
+        }
+        if (!JsonAtomicFile.Save(_filePath, _data, JsonOpts))
+            ImportNotice = $"Nhập xong từ ShopeeBackend nhưng chưa ghi được {_filePath} — kiểm quyền thư mục rồi bấm Nhập lại (bộ nhớ vẫn dùng được).";
     }
 
     public List<ShopeeAccount> GetAccounts() { lock (_lock) return _data.Accounts.Select(Clone).ToList(); }
@@ -189,7 +250,7 @@ internal sealed class HarvestAccountRepo
             if (LoadError is not null) return false;
             var prev = _data.Accounts;
             _data.Accounts = accounts.Select(Clone).ToList();
-            if (JsonAtomicFile.Save(_filePath, _data, JsonOpts)) return true;
+            if (JsonAtomicFile.Save(_filePath, _data, JsonOpts)) { ImportNotice = null; return true; }
             _data.Accounts = prev;
             return false;
         }
@@ -202,7 +263,7 @@ internal sealed class HarvestAccountRepo
             if (LoadError is not null) return false;
             var prev = _data.Proxies;
             _data.Proxies = [.. proxies];
-            if (JsonAtomicFile.Save(_filePath, _data, JsonOpts)) return true;
+            if (JsonAtomicFile.Save(_filePath, _data, JsonOpts)) { ImportNotice = null; return true; }
             _data.Proxies = prev;
             return false;
         }
@@ -218,27 +279,20 @@ internal sealed class HarvestAccountRepo
 
     // ─── Nhập một lần (CHỈ ĐỌC db cũ) ─────────────────────────────────────────
 
-    private HarvestAccountsFile ImportLegacy()
+    /// <summary>Overlay cũ: không có file = bình thường (rỗng, không báo); có file mà đọc/parse hỏng → rỗng + <paramref name="issue"/> (người dùng phải biết nhãn/key sẽ mất).</summary>
+    private Dictionary<string, AccountOverlayEntry> ReadLegacyOverlay(out string? issue)
     {
-        var overlay = ReadLegacyOverlay();
-        var accounts = ShopeeBackendDbFuncs.Compose(ReadAccountRows(), overlay);
-        foreach (var a in accounts) a.EnsureProfilePath();
-        var proxies = ReadProxyRows()
-            .Where(r => !string.Equals(r.Id, "none", StringComparison.OrdinalIgnoreCase) && r.Address.Length > 0)
-            .Select(r => r.Address)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        return new HarvestAccountsFile { Accounts = accounts, Proxies = proxies };
-    }
-
-    private Dictionary<string, AccountOverlayEntry> ReadLegacyOverlay()
-    {
+        issue = null;
         try
         {
             if (!File.Exists(_legacyOverlayPath)) return new();
             return JsonSerializer.Deserialize<AccountOverlayFile>(File.ReadAllText(_legacyOverlayPath))?.Accounts ?? new();
         }
-        catch { return new(); }
+        catch (Exception ex)
+        {
+            issue = ex.Message;
+            return new();
+        }
     }
 
     private List<DbAccountRow> ReadAccountRows()

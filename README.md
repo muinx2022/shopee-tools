@@ -35,6 +35,8 @@ scripts\publish-suite.cmd                       :: publish\ShopeeSuite\ShopeeSui
 node --test "extensions/shopee-orders/tests/*.test.mjs"   :: tương tự cho shopee-harvest, shopee-seller-sync
 ```
 
+Vẽ giao diện: ShopeeSuite mặc định vẽ PHẦN MỀM (sống sót khi GPU/DWM reset lúc nhiều Brave chạy cùng); đặt `SHOPEESUITE_HARDWARE_RENDER=1` để vẽ bằng GPU.
+
 ## Phát hành (Velopack + GitHub Releases)
 Máy dùng thật KHÔNG build và KHÔNG chép thư mục publish. Máy dev: bump `version.txt` + ghi `CHANGELOG.md` →
 `scripts\release-suite.cmd` (`vpk download` → `dotnet publish` → `vpk pack` → `vpk upload github`). Máy đích tải

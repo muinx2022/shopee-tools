@@ -155,6 +155,9 @@ public sealed class HarvestOutboxWorker : IAsyncDisposable
 
     // ── Vòng đời ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+    /// <summary>Vòng nền đang chạy (đã <see cref="Start"/> và chưa <see cref="StopAsync"/>).</summary>
+    public bool IsRunning { get { lock (_life) return _loop is not null; } }
+
     /// <summary>Chạy vòng nền (gọi lại khi đang chạy = không làm gì).</summary>
     public void Start()
     {

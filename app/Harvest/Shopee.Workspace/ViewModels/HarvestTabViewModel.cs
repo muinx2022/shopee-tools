@@ -44,6 +44,10 @@ public sealed partial class HarvestTabViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(FooterText), nameof(HasFooter))]
     private bool _isRunning;
 
+    /// <summary>Đang khởi động nền (quét Brave mồ côi, dò cổng, mở kho lưu, nạp kho tài khoản) — màn chưa dựng; tab hiện "Đang khởi động…".</summary>
+    [ObservableProperty]
+    private bool _isStarting;
+
     public bool HasMain => Main is not null;
 
     public bool IsBlocked => !string.IsNullOrEmpty(BlockedMessage);

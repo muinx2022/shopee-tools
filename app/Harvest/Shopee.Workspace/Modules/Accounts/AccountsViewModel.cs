@@ -126,6 +126,24 @@ public sealed partial class AccountsViewModel : ObservableObject
             ? $"{Items.Count} hiển thị · {total} tổng · ⚠ {err} dính captcha/lỗi (lọc \"Bị lỗi\" để xem)."
             : $"{Items.Count} hiển thị · {total} tổng.";
         OnPropertyChanged(nameof(ErroredCount));
+        OnPropertyChanged(nameof(ImportNotice));
+        OnPropertyChanged(nameof(HasImportNotice));
+        OnPropertyChanged(nameof(CanReimport));
+        ReimportCommand.NotifyCanExecuteChanged();
+    }
+
+    // ── Nhập MỘT LẦN từ ShopeeBackend hỏng / chưa đủ: kho vẫn ghi được; báo + nút nhập lại (chỉ khi kho chưa lưu gì) ──
+    /// <summary>Lý do lần nhập từ ShopeeBackend cũ hỏng / chưa đủ (null = ổn).</summary>
+    public string? ImportNotice => AccountStore.Shared.ImportNotice;
+    public bool HasImportNotice => ImportNotice is not null;
+    /// <summary>Còn nhập lại được (kho chưa có file đã lưu) — không bao giờ ghi đè phần đã sửa.</summary>
+    public bool CanReimport => AccountStore.Shared.CanReimport;
+
+    [RelayCommand(CanExecute = nameof(CanReimport))]
+    private void Reimport()
+    {
+        var (_, message) = AccountStore.Shared.Reimport();
+        Status = message;
     }
 
     // Account đã xử lý xong (vd vừa re-verify) → bật lại để đưa về rotation Scrape/Search.

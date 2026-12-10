@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Threading;
+using Shopee.Core.Accounts;
 using Shopee.Core.Browser;
 using Shopee.Core.Coordination;
 using Shopee.Core.Infrastructure;
@@ -21,7 +22,7 @@ public sealed class HarvestModuleOptions
     /// <summary>File Hub CŨ của Harvest để so với Hub của app. Mặc định <see cref="HarvestHubPort.OldConfigPath"/>.</summary>
     public string? OldHubConfigPath { get; init; }
 
-    /// <summary>Cấu hình Hub hiện hành của app. Mặc định <see cref="HubClientConfigStore.Shared"/>.</summary>
+    /// <summary>Cấu hình Hub hiện hành của app. Mặc định <see cref="CoordinationRuntime.ResolveClientConfig"/> (cái client thật dùng).</summary>
     public Func<HubClientConfig>? CurrentHubConfig { get; init; }
 
     /// <summary>Mở Cài đặt của app (đổi URL / token Hub). Shell gán.</summary>
@@ -55,9 +56,14 @@ public sealed class HarvestModule
     private readonly HarvestModuleOptions _o;
     private readonly Dispatcher _dispatcher;
     private Mutex? _mutex;
-    private bool _engineStarted;
+    private volatile bool _engineStarted;
     private bool _shutdown;
     private Action? _hubHook;
+    private Task? _startTask;     // việc khởi động engine chạy NỀN (quét Brave mồ côi, dò cổng, mở kho lưu, nạp kho tài khoản) — Init không chặn UI thread
+    private int _startGen;        // mỗi lần Init/Abort tăng: kết quả của lượt khởi động CŨ về muộn bị bỏ
+
+    /// <summary>CHỈ cho test: chạy sau khi engine khởi động xong và TRƯỚC khi dựng màn — ném để giả lập "dựng dở" (kiểm Hủy khởi động hoàn tác đủ + Thử lại khởi động sạch).</summary>
+    internal Action? AfterEngineStartedForTest { get; set; }
 
     public HarvestModule(HarvestModuleOptions? options = null)
     {
@@ -101,24 +107,77 @@ public sealed class HarvestModule
         Init();
     }
 
-    /// <summary>StartCore ném giữa chừng: gỡ móc Hub, dừng engine đã dựng (phạm vi Harvest), nhả mutex. Không ném.</summary>
+    /// <summary>Khởi động ném giữa chừng: bỏ lượt khởi động nền còn bay, gỡ móc Hub, HOÀN TÁC engine đã dựng (worker outbox, phiên cổng/thư mục MultiBrave, quét Brave Harvest — phạm vi Harvest), nhả mutex.
+    /// Để "Thử lại" bắt đầu SẠCH: đúng một worker, phiên mới, block cổng giữ lại. Không ném.</summary>
     private void AbortStart()
     {
+        _startGen++;
+        Tab.IsStarting = false;
         UnhookHub();
+        WaitStartTask();
         StopEngine(flush: false);
         Tab.Main = null;
         try { _mutex?.Dispose(); } catch { /* bỏ qua */ }
         _mutex = null;
     }
 
+    /// <summary>Đợi (bơm UI, có hạn) lượt khởi động nền còn chạy xong — dọn/dừng chỉ đúng khi engine đã dựng xong, không giẫm lên lượt đang dựng.</summary>
+    private void WaitStartTask()
+    {
+        if (_startTask is { IsCompleted: false } t)
+        {
+            try { UiThreadWait.Run(() => t, TimeSpan.FromSeconds(20), _dispatcher); } catch { /* đang thoát */ }
+        }
+        _startTask = null;
+    }
+
     private void StartCore()
     {
-        if (_o.StartEngine) StartEngine();
+        if (!_o.StartEngine)
+        {
+            BuildScreen([]);   // test: không đụng Brave / outbox
+            return;
+        }
+        // Việc nặng (WMI quét Brave mồ côi, dò cổng + dọn phiên cũ của MultiBrave, mở SQLite outbox, nhập một lần tài khoản từ SQLite cũ) chạy NỀN: UI không đứng.
+        // Màn Harvest CHƯA dựng cho tới khi xong → không ai bấm Chạy (mở Brave) trước khi quét mồ côi xong. Tab hiện "Đang khởi động…".
+        var gen = ++_startGen;
+        Tab.IsStarting = true;
+        var task = Task.Run(StartEngine);
+        _startTask = task;
+        _ = task.ContinueWith(t =>
+        {
+            try { _dispatcher.BeginInvoke(new Action(() => FinishStart(gen, t))); } catch { /* đang thoát */ }
+        }, TaskScheduler.Default);
+    }
+
+    /// <summary>Engine nền xong → dựng màn (UI thread). Lượt cũ (đã huỷ / đã Shutdown) bỏ.</summary>
+    private void FinishStart(int gen, Task<List<string>> started)
+    {
+        if (_shutdown || gen != _startGen || _mutex is null) return;
+        _startTask = null;
+        try
+        {
+            var failures = started.IsCompletedSuccessfully ? started.Result : [$"khởi động nền: {started.Exception?.GetBaseException().Message}"];
+            AfterEngineStartedForTest?.Invoke();
+            BuildScreen(failures);
+            Tab.IsStarting = false;
+        }
+        catch (Exception ex)
+        {
+            AbortStart();   // dựng dở: hoàn tác engine + nhả mutex để "Thử lại" bắt đầu sạch
+            Tab.BlockedMessage = $"Không khởi động được Harvest: {ex.Message}";
+        }
+    }
+
+    /// <summary>Dựng màn Harvest + gắn móc Hub (UI thread, sau khi engine đã sẵn).</summary>
+    private void BuildScreen(List<string> failures)
+    {
+        if (failures.Count > 0) Tab.StartupNotice = "Khởi động Harvest chưa đủ — " + string.Join("; ", failures);
 
         var notice = HubMismatchNotice(
             File.Exists(_o.OldHubConfigPath ?? HarvestHubPort.OldConfigPath)
                 ? new HubClientConfigStore(_o.OldHubConfigPath ?? HarvestHubPort.OldConfigPath).Current : null,
-            (_o.CurrentHubConfig ?? (() => HubClientConfigStore.Shared.Current))());
+            (_o.CurrentHubConfig ?? CoordinationRuntime.ResolveClientConfig)());
         Tab.HubNotice = notice;
 
         var main = new HarvestMainViewModel(notice, _o.OpenAppSettings);
@@ -159,7 +218,7 @@ public sealed class HarvestModule
 
     /// <summary>Việc exe cũ làm lúc khởi động, nhưng KHÔNG đụng phần còn lại của Suite: không <c>ConfigureJobLimits</c> (Job Object chung của cả app),
     /// không <c>StartMaintenance</c>/<c>StartupSweep</c> toàn cục (sẽ quét root của check đơn) — chỉ quét/dọn nền trong root profile CỦA HARVEST.</summary>
-    private void StartEngine()
+    private List<string> StartEngine()
     {
         var failures = new List<string>();
         try { InitMultiBrave(); }
@@ -179,8 +238,12 @@ public sealed class HarvestModule
         try { HarvestRuntime.Start(); }
         catch (Exception ex) { failures.Add($"kho lưu harvest-outbox.db: {ex.Message}"); }
 
+        // Kho tài khoản + proxy: đọc accounts.json / nhập MỘT LẦN từ shopee_data.db (SQLite, có thể chờ khoá vài giây) ở NỀN — màn dựng sau đó chỉ chạm bản đã nạp.
+        try { AccountStore.WarmUpAsync().Wait(); }
+        catch { /* lỗi hiện lúc dùng (LoadError / ImportNotice) */ }
+
         _engineStarted = true;
-        if (failures.Count > 0) Tab.StartupNotice = "Khởi động Harvest chưa đủ — " + string.Join("; ", failures);
+        return failures;
     }
 
     /// <summary>Root profile Brave của Harvest: <c>WorkspaceRoot\persistent-data\harvest-profiles</c>.</summary>
@@ -199,14 +262,27 @@ public sealed class HarvestModule
             try { UiThreadWait.RunOnCaller(() => main.Scrape.StopForShutdownAsync(TimeSpan.FromSeconds(6)), TimeSpan.FromSeconds(8), _dispatcher); }
             catch { /* đang thoát */ }
         }
-        try { ShutdownMultiBrave(); } catch { /* đang thoát */ }
-        try { BraveFleet.HarvestShutdownSweep(); } catch { /* chỉ quét root Harvest */ }
+        // Dọn phiên MultiBrave + quét Brave của Harvest (WMI, xoá thư mục) ở NỀN — UI thread chỉ bơm tin nhắn chờ, không đứng.
+        try
+        {
+            UiThreadWait.Run(() =>
+            {
+                try { ShutdownMultiBrave(); } catch { /* đang thoát */ }
+                try { BraveFleet.HarvestShutdownSweep(); } catch { /* chỉ quét root Harvest */ }
+                return Task.CompletedTask;
+            }, TimeSpan.FromSeconds(8), _dispatcher);
+        }
+        catch { /* đang thoát */ }
 
         if (flush && HarvestRuntime.Current is { } rt)
         {
             // Dừng worker + đẩy nốt CÓ GIỚI HẠN (Hub chậm/sập không được treo đóng app; phần còn lại nằm bền trong outbox).
             try { UiThreadWait.Run(() => rt.ShutdownAsync(HarvestRuntime.ShutdownFlushTimeout), HarvestRuntime.ShutdownFlushTimeout + TimeSpan.FromSeconds(4), _dispatcher); }
             catch { /* đang thoát */ }
+        }
+        else if (!flush)
+        {
+            HarvestRuntime.StopAndClearCurrent(TimeSpan.FromSeconds(3));   // khởi động dở bị huỷ: dừng worker, gỡ runtime — "Thử lại" dựng bản mới (một worker)
         }
     }
 
@@ -226,7 +302,11 @@ public sealed class HarvestModule
 
     // ───────────────────────── thoát / cập nhật ─────────────────────────
 
-    private Window? Owner() => _o.Owner is { } f ? f() : Application.Current?.MainWindow;
+    private Window? Owner()
+    {
+        try { return _o.Owner is { } f ? f() : Application.Current?.MainWindow; }
+        catch (InvalidOperationException) { return null; }   // Application của luồng khác (test / đóng muộn): không có cửa sổ chủ
+    }
 
     /// <summary>Harvest đang chạy lượt lấy dữ liệu? (đọc từ UI thread)</summary>
     public bool IsBusy => Tab.Main?.Scrape.IsBusy == true;
@@ -257,7 +337,10 @@ public sealed class HarvestModule
     {
         if (_shutdown) return;
         _shutdown = true;
+        _startGen++;
+        try { if (Tab.Main is { } m) m.Scrape.ShuttingDown = true; } catch { /* đang thoát */ }   // từ giờ không bắt đầu lượt mới
         UnhookHub();
+        WaitStartTask();
         try { StopEngine(flush: true); } catch { /* đang thoát */ }
         try { _mutex?.Dispose(); } catch { /* đang thoát */ }
         _mutex = null;

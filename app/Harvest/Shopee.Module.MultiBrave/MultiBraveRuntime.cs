@@ -10,6 +10,12 @@ public static class MultiBraveRuntime
     public static void Cleanup() => ScrapeSession.Current.Cleanup();
     public static void Shutdown() => Cleanup();
 
+    /// <summary>Thư mục phiên hiện hành ("" = chưa <see cref="Initialize"/> hoặc đã <see cref="Cleanup"/>). Cho test / chẩn đoán.</summary>
+    public static string SessionRootDirectory => ScrapeSession.Current.RootDirectory;
+
+    /// <summary>Offset block cổng đang giữ của phiên (0 cũng là block 0 hợp lệ — dùng cùng <see cref="SessionRootDirectory"/>).</summary>
+    public static int SessionPortOffset => ScrapeSession.Current.PortOffset;
+
     /// <summary>Chế độ của CẢ process (extension nạp vào Brave, probe, đọc tiến độ extension). Chỉ còn
     /// <see cref="RunnerMode.Harvest"/>. Các tra cứu extension tĩnh của engine (tìm thư mục/ID extension,
     /// biểu thức probe) đọc giá trị này vì không có cấu hình phiên đi kèm.</summary>
