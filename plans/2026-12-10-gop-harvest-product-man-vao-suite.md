@@ -156,6 +156,10 @@ chạy riêng đều qua), Hub 449/183 skip (+6 test by-skus cần Postgres). (2
 - Bỏ pipe; interface `IMoCuaSoXem` do module Orders cài. Bỏ đường trình duyệt riêng. `OpenShopeeProduct` → cửa sổ Xem.
 - Hub chung; VideoServer trong app.
 - **Nghiệm thu:** trong ShopeeSuite: check đơn đang chạy vòng shop, cùng lúc Product Man đồng bộ/sửa SP, "Mở shop" mở đúng cửa sổ Xem, Sync video chạy.
+- **Trạng thái 10/12 (GĐ3 xong code, chưa smoke trong Suite thật):** `Shopee.ProductMan` là thư viện; `ProductManView` (UserControl) + `ProductManTabView` + `ProductManModule` (Init/Shutdown/ConfirmClose) gắn vào tab "Product Man" của Suite.
+  **Quyết định dữ liệu = KHÔNG chuyển**: Product Man vẫn ở `%AppData%\ShopeeBackend\Workspace` qua `SuitePaths.WorkspaceRoot`/`ProductManPaths`; mutex cũ `Global\ShopeeUpload-…` giữ để chặn mở song song với exe cũ.
+  "Mở shop"/mở link SP đi qua `IMoCuaSoXem` (adapter `InProcessMoCuaSoXem` → `AccountsViewModel`), pipe server vẫn chạy cho exe cũ. VideoServer khởi trong `Init`. Bỏ ClientOnly/ClientStore riêng, exe riêng, script `publish-harvest.cmd` chỉ còn Harvest.
+  Còn lại: đường trình duyệt riêng chỉ gỡ phần UI/launcher; mã VM cũ + lớp login trong Core còn (test cũ dùng) — dọn ở GĐ sau.
 
 ### GĐ4 — Harvest thành module
 - `Shopee.Harvest.Engine` (MultiBrave chỉ còn Harvest) + `Shopee.Harvest` (UI: phần Harvest của ScrapeViewModel, Modules\Harvest, Accounts, CheckAccount nhẹ, Settings Harvest).
