@@ -107,6 +107,9 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
 
     public SellerShopProduct Product { get; } = p;
 
+    /// <summary>Số liệu bán của dòng (null = chưa có) — file xuất Excel lấy ngày / số thật từ đây.</summary>
+    internal SellerShopSaleItem? Sale => sale;
+
     public long ItemId => Product.ItemId;
 
     /// <summary>Đợt 2b — dòng này tick được không: SP đang hoạt động và chưa mất (<see cref="MainViewModel.LaSpXoaDuoc"/>). Bản nháp, đã mất, trạng thái khác: không tick được (ô mờ).</summary>
@@ -1164,6 +1167,7 @@ public sealed partial class MainViewModel
         foreach (var row in PhanTrangSp.Cat(_filteredRows, page, ShopeePageSize)) ShopeeProducts.Add(row);
         ShopeePageText = SpDangTai ? "Trang … / …" : $"Trang {page} / {ShopeePageCount}";
         ShopeeTotalText = SpDangTai ? "… SP" : $"{_filteredRows.Count:N0} SP";
+        XuatLuoiCommand.NotifyCanExecuteChanged();           // nút Xuất Excel: bật khi lưới có dòng
         PrevPageCommand.NotifyCanExecuteChanged();
         NextPageCommand.NotifyCanExecuteChanged();
         OnDeleteSelectionChanged();

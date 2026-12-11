@@ -30,6 +30,12 @@ public interface IExportPrompts
 
     /// <summary>Mở thư mục trong Explorer.</summary>
     void OpenFolder(string path);
+
+    /// <summary>Hộp thoại LƯU file (.xlsx): trả đường dẫn đã chọn, null = huỷ. Mặc định (bản giả trong test cũ) = huỷ.</summary>
+    string? PickSaveFile(string title, string defaultFileName, string? initialDirectory) => null;
+
+    /// <summary>Hộp thoại báo LỖI (người dùng đang chờ kết quả). Mặc định: không làm gì.</summary>
+    void ShowError(string title, string message) { }
 }
 
 /// <summary>Hộp thoại WPF thật của panel xuất.</summary>
@@ -120,6 +126,22 @@ public sealed class WpfExportPrompts : IExportPrompts
         win.Content = panel;
         box.Focus();
         return win.ShowDialog() == true && box.Text.Trim() == requiredText;
+    }
+
+    public string? PickSaveFile(string title, string defaultFileName, string? initialDirectory)
+    {
+        var d = new SaveFileDialog
+        {
+            Title = title, FileName = defaultFileName, Filter = "Excel (*.xlsx)|*.xlsx", DefaultExt = ".xlsx", AddExtension = true, OverwritePrompt = true,
+        };
+        if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory)) d.InitialDirectory = initialDirectory;
+        return Show(d) ? d.FileName : null;
+    }
+
+    public void ShowError(string title, string message)
+    {
+        if (Owner is { } o) MessageBox.Show(o, message, $"{Title} — {title}", MessageBoxButton.OK, MessageBoxImage.Error);
+        else MessageBox.Show(message, $"{Title} — {title}", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     public void OpenFolder(string path)

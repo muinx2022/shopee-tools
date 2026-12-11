@@ -877,6 +877,8 @@
                         <TextBlock VerticalAlignment="Center" Margin="10,0" Text="{Binding ShopeePageText}" AutomationProperties.Name="Trang hiện tại" />
                         <Button Padding="10,2" Content="Sau ›" Command="{Binding NextPageCommand}" AutomationProperties.Name="Trang sau" />
                         <TextBlock VerticalAlignment="Center" Margin="16,0,0,0" FontWeight="Medium" Text="{Binding ShopeeTotalText}" AutomationProperties.Name="Tổng SP sau lọc" />
+                        <Button Margin="16,0,0,0" Padding="10,2" Content="Xuất Excel" Command="{Binding XuatLuoiCommand}"
+                                ToolTip="Xuất ra file .xlsx đúng các dòng lưới đang hiện sau mọi bộ lọc (mọi trang), đúng các cột đang hiện" AutomationProperties.Name="Xuất Excel lưới SP" />
                         <TextBlock VerticalAlignment="Center" Margin="16,0,0,0" FontWeight="Medium" Text="{Binding SelectedCountText}"
                                    Visibility="{Binding ShowSelectColumn, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Số SP đã chọn (mọi trang)" />
                     </WrapPanel>
