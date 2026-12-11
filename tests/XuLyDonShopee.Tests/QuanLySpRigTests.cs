@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using XuLyDonShopee.Core.Models;
+using Shopee.ProductMan.XemLane;
 using XuLyDonShopee.Core.Services;
 
 namespace XuLyDonShopee.Tests;
@@ -1507,5 +1508,501 @@ public class QuanLySpRigTests
 
         Assert.Equal(3, kq.Shops.Count);
         Assert.All(kq.Shops, x => Assert.True(x.Ok));
+    }
+
+    // ═════════════ 7. Chạy tiếp theo vòng: tham số chonShop (plans/2026-12-11-tu-dong-chay-tiep-theo-vong.md) ═════════════
+
+    [Fact]
+    public async Task ChonShop_LocDung_GiuThuTu_TongShopVaTienDoTheoDanhSachDaChon()
+    {
+        await using var b = await Ban.DungAsync();
+        var tienDo = new List<TienDoQuanLySp>();
+        var bao = new List<KetQuaQuanLySpMotShop>();
+        IReadOnlyList<ShopListItem>? nhanDuoc = null;
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, tienDo.Add, default, bao.Add, chonShop: shops =>
+        {
+            nhanDuoc = shops;
+            return shops.Skip(1).ToList();                 // bỏ shop.mot (đã xong ở lượt trước)
+        }));
+
+        Assert.Equal(new[] { "shop.mot", "shop.hai", "shop.ba" }, nhanDuoc!.Select(s => s.LoginName).ToArray());   // callback nhận ĐỦ danh sách đọc được, đúng thứ tự picker
+        Assert.Null(kq.Loi);
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(2, kq.TongShop);
+        Assert.Equal(new[] { "shop.hai", "shop.ba" }, kq.Shops.Select(s => s.ShopLogin).ToArray());
+        Assert.Equal(new[] { "222", "333" }, TokenCacLenh(b));                     // shop.mot KHÔNG được mở
+        Assert.Equal(2, b.HanhDong.Count(a => a == "openShopDetail"));
+        Assert.Equal(1, b.SoLanNghi);                                               // nghỉ giữa HAI shop, không nghỉ cho shop đã bỏ
+        Assert.Contains(tienDo, t => t.ShopSo == 1 && t.TongShop == 2 && t.ShopName == "Shop Hai");
+        Assert.Contains(tienDo, t => t.ShopSo == 2 && t.TongShop == 2 && t.ShopName == "Shop Ba");
+        Assert.DoesNotContain(tienDo, t => t.TongShop == 3);
+        Assert.Equal(new[] { "shop.hai", "shop.ba" }, bao.Select(s => s.ShopLogin).ToArray());
+        Assert.Equal("Đồng bộ SP xong 2/2 shop", kq.CauTongKet(ViecQuanLySp.DongBo));
+    }
+
+    [Fact]
+    public async Task ChonShop_TraRong_LoiRoRang_KhongMoShopNao()
+    {
+        await using var b = await Ban.DungAsync();
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, chonShop: _ => new List<ShopListItem>()));
+
+        Assert.NotNull(kq.Loi);
+        Assert.Contains("rỗng", kq.Loi);
+        Assert.Empty(kq.Shops);
+        Assert.Equal(0, kq.TongShop);
+        Assert.Equal(0, b.HanhDong.Count(a => a == "openShopDetail"));
+        Assert.Empty(b.GoiSellerApp);
+    }
+
+    [Fact]
+    public async Task ChonShop_NemLoi_ChayCaDanhSach()
+    {
+        await using var b = await Ban.DungAsync();
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, chonShop: _ => throw new InvalidOperationException("hỏng chọn")));
+
+        Assert.Null(kq.Loi);
+        Assert.Equal(3, kq.TongShop);
+        Assert.Equal(new[] { "111", "222", "333" }, TokenCacLenh(b));
+    }
+
+    [Fact]
+    public async Task ChonShop_Null_ChayCaBaShop_VaGiongHetKhiChonTraNguyenDanhSach()
+    {
+        await using var b1 = await Ban.DungAsync();
+        var kq1 = await ChoAsync(b1.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, chonShop: null));
+        await using var b2 = await Ban.DungAsync();
+        var kq2 = await ChoAsync(b2.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, chonShop: shops => shops));
+
+        // null ⇒ hành vi cũ, nêu cụ thể (không chỉ so null với null):
+        Assert.Equal(3, kq1.TongShop);
+        Assert.Equal(new[] { "shop.mot", "shop.hai", "shop.ba" }, kq1.Shops.Select(s => s.ShopLogin).ToArray());
+        Assert.Equal(new[] { "111", "222", "333" }, TokenCacLenh(b1));
+        Assert.Equal(2, b1.SoLanNghi);
+        Assert.Null(kq1.ShopGayDung);
+        // chọn nguyên danh sách ⇒ y hệt (cùng chuỗi lệnh gửi extension, cùng nghỉ).
+        Assert.Equal(kq1.TongShop, kq2.TongShop);
+        Assert.Equal(kq1.Shops.Select(s => s.ShopLogin).ToArray(), kq2.Shops.Select(s => s.ShopLogin).ToArray());
+        Assert.Equal(TokenCacLenh(b1), TokenCacLenh(b2));
+        Assert.Equal(b1.HanhDong.ToArray(), b2.HanhDong.ToArray());
+        Assert.Equal(b1.SoLanNghi, b2.SoLanNghi);
+    }
+
+    [Fact]
+    public async Task ChonShop_HanNhanLenh_AmVaoShopDauCuaDanhSachDaChon()
+    {
+        var cu = OrdersBridgeSession.HanNhanLenhQuanLySp;
+        OrdersBridgeSession.HanNhanLenhQuanLySp = TimeSpan.FromMilliseconds(400);
+        try
+        {
+            await using var b = await Ban.DungAsync();
+            b.TraLoi = (n, token, rig) => Task.CompletedTask;           // extension cũ: im lặng
+            var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, chonShop: shops => shops.Skip(1).ToList()));
+
+            Assert.Single(kq.Shops);
+            Assert.Equal("shop.hai", kq.Shops[0].ShopLogin);             // shop ĐẦU của danh sách đã chọn (không phải shop.mot) mang hạn nhận lệnh
+            Assert.Equal(OrdersBridgeSession.LyDoDungNoExt, kq.LyDoDung);
+            Assert.Equal(1, b.HanhDong.Count(a => a == "openShopDetail"));
+        }
+        finally { OrdersBridgeSession.HanNhanLenhQuanLySp = cu; }
+    }
+
+    // ═════════════ 8. Vòng chạy tiếp qua VÒNG SHOP THẬT (luật 429 + chonShop) với LUẬT VÒNG THẬT của host ═════════════
+
+    /// <summary>
+    /// Bộ chọn vòng dựng trên CHÍNH mã của host: <c>VongTuDong.cs</c> được LINK vào project test này (xem csproj) nên <see cref="VongTuDong.ChonVaGhiVong"/> / <see cref="VongTuDong.GhiKetQuaShop"/> /
+    /// <see cref="VongTuDong.KetThucLuot"/> / <see cref="KhoVongTuDong"/> ở đây là bản host dùng — host đổi luật thì các test Vong_* ở đây đỏ theo. Phần còn lại của host (nối các hàm đó vào <c>XemLaneHost</c>) có test ở Shopee.ProductMan.XemLane.Tests.
+    /// </summary>
+    private sealed class VongGia
+    {
+        private const long Acc = 9;
+        private const ViecQuanLySp Viec = ViecQuanLySp.DongBo;
+        private static readonly DateTime Gio = new(2026, 12, 11, 1, 30, 0, DateTimeKind.Utc);
+        private IReadOnlyList<ShopListItem> _shops = Array.Empty<ShopListItem>();
+        private readonly HashSet<string> _moi = new(StringComparer.Ordinal);
+
+        public KhoVongTuDong Kho { get; } = new(() => null, _ => { });
+        public List<string> Log { get; } = new();
+
+        public VongDo? Vong => Kho.Doc(Acc, Viec);
+
+        public void DatDaToiLuot(params string[] khoa) { foreach (var k in khoa) { Kho.GhiToiLuot(Acc, Viec, k, Gio); } }
+
+        public IReadOnlyList<ShopListItem> Chon(IReadOnlyList<ShopListItem> shops)
+        {
+            _shops = shops;
+            lock (_moi) { _moi.Clear(); }
+            var c = VongTuDong.ChonVaGhiVong(Kho, Acc, Viec, shops, Gio, out var dong);
+            Log.Add(dong);
+            return c.Chay;
+        }
+
+        public void Bao(KetQuaQuanLySpMotShop m)
+        {
+            if (VongTuDong.GhiKetQuaShop(Kho, Acc, Viec, m, Gio)) { lock (_moi) { _moi.Add(m.ShopLogin); } }
+        }
+
+        /// <summary>Cuối lượt như host: <paramref name="kq"/> null = lượt bị huỷ (shop gây dừng lấy từ phiên).</summary>
+        public void Sau(KetQuaQuanLySp? kq, string? shopGayDung)
+        {
+            if (_shops.Count == 0) { return; }
+            bool tien; lock (_moi) { tien = _moi.Any(k => !string.Equals(k, shopGayDung, StringComparison.Ordinal)); }
+            Log.Add(VongTuDong.KetThucLuot(Kho, Acc, Viec, _shops, kq is not null && VongTuDong.QuyetDinhSauLuot(false, kq), shopGayDung, tien, kq));
+        }
+
+        public string[] DaToiLuot => (Vong?.DaXong ?? Array.Empty<string>()).OrderBy(x => int.Parse(x[1..])).ToArray();
+    }
+
+    private static async Task<KetQuaQuanLySp> ChayVong(Ban b, VongGia v, CancellationToken ct = default)
+    {
+        KetQuaQuanLySp kq;
+        try { kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, ct, v.Bao, chonShop: v.Chon), 60); }
+        catch (OperationCanceledException) { v.Sau(null, b.Phien.ShopGayDungLuotNay); throw; }   // như cánh huỷ của host
+        v.Sau(kq, kq.ShopGayDung);
+        return kq;
+    }
+
+    private static string[] TenShopDaMo(Ban b) => TokenCacLenh(b).Select(t => "s" + (int.Parse(t) - 1000)).ToArray();
+
+    private static string[] TenS(params int[] so) => so.Select(i => "s" + i).ToArray();
+
+    [Fact]
+    public async Task Vong_a_MuoiHaiShop_BaShop429Le_HuyOS11_LuotHaiChiMoS11S12VaKetThucVong_LuotBaChayLaiCaMuoiHai()
+    {
+        var v = new VongGia();
+        bool Le429(int i) => i is 3 or 7 or 10;
+
+        // Lượt 1: s3 / s7 / s10 luôn 429 (lẻ, hoãn cuối lượt); huỷ khi đang ở s11.
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 12);
+            using var cts = new CancellationTokenSource();
+            b.TraLoi = (n, token, rig) =>
+            {
+                var i = int.Parse(token) - 1000;
+                if (i == 11) { cts.Cancel(); return Task.CompletedTask; }
+                return Le429(i) ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, i);
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChayVong(b, v, cts.Token));
+            Assert.Equal(TenS(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), TenShopDaMo(b));
+            Assert.Empty(b.LanCho);                                       // 429 lẻ: không chờ nguội
+        }
+        Assert.Equal(TenS(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), v.DaToiLuot);   // gồm CẢ ba shop 429 (có kết quả), không gồm s11 (huỷ giữa chừng, chưa có kết quả)
+
+        // Lượt 2: CHỈ s11, s12 — và hết danh sách ⇒ kết thúc vòng.
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 12);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, int.Parse(token) - 1000);
+            var kq = await ChayVong(b, v);
+            Assert.Equal(TenS(11, 12), TenShopDaMo(b));
+            Assert.Null(kq.LyDoDung);
+            Assert.Equal(2, kq.TongShop);
+        }
+        Assert.Null(v.Vong);
+
+        // Lượt 3: vòng mới, mở cả 12 (s3 / s7 / s10 vẫn 429 lẻ ⇒ KHÔNG dừng; cuối lượt thử lại).
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 12);
+            b.TraLoi = (n, token, rig) => Le429(int.Parse(token) - 1000) ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, int.Parse(token) - 1000);
+            var kq = await ChayVong(b, v);
+            Assert.Equal(TenS(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), TenShopDaMo(b).Take(12).ToArray());
+            Assert.Null(kq.LyDoDung);
+            Assert.Null(kq.ShopGayDung);
+        }
+        Assert.Null(v.Vong);
+    }
+
+    [Fact]
+    public async Task Vong_b_ChayTiep_BaShopDauDeu429_AHoan_BChoNguoiThuLaiVanHoan_CDungLuot_LuotSauBatDauODungC_KhongDungVi429Le()
+    {
+        var v = new VongGia();
+        v.DatDaToiLuot("s1", "s2");                                // vòng dở: s1, s2 đã tới lượt; còn s3 (A), s4 (B), s5 (C), s6 (D)
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            b.TraLoi = (n, token, rig) => int.Parse(token) - 1000 is 3 or 4 or 5 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, 6);
+            var kq = await ChayVong(b, v);
+
+            Assert.Equal(TenS(3, 4, 4, 5), TenShopDaMo(b));                // A hoãn; B → chờ nguội → thử lại → hoãn; C dừng lượt (D không mở)
+            Assert.StartsWith(OrdersBridgeSession.TienToLyDoRateLimitLienTiep, kq.LyDoDung);
+            Assert.Equal("s5", kq.ShopGayDung);
+            Assert.Equal(new[] { OrdersBridgeSession.ChoSauRateLimit }, b.LanCho);
+        }
+        Assert.Equal(TenS(1, 2, 3, 4), v.DaToiLuot);                       // A, B tính đã tới lượt; C (gây dừng) KHÔNG
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            b.TraLoi = (n, token, rig) => int.Parse(token) - 1000 == 5 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, 6);
+            var kq = await ChayVong(b, v);
+
+            Assert.Equal(TenS(5, 6, 5), TenShopDaMo(b));                   // bắt đầu ĐÚNG ở C (không phải A, không phải D); C một mình 429 lẻ ⇒ hoãn rồi thử lại, KHÔNG dừng
+            Assert.Null(kq.LyDoDung);
+            Assert.Null(kq.ShopGayDung);
+        }
+        Assert.Null(v.Vong);                                              // chạy hết ⇒ vòng kết thúc
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("no-app")]
+    [InlineData("hub")]
+    [InlineData("no-ext")]
+    [InlineData("captcha")]
+    public async Task Vong_c_ShopGayDungCaLuot_KhongDuocTinh_LuotSauBatDauLaiODoDo(string kieu)
+    {
+        var cu = OrdersBridgeSession.HanNhanLenhQuanLySp;
+        OrdersBridgeSession.HanNhanLenhQuanLySp = TimeSpan.FromMilliseconds(400);
+        try
+        {
+            var v = new VongGia();
+            v.DatDaToiLuot("s1", "s2");                            // s3 là shop ĐẦU của danh sách đã chọn (cũng là shop mang hạn nhận lệnh của no-ext)
+
+            await using (var b = await Ban.DungAsync())
+            {
+                DatNShop(b, 5);
+                b.TraLoi = (n, token, rig) => kieu switch
+                {
+                    "login" => GuiLoi(rig, token, "phiên hỏng", "login"),
+                    "no-app" => GuiLoi(rig, token, "Product Man chưa chạy", "no-app"),
+                    "hub" => GuiLoi(rig, token, "Hub từ chối", "hub"),
+                    "captcha" => rig.GuiAsync(new { action = "captcha" }),
+                    _ => Task.CompletedTask,                               // no-ext: im lặng
+                };
+                var kq = await ChayVong(b, v);
+
+                Assert.NotNull(kq.LyDoDung);
+                Assert.Equal("s3", kq.ShopGayDung);
+                Assert.Equal(kieu == "captcha", kq.Captcha);
+                if (kieu == "no-ext") { Assert.Equal(OrdersBridgeSession.LyDoDungNoExt, kq.LyDoDung); }
+                Assert.Equal(TenS(3), TenShopDaMo(b));
+            }
+            Assert.Equal(TenS(1, 2), v.DaToiLuot);                         // s3 KHÔNG được tính
+
+            await using (var b = await Ban.DungAsync())
+            {
+                DatNShop(b, 5);
+                b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+                var kq = await ChayVong(b, v);
+                Assert.Equal(TenS(3, 4, 5), TenShopDaMo(b));               // lượt sau bắt đầu lại ở s3
+                Assert.Null(kq.LyDoDung);
+            }
+            Assert.Null(v.Vong);
+        }
+        finally { OrdersBridgeSession.HanNhanLenhQuanLySp = cu; }
+    }
+
+    [Fact]
+    public async Task Vong_d_KhongVeDuocPickerSauShopX_XVanDuocTinh_LuotSauBatDauOXCongMot()
+    {
+        var v = new VongGia();
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            var chenCu = b.Ext.Chen;
+            b.Ext.Chen = async (a, lan, g) =>
+            {
+                if (a == "closeShopTab" && b.RowKeyDangMo == "1003")
+                {
+                    await b.Rig.GuiAsync(new { action = "shopTabClosed", ok = false });   // picker không về được sau s3
+                    return true;
+                }
+                return await chenCu!(a, lan, g);
+            };
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            var kq = await ChayVong(b, v);
+
+            Assert.Contains("không về được trang chọn shop sau shop Shop 3", kq.LyDoDung);
+            Assert.Null(kq.ShopGayDung);                                   // không do KẾT QUẢ của shop nào
+            Assert.Equal(TenS(1, 2, 3), TenShopDaMo(b));
+        }
+        Assert.Equal(TenS(1, 2, 3), v.DaToiLuot);                          // s3 vẫn có kết quả Ok ⇒ tính
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            await ChayVong(b, v);
+            Assert.Equal(TenS(4, 5), TenShopDaMo(b));
+        }
+    }
+
+    [Fact]
+    public async Task Vong_e_HuyTrongQuangChoBaPhutTruocKhiThuLaiCuoiLuot_ShopHoanVanDuocTinh_MoiShopDaToiLuotNenLuotSauLaVongMoi()
+    {
+        var v = new VongGia();
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            using var cts = new CancellationTokenSource();
+            b.TraLoi = (n, token, rig) => int.Parse(token) - 1000 is 2 or 4 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, 1);
+            b.Phien.ChoNguoiQuanLySpChoTest = (d, ct) =>
+            {
+                b.LanCho.Add(d);
+                if (d == OrdersBridgeSession.ChoThuLai403) { cts.Cancel(); }   // người dùng Dừng giữa quãng chờ 3 phút
+                ct.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChayVong(b, v, cts.Token));
+            Assert.Equal(TenS(1, 2, 3, 4, 5), TenShopDaMo(b));            // chưa kịp thử lại shop nào
+            Assert.Equal(new[] { OrdersBridgeSession.ChoThuLai403 }, b.LanCho);
+        }
+        // s2, s4 (hoãn, chưa thử lại) VẪN được tính ⇒ cả năm shop đã tới lượt:
+
+        // Mọi shop hiện có đã tới lượt (kể cả s2, s4 bị Shopee từ chối) ⇒ KHÔNG còn shop nào chưa chạy: vòng kết thúc, log nói rõ + nêu tên shop bị từ chối; lượt sau là vòng mới.
+        Assert.Null(v.Vong);
+        Assert.Contains("không còn shop nào chưa tới lượt trong vòng", v.Log[^1]);
+        Assert.Contains("Shopee từ chối 2 shop trong vòng này (429/403): Shop 2; Shop 4 — sẽ chạy lại ở vòng sau.", v.Log[^1]);
+        Assert.DoesNotContain("mọi shop", v.Log[^1]);
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            var kq = await ChayVong(b, v);
+            Assert.Equal(TenS(1, 2, 3, 4, 5, 6), TenShopDaMo(b));
+            Assert.Null(kq.LyDoDung);
+        }
+        Assert.Null(v.Vong);
+    }
+    // ═════════════ 8b. Vòng 2 phản biện: luật đánh dấu cuối, shop gây dừng ở nhiều lối ra ═════════════
+
+    [Fact]
+    public async Task Vong_f_LoiThuongOS2_HuyOS5_LuotSauMoS2S5S6TheoThuTuPicker_RoiVongKetThuc()
+    {
+        var v = new VongGia();
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            using var cts = new CancellationTokenSource();
+            b.TraLoi = (n, token, rig) =>
+            {
+                var i = int.Parse(token) - 1000;
+                if (i == 5) { cts.Cancel(); return Task.CompletedTask; }
+                return i == 2 ? GuiLoi(rig, token, "lỗi thường của shop 2", "other") : GuiOk(rig, token, i);
+            };
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChayVong(b, v, cts.Token));
+            Assert.Equal(TenS(1, 2, 3, 4, 5), TenShopDaMo(b));
+        }
+        Assert.Equal(TenS(1, 3, 4), v.DaToiLuot);                          // s2 lỗi thường ⇒ KHÔNG đánh dấu
+        Assert.Contains("vòng còn dở 3 shop — lần chạy sau chạy tiếp", v.Log[^1]);
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            var kq = await ChayVong(b, v);
+            Assert.Equal(TenS(2, 5, 6), TenShopDaMo(b));                   // thứ tự picker
+            Assert.Null(kq.LyDoDung);
+        }
+        Assert.Null(v.Vong);                                               // hết danh sách ⇒ vòng kết thúc
+    }
+
+    [Fact]
+    public async Task Vong_g_ShopGayDungODuongThuLaiCuoiLuot_KhongDuocTinh_LuotSauChiMoLaiShopDo()
+    {
+        var v = new VongGia();
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            b.TraLoi = (n, token, rig) =>
+            {
+                if (token != "1002") { return GuiOk(rig, token, 1); }
+                var lanNay = b.GoiSellerApp.Count(g => g.Contains("\"token\":\"1002\""));
+                return lanNay == 1 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiLoi(rig, token, "phiên hỏng", "login");   // lần thử lại cuối lượt: login ⇒ dừng
+            };
+            var kq = await ChayVong(b, v);
+            Assert.NotNull(kq.LyDoDung);
+            Assert.Equal("s2", kq.ShopGayDung);                            // từ vòng THỬ LẠI cuối lượt
+            Assert.Equal(TenS(1, 2, 3, 4, 5, 2), TenShopDaMo(b));
+        }
+        Assert.Equal(TenS(1, 3, 4, 5), v.DaToiLuot);                       // s2 đã bị đánh dấu vì 429 nhưng là shop gây dừng ⇒ bỏ dấu
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            await ChayVong(b, v);
+            Assert.Equal(TenS(2), TenShopDaMo(b));
+        }
+        Assert.Null(v.Vong);
+    }
+
+    [Fact]
+    public async Task Vong_h_Dung429HaiShopLienTiepKhiHetLanChoNguoi_ShopThuHaiLaShopGayDung_CacShop429TruocDoVanTinh()
+    {
+        var v = new VongGia();
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 6);
+            // s1 429 (hoãn) · s2 429 → chờ #1, thử lại ok · s3 429 (hoãn) · s4 429 → chờ #2, thử lại ok · s5 429 (hoãn) · s6 429 → hết lần chờ ⇒ dừng.
+            b.TraLoi = (n, token, rig) => n is 1 or 2 or 4 or 5 or 7 or 8 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, n);
+            var kq = await ChayVong(b, v);
+            Assert.Equal(OrdersBridgeSession.SoLanChoRateLimitToiDa, b.LanCho.Count);
+            Assert.Contains("đã chờ 2 lần", kq.LyDoDung);
+            Assert.Equal("s6", kq.ShopGayDung);
+        }
+        Assert.Equal(TenS(1, 2, 3, 4, 5), v.DaToiLuot);
+        Assert.Equal(new[] { "Shop 1", "Shop 3", "Shop 5" }, v.Vong!.BiTuChoi.Values.OrderBy(x => x).ToArray());   // s2, s4 thử lại Ok ⇒ không bị từ chối
+        Assert.Contains("vòng còn dở 1 shop", v.Log[^1]);
+        Assert.Contains("Shopee từ chối 3 shop trong vòng này (429/403): ", v.Log[^1]);                              // lý do dừng nói "chạy lại phần còn lại": log vòng nói rõ 3 shop 429 chờ vòng sau
+        Assert.Contains("sẽ chạy lại ở vòng sau", v.Log[^1]);
+    }
+
+    [Fact]
+    public async Task Vong_i_HuyKhiDangDongTabSauKetQuaGayDung_ShopGayDungVanBiBoDau()
+    {
+        var v = new VongGia();
+        v.DatDaToiLuot("s1", "s2");                                        // vòng dở: còn s3 (A), s4 (B), s5 (C)
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            using var cts = new CancellationTokenSource();
+            var chenCu = b.Ext.Chen;
+            b.Ext.Chen = async (a, lan, g) =>
+            {
+                if (a == "closeShopTab" && b.RowKeyDangMo == "1005") { cts.Cancel(); return true; }   // người dùng Dừng đúng lúc đóng tab sau shop gây dừng
+                return await chenCu!(a, lan, g);
+            };
+            b.TraLoi = (n, token, rig) => GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit");   // s3, s4, s5 đều 429 ⇒ s5 là shop thứ ba liên tiếp ⇒ dừng
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChayVong(b, v, cts.Token));
+            Assert.Equal("s5", b.Phien.ShopGayDungLuotNay);                // Core báo ngay lúc quyết định dừng
+        }
+        Assert.Equal(TenS(1, 2, 3, 4), v.DaToiLuot);                       // s5 (429 ⇒ thường được đánh dấu) bị bỏ vì là shop gây dừng
+
+        await using (var b = await Ban.DungAsync())
+        {
+            DatNShop(b, 5);
+            b.TraLoi = (n, token, rig) => GuiOk(rig, token, 1);
+            await ChayVong(b, v);
+            Assert.Equal(TenS(5), TenShopDaMo(b));                         // bắt đầu ĐÚNG ở s5, không phải s6
+        }
+    }
+
+    [Fact]
+    public async Task ShopGayDungLuotNay_DatLaiOMoiLuot()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 3);
+        b.TraLoi = (n, token, rig) => GuiLoi(rig, token, "phiên hỏng", "login");
+        var kq1 = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null));
+        Assert.Equal("s1", kq1.ShopGayDung);
+        Assert.Equal("s1", b.Phien.ShopGayDungLuotNay);
+
+        b.TraLoi = (n, token, rig) => GuiOk(rig, token, n);
+        var kq2 = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+        Assert.Null(kq2.ShopGayDung);
+        Assert.Null(b.Phien.ShopGayDungLuotNay);
     }
 }

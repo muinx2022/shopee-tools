@@ -48,6 +48,8 @@
     <!-- Luật nhận diện key proxy chết: ProxyFailure thuần BCL.
          Bắt nhầm lỗi proxy lẻ thành lỗi toàn cục sẽ giết oan job đang chạy → phải có test cả ca âm tính. -->
     <Compile Include="..\..\app\Shopee.Core\Proxy\ProxyFailure.cs" Link="Shared\Proxy\ProxyFailure.cs" />
+    <!-- Luật VÒNG chạy tiếp của Tự động Product Man (thuần Core + BCL): test Quản lý SP dựng bộ chọn vòng trên CHÍNH mã host dùng, không bản chép. -->
+    <Compile Include="..\..\app\ProductMan\Shopee.ProductMan.XemLane\VongTuDong.cs" Link="Shared\VongTuDong.cs" />
   </ItemGroup>
 
 </Project>
