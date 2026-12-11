@@ -173,8 +173,14 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
     /// <summary>"Loại vi phạm" Shopee ghi (danh mục); rỗng khi không có.</summary>
     public string ViolationKindText => MainViewModel.LaViPham(Product) ? Product.ViolationKind ?? "" : "";
 
-    /// <summary>"Lý do vi phạm"; rỗng khi không có.</summary>
-    public string ViolationReasonText => MainViewModel.LaViPham(Product) ? Product.ViolationReason ?? "" : "";
+    /// <summary>"Lý do vi phạm" NGẮN (ô lưới); rỗng khi không có. Giá trị lưu có thể là "lý do ngắn\nhướng dẫn" (<see cref="SellerShopViolation"/>) — chỉ lấy phần ngắn; dòng cũ (mã / chữ thường) hiện nguyên.</summary>
+    public string ViolationReasonText => MainViewModel.LaViPham(Product) ? SellerShopViolation.Split(Product.ViolationReason).Short : "";
+
+    /// <summary>Hướng dẫn chi tiết của lý do vi phạm (tooltip ô "Lý do vi phạm"); rỗng khi không có.</summary>
+    public string ViolationReasonDetail => MainViewModel.LaViPham(Product) ? SellerShopViolation.Split(Product.ViolationReason).Detail ?? "" : "";
+
+    /// <summary>Có hướng dẫn chi tiết để hiện ở tooltip riêng không.</summary>
+    public bool CoViolationReasonDetail => ViolationReasonDetail.Length > 0;
 
     /// <summary>"Hạn sửa / khiếu nại" (dd/MM/yyyy); rỗng khi không có.</summary>
     public string ViolationDeadlineText => MainViewModel.LaViPham(Product) && Product.ViolationDeadline is { } at ? MainViewModel.DayText(at) : "";
@@ -192,6 +198,17 @@ public sealed class ShopeeProductRow(SellerShopProduct p, long? sourceItemId, bo
             ViolationReasonText.Length > 0 ? $"Lý do: {ViolationReasonText}" : "",
             ViolationDeadlineText.Length > 0 ? $"Hạn sửa / khiếu nại: {ViolationDeadlineText}" : "",
         }.Where(x => x.Length > 0));
+
+    /// <summary>Các dòng còn lại của tooltip ô "Lý do vi phạm" (loại, loại vi phạm, hạn) — KHÔNG gồm lý do và hướng dẫn (hai thứ đó có khối riêng trong tooltip).</summary>
+    public string ViolationTooltipKhac => !MainViewModel.LaViPham(Product) ? ""
+        : string.Join("\n", new[]
+        {
+            ViolationTypeText.Length > 0 ? $"Loại: {ViolationTypeText}" : "",
+            ViolationKindText.Length > 0 ? $"Loại vi phạm: {ViolationKindText}" : "",
+            ViolationDeadlineText.Length > 0 ? $"Hạn sửa / khiếu nại: {ViolationDeadlineText}" : "",
+        }.Where(x => x.Length > 0));
+
+    public bool CoViolationTooltipKhac => ViolationTooltipKhac.Length > 0;
 
     public string StatusText => IsGone ? $"không còn ({MainViewModel.ShopeeStatusName(Product.Status)})" : MainViewModel.ShopeeStatusName(Product.Status);
 

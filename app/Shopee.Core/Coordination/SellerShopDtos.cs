@@ -121,6 +121,26 @@ public static class SellerShopViolationTypes
     };
 }
 
+/// <summary>
+/// Giá trị <see cref="SellerShopProductItem.ViolationReason"/> có thể là "lý do ngắn" + <see cref="DetailSeparator"/> + "hướng dẫn chi tiết" (extension ghép từ <c>banned_info.reasons[].description / explanation</c>;
+/// Hub không có cột riêng và giữ nguyên xuống dòng). Product Man tách ở đây: ô lưới = lý do ngắn, tooltip = hướng dẫn. Dòng cũ chỉ là mã ("4935") hoặc chữ thường ⇒ không có phần chi tiết.
+/// </summary>
+public static class SellerShopViolation
+{
+    /// <summary>Ngăn cách lý do ngắn / hướng dẫn. PHẢI bằng `VIOLATION_DETAIL_SEP` trong extensions/shopee-seller-sync/sync-core.js (mỗi bên có test ghim cùng chuỗi).</summary>
+    public const string DetailSeparator = "\n";
+
+    /// <summary>Tách giá trị đã lưu: (lý do ngắn đã Trim, hướng dẫn đã Trim hoặc null nếu không có / rỗng). null / rỗng ⇒ ("", null). Không có ngăn cách ⇒ cả giá trị là lý do ngắn.</summary>
+    public static (string Short, string? Detail) Split(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored)) { return (string.Empty, null); }
+        var i = stored.IndexOf(DetailSeparator, StringComparison.Ordinal);
+        if (i < 0) { return (stored.Trim(), null); }
+        var detail = stored[(i + DetailSeparator.Length)..].Trim();
+        return (stored[..i].Trim(), detail.Length == 0 ? null : detail);
+    }
+}
+
 /// <summary>Một SP của shop trên Seller Centre như extension đọc được. <see cref="ItemId"/> = itemId Shopee cấp trong shop (bắt buộc, &gt; 0);
 /// <see cref="ParentSku"/> = SKU sản phẩm (= itemId SP nguồn khi app Upload xuất file; null = SP không có SKU); <see cref="Status"/> = tab
 /// trạng thái (bắt buộc, <see cref="SellerShopLimits.IsValidStatus"/>); giá VND; <see cref="Variations"/> = mảng nhóm phân loại (lấy từ

@@ -303,3 +303,87 @@ test("HTTP 403 ở danh sách tuỳ chọn: hỏng cả lượt (như live), d�
   assert.ok(!shopee.calls.some((u) => u.includes("get_reviewing_product_list")));
   assert.ok(!shopee.calls.some((u) => u.includes("list_type=deleted")));
 });
+
+// ── Lý do vi phạm từ banned_info.reasons[].description (mẫu THẬT của get_banned_product_list, đã rút gọn) ──
+const EXPL_GIA = " Sản phẩm bị tạm khóa vì có dấu hiệu là hàng giả/nhái. \n\nVui lòng bổ sung chứng từ chứng minh nguồn gốc. Xem thêm quy định chứng từ yêu cầu {{text: 'tại đây', url: 'https://banhang.shopee.vn/edu/article/3483#x'}} và hướng dẫn đăng tải chứng từ {{text: 'tại đây', url: 'https://banhang.shopee.vn/edu/article/27816'}}.";
+const bannedMau = (id, reasons, extra = {}) => ({
+  id, name: "SP " + id, status: 3, cover_image: "c" + id, parent_sku: "B" + id, tag: { is_virtual_sku: false, unlist: false },
+  banned_info: { banned_time: 1794366811, banned_reason: reasons.map((r) => r.id), reasons },
+  modify_time: 1794366811, create_time: 1793743710,
+  appeal_info: { ipr_appeal_info: { appeal_opt: 0, can_not_appeal_transify_key: "", reference_id: 0, appeal_status: 0 } }, category_path: [100017, 100104], ...extra,
+});
+const rs = (id, description, extra = {}) => ({ id, penalty_type: 2, description, explanation: "", hint_message: "", seller_action_type: 1, days_to_fix: 0, brand_name: "", ip_type: 0, grounds_of_complaint: "", appeal_balance: 0, deadline_to_fix: 1794366811, ...extra });
+
+test("violationReasonOf: banned_info.reasons[].description (KHÔNG phải mã 4935); hướng dẫn nối sau ngăn cách, mẫu {{text, url}} chỉ còn text, khoảng trắng gọn một dòng", () => {
+  const raw = bannedMau(53271147857, [rs("4935", " BPPB - Hàng giả/nhái", { explanation: EXPL_GIA })]);
+  const v = core.violationReasonOf(raw);
+  assert.equal(v.split(core.VIOLATION_DETAIL_SEP)[0], "BPPB - Hàng giả/nhái");
+  const detail = v.split(core.VIOLATION_DETAIL_SEP).slice(1).join(core.VIOLATION_DETAIL_SEP);
+  assert.ok(detail.startsWith("Sản phẩm bị tạm khóa vì có dấu hiệu là hàng giả/nhái. Vui lòng bổ sung chứng từ"), detail);
+  assert.ok(detail.includes("yêu cầu tại đây và hướng dẫn đăng tải chứng từ tại đây."), detail);
+  assert.ok(!/[{}]|https?:|\n|\s{2}/.test(detail), detail);
+  assert.ok(!v.includes("4935"));
+  assert.ok(v.length <= core.LIMITS.maxText);
+});
+
+test("violationReasonOf: hằng ngăn cách là xuống dòng (cùng chuỗi với C# SellerShopViolation.DetailSeparator); không có hướng dẫn ⇒ chỉ lý do ngắn, không ngăn cách", () => {
+  assert.equal(core.VIOLATION_DETAIL_SEP, "\n");
+  assert.equal(core.violationReasonOf(bannedMau(1, [rs("5990", "Sản phẩm chứa hình ảnh và thông tin giao dịch ngoại sàn")])), "Sản phẩm chứa hình ảnh và thông tin giao dịch ngoại sàn");
+});
+
+test("violationReasonOf: nhiều lý do ⇒ mô tả nối '; ' (khử trùng), hướng dẫn nối ' | ' (khử trùng)", () => {
+  const raw = bannedMau(2, [rs("1", "Lý do A", { explanation: "Giải thích {{text: 'tại đây', url: 'u'}} A" }), rs("2", "Lý do B", { explanation: "Giải thích B" }), rs("3", "Lý do A", { explanation: "Giải thích tại đây A" })]);
+  assert.equal(core.violationReasonOf(raw), "Lý do A; Lý do B\nGiải thích tại đây A | Giải thích B");
+});
+
+test("violationReasonOf: thiếu / rỗng mô tả ⇒ rơi về cách đoán cũ rồi về mã (4935), không bao giờ ném", () => {
+  assert.equal(core.violationReasonOf(bannedMau(3, [rs("4935", "   ")])), "4935");
+  assert.equal(core.violationReasonOf(bannedMau(4, [rs("4935", "", { explanation: "dài" })])), "4935");
+  const khongBannedReason = { id: 5, banned_info: { reasons: [{ id: 3847, description: "" }] } };
+  assert.equal(core.violationReasonOf(khongBannedReason), "3847");
+  assert.equal(core.violationReasonOf({ id: 6, banned_info: { reasons: [] } }), null);
+});
+
+test("violationReasonOf: cấu trúc reasons[] ở khoá bọc BẤT KỲ (danh sách khác) và ngay trên dòng SP đều được nhận", () => {
+  assert.equal(core.violationReasonOf({ id: 1, deleted_info: { reasons: [{ id: "9", description: "Đã xoá vì vi phạm" }] } }), "Đã xoá vì vi phạm");
+  assert.equal(core.violationReasonOf({ id: 1, reasons: [{ id: "9", description: "Ngay trên dòng" }] }), "Ngay trên dòng");
+});
+
+test("violationReasonOf: tổng ≤ LIMITS.maxText; hướng dẫn bị cắt bằng '…', lý do ngắn giữ NGUYÊN; lý do một mình quá trần thì mới bị cắt", () => {
+  const dai = "x ".repeat(600);
+  const v = core.violationReasonOf(bannedMau(7, [rs("1", "Lý do ngắn", { explanation: dai })]));
+  const [ngan, ...phan] = v.split(core.VIOLATION_DETAIL_SEP);
+  assert.equal(ngan, "Lý do ngắn");
+  assert.ok(v.length <= core.LIMITS.maxText && v.length >= core.LIMITS.maxText - 2, String(v.length));
+  assert.ok(phan.join("").endsWith("…"));
+  const lyDoQuaDai = core.violationReasonOf(bannedMau(8, [rs("1", "L".repeat(700), { explanation: "gì đó" })]));
+  assert.equal(lyDoQuaDai.length, core.LIMITS.maxText);
+  assert.ok(!lyDoQuaDai.includes(core.VIOLATION_DETAIL_SEP));
+});
+
+test("violationDeadlineOf: days_to_fix 0 ⇒ KHÔNG có hạn (deadline_to_fix = banned_time); days_to_fix > 0 ⇒ deadline_to_fix, lấy sớm nhất; banned_time / modify_time / create_time không bao giờ thành hạn", () => {
+  assert.equal(core.violationDeadlineOf(bannedMau(1, [rs("4935", "A")])), null);
+  assert.equal(core.violationDeadlineOf(bannedMau(2, [rs("1", "A", { days_to_fix: 0, deadline_to_fix: 1794366811 }), rs("2", "B", { days_to_fix: 7, deadline_to_fix: 1795000000 })])), new Date(1795000000 * 1000).toISOString());
+  assert.equal(core.violationDeadlineOf(bannedMau(3, [rs("1", "A", { days_to_fix: 3, deadline_to_fix: 1796000000 }), rs("2", "B", { days_to_fix: 5, deadline_to_fix: 1795000000 })])), new Date(1795000000 * 1000).toISOString());
+  // dạng cũ không có reasons[]: cách đoán theo tên khoá vẫn chạy
+  assert.equal(core.violationDeadlineOf({ id: 1, fix_deadline: 1796000000 }), new Date(1796000000 * 1000).toISOString());
+});
+
+test("violationKindOf: mẫu banned_info không sinh rác (penalty_type số / ipr_appeal_info) ⇒ null", () => {
+  assert.equal(core.violationKindOf(bannedMau(1, [rs("4935", "BPPB - Hàng giả/nhái")])), null);
+});
+
+test("đọc thật qua runSync: SP vi phạm mẫu ⇒ violationReason là mô tả (không mã), kind null, deadline null, mốc sửa lấy modify_time", async () => {
+  const lists = { banned: [bannedMau(53271147857, [rs("4935", "BPPB - Hàng giả/nhái", { explanation: EXPL_GIA })]), bannedMau(53271147858, [rs("5990", "Sản phẩm chứa hình ảnh và thông tin giao dịch ngoại sàn", { explanation: "Link {{text: 'tại đây', url: 'u'}} xem" })])] };
+  const r = await core.runSync(deps(fake({ lists })));
+  assert.equal(r.ok, true, r.error);
+  const a = r.snapshot.items.find((i) => i.itemId === 53271147857);
+  assert.equal(a.status, "violation");
+  assert.equal(a.violationType, "banned");
+  assert.equal(a.violationReason.split("\n")[0], "BPPB - Hàng giả/nhái");
+  assert.equal(a.violationKind, null);
+  assert.equal(a.violationDeadline, null);
+  assert.equal(a.modifiedAt, new Date(1794366811 * 1000).toISOString());
+  const b = r.snapshot.items.find((i) => i.itemId === 53271147858);
+  assert.equal(b.violationReason, "Sản phẩm chứa hình ảnh và thông tin giao dịch ngoại sàn\nLink tại đây xem");
+});

@@ -454,4 +454,19 @@ public class HubClientSellerShopTests
         using var d2 = System.Text.Json.JsonDocument.Parse(hub.Goi[1].Body);
         Assert.True(!d2.RootElement.TryGetProperty("autoDelete", out var v) || v.ValueKind == System.Text.Json.JsonValueKind.Null);
     }
+
+    [Fact]
+    public void SellerShopViolation_Split_TachLyDoNganVaHuongDan_GhimDungHangSoCuaExtension()
+    {
+        // Cùng chuỗi với VIOLATION_DETAIL_SEP trong extensions/shopee-seller-sync/sync-core.js (test node ghim phía kia).
+        Assert.Equal("\n", SellerShopViolation.DetailSeparator);
+        Assert.Equal(("BPPB - Hàng giả/nhái", (string?)"Chi tiết một dòng"), SellerShopViolation.Split("BPPB - Hàng giả/nhái\nChi tiết một dòng"));
+        Assert.Equal(("A; B", (string?)"x | y"), SellerShopViolation.Split(" A; B \r\n x | y "));
+        Assert.Equal(("Chỉ lý do", (string?)null), SellerShopViolation.Split("Chỉ lý do"));
+        Assert.Equal(("4935", (string?)null), SellerShopViolation.Split("4935"));
+        Assert.Equal(("Lý do", (string?)null), SellerShopViolation.Split("Lý do\n   "));
+        Assert.Equal(("", (string?)null), SellerShopViolation.Split(null));
+        Assert.Equal(("", (string?)null), SellerShopViolation.Split("  "));
+        Assert.Equal(("a", (string?)"b\nc"), SellerShopViolation.Split("a\nb\nc"));   // chỉ tách ở ngăn cách ĐẦU TIÊN
+    }
 }

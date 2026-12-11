@@ -1,6 +1,6 @@
 # Tự xoá SP đang bán theo yêu cầu (không bắt user bấm trên extension) + sửa tab Vi phạm rỗng
 
-Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: 3A+3B XONG — Hub deploy 2026-12-11 06:39 (migration 18 đã chạy, backup Shopee.Hub.Web.dll.bak-20261211-063914), Suite publish lại 2026-12-11 (vòng 3: commit 3fd5339) · 3C chờ mẫu Response JSON
+Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: 3A+3B XONG — Hub deploy 2026-12-11 06:39 (migration 18 đã chạy, backup Shopee.Hub.Web.dll.bak-20261211-063914), Suite publish lại 2026-12-11 (vòng 3: commit 3fd5339) · 3C XONG (12/2026, lý do vi phạm từ `banned_info.reasons[].description`; xem cuối file)
 
 ## 1. Yêu cầu (nguyên văn)
 
@@ -52,13 +52,13 @@ Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: 3A+3B XONG —
   (hoặc cách khác hợp lý — giữ đúng chốt chọn-xoá của chế độ không-bán-được). Lưới rỗng mà tab có SP ⇒ hiện dòng giải thích
   "N SP bị ẩn do: Lọc SP trùng SKU / ô tìm tên / …". Test VM.
 
-### C. (chờ mẫu JSON) Lý do vi phạm đang là mã số — sửa sau khi có Response thật.
+### C. Lý do vi phạm đang là mã số — ĐÃ SỬA sau khi có Response thật (xem "3C" ở mục 5).
 
 ## 4. Nghiệm thu
 Build 0 lỗi; test từng project không đỏ thêm; node seller-sync + orders xanh (byte-copy); test mới: kích hoạt (rảnh / đang auto /
 nhịp nền), chỉ yêu cầu có confirmedCount, xác minh shop, cờ launch, lệnh app-drive xoá (fake), không hết hạn, tab Vi phạm + bộ lọc.
 
-## 5. Báo cáo thực thi (3A + 3B; 3C chưa làm)
+## 5. Báo cáo thực thi (3A + 3B + 3C)
 
 ### Vòng sửa phản biện (11/12/2026)
 - **Opt-in `autoDelete`** (Hub migration 18, cột `auto_delete NOT NULL DEFAULT false`): Product Man mới gửi `autoDelete:true` khi có số xác nhận; client cũ không gửi ⇒ false ⇒ không bao giờ tự xoá và vẫn hết hạn 24h (hết hạn lười chỉ với `NOT auto_delete`). Route `pending-delete-requests`, nhịp nền, trigger sau tạo và `deleteLiveStart` của extension đều chỉ nhận `autoDelete`. Gộp giữ true chỉ khi client mới gửi.
@@ -96,3 +96,14 @@ nhịp nền), chỉ yêu cầu có confirmedCount, xác minh shop, cờ launch,
 - Nút Dừng ribbon bật cả khi host tự chạy tự xoá (`DangChay || DangXoaSpTuDong`, làm mới theo `AutoDeleteLiveStatusChanged`); đường Dừng = `CloseListShop` → `DungCoChoXoaLive` (dấu "người dùng Dừng" bền theo yêu cầu, "Chạy lại tự xoá" bỏ dấu) — có test.
 - Log Product Man gọn: chỉ sự kiện chọn lọc (mở lượt, bắt đầu shop, kết quả shop, nghỉ / chờ 429 / thử lại, lỗi cả lượt, tổng kết, trạng thái tự xoá), mỗi sự kiện một dòng, một tiền tố `[Tự động]`; bỏ nhịp tiến độ (chỉ ribbon) và chatter phiên; chống trùng liên tiếp. Ribbon không báo lại từ chối của host; `thongBao` rơi về `Dialogs.Notify` khi Product Man chưa chạy (`ShellViewModel.BaoCauTuDong`).
 - Test: node seller-sync 549, orders 116; ProductMan 622; XemLane 112; Suite 164 (1 lỗi cũ KmVongBon); XuLyDonShopee 3135/3136 (1 lỗi cũ MoListShop).
+
+### 3C (11/12/2026): lý do vi phạm lấy chữ từ `banned_info.reasons[].description`
+- **Lỗi**: `violationReasonOf` đoán theo tên khoá; `banned_info.banned_reason` (mảng MÃ, vd ["4935"]) đứng trước `reasons` ⇒ Product Man hiện mã số.
+- **Extension** (`sync-core.js`, bản chép byte ở `shopee-orders/shared/seller-sync-core.js`): `structuredReasons` nhận mọi object con (hoặc chính dòng SP) có mảng `reasons` mà phần tử có `description` chữ ⇒ một cài đặt cho banned / deleted / deboosted / reviewing.
+  `violationReason` = mô tả (Trim, khử trùng, nối "; ") + `VIOLATION_DETAIL_SEP` (= "\n") + hướng dẫn (`explanation` bỏ mẫu `{{text: 'X', url: 'U'}}` → X, gom khoảng trắng một dòng, khử trùng, nối " | ", cắt "…" cho tổng ≤ `LIMITS.maxText` 500; mô tả KHÔNG bị cắt trừ khi một mình quá 500).
+  Không có mô tả dùng được ⇒ cách đoán cũ ⇒ cuối cùng mã `reasons[].id`. `violationDeadline`: có `days_to_fix` ⇒ CHỈ `days_to_fix > 0` mới lấy `deadline_to_fix` (sớm nhất); `days_to_fix = 0` (deadline = banned_time) ⇒ null; banned_time / modify_time / create_time không bao giờ thành hạn.
+  `violationKind` giữ nguyên (mẫu này cho null, không sinh rác); `modifiedAt` vẫn từ `modify_time`; không đụng luật Rut/GiuCo của Hub.
+- **Ngăn cách "\n"**: đọc `ProductDb.SellerShops.cs` (chỉ đọc): `NormalizeViolation` → `Cut` chỉ bỏ chuỗi toàn khoảng trắng và cắt ở 500 (không Trim / gộp xuống dòng); cột ghi đè bằng `GiuCo(...)` ⇒ lượt đồng bộ kế tiếp GHI ĐÈ `violation_reason` của SP vi phạm bằng chữ mới (mã cũ tự hết; riêng cờ deboosted của SP live có thể giữ giá trị cũ khi danh sách Hạn chế hiển thị không đọc đủ). KHÔNG đổi Hub, không migration.
+- **Product Man**: `SellerShopViolation.DetailSeparator` / `Split` (`app/Shopee.Core/Coordination/SellerShopDtos.cs`; test Core ghim cùng chuỗi "\n" với test node). `ShopeeProductRow.ViolationReasonText` = phần ngắn (ô lưới + cột gọn "Vi phạm"), `ViolationReasonDetail` = hướng dẫn;
+  ô "Lý do vi phạm" có tooltip riêng (`ProductManView.xaml`: lý do đậm, hướng dẫn xuống dòng MaxWidth 420, `ShowDuration` 60 giây, thêm loại / loại vi phạm / hạn); các cột khác giữ tooltip chuỗi cũ (chỉ lý do ngắn). Dòng cũ còn là mã "4935" hiển thị như trước tới lần đồng bộ sau. Không có chỗ nào khác đọc `ViolationReason` (không có xuất Excel / lọc / trang Hub in giá trị này).
+- **Test**: node extra-lists +9 (mẫu thật rút gọn, hai lý do, mô tả rỗng ⇒ mã, khoá bọc lạ, cắt 500, hạn, kind, đọc qua `runSync`); Core +1 (`Split` + hằng số); ProductMan +1 (dòng VM). Số liệu: node seller-sync 574, orders 116; Core 389 (+4 bỏ qua có sẵn); ProductMan 623.

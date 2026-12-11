@@ -467,8 +467,57 @@
   /** Đuôi tên khoá (sau dấu chấm của khoá con). */
   const leaf = (k) => k.slice(k.lastIndexOf(".") + 1);
   const TIME_KEY = /time|date|deadline|_at$|ts$/i;
-  /** Lý do vi phạm: khoá chứa "reason" trước, rồi "violation" / "banned" (bỏ khoá kiểu type / category / thời gian / trạng thái / số). Chỉ lấy giá trị chữ. Không thấy → null. Tên khoá là ĐOÁN. */
+  /**
+   * Ngăn cách giữa LÝ DO NGẮN và HƯỚNG DẪN CHI TIẾT trong `violationReason` gửi Hub (Hub không có cột riêng; nó giữ nguyên xuống dòng — `Cut` chỉ bỏ chuỗi toàn khoảng trắng và cắt ở 500).
+   * PHẢI bằng `SellerShopViolation.DetailSeparator` (app/Shopee.Core/Coordination/SellerShopDtos.cs — Product Man tách giá trị ở đây: ô lưới = dòng đầu, tooltip = phần sau); mỗi bên có test ghim cùng một chuỗi.
+   */
+  const VIOLATION_DETAIL_SEP = "\n";
+  /** Danh sách lý do CÓ CẤU TRÚC của SP vi phạm: object con (hoặc chính dòng SP) có mảng `reasons` mà phần tử là object có `description` chữ — vd `banned_info.reasons[]` của get_banned_product_list
+   * (cùng cấu trúc được chấp nhận ở các danh sách khác: tên khoá bọc chưa biết). Rỗng → []. Mỗi phần tử: { id, description, explanation, daysToFix, deadlineToFix }. */
+  const structuredReasons = (raw) => {
+    if (!isObj(raw)) return [];
+    const out = [];
+    for (const c of [raw, ...Object.values(raw).filter(isObj)]) {
+      if (!Array.isArray(c.reasons)) continue;
+      for (const r of c.reasons) {
+        if (!isObj(r)) continue;
+        const description = typeof r.description === "string" ? r.description.trim() : "";
+        out.push({
+          id: typeof r.id === "string" || typeof r.id === "number" ? String(r.id).trim() : "",
+          description,
+          explanation: typeof r.explanation === "string" ? r.explanation : "",
+          daysToFix: typeof r.days_to_fix === "number" ? r.days_to_fix : null,
+          deadlineToFix: r.deadline_to_fix,
+        });
+      }
+    }
+    return out;
+  };
+  /** Chữ hướng dẫn gọn một dòng: mẫu {{text: 'X', url: 'U'}} → X, mọi dãy khoảng trắng / xuống dòng → một dấu cách. */
+  const cleanExplanation = (v) => String(v ?? "")
+    .replace(/\{\{\s*text\s*:\s*(['"])([\s\S]*?)\1\s*,\s*url\s*:\s*(['"])[\s\S]*?\3\s*\}\}/g, "$2")
+    .replace(/\{\{[\s\S]*?\}\}/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  /** Lý do vi phạm ghép từ `reasons[]`: "mô tả; mô tả" (ngắn — KHÔNG BAO GIỜ cắt trừ khi một mình vượt trần) + `VIOLATION_DETAIL_SEP` + "hướng dẫn | hướng dẫn" (cắt "…" cho vừa LIMITS.maxText). Không có mô tả dùng được → null. */
+  const reasonFromStructured = (rs) => {
+    const descs = [...new Set(rs.map((r) => r.description).filter(Boolean))];
+    if (descs.length === 0) return null;
+    const short = text(descs.join("; "));
+    const expls = [...new Set(rs.map((r) => cleanExplanation(r.explanation)).filter(Boolean))];
+    if (!short || expls.length === 0) return short;
+    const room = LIMITS.maxText - short.length - VIOLATION_DETAIL_SEP.length;
+    if (room < 2) return short;
+    let detail = expls.join(" | ");
+    if (detail.length > room) detail = detail.slice(0, room - 1).trimEnd() + "…";
+    return short + VIOLATION_DETAIL_SEP + detail;
+  };
+  /** Lý do vi phạm: ưu tiên `reasons[].description` (chữ Shopee hiện ở trang của họ, vd "BPPB - Hàng giả/nhái") + hướng dẫn; không có thì ĐOÁN theo tên khoá (khoá chứa "reason" trước, rồi "violation" / "banned";
+   * bỏ khoá kiểu type / category / thời gian / trạng thái / số; chỉ lấy giá trị chữ — có thể là MÃ như "4935"); cuối cùng mới tới mã `reasons[].id`. Không thấy → null. */
   const violationReasonOf = (raw) => {
+    const rs = structuredReasons(raw);
+    const fromDesc = reasonFromStructured(rs);
+    if (fromDesc) return fromDesc;
     const entries = flatEntries(raw);
     const pick = (re, skip) => {
       for (const [k, v] of entries) {
@@ -478,7 +527,8 @@
       }
       return null;
     };
-    return pick(/reason/i, TIME_KEY) ?? pick(/violation|banned/i, /type|category|kind|status|count|id$|^is_|_flag$|time|date|deadline|_at$|ts$/i);
+    return pick(/reason/i, TIME_KEY) ?? pick(/violation|banned/i, /type|category|kind|status|count|id$|^is_|_flag$|time|date|deadline|_at$|ts$/i)
+      ?? text([...new Set(rs.map((r) => r.id).filter(Boolean))].join("; "));
   };
   /** Loại vi phạm (danh mục do Shopee ghi, vd "Hàng cấm"): khoá kiểu violation_type / violation_category / punish_type… giá trị CHỮ (số = mã enum, bỏ). Không thấy → null. */
   const violationKindOf = (raw) => {
@@ -492,6 +542,12 @@
   };
   /** Hạn sửa / khiếu nại: khoá kiểu deadline / due_time / appeal_time / fix_deadline / expire_time có giá trị mốc thời gian (số giây / mili-giây). Không thấy → null. */
   const violationDeadlineOf = (raw) => {
+    // `reasons[]` có days_to_fix: chỉ days_to_fix > 0 mới có hạn thật (= deadline_to_fix; days_to_fix 0 thì deadline_to_fix chỉ bằng banned_time — KHÔNG phải hạn). Lấy hạn SỚM nhất.
+    const rs = structuredReasons(raw).filter((r) => r.daysToFix !== null);
+    if (rs.length > 0) {
+      const ts = rs.filter((r) => r.daysToFix > 0).map((r) => toTime(r.deadlineToFix)).filter(Boolean).sort();
+      return ts[0] ?? null;
+    }
     for (const [k, v] of flatEntries(raw)) {
       if (/deadline|^due_?(time|date)|appeal\w*_?(time|date|deadline)|(rectif|fix|edit|revis|modif)\w*_?(deadline|due)|expire/i.test(leaf(k))) {
         const t = toTime(v);
@@ -3098,7 +3154,7 @@
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
-      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, locateRows, readShopInfo, collectLive, collectDrafts, withSyncRateLimitRetry, runSync, syncAndPush, keysOf,
+      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, VIOLATION_DETAIL_SEP, locateRows, readShopInfo, collectLive, collectDrafts, withSyncRateLimitRetry, runSync, syncAndPush, keysOf,
       idList, draftId, apiPathOf, tagApiPath, describeErr, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,

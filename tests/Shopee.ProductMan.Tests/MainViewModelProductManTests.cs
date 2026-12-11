@@ -2406,6 +2406,31 @@ public sealed class MainViewModelProductManTests : IDisposable
     }
 
     [Fact]
+    public void ViPham_LyDoCoHuongDan_OLuoiChiHienLyDoNgan_TooltipCoHuongDan_DongCuVanNhuCu()
+    {
+        var chiTiet = new ShopeeProductRow(V(30, SellerShopViolationTypes.Banned, "BPPB - Hàng giả/nhái" + SellerShopViolation.DetailSeparator + "Sản phẩm bị tạm khóa vì có dấu hiệu là hàng giả/nhái.", "Nội dung", Now.AddDays(3)), null, false);
+        Assert.Equal("BPPB - Hàng giả/nhái", chiTiet.ViolationReasonText);
+        Assert.Equal("Sản phẩm bị tạm khóa vì có dấu hiệu là hàng giả/nhái.", chiTiet.ViolationReasonDetail);
+        Assert.True(chiTiet.CoViolationReasonDetail);
+        Assert.Equal("Tạm khoá — BPPB - Hàng giả/nhái", chiTiet.ViolationCompact);               // cột gọn chỉ dùng lý do ngắn
+        Assert.Contains("Lý do: BPPB - Hàng giả/nhái", chiTiet.ViolationTooltip);
+        Assert.DoesNotContain("hàng giả/nhái.", chiTiet.ViolationTooltip);                      // tooltip chung không in hướng dẫn dài
+        Assert.DoesNotContain("Lý do", chiTiet.ViolationTooltipKhac);
+        Assert.Contains("Loại: Tạm khoá", chiTiet.ViolationTooltipKhac);
+        Assert.True(chiTiet.CoViolationTooltipKhac);
+
+        var cu = new ShopeeProductRow(V(31, SellerShopViolationTypes.Banned, "4935"), null, false);   // dòng cũ còn là MÃ: hiện như trước, không tooltip chi tiết
+        Assert.Equal("4935", cu.ViolationReasonText);
+        Assert.Equal("", cu.ViolationReasonDetail);
+        Assert.False(cu.CoViolationReasonDetail);
+        Assert.Equal("Tạm khoá — 4935", cu.ViolationCompact);
+
+        var khong = new ShopeeProductRow(V(32, SellerShopViolationTypes.Deleted), null, false);
+        Assert.Equal("", khong.ViolationReasonText);
+        Assert.Equal("", khong.ViolationReasonDetail);
+    }
+
+    [Fact]
     public async Task ViPham_DongHienLoaiLyDoHan_TatCaCoCotGon()
     {
         var vm = await MoShop(NewVm(ShopCoViPham()), 7);
