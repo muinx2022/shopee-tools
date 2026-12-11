@@ -44,7 +44,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     /// <summary>Phát mỗi khi <see cref="TrangThai"/> đổi (luồng bất kỳ).</summary>
     public event Action<string>? TrangThaiDoi;
 
-    /// <summary>Phát mỗi dòng nhật ký của làn Xem (luồng bất kỳ). Cũng đổ vào bảng nhật ký của cửa sổ tiến độ + <see cref="Trace"/>.</summary>
+    /// <summary>Phát mỗi dòng nhật ký của làn Xem (luồng bất kỳ). Cũng đổ vào log Product Man (<see cref="NhatKyTuDong"/>) + <see cref="Trace"/>.</summary>
     public event Action<string>? NhatKyMoi;
 
     /// <summary>Phát khi cửa sổ xem mở / đóng / đang mở dở (để UI làm mới nút).</summary>
@@ -62,7 +62,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         if (!string.IsNullOrWhiteSpace(taiKhoan)) { _emailLogGanNhat = taiKhoan!; }
         Trace.WriteLine("[XemLane] " + dong);
         _tepNhatKy.Ghi(string.IsNullOrWhiteSpace(taiKhoan) ? _emailLogGanNhat : taiKhoan, cau);
-        try { _quanLySpVm?.GhiNhatKy(dong); } catch { /* nhật ký là phụ */ }
+        PhatNhatKyTuDong(taiKhoan, cau);
         try { NhatKyMoi?.Invoke(dong); } catch { /* người nghe hỏng không được làm vỡ khung */ }
     }
 

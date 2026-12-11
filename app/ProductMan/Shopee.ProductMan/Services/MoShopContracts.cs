@@ -200,6 +200,12 @@ public interface IAutoProductMan
     /// <summary>Câu trạng thái của việc tự xoá (xếp hàng / đang xoá shop X n/N / kết quả). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread. Mặc định: không phát gì.</summary>
     event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged { add { } remove { } }
 
+    /// <summary>
+    /// Mỗi dòng log của việc tự động (đóng / mở list shop, tiến độ từng shop, KẾT QUẢ từng shop, tổng kết lượt, lỗi, tự xoá SP), đã mang tiền tố <c>[Tự động]</c> — Product Man ghi thẳng vào ô log của mình
+    /// (không còn cửa sổ tiến độ / hộp thoại báo kết quả). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread và gom lô. Mặc định: không phát gì.
+    /// </summary>
+    event Action<string>? NhatKyTuDong { add { } remove { } }
+
     /// <summary>Phát mỗi khi <see cref="CoCuaSoListShop"/> có thể đã đổi (mở / đóng / người dùng tự đóng Brave). Phát từ luồng BẤT KỲ — người nghe tự chuyển về UI thread.</summary>
     event Action? CuaSoListShopDoi;
 }

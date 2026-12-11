@@ -393,7 +393,7 @@ public sealed partial class XemLaneHost
                 }
                 _xoaLiveChoPhepDongCuaSo = false;   // các tài khoản kế trong cùng đợt: cửa sổ còn lại (nếu có) KHÔNG phải của ta
                 var accountId = nhom[0].AccountId;
-                if (_quanLySpVm is { DangChay: true })
+                if (_luotTuDong is { DangChay: true })
                 {
                     // Có việc khác vừa chạy xen vào: trả lại hàng, việc đó xong sẽ gọi tiếp.
                     lock (_khoaHangXoaLive) { _hangXoaLive.InsertRange(0, nhom); }
@@ -407,7 +407,7 @@ public sealed partial class XemLaneHost
                     cauCuoi = "Cửa sổ list shop của bạn đang mở — tự xoá SP chờ bạn đóng nó (app không tự đóng).";
                     break;
                 }
-                var loi = MoFormTuDong(accountId);
+                var loi = ChuanBiLuotTuDong(accountId);
                 if (loi is not null)
                 {
                     cauCuoi = "Tự xoá SP không chạy được: " + loi;

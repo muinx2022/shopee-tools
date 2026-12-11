@@ -443,7 +443,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="270" />
                 <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="350" />
+                <ColumnDefinition Width="430" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" MinWidth="420" />
             </Grid.ColumnDefinitions>

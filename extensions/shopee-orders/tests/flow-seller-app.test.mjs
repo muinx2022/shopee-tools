@@ -479,6 +479,36 @@ test("deleteDrafts: shopId được chuyển vào lệnh deleteDraftsStart (đ�
   }
 });
 
+test("xoá (deleteDrafts + deleteLive): ping KHÔNG có shopId (URL không còn cnsc_shop_id) ⇒ hỏi lệnh `shopId` (shop_info): khớp ⇒ chạy tiếp; lệch / xung đột / không có / không trả lời ⇒ KHÔNG gửi start", async () => {
+  for (const viec of ["deleteDrafts", "deleteLive"]) {
+    const start = viec + "Start";
+    const kich = (traShop) => (cmd) => (cmd === "ping" ? { ok: true, shopId: null } : cmd === "shopId" ? traShop : cmd === start ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "x" });
+    datLai();
+    const l1 = lapTrang(kich({ ok: true, shopId: "777", nguon: "shop_info", mismatch: false }));
+    await sa.doSellerApp({ token: "a" + viec, viec, khoa: KHOA, shopId: "777" });
+    assert.deepEqual(l1.log.map((x) => x.cmd).slice(0, 3), ["ping", "shopId", start], viec);
+    assert.deepEqual(ketQua().map((g) => g.data.ok), [true], viec);
+    for (const [ten, tra] of [["shop_info khác", { ok: true, shopId: "778", nguon: "shop_info", mismatch: false }], ["URL xung đột shop_info", { ok: true, shopId: null, nguon: "xung-dot", mismatch: true }], ["không có id", { ok: true, shopId: null, nguon: null, mismatch: false }], ["không trả lời", null]]) {
+      datLai();
+      const l = lapTrang(kich(tra));
+      await sa.doSellerApp({ token: "b" + viec + ten, viec, khoa: KHOA, shopId: "777" });
+      assert.ok(!l.log.some((x) => x.cmd === start), viec + " " + ten);
+      assert.deepEqual(ketQua().map((g) => g.data.ok), [false], viec + " " + ten);
+    }
+  }
+});
+
+test("ping CÓ shopId (URL) ⇒ KHÔNG hỏi lệnh `shopId` (không thêm vòng chậm); việc không phải xoá không bao giờ hỏi", async () => {
+  datLai();
+  const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "x" }));
+  await sa.doSellerApp({ token: "u1", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.ok(!l.log.some((x) => x.cmd === "shopId"));
+  datLai();
+  const l2 = lapTrang((cmd) => (cmd === "ping" ? { ok: true } : cmd === "syncStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, result: { ok: true, text: "x" } }));
+  await sa.doSellerApp({ token: "u2", viec: "sync", khoa: KHOA });
+  assert.ok(!l2.log.some((x) => x.cmd === "shopId"));
+});
+
 test("deleteDrafts: sellerAppStop gửi deleteDraftsStop + dừng hỏi, KHÔNG có gói kết quả; sync vẫn chỉ dừng hỏi", async () => {
   datLai();
   const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteDraftsStart" ? { ok: true, started: true } : cmd === "deleteDraftsStop" ? { ok: true } : { ok: true, running: true, done: false, phase: "deleting", text: "x" }));

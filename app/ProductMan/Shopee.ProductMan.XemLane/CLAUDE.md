@@ -8,7 +8,7 @@ Làn **Xem** (cửa sổ list shop, cổng cầu nối 47822) thuộc **Product 
   (hợp đồng ở `Shopee.ProductMan/Services/MoShopContracts.cs`, qua `InProcessMoCuaSoXem`), `IMoShopXuLy` (giao thức "Mở shop") và `ICuaSoXemGuard` (Core).
 - `IXemLaneServices`: mọi thứ host cần từ check đơn (DB/thư mục, tài khoản, và ba callback `OnShopListRead` / `OnProductCount` / `OnShopVerified`, `LayCauHinhHub`). Cài ở `Shopee.App/Infrastructure/XemLaneServices.cs` trên `AppServices` của Orders.
   Project này ref `XuLyDonShopee.Core` + `Shopee.ProductMan`, KHÔNG ref `XuLyDonShopee.App`.
-- `QuanLySpViewModel` + `QuanLySpWindow` + `QuanLySpDialog`: cửa sổ tiến độ (không modal, đóng không dừng lượt, có danh sách nhật ký riêng).
+- `LuotTuDong`: trạng thái không giao diện của lượt tự động (hết cửa sổ tiến độ 11/12/2026). Log đi qua `XemLaneHost.NhatKyTuDong` (`XemLaneHost.NhatKyTuDong.cs`) vào ô log Product Man.
 - Nhật ký làn Xem đi vào Trace + `NhatKyMoi` + progress VM + file bền theo ngày `<Workspace>\logs\xem-lane-yyyy-MM-dd.log` (`XemLaneFileLog`, qua `IXemLaneServices.ThuMucNhatKy`), KHÔNG vào ActivityLog của check đơn. `TrangThaiDoi` hiện ở ô "Trạng thái" của nhóm Tự động (ribbon).
 
 ## Luật GIỮ NGUYÊN (đừng đổi — mất là mất cookie / kẹt)

@@ -69,6 +69,12 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
         remove { if (_auto is not null) _auto.AutoDeleteLiveStatusChanged -= value; }
     }
 
+    public event Action<string>? NhatKyTuDong
+    {
+        add { if (_auto is not null) _auto.NhatKyTuDong += value; }
+        remove { if (_auto is not null) _auto.NhatKyTuDong -= value; }
+    }
+
     public void CloseListShop() => _auto?.CloseListShop();
 
     public bool CoCuaSoListShop => _auto?.CoCuaSoListShop ?? false;

@@ -44,12 +44,27 @@
   };
 
   /**
+   * Shop của tab: ƯU TIÊN `cnsc_shop_id` trong URL, THIẾU thì lấy từ Shopee shop_info của tab (`ops.shopId()` — cùng nguồn panel tin; sau khi app bấm "Chi tiết" ở trang chọn shop, URL có thể KHÔNG còn cnsc_shop_id).
+   * Cả hai cùng có mà KHÁC nhau ⇒ `mismatch` (không tin bên nào). Không có nguồn nào ⇒ id null. shop_info lỗi / không có ops.shopId ⇒ chỉ dùng URL (như cũ).
+   */
+  const tabShop = async (ops) => {
+    const url = shopIdOfUrl(ops.url());
+    let info = null;
+    if (typeof ops.shopId === "function") {
+      try { const v = await ops.shopId(); info = /^\d+$/.test(String(v ?? "")) ? String(v) : null; } catch (_) { info = null; }
+    }
+    if (url !== null && info !== null && url !== info) return { id: null, mismatch: true, nguon: "xung-dot" };
+    if (url !== null) return { id: url, mismatch: false, nguon: "url" };
+    return { id: info, mismatch: false, nguon: info !== null ? "shop_info" : null };
+  };
+
+  /**
    * @param {object} o
    * @param {object} o.win        cửa sổ trang: addEventListener / postMessage (+ location.origin).
    * @param {() => Promise<string|null>} o.getKey   khoá hợp lệ của cửa sổ này, hoặc null (không được điều khiển).
    * @param {() => Promise<boolean>} [o.canDelete]   cửa sổ này có được XOÁ bản nháp không (cờ `deleteDrafts` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt Xoá bản nháp). Mặc định: không.
    * @param {() => Promise<boolean>} [o.canDeleteLive]   cửa sổ này có được XOÁ SP ĐANG BÁN theo yêu cầu không (cờ RIÊNG `deleteLive` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt tự xoá; KHÔNG dùng chung cờ xoá nháp). Mặc định: không.
-   * @param {object} o.ops        việc thật của content.js: url(), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
+   * @param {object} o.ops        việc thật của content.js: url(), shopId() → Promise<string|null> (shop_info của tab; tuỳ chọn), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
    *                              prepareDelete(), liveDeletePlan() → {planId, count}|null, confirmDelete(typed, planId), cancelDelete(), stopDelete(), deleteGet() → {running, progress};
    *                              xoá SP đang bán (CHÍNH hàm của panel): prepareDeleteLive(), liveDeleteLivePlan() → {planId, count, shopId, requestId, oneClick, confirmedCount, autoDelete}|null, confirmDeleteLive(planId, typed), finalizeDeleteLiveEmpty(p) → {ok, error?} (chốt yêu cầu autoDelete rỗng trên Hub), cancelDeleteLive(), stopDeleteLive(), deleteLiveGet() → {running, progress}.
    * @param {{get:(k:string)=>string|null,set:(k:string,v:string)=>void}} o.storage  sessionStorage (đã bọc try).
@@ -175,7 +190,7 @@
       // Cổng XOÁ (một lần / shop): cần cờ deleteDrafts của cửa sổ + shopId MÀ APP ĐÃ XÁC MINH khớp shop của tab này. Thiếu / lệch ⇒ từ chối, không đọc, không xoá gì.
       if ((await canDelete()) !== true) return { ok: false, reason: "delete-not-enabled" };
       const yeuCau = typeof d?.shopId === "string" || typeof d?.shopId === "number" ? String(d.shopId) : "";
-      const tab = shopIdOfUrl(ops.url());
+      const tab = (await tabShop(ops)).id;
       if (!/^\d+$/.test(yeuCau) || tab === null || tab !== yeuCau) return { ok: false, reason: "shop-mismatch" };
       const st = read(DELETE_KEY);
       if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };   // lệnh trước bị mất câu trả lời rồi app gửi lại
@@ -252,7 +267,7 @@
     const deleteLiveStart = async (d) => {
       if ((await canDeleteLive()) !== true) return { ok: false, reason: "delete-not-enabled" };
       const yeuCau = typeof d?.shopId === "string" || typeof d?.shopId === "number" ? String(d.shopId) : "";
-      const tab = shopIdOfUrl(ops.url());
+      const tab = (await tabShop(ops)).id;
       if (!/^\d+$/.test(yeuCau) || tab === null || tab !== yeuCau) return { ok: false, reason: "shop-mismatch" };
       const st = read(DELETE_LIVE_KEY);
       if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };
@@ -290,7 +305,8 @@
 
     const dispatch = async (cmd, d) => {
       switch (cmd) {
-        case "ping": return { ok: true, shopId: shopIdOfUrl(ops.url()) };
+        case "ping": return { ok: true, shopId: shopIdOfUrl(ops.url()) };   // NHANH: chỉ URL (không gọi mạng) — app ping mỗi 3 giây
+        case "shopId": { const t = await tabShop(ops); return { ok: true, shopId: t.id, nguon: t.nguon, mismatch: t.mismatch }; }   // CHẬM (shop_info ≤30s): app chỉ hỏi khi ping không có id và việc là xoá
         case "syncStart": return syncStart();
         case "syncStatus": return syncStatus();
         case "videoStart": return videoStart();

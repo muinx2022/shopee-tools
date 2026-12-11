@@ -662,6 +662,51 @@ test("deleteLiveStart: thiếu shopId / lệch shop của tab / tab không có s
   }
 });
 
+test("shop của tab = cnsc_shop_id (URL) nếu có, KHÔNG thì Shopee shop_info (ops.shopId): khớp ⇒ cho; shop_info khác ⇒ shop-mismatch; URL ≠ shop_info ⇒ shop-mismatch; cả hai thiếu ⇒ shop-mismatch (deleteDrafts + deleteLive)", async () => {
+  const KHONG_CNSC = "https://banhang.shopee.vn/portal/product/list/live/all";
+  const khoi = (cmd, ops, shopId = "777") => { const t = dungDrive({ ops }); return hoi(t, cmd, { shopId }).then((r) => ({ r, t })); };
+  for (const [start, pipe] of [["deleteDraftsStart", "prepareDelete"], ["deleteLiveStart", "prepareDeleteLive"]]) {
+    // URL không có cnsc_shop_id + shop_info khớp ⇒ cho
+    let { r, t } = await khoi(start, { url: () => KHONG_CNSC, shopId: async () => "777" });
+    assert.equal(r.started, true, start + " khớp"); await settle();
+    assert.ok(t.calls.includes(pipe), start + " chạy lõi thật");
+    // shop_info khác shop của lệnh ⇒ từ chối, không đọc gì
+    ({ r, t } = await khoi(start, { url: () => KHONG_CNSC, shopId: async () => "778" }));
+    assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"], start + " shop_info khác"); assert.deepEqual(t.calls, []);
+    // URL nói 777 (= lệnh) nhưng shop_info nói 778 ⇒ xung đột ⇒ từ chối
+    ({ r, t } = await khoi(start, { shopId: async () => "778" }));
+    assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"], start + " URL ≠ shop_info"); assert.deepEqual(t.calls, []);
+    // cả hai thiếu (shop_info null / ném lỗi / không có ops.shopId)
+    for (const ops of [{ url: () => KHONG_CNSC, shopId: async () => null }, { url: () => KHONG_CNSC, shopId: async () => { throw new Error("mạng"); } }, { url: () => KHONG_CNSC }]) {
+      ({ r, t } = await khoi(start, ops));
+      assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"], start + " thiếu cả hai"); assert.deepEqual(t.calls, []);
+    }
+    // URL có id khớp, shop_info lỗi ⇒ vẫn chạy như cũ (chỉ URL)
+    ({ r } = await khoi(start, { shopId: async () => { throw new Error("mạng"); } }));
+    assert.equal(r.started, true, start + " URL khớp + shop_info lỗi");
+  }
+});
+
+test("lệnh `shopId`: trả id (URL ưu tiên, thiếu thì shop_info) + nguồn; xung đột ⇒ mismatch:true id null; ping vẫn CHỈ đọc URL và KHÔNG gọi shop_info (nhanh)", async () => {
+  const KHONG_CNSC = "https://banhang.shopee.vn/portal/product/list/live/all";
+  let goi = 0;
+  const t = dungDrive({ ops: { url: () => KHONG_CNSC, shopId: async () => { goi++; return "777"; } } });
+  const p = await hoi(t, "ping");
+  assert.equal(p.shopId, null); assert.equal(goi, 0, "ping không gọi shop_info");
+  const r = await hoi(t, "shopId");
+  assert.deepEqual([r.ok, r.shopId, r.nguon, r.mismatch], [true, "777", "shop_info", false]); assert.equal(goi, 1);
+  const u = await hoi(dungDrive({ ops: { shopId: async () => "777" } }), "shopId");
+  assert.deepEqual([u.shopId, u.nguon, u.mismatch], ["777", "url", false]);
+  const x = await hoi(dungDrive({ ops: { shopId: async () => "778" } }), "shopId");
+  assert.deepEqual([x.shopId, x.nguon, x.mismatch], [null, "xung-dot", true]);
+  const n = await hoi(dungDrive({ ops: { url: () => KHONG_CNSC } }), "shopId");
+  assert.deepEqual([n.shopId, n.nguon, n.mismatch], [null, null, false]);
+});
+
+test("content.js nối ops.shopId vào Shopee shop_info của panel (core.readShopInfo + fetchJsonTimed), không viết đầu đọc mới", () => {
+  assert.match(CONTENT, /shopId: \(\) => \{[\s\S]{0,900}core\.readShopInfo\(fetchJsonTimed, cookies\?\.cds\)/);
+});
+
 test("deleteLiveStart: shop KHÔNG có yêu cầu / không còn SP đang bán ⇒ nothing (không confirmDeleteLive)", async () => {
   for (const prep of [{ ok: true, none: true, text: "Hub không có yêu cầu xoá SP nào đang chờ cho shop A" }, { ok: true, empty: true, text: "không còn SP nào đang bán để xoá" }]) {
     const t = dungDrive({ ops: { prepareDeleteLive: async () => prep } });

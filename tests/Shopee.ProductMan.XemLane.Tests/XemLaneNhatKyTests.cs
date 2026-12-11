@@ -114,7 +114,6 @@ public class XemLaneNhatKyTests : IDisposable
         rig.Svc.ThuMucNhatKy = _dir;
         using var host = new XemLaneHost(rig.Svc);
         host.DonTamLanXem = _ => { };
-        host.HienFormQuanLySp = _ => { };
         var id = rig.ThemTaiKhoan("tk2@x.com");
         host.ThanMoListShop = (phien, login, ct) => Task.FromResult(new OrdersBridgeSliceResult([], null, null, false, null));
         host.ThanQuanLySp = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, ct) =>
@@ -145,7 +144,6 @@ public class XemLaneNhatKyTests : IDisposable
         rig.Svc.ThuMucNhatKy = _dir;
         using var host = new XemLaneHost(rig.Svc);
         host.DonTamLanXem = _ => { };
-        host.HienFormQuanLySp = _ => { };
         var id = rig.ThemTaiKhoan("tk3@x.com");
         rig.Svc.Results.UpsertShops(id, [new ShopListItem("r1", "Shop Một", "shop.mot")], ghiShopId: false);
         rig.Svc.Results.GhiSpShopId(id, "shop.mot", "5551");   // đã xác minh trước đó là shop khác

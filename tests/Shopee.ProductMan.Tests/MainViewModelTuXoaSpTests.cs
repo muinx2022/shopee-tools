@@ -29,6 +29,8 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         public AutoDeleteLiveAck Ack { get; set; } = new(AutoDeleteLiveState.Started, "Bắt đầu tự xoá", [7]);
         public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged;
         public void Phat(AutoDeleteLiveStatus s) => AutoDeleteLiveStatusChanged?.Invoke(s);
+        public event Action<string>? NhatKyTuDong;
+        public void PhatLog(string d) => NhatKyTuDong?.Invoke(d);
 
         public AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated, bool dongCuaSoDangMo = false)
         {
@@ -80,6 +82,40 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         Assert.Equal(7, t.SellerShopId);
         Assert.Contains("Bắt đầu tự xoá", vm.AutoXoaText);
         Assert.True(vm.HasAutoXoaText);
+    }
+
+    [Fact]
+    public async Task NhatKyTuDong_TuHost_VaoLogProductMan_TuLuongNenGomLoMotLanDat()
+    {
+        // UI giả xếp hàng việc (như Dispatcher.BeginInvoke): nhiều dòng từ luồng nền ⇒ MỘT lần xả ⇒ LogText đặt đúng một lần.
+        var hangUi = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        var store = new SellerAccountStore(Path.Combine(_dir, "a.json"), Path.Combine(_dir, "p"));
+        var auto = new FakeAuto();
+        var vm = new MainViewModel(store, a => hangUi.Enqueue(a), _ => true, showBrowserFeatures: false, shopeeShops: new FakeHub(), now: () => Now, delay: (_, _) => Task.CompletedTask, moShop: auto);
+        while (hangUi.TryDequeue(out var a0)) a0();                      // việc khởi động
+        var doi = new List<string>();
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainViewModel.LogText)) doi.Add(vm.LogText); };
+
+        await Task.Run(() =>
+        {
+            auto.PhatLog("[Tự động] [a@m.com] [1/2] Shop Một: Đang đọc SP");
+            auto.PhatLog("[Tự động] [a@m.com] Shop Một: xong — Đồng bộ 12 SP");
+            auto.PhatLog("[Tự động] [a@m.com] Đồng bộ SP xong 2/2 shop");
+        });
+        Assert.Empty(doi);                                               // chưa về UI thread: chưa đụng ô log
+        Assert.Single(hangUi);                                           // gom lô: chỉ MỘT lượt xả được hẹn
+        while (hangUi.TryDequeue(out var a1)) a1();
+
+        Assert.Single(doi);
+        var dong = doi[0].Split(Environment.NewLine);
+        Assert.Equal(3, dong.Length);
+        Assert.Contains("[Tự động] [a@m.com] [1/2] Shop Một: Đang đọc SP", dong[0]);
+        Assert.Contains("Shop Một: xong — Đồng bộ 12 SP", dong[1]);
+        Assert.Contains("Đồng bộ SP xong 2/2 shop", dong[2]);
+
+        vm.GhiLogTuDong("[Tự động] lý do từ chối của ribbon");           // đường ribbon (thongBao) cùng vào log
+        while (hangUi.TryDequeue(out var a2)) a2();
+        Assert.EndsWith("lý do từ chối của ribbon", vm.LogText);
     }
 
     [Fact]

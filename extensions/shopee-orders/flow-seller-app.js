@@ -195,6 +195,16 @@ export async function doSellerApp(cmd) {
       await ngu(HAN_SELLER_APP.nhipPingMs);
     }
     if (run.huy) return;
+    // Sau "Chi tiết" ở trang chọn shop URL của tab có thể KHÔNG còn cnsc_shop_id ⇒ ping (chỉ đọc URL, nhanh) không có shopId. Việc XOÁ khi đó hỏi lệnh `shopId` (Product Man đọc Shopee shop_info của tab, ≤30s nên dùng hạn
+    // motTinMs chứ không phải moiPingMs của ping). Chỉ lấy id khi tab KHÔNG xung đột (URL và shop_info lệch nhau ⇒ mismatch ⇒ giữ nguyên "không rõ" để lượt bị từ chối). Không trả lời ⇒ thử lại tối đa 3 lần.
+    if (VIEC_XOA.has(viec) && shopYeuCau && !pong.shopId) {
+      for (let lan = 0; lan < 3 && !run.huy; lan++) {
+        const r = await guiLenh(tabId, khoa, "shopId", HAN_SELLER_APP.motTinMs);
+        if (r && r.ok === true) { if (r.mismatch !== true && r.shopId) pong = { ...pong, shopId: String(r.shopId) }; break; }
+        await ngu(HAN_SELLER_APP.nhipPingMs);
+      }
+      if (run.huy) return;
+    }
     // XOÁ BẢN NHÁP là việc không hoàn tác: BẮT BUỘC có shopId đã xác minh phía app VÀ tab báo đúng shop đó (không "im lặng cho qua" khi tab không báo shop).
     if (VIEC_XOA.has(viec) && (!shopYeuCau || !pong.shopId || String(pong.shopId) !== shopYeuCau)) {
       await chot(false, !shopYeuCau ? (viec === "deleteLive" ? "xoá SP đang bán thiếu shopId đã xác minh — không xoá gì." : "xoá bản nháp thiếu shopId đã xác minh — không xoá gì.") : `sai shop — không xoá (tab ở shop ${pong.shopId || "không rõ"}, yêu cầu ${shopYeuCau}).`, "other");

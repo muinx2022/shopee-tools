@@ -27,6 +27,7 @@
   };
   const NO_SHOP_HINT = "Chọn một shop trong danh sách để thao tác.";
   /** URL hiện tại của tab (bản giả trong test có thể chỉ có origin + pathname). */
+  let tabShopCache = null;   // { href, id, at, bay } — ops.shopId của cổng app-drive
   const currentUrl = () => { const l = globalThis.location; return l?.href ?? (l?.origin && l?.pathname ? l.origin + l.pathname : ""); };
   let busy = false;
   let lastText = "";
@@ -1802,6 +1803,27 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     },
     ops: {
       url: currentUrl,
+      // shop_id từ Shopee shop_info của tab (khi URL không còn cnsc_shop_id): CHÍNH đầu đọc của panel (core.readShopInfo + fetchJsonTimed ≤30s). Gộp lượt đang bay + nhớ 30 giây theo URL; lỗi ⇒ null (không nhớ).
+      shopId: () => {
+        const href = currentUrl();
+        const nho = tabShopCache;
+        if (nho?.href === href && nho.id && Date.now() - nho.at < 30_000) return Promise.resolve(nho.id);
+        if (nho?.href === href && nho.bay) return nho.bay;
+        const bay = (async () => {
+          try {
+            const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
+            const shop = await core.readShopInfo(fetchJsonTimed, cookies?.cds);
+            const id = String(shop.shopId);
+            tabShopCache = { href, id, at: Date.now(), bay: null };
+            return id;
+          } catch (_) {
+            if (tabShopCache?.bay === bay) tabShopCache = null;
+            return null;
+          }
+        })();
+        tabShopCache = { href, id: null, at: 0, bay };
+        return bay;
+      },
       text: () => lastText,
       run: () => run(),
       prepareVideo: () => prepareVideo(),

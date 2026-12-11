@@ -98,14 +98,12 @@ internal sealed class XemRig : IDisposable
     public List<string> Nhat { get; } = new();
     public List<string> TrangThaiDaBao { get; } = new();
     public int SoLanDonTam;
-    public List<QuanLySpViewModel> DaHien { get; } = new();
 
     public XemRig()
     {
         Svc = new DichVuGia(Temp);
         Host = new XemLaneHost(Svc);
         Host.DonTamLanXem = _ => { Interlocked.Increment(ref SoLanDonTam); };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
-        Host.HienFormQuanLySp = f => DaHien.Add(f);
         Host.NhatKyMoi += d => { lock (Nhat) { Nhat.Add(d); } };
         Host.TrangThaiDoi += d => { lock (TrangThaiDaBao) { TrangThaiDaBao.Add(d); } };
     }

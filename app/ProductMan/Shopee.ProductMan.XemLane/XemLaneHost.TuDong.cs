@@ -15,14 +15,11 @@ namespace Shopee.ProductMan.XemLane;
 /// </summary>
 public sealed partial class XemLaneHost
 {
-    /// <summary>Cửa sổ tiến độ "Tự động Product Man" (VM sống suốt app: đóng/mở lại form vẫn thấy tiến độ lượt đang chạy); null = chưa mở lần nào.</summary>
-    private QuanLySpViewModel? _quanLySpVm;
+    /// <summary>Trạng thái (không giao diện) của lượt tự động đang / vừa chạy; null = chưa chạy lượt nào. Tiến độ + kết quả từng shop + tổng kết đi vào log Product Man (<see cref="NhatKyTuDong"/>), KHÔNG còn cửa sổ tiến độ.</summary>
+    private LuotTuDong? _luotTuDong;
 
-    /// <summary>VM của cửa sổ tiến độ hiện có (chỉ để test soi).</summary>
-    internal QuanLySpViewModel? FormQuanLySp => _quanLySpVm;
-
-    /// <summary>CHỖ NỐI TEST: hiện cửa sổ tiến độ (KHÔNG modal; đã có cửa sổ thì đưa lên trước). Mặc định = <see cref="QuanLySpDialog.Hien"/>.</summary>
-    internal Action<QuanLySpViewModel> HienFormQuanLySp { get; set; } = QuanLySpDialog.Hien;
+    /// <summary>Lượt tự động hiện có (chỉ để test soi).</summary>
+    internal LuotTuDong? LuotTuDongHienTai => _luotTuDong;
 
     /// <summary>
     /// CHỖ NỐI TEST: thân việc Quản lý SP trên phiên cầu nối làn Xem. Mặc định = đường THẬT (phóng Brave, chạy extension). Test PHẢI thay bằng bản giả.
@@ -38,11 +35,10 @@ public sealed partial class XemLaneHost
         = (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) => phien.ChayQuanLySpMoiShopAsync(login, ViecQuanLySp.XoaSpDangBan, khoa, tienDo, ct, khiXong, khiXacMinh, mucTieu);
 
     /// <summary>
-    /// Mở cửa sổ tiến độ KHÔNG modal cho tài khoản <paramref name="accountId"/> (ribbon Product Man chọn tài khoản trong ô chọn). Đang có lượt chạy (của tài khoản nào cũng được) ⇒ đưa cửa sổ của lượt đó
-    /// lên trước; không chạy mà cùng tài khoản ⇒ dùng lại (giữ bảng kết quả cũ). Trả <c>null</c> = đã hiện cửa sổ; khác null = lý do KHÔNG mở (tài khoản "vào thẳng banhang" chỉ có MỘT shop, chưa hỗ trợ — như KM / Combo / Flash;
-    /// hoặc lượt đang chạy của tài khoản khác).
+    /// Chuẩn bị lượt tự động cho tài khoản <paramref name="accountId"/> (ribbon Product Man chọn tài khoản trong ô chọn): kiểm tài khoản còn, không có lượt khác đang chạy, tài khoản không "vào thẳng banhang" (chỉ có MỘT shop, chưa hỗ trợ — như KM / Combo / Flash).
+    /// Trả <c>null</c> = sẵn sàng; khác null = lý do KHÔNG chạy (đã ghi log Product Man + trạng thái).
     /// </summary>
-    internal string? MoFormTuDong(long accountId)
+    internal string? ChuanBiLuotTuDong(long accountId)
     {
         var acc = _svc.GetAccount(accountId);
         if (acc is null)
@@ -54,12 +50,11 @@ public sealed partial class XemLaneHost
         }
         var email = acc.Email;
 
-        if (_quanLySpVm is { DangChay: true } dangChay)
+        if (_luotTuDong is { DangChay: true } dangChay)
         {
-            HienFormQuanLySp(dangChay);
             if (dangChay.AccountId != accountId)
             {
-                var cau = $"Tự động Product Man đang chạy cho tài khoản {dangChay.TenTaiKhoan} — cửa sổ đó được đưa lên trước; đợi xong hoặc bấm Dừng.";
+                var cau = $"Tự động Product Man đang chạy cho tài khoản {dangChay.TenTaiKhoan} — đợi xong hoặc bấm Dừng.";
                 Log(null, "[Tự động Product Man] " + cau);
                 DatTrangThai(cau);
                 return cau;
@@ -74,34 +69,31 @@ public sealed partial class XemLaneHost
             return cauChan;
         }
 
-        var soShop = _svc.Results.GetShops(accountId).Count;
-        if (_quanLySpVm is null || _quanLySpVm.AccountId != accountId)
+        if (_luotTuDong is null || _luotTuDong.AccountId != accountId)
         {
-            _quanLySpVm = new QuanLySpViewModel(accountId, email, soShop, DungQuanLySp);
+            _luotTuDong = new LuotTuDong(accountId, email);
         }
-        HienFormQuanLySp(_quanLySpVm);
         return null;
     }
 
     /// <summary>Có lượt tự động nào đang chạy (kể cả lúc còn chờ lượt xem cũ thoát)?</summary>
-    public bool DangChayTuDong => _quanLySpVm is { DangChay: true };
+    public bool DangChayTuDong => _luotTuDong is { DangChay: true };
 
     /// <summary>
-    /// Đường vào của ribbon Product Man: mở cửa sổ tiến độ + chạy MỘT việc tự động cho tài khoản. Một lượt một lúc: đang có lượt ⇒ không chạy, trả câu lý do. <paramref name="ct"/> huỷ ⇒ đường Dừng sẵn có.
+    /// Đường vào của ribbon Product Man: chạy MỘT việc tự động cho tài khoản. Một lượt một lúc: đang có lượt ⇒ không chạy, trả câu lý do. <paramref name="ct"/> huỷ ⇒ đường Dừng sẵn có.
     /// Trả (đã chạy?, câu tổng kết / lý do).
     /// </summary>
     public async Task<(bool DaChay, string Cau)> ChayTuDongAsync(long accountId, ViecQuanLySp viec, CancellationToken ct = default, Action<string>? tienDo = null)
     {
-        if (_quanLySpVm is { DangChay: true } dang)
+        if (_luotTuDong is { DangChay: true } dang)
         {
-            HienFormQuanLySp(dang);
             var cau = $"Đang chạy {(dang.ViecHienTai?.TenViec() ?? "một việc tự động")} cho tài khoản {dang.TenTaiKhoan} — chỉ chạy một lượt một lúc; đợi xong hoặc bấm Dừng.";
             Log(null, "[Tự động Product Man] " + cau);
             DatTrangThai(cau);
             return (false, cau);
         }
         if (ct.IsCancellationRequested) { return (false, "Đã dừng — chưa chạy gì."); }
-        var loi = MoFormTuDong(accountId);
+        var loi = ChuanBiLuotTuDong(accountId);
         if (loi is not null) { return (false, loi); }
 
         using var dangKy = ct.Register(DungQuanLySp);
@@ -122,7 +114,7 @@ public sealed partial class XemLaneHost
     /// <summary>Câu báo đã đóng cửa sổ list shop.</summary>
     internal const string CauDaDongCuaSoXem = "Đã đóng cửa sổ list shop.";
 
-    /// <summary>Nút "Dừng" của form: huỷ lượt qua đường đóng cửa sổ xem sẵn có (huỷ token + giết Brave của hồ sơ xem). Không đụng ngăn chính.</summary>
+    /// <summary>Nút "Dừng" của ribbon: huỷ lượt qua đường đóng cửa sổ xem sẵn có (huỷ token + giết Brave của hồ sơ xem). Không đụng ngăn chính.</summary>
     internal void DungQuanLySp() => DungCoChoXoaLive();
 
     /// <summary>Nơi nhận câu tiến độ THẬT của lượt đang chạy (ribbon Product Man); null = không ai nghe.</summary>
@@ -154,15 +146,15 @@ public sealed partial class XemLaneHost
     }
 
     /// <summary>
-    /// Chạy MỘT việc Quản lý SP cho tài khoản <paramref name="accountId"/> (form phải đã mở: <see cref="FormQuanLySp"/>). Không ném.
+    /// Chạy MỘT việc Quản lý SP cho tài khoản <paramref name="accountId"/> (phải đã <see cref="ChuanBiLuotTuDong"/>). Không ném.
     /// </summary>
     internal async Task<string?> ChayQuanLySpAsync(long accountId, ViecQuanLySp viec, IReadOnlyDictionary<string, string>? mucTieuXoaLive = null)
     {
-        var vm = _quanLySpVm;
+        var vm = _luotTuDong;
         if (vm is null || vm.AccountId != accountId)
         {
-            // Form cũ (của tài khoản trước) còn bấm được: nói rõ thay vì im lặng không làm gì.
-            var cau = "Cửa sổ Tự động Product Man này thuộc tài khoản khác với cửa sổ đang mở — đóng cửa sổ rồi bấm lại nút trên ribbon Product Man cho đúng tài khoản.";
+            // Lượt chưa chuẩn bị / của tài khoản khác: nói rõ thay vì im lặng không làm gì.
+            var cau = "Lượt Tự động Product Man này thuộc tài khoản khác với tài khoản đang chọn — bấm lại nút trên ribbon Product Man.";
             DatTrangThai(cau);
             Log(EmailCua(accountId), "[Tự động Product Man] " + cau);
             return cau;
@@ -181,7 +173,8 @@ public sealed partial class XemLaneHost
         }
         var email = acc.Email;
         var ten = viec.TenViec();
-        vm.BatDau(viec, _svc.Results.GetShops(accountId).Count);
+        vm.BatDau(viec);
+        lock (_khoaLogTienDo) { _tienDoLogCuoi = string.Empty; _shopLogCuoi = -1; _lucLogTienDo = 0; }
         _viecDangChay = viec;
         Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.");
 
@@ -229,13 +222,13 @@ public sealed partial class XemLaneHost
                         p =>
                         {
                             vm.CapNhatTienDo(p);
+                            GhiTienDoVaoLog(email, p);
                             try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
                             if (viec == ViecQuanLySp.XoaSpDangBan) { _xoaLiveDaCoTienDo = true; BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false); }
                         };
                     Action<KetQuaQuanLySpMotShop> baoShop =
                         mot =>
                         {
-                            vm.GhiKetQuaShop(viec, mot);
                             Log(email, $"[Tự động Product Man] {mot.ShopName}: " + (mot.Ok ? "xong — " : "LỖI — ") + mot.TomTat);
                             if (viec == ViecQuanLySp.XoaSpDangBan) { try { _khiXongShopXoaLive?.Invoke(mot); } catch { /* ghi nhận kết quả là phụ */ } }
                         };

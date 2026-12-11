@@ -49,6 +49,7 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
 
     public void CloseListShop() => DongListShop();
 
+
     public bool CoCuaSoListShop => NganXemDangDung;
 
     public event Action? CuaSoListShopDoi { add => CuaSoDoi += value; remove => CuaSoDoi -= value; }

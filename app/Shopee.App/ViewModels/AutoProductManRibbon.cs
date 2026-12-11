@@ -13,7 +13,7 @@ namespace Shopee.Suite.ViewModels;
 
 /// <summary>
 /// Nhóm ribbon <b>"Tự động"</b> của tab Product Man (plans/2026-12-10-auto-product-man-ribbon.md): ô chọn tài khoản check đơn + các nút <b>Mở list shop</b>, <b>Đồng bộ</b>, <b>Gắn video</b>, <b>Xoá bản nháp</b>, <b>Dừng</b>, <b>Đóng list shop</b>.
-/// <para>Ribbon chỉ chứa nút; tiến độ + bảng kết quả theo shop hiện ở cửa sổ "Tự động Product Man" của module check đơn (mở khi bấm một việc). Đây là lớp mỏng trên <see cref="IAutoProductMan"/>:
+/// <para>Ribbon chỉ chứa nút; tiến độ, kết quả từng shop và tổng kết đi vào ô LOG của Product Man (<see cref="IAutoProductMan.NhatKyTuDong"/>) — không còn cửa sổ / hộp thoại tiến độ. Đây là lớp mỏng trên <see cref="IAutoProductMan"/>:
 /// dựng được trong test không cần ShellViewModel / module thật (mọi thứ ngoài rót qua constructor).</para>
 /// <para>Một lượt một lúc: đang chạy ⇒ mọi nút tắt trừ <b>Dừng</b>. <b>Xoá bản nháp</b> hỏi xác nhận MỘT lần trước khi mở gì (Huỷ ⇒ không mở gì, không đổi trạng thái).</para>
 /// </summary>
@@ -28,7 +28,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     /// <summary>Kiểm điều kiện TRƯỚC khi chạy một việc: trả câu lý do (không chạy) hoặc null (chạy được). Mặc định không kiểm gì.</summary>
     private readonly Func<AutoJob, string?> _kiemTruoc;
 
-    /// <summary>Báo người dùng một câu (lý do từ chối...). Mặc định bỏ qua.</summary>
+    /// <summary>Báo một câu (lý do từ chối / lỗi) — Shell rót vào ô log Product Man, KHÔNG hộp thoại. Mặc định bỏ qua.</summary>
     private readonly Action<string> _thongBao;
 
     private readonly IAutoProductMan _auto;
@@ -40,7 +40,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     /// <param name="auto">Cầu sang module check đơn.</param>
     /// <param name="xacNhan">Hộp xác nhận (Shell rót <c>Dialogs.ConfirmAsync</c>).</param>
     /// <param name="kiemTruoc">Điều kiện trước khi chạy (vd Gắn video cần Product Man + máy chủ video sẵn sàng).</param>
-    /// <param name="thongBao">Báo lý do từ chối cho người dùng.</param>
+    /// <param name="thongBao">Ghi lý do từ chối / lỗi (vào log Product Man).</param>
     /// <param name="veUi">Chuyển một việc về UI thread (sự kiện cửa sổ list shop đổi phát từ luồng bất kỳ); null = chạy ngay.</param>
     public AutoProductManRibbon(IAutoProductMan auto, Func<string, string, Task<bool>> xacNhan,
         Func<AutoJob, string?>? kiemTruoc = null, Action<string>? thongBao = null, Action<Action>? veUi = null)
