@@ -1154,3 +1154,39 @@ test("engine kiểm lại trước lô 1: kế hoạch một chạm mà Hub (h�
     assert.equal(t.state.results.length, 0);
   }
 });
+
+// ── SP bị Shopee KHOÁ (code 1000105005): cờ lockedIds / lockNote chỉ khi Hub NHẬN báo cáo ──
+const lockReply = (lockedId) => (n, body, st) => {
+  for (const id of body.product_id_list) { if (id !== lockedId) { const i = st.live.indexOf(id); if (i >= 0) st.live.splice(i, 1); } }   // SP còn lại VẪN bị xoá như lô thật
+  return { status: 200, json: { code: 1000105005, message: `cant not delete item : lock: {itemID: ${lockedId}, [lockID: 51, msg: MPSKU has promotion, cannot delete MPSKU]}` } };
+};
+
+test("khoá (đang khuyến mãi): Hub NHẬN báo cáo ⇒ ok:true + lockedIds + lockNote, chữ báo nêu SP khoá; báo Hub nêu số xoá / số khoá", async () => {
+  const [a, b] = ids(2);
+  const { state, prepare, confirm } = setup({ live: [a, b, 999], hub: { requestId: 5, shopId: 7, items: [a, b] }, deleteReply: lockReply(b) });
+  const prep = await prepare();
+  const r = await confirm(prep, "2");
+  assert.equal(r.ok, true, r.text);
+  eq(r.lockedIds, [b]);
+  assert.match(r.lockNote, /đã xoá 1\/2 — 1 SP không xoá được: SP đang trong chương trình khuyến mãi/);
+  assert.match(r.text, /✓/);
+  assert.match(r.text, new RegExp(`id ${b}`));
+  eq(state.results[0].deletedItemIds, [a]);
+  eq(state.results[0].notDeletedItemIds, [b]);
+  assert.match(state.results[0].message, /khoá không xoá được/);
+});
+
+test("khoá nhưng Hub CHƯA nhận báo cáo (xếp hàng đợi / từ chối) ⇒ ok:false, KHÔNG lockedIds / lockNote (app tính lỗi + lùi nhịp), chữ vẫn nêu SP khoá", async () => {
+  for (const reply of [{ ok: false, queued: true, reason: "Hub tạm lỗi (HTTP 503)", attempts: 3, queuedResults: 1, dropped: 0 }, { ok: false, queued: false, reason: "Hub từ chối (HTTP 404)", attempts: 1 }]) {
+    const [a, b] = ids(2);
+    const { prepare, confirm } = setup({ live: [a, b, 999], hub: { requestId: 5, shopId: 7, items: [a, b] }, deleteReply: lockReply(b), resultResponse: () => reply });
+    const prep = await prepare();
+    const r = await confirm(prep, "2");
+    assert.equal(r.ok, false);
+    assert.equal(r.lockedIds, undefined);
+    assert.equal(r.lockNote, undefined);
+    assert.match(r.error, /Hub chưa nhận kết quả xoá/);
+    assert.match(r.error, /1 SP không xoá được/);
+    assert.match(r.text, /✗ (Chưa báo được|Hub từ chối)/);
+  }
+});

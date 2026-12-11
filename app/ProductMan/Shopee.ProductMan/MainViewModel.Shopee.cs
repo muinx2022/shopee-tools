@@ -371,6 +371,7 @@ public sealed partial class MainViewModel
     /// <summary>Trạng thái đọc SP của shop đang xem; điều khiển lớp phủ (vòng quay / lỗi + "Thử lại" / rỗng) trên lưới.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SpDangTai), nameof(SpLoi), nameof(SpRong), nameof(SpHienLopPhu))]
+    [NotifyCanExecuteChangedFor(nameof(XuatLuoiCommand))]
     private TrangThaiTaiSp _trangThaiTaiSp = TrangThaiTaiSp.ChuaChon;
 
     /// <summary>Lỗi của lượt đọc SP mới nhất (chỉ có nghĩa khi <see cref="TrangThaiTaiSp"/> = <c>Loi</c>).</summary>

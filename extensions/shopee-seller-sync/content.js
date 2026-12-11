@@ -946,9 +946,16 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         try { const s = await syncOnce(lines, { rateLimitRetry: false }); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
-      // lockedIds / lockNote: CHỈ khi lượt chạy trọn mà còn SP bị Shopee khoá (app coi là xong kèm ghi chú); lượt lỗi / dừng thì không có.
-      const lockedOk = r.ok === true && !r.stopped && !r.failedBatch && (r.lockedItems ?? []).length > 0;
-      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null, ...(lockedOk ? { lockedIds: r.lockedItems.map((l) => l.id), lockNote: core.buildLockNote(r) } : {}) }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
+      // lockedIds / lockNote: CHỈ khi lượt chạy trọn mà còn SP bị Shopee khoá VÀ Hub đã NHẬN báo cáo (yêu cầu mới chốt done ⇒ app coi là xong kèm ghi chú, không mở lại). Hub chưa nhận (xếp hàng đợi / từ chối)
+      // ⇒ yêu cầu còn pending: trả LỖI (app đếm lỗi + lùi nhịp có trần) với chữ vẫn nêu SP khoá; lượt lỗi / dừng thì không có cờ.
+      const lockedBase = r.ok === true && !r.stopped && !r.failedBatch && (r.lockedItems ?? []).length > 0;
+      const lockedOk = lockedBase && reportedOk;
+      const lockedUnreported = lockedBase && !reportedOk;
+      return withReload({
+        ok: Boolean(r.ok) && !lockedUnreported, stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null,
+        ...(lockedOk ? { lockedIds: r.lockedItems.map((l) => l.id), lockNote: core.buildLockNote(r) } : {}),
+        ...(lockedUnreported ? { error: `Hub chưa nhận kết quả xoá — ${core.buildLockNote(r)}` } : {}),
+      }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
     } catch (e) {
       pending = null;
       const text = `✗ Lỗi: ${e?.message || e}`;

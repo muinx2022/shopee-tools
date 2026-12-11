@@ -220,4 +220,93 @@ public sealed class XuatLuoiTests : IDisposable
         Assert.Equal(31, LuoiShopeeXlsx.TenSheet(new string('a', 50)).Length);
         Assert.Equal("SP Shopee", LuoiShopeeXlsx.TenSheet("[]:*?/\\"));
     }
+
+    [Fact]
+    public async Task OChuaCongThuc_LaChuThuong_KhongThanhCongThuc()
+    {
+        var (vm, pr) = Setup(P(Id1, "live", "=1+1") with { Name = "=SUM(A1)" }, P(Id1 + 1, "live", "+5") with { Name = "-3" }, P(Id1 + 2, "live", "@x") with { Name = "@name" });
+        vm.ShopeeTab = ShopeeProductTab.All;
+        await vm.XuatLuoiAsync();
+        var (h, ws) = Doc(pr.SavePath!);
+        var cSku = Array.FindIndex(h, x => x.Contains("SKU")) + 1;
+        Assert.True(cSku > 0);
+        Assert.False(ws.Cell(2, cSku).HasFormula);
+        Assert.Equal("=1+1", ws.Cell(2, cSku).GetString());
+        Assert.Equal("+5", ws.Cell(3, cSku).GetString());
+        Assert.Equal("@x", ws.Cell(4, cSku).GetString());
+        Assert.Equal(XLDataType.Text, ws.Cell(2, cSku).DataType);
+        Assert.DoesNotContain(Enumerable.Range(1, h.Length), c => ws.Cell(2, c).HasFormula);
+    }
+
+    [Fact]
+    public async Task XemDaChon_ChiXuatCacDongDaChon()
+    {
+        var (vm, pr) = Setup(Mau());
+        vm.ShopeeTab = ShopeeProductTab.All;
+        foreach (var r in vm.ShopeeProducts.Where(r => r.ItemId == Id1 + 1 || r.ItemId == Id1 + 2)) r.IsSelected = true;
+        vm.ChiXemDaChon = true;
+        Assert.Equal(2, vm.ShopeeProducts.Count);
+        await vm.XuatLuoiAsync();
+        var (_, ws) = Doc(pr.SavePath!);
+        Assert.Equal([Id1 + 1, Id1 + 2], Enumerable.Range(2, ws.LastRowUsed()!.RowNumber() - 1).Select(r => long.Parse(ws.Cell(r, 1).GetString())).ToArray());
+    }
+
+    [Fact]
+    public void NutKhongBam_KhiDangTaiHoacTaiLoi_BamDuocKhiXongLai()
+    {
+        var (vm, _) = Setup(Mau());
+        vm.ShopeeTab = ShopeeProductTab.All;
+        Assert.True(vm.XuatLuoiCommand.CanExecute(null));
+        vm.TrangThaiTaiSp = TrangThaiTaiSp.DangTai;
+        Assert.False(vm.XuatLuoiCommand.CanExecute(null));
+        vm.TrangThaiTaiSp = TrangThaiTaiSp.Loi;
+        Assert.False(vm.XuatLuoiCommand.CanExecute(null));
+        vm.TrangThaiTaiSp = TrangThaiTaiSp.CoDuLieu;
+        Assert.True(vm.XuatLuoiCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task OQuaDai_CatCon32767KyTu_KhongLamHongCaFile()
+    {
+        var (vm, pr) = Setup(P(Id1, "live", "A1") with { Name = new string('x', 40_000) }, P(Id1 + 1, "live", "A2") with { Name = new string('x', 32_766) + "😀" });
+        vm.ShopeeTab = ShopeeProductTab.All;
+        await vm.XuatLuoiAsync();
+        Assert.Empty(pr.Loi);
+        var (h, ws) = Doc(pr.SavePath!);
+        var cTen = Array.FindIndex(h, x => x.Contains("Tên")) + 1;
+        Assert.True(cTen > 0);
+        Assert.Equal(LuoiShopeeXlsx.ToiDaKyTuO, ws.Cell(2, cTen).GetString().Length);
+        Assert.Equal(32_766, ws.Cell(3, cTen).GetString().Length);        // cặp thay thế không bị cắt đôi
+    }
+
+    [Fact]
+    public async Task TenSheet_KhongCatDoiCapThayThe()
+    {
+        var s = new string('a', 30) + "😀bb";
+        var t = LuoiShopeeXlsx.TenSheet(s);
+        Assert.Equal(30, t.Length);
+        Assert.DoesNotContain(t, c => char.IsSurrogate(c));
+        await Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("ra.xls", "ra.xlsx")]
+    [InlineData("ra", "ra.xlsx")]
+    [InlineData("ra.XLSX", "ra.XLSX")]
+    [InlineData("ra.csv", "ra.csv.xlsx")]
+    public void ChuanHoaDuoi(string vao, string ra) => Assert.Equal(ra, LuoiShopeeXlsx.ChuanHoaDuoiXlsx(vao));
+
+    [Fact]
+    public async Task GoDuoiXls_GhiFileXlsx_LogNeuDungDuongDan()
+    {
+        var (vm, pr) = Setup(Mau());
+        vm.ShopeeTab = ShopeeProductTab.All;
+        pr.SavePath = Path.Combine(_dir, "gõ.xls");
+        await vm.XuatLuoiAsync();
+        var dich = Path.Combine(_dir, "gõ.xlsx");
+        Assert.True(File.Exists(dich));
+        Assert.False(File.Exists(pr.SavePath));
+        Assert.Empty(pr.Loi);
+        Assert.Contains(dich, vm.LogText);
+    }
 }

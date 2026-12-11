@@ -21,6 +21,8 @@ public static class LuoiShopeeXlsx
     private const string FmtNgay = "dd/MM/yyyy";
     private const double RongToiDa = 60;
     private const double RongToiThieu = 8;
+    /// <summary>Excel: một ô chứa tối đa 32.767 ký tự — dài hơn thì ClosedXML ném và hỏng cả file.</summary>
+    public const int ToiDaKyTuO = 32_767;
 
     /// <summary>Bộ cột theo cột đang hiện của lưới, cùng thứ tự với lưới. <paramref name="coGiaKhacNhau"/> = có dòng giá min ≠ max (lưới hiện "min–max"): thêm cột "Giá cao nhất" để không mất số liệu.</summary>
     public static IReadOnlyList<CotXuat> CotCho(ShopeeCot cot, bool coGiaKhacNhau)
@@ -112,6 +114,7 @@ public static class LuoiShopeeXlsx
             default:
                 var s = Convert.ToString(v, CultureInfo.InvariantCulture) ?? "";
                 if (s.Length == 0) return 0;
+                if (s.Length > ToiDaKyTuO) s = s[..(char.IsHighSurrogate(s[ToiDaKyTuO - 1]) ? ToiDaKyTuO - 1 : ToiDaKyTuO)];   // cắt, không cắt đôi cặp thay thế
                 cell.Style.NumberFormat.Format = "@";            // định dạng Text TRƯỚC khi ghi: itemId / SKU toàn số không thành số, không mất số 0 đầu
                 cell.Value = s;
                 return s.Contains('\n') ? s[..s.IndexOf('\n')].Length : s.Length;
@@ -125,11 +128,20 @@ public static class LuoiShopeeXlsx
         wb.SaveAs(duongDan);
     }
 
+    /// <summary>Đuôi .xlsx bắt buộc: đã .xlsx ⇒ giữ; .xls ⇒ đổi thành .xlsx; không đuôi / đuôi khác ⇒ nối thêm .xlsx.</summary>
+    public static string ChuanHoaDuoiXlsx(string duongDan)
+    {
+        var ext = Path.GetExtension(duongDan);
+        if (string.Equals(ext, ".xlsx", StringComparison.OrdinalIgnoreCase)) return duongDan;
+        if (string.Equals(ext, ".xls", StringComparison.OrdinalIgnoreCase)) return duongDan[..^ext.Length] + ".xlsx";
+        return duongDan + ".xlsx";
+    }
+
     /// <summary>Tên sheet hợp lệ của Excel: bỏ <c>\ / ? * [ ] :</c>, tối đa 31 ký tự, không trống, không bắt đầu / kết thúc bằng dấu nháy đơn.</summary>
     public static string TenSheet(string? ten)
     {
         var s = new string((ten ?? "").Where(ch => !"\\/?*[]:".Contains(ch) && !char.IsControl(ch)).ToArray()).Trim().Trim('\'').Trim();
-        if (s.Length > 31) s = s[..31].Trim().Trim('\'').Trim();
+        if (s.Length > 31) s = s[..(char.IsHighSurrogate(s[30]) ? 30 : 31)].Trim().Trim('\'').Trim();   // không cắt đôi cặp thay thế (emoji…)
         return s.Length == 0 ? "SP Shopee" : s;
     }
 

@@ -494,4 +494,25 @@ public class XemLaneXoaLiveTests
         rig.Host.DonTrangThaiYeuCauDaXong([]);
         Assert.Null(rig.Host.TrangThaiYeuCauXoa(7));
     }
+
+    [Fact]
+    public async Task DonTrangThai_YeuCauConPending_GiuNguyenDauChanNamLanLoi_KhongMoLuotMoi()
+    {
+        using var rig = new Rig();
+        rig.R.Svc.ThuMucTrangThai = rig.R.Svc.BaseDir;
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        ThanLoi(rig);
+        for (var n = 1; n <= XemLaneHost.XoaLiveSoLanToiDa; n++)
+        {
+            rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], userInitiated: n == 1);
+            await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+            rig.Gio += XemLaneHost.LuiNhipXoaLive(n) + TimeSpan.FromSeconds(1);
+        }
+        var soLuot = rig.MucTieu.Count;
+        rig.Host.DonTrangThaiYeuCauDaXong([(5L, 11L)]);                 // Hub vẫn liệt kê #11 là pending: giữ dấu chặn 5/5
+        var tt = rig.Host.TrangThaiYeuCauXoa(11)!;
+        Assert.Equal(XemLaneHost.XoaLiveSoLanToiDa, tt.SoLanLoi);
+        Assert.True(rig.Host.RequestAutoDeleteLive([MucYc(5, 11)], false).Blocked);
+        Assert.Equal(soLuot, rig.MucTieu.Count);
+    }
 }

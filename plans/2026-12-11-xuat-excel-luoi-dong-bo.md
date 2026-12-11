@@ -24,6 +24,8 @@ Người dùng: "thêm 1 nút export xls dữ liệu theo lưới, vd đang toà
 - [x] `tests/Shopee.ProductMan.Tests/XuatLuoiTests.cs` (8 test): tất cả vs lọc (đếm + thứ tự, nhiều trang), bộ cột live vs vi phạm, kiểu ô, tách "Hướng dẫn", lưới rỗng ⇒ nút tắt, chụp dòng trước hộp thoại, file đang khoá ⇒ log + hộp thoại + không đổ, huỷ hộp thoại, tên file / sheet.
 - [x] Build 0 lỗi, không cảnh báo mới; test ProductMan xanh.
 
+- [x] Sửa phản biện (2026-12-11): nút tắt khi đang tải / lần tải lỗi (`!SpDangTai && !SpLoi`, làm mới theo `TrangThaiTaiSp`); ô > 32.767 ký tự bị cắt (không cắt đôi cặp thay thế); tên sheet không cắt đôi emoji; đuôi bắt buộc .xlsx (`ChuanHoaDuoiXlsx`: .xls ⇒ .xlsx, log ghi đúng đường dẫn đã ghi, đường dẫn đổi mà file đã có ⇒ hỏi ghi đè); gợi ý "file đang mở" chỉ với IOException / UnauthorizedAccessException. Test XuatLuoiTests 8 ⇒ 18 (công thức, Xem đã chọn, đang tải, ô dài, sheet, .xls).
+
 ## 5. Rủi ro & lưu ý
 
 - "Bán gần nhất" là ô ngày khi có đơn, nếu không là chữ giải thích ("chưa có đơn"…) như lưới. Cột "Cập nhật" của lưới đang bind `Modified` nên file xuất cùng giá trị.

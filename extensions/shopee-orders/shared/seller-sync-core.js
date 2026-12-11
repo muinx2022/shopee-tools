@@ -1107,11 +1107,11 @@
     let stopped = false;
     let shrunk = null;
     let planned = new Set();
-    // Shopee KHOÁ từng SP (spec.lockRefusal, vd SP đang khuyến mãi): id bị khoá → lý do; số lần chịu khoá tối đa (maxLock = số lô gốc + 1); id đã gửi lại một lần (lô bổ sung).
+    // Shopee KHOÁ từng SP (spec.lockRefusal, vd SP đang khuyến mãi): id bị khoá → lý do; số lần chịu khoá tối đa (maxLock = số lô gốc + 1); lô bổ sung gửi lại phần còn lại (xem handleLock).
     const lockedMap = new Map();
-    const resent = new Set();
     let lockRefusals = 0;
     let maxLock = 0;
+    let lockCapHit = false;   // đã chạm trần số lần khoá: dừng gửi, báo "xong kèm ghi chú" (yêu cầu vẫn done trên Hub)
     // Cỡ lô + khoảng nghỉ riêng từng việc (spec.batchSize / delayMinMs / delayMaxMs); mặc định = thông số xoá.
     const batchSize = deps.batchSizeOverride ?? spec.batchSize ?? LIMITS.deleteBatch;   // batchSizeOverride: chỉ để test ép lô nhỏ, không dùng ở production
     const dMin = spec.delayMinMs ?? LIMITS.deleteDelayMinMs;
@@ -1134,7 +1134,7 @@
         after = await (spec.reread ?? readDrafts)(deps);
         remainingIds = remainingOf(after);
         // Shopee có thể cập nhật danh sách chậm: còn id đã gửi vẫn hiện thì chờ rồi đọc lại (tối đa spec.settleTries lần) trước khi kết luận "chưa xoá".
-        for (let k = 0; k < (spec.settleTries ?? 0) && remainingIds.length > 0 && after.shop.shopId === plan.shopId; k++) {
+        for (let k = 0; k < (spec.settleTries ?? 0) && remainingIds.some((id) => !explicitFailed.has(id)) && after.shop.shopId === plan.shopId; k++) {   // id Shopee TỪ CHỐI rõ (kể cả SP bị khoá) không cần chờ: không có gì để Shopee "cập nhật chậm"
           progress({ done: base.sentBatches, total: batches.length, stopping: stopped, text: `Còn ${remainingIds.length} ${noun} đã gửi ${spec.verb} vẫn hiện — chờ Shopee cập nhật rồi đọc lại (${k + 1}/${spec.settleTries})… Đừng đóng hay F5 tab này.` });
           await sleep(spec.settleMs ?? 3000);
           after = await (spec.reread ?? readDrafts)(deps);
@@ -1157,7 +1157,7 @@
       };
       // Id bị Shopee khoá mà đọc lại vẫn còn (id đã mất thì tin đọc lại: không tính là khoá).
       const lockedItems = [...lockedMap].filter(([id]) => remainingSet.has(id)).map(([id, msg]) => ({ id, msg }));
-      if (lockedMap.size > 0) { result.lockedItems = lockedItems; result.lockRefusals = lockRefusals; }
+      if (lockedMap.size > 0) { result.lockedItems = lockedItems; result.lockRefusals = lockRefusals; if (lockCapHit) result.lockCapHit = true; }
       if (failure) {
         result.error = `${failText}: thực tế ${spec.did} ${gone}, còn ${after.items.length} ${noun}` +
           (remainingIds.length > 0 ? `; id đã gửi ${spec.verb} mà còn: ${idList(remainingIds)}` : "") + "; không gửi các lô sau";
@@ -1166,7 +1166,8 @@
       if (remainingIds.length > 0) {
         // Phần còn lại CHỈ gồm SP Shopee khoá rõ ràng (và không có gì chưa kết luận) = lượt đã chạy trọn, kèm ghi chú: không phải lỗi.
         const lockedSet = new Set(lockedItems.map((l) => l.id));
-        if (remainingIds.every((id) => lockedSet.has(id)) && result.uncertainIds.length === 0) return { ...result, ok: true };
+        // Chạm trần số lần khoá (lockCapHit): phần còn lại + chưa gửi là "SP khác chưa xoá" — vẫn là lượt XONG kèm ghi chú (Hub đã chốt done), KHÔNG phải lỗi để thử lại.
+        if ((remainingIds.every((id) => lockedSet.has(id)) || lockCapHit) && result.uncertainIds.length === 0) return { ...result, ok: true };
         result.error = `đã gửi ${spec.verb} ${attempted.size} ${noun} nhưng đọc lại còn ${remainingIds.length} id: ${idList(remainingIds)}`;
         return result;
       }
@@ -1174,13 +1175,19 @@
     };
 
     // Shopee TỪ CHỐI CẢ LÔ vì khoá từng SP (spec.lockRefusal nhận ra): id được nêu = chắc chắn chưa xoá, KHÔNG dừng các lô sau. Đọc lại (chờ Shopee cập nhật) để biết SP khác của lô có mất không
-    // (lô thật: SP còn lại VẪN bị xoá dù có lỗi); SP không bị nêu mà còn → gửi lại ĐÚNG MỘT lần ở lô bổ sung ngay sau (chắc bị bỏ qua cùng SP khoá). Lỗi đọc lại / đổi shop → dừng như lỗi lô.
+    // (lô thật: SP còn lại VẪN bị xoá dù có lỗi); SP không bị nêu mà còn → gửi lại ở lô bổ sung ngay sau (chắc bị bỏ qua cùng SP khoá), CÒN BỊ TỪ CHỐI VÌ KHOÁ NỮA thì lặp lại với phần còn lại.
+    // HỮU HẠN: mỗi lần khoá nêu ≥ 1 id MỚI của lô vừa gửi (parseLockRefusal bắt buộc id ∈ lô; lô bổ sung không chứa id đã khoá) nên lô bổ sung co lại ngặt ⇒ tổng số lần khoá ≤ số SP gửi; maxLock (số SP + 1, tối đa 200)
+    // chỉ là chốt dự phòng. Lô bổ sung đi qua ĐÚNG đầu vòng lặp như mọi lô (Dừng, hỏi lại Hub, giữ chỗ, shop_info) và chỉ gồm id đã nằm trong `allowed`. Lỗi đọc lại / đổi shop → dừng như lỗi lô.
     const handleLock = async (i, locks) => {
       lockRefusals++;
       for (const l of locks) { lockedMap.set(l.id, l.msg); explicitFailed.add(l.id); }
       base.sentBatches++;
       base.sentIds += batches[i].length;
       const watch = batches[i].filter((id) => !lockedMap.has(id));
+      // Shopee từ chối CẢ lô ⇒ id không bị nêu mà còn hiện là CHƯA xoá (không phải "chưa kết luận"): đánh dấu ngay để Dừng / Hub huỷ ngay sau đây vẫn ra kết luận đúng. Bỏ dấu khi lô bổ sung của chúng báo xong.
+      for (const id of watch) explicitFailed.add(id);
+      if (lockRefusals > maxLock) { lockCapHit = true; return { stop: true }; }
+      if (watch.length === 0 || control.stopped) return {};   // không có gì để theo dõi / đã bấm Dừng: khỏi đọc lại thêm — kết luận xoá chỉ lấy từ lần đọc lại đầy đủ cuối lượt
       let present;
       try {
         progress({ done: i + 1, total: batches.length, stopping: false, text: `Shopee khoá ${locks.length} ${noun} ở lô ${i + 1} — đang đọc lại để biết SP còn lại có mất không… Đừng đóng hay F5 tab này.` });
@@ -1199,11 +1206,8 @@
         return { failure: { i, reason: `Shopee khoá SP ở lô này nhưng không đọc lại được để xác nhận: ${e instanceof SyncError ? e.message : describeErr(e)}` } };
       }
       const leftover = watch.filter((id) => present.has(id));
-      const again = leftover.filter((id) => !resent.has(id));
-      for (const id of leftover) if (!again.includes(id)) explicitFailed.add(id);   // đã gửi lại một lần rồi: Shopee từ chối rõ, chắc chắn chưa xoá
-      if (again.length > 0) {
-        for (const id of again) resent.add(id);
-        batches.splice(i + 1, 0, again);
+      if (leftover.length > 0) {
+        batches.splice(i + 1, 0, leftover);
         base.totalBatches = batches.length;
       }
       return {};
@@ -1226,7 +1230,7 @@
       batches = buildIdBatches(fresh.toSend, batchSize, spec.verb);
       planned = new Set(fresh.toSend);
       base.totalBatches = batches.length;
-      maxLock = batches.length + 1;
+      maxLock = deps.lockRefusalCapOverride ?? Math.min(fresh.toSend.length + 1, 200);   // lockRefusalCapOverride: chỉ để test ép trần thấp
       if (fresh.toSend.length === 0) return { ...base, ok: true, shrunk, [done]: 0, requested: 0, remainingTotal: fresh.total };
 
       const url = `${ORIGIN}${spec.api}?${spec.query ? `${spec.query}&` : ""}${cdsQuery(cds)}`;
@@ -1280,17 +1284,19 @@
         }
         if (i === 0) log?.(`${spec.logLabel} lô 1 response (HTTP ${r.status}): ${trunc(r.json)}`);
         const o = spec.outcome(r.status, r.json, batches[i]);
-        if (!o.ok && spec.lockRefusal && lockRefusals < maxLock) {
+        if (!o.ok && spec.lockRefusal) {
           let locks = null;
           try { locks = spec.lockRefusal(r.status, r.json, batches[i]); } catch (_) { locks = null; }
           if (locks) {
             const h = await handleLock(i, locks);
             if (h.ret) return h.ret;
             if (h.failure) { failure = h.failure; break; }
+            if (h.stop) break;
             continue;
           }
         }
         if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: (r.status === 429 || r.status === 403) ? `${o.reason} [lệnh: ${apiPathOf(url)}]` : o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
+        for (const id of batches[i]) explicitFailed.delete(id);   // lô báo xong: dấu "Shopee từ chối" của lần khoá trước (lô bổ sung) hết nghĩa — kiểm bằng đọc lại như thường
         base.sentBatches++;
         base.sentIds += batches[i].length;
         if (o.failedIds.length > 0) base.failedIds.push(...o.failedIds);
@@ -2147,7 +2153,7 @@
       for (const k of ["message", "msg", "error_msg", "err_msg", "errmsg"]) if (text === null && typeof h[k] === "string" && h[k].trim()) text = h[k];
     }
     if (text === null) return null;
-    if (!(json.code === SHOPEE_LOCK_CODE || /lock\s*:/i.test(text))) return null;
+    if (json.code !== SHOPEE_LOCK_CODE || !/\block\s*:/i.test(text)) return null;   // CẢ HAI: đúng mã khoá VÀ chữ "lock:" (không nhận "unlock:", "block:"…)
     const inBatch = new Set(batchIds);
     const hits = [...text.matchAll(/itemID\s*:\s*(\d+)/gi)];
     if (hits.length === 0) return null;
@@ -2158,6 +2164,7 @@
       const seg = text.slice(hits[n].index + hits[n][0].length, n + 1 < hits.length ? hits[n + 1].index : text.length);
       const list = found.get(id) ?? [];
       for (const m of seg.matchAll(/msg\s*:\s*([^\]]*)/gi)) { const v = m[1].replace(/[\s})]+$/, "").trim(); if (v && !list.includes(v)) list.push(v); }
+      if (list.length === 0) return null;   // mọi id nêu phải có lý do (msg) đọc được — không thì không tin cách đọc
       found.set(id, list);
     }
     return [...found].map(([id, msgs]) => ({ id, msg: msgs.join("; ") }));
@@ -2184,7 +2191,9 @@
   const buildLockNote = (r) => {
     const locked = Array.isArray(r?.lockedItems) ? r.lockedItems : [];
     if (locked.length === 0) return null;
-    return trunc(`đã xoá ${r.deleted ?? 0}/${r.requested ?? 0} — ${locked.length} SP không xoá được: ${lockSummary(locked)}`, 400);
+    const gone = r.deleted ?? 0;
+    const others = Math.max(0, (r.requested ?? 0) - gone - locked.length);
+    return trunc(`đã xoá ${gone}/${r.requested ?? 0} — ${locked.length} SP không xoá được: ${lockSummary(locked)}${others > 0 ? `; ${others} SP khác chưa xoá — tạo yêu cầu mới cho phần còn lại` : ""}`, 400);
   };
 
   /**
@@ -2210,9 +2219,9 @@
       };
     }
     const locked = Array.isArray(r.lockedItems) ? r.lockedItems : [];
-    const otherLeft = r.remainingIds.length - locked.length;
+    const otherLeft = Math.max(0, r.requested - r.goneIds.length - locked.length);   // gồm cả SP chưa kịp gửi (chạm trần / dừng)
     const parts = locked.length > 0
-      ? [`đã xoá ${r.goneIds.length}/${r.requested}`, `${locked.length} SP Shopee khoá không xoá được: ${lockSummary(locked)}`, ...(otherLeft > 0 ? [`${otherLeft} SP khác chưa xoá`] : [])]
+      ? [`đã xoá ${r.goneIds.length}/${r.requested}`, `${locked.length} SP Shopee khoá không xoá được: ${lockSummary(locked)}`, ...(otherLeft > 0 ? [`${otherLeft} SP khác chưa xoá — tạo yêu cầu mới cho phần còn lại`] : [])]
       : [`đã xoá ${r.goneIds.length}/${r.requested}`, `còn ${r.remainingIds.length} chưa xoá`];
     if (r.stopped) parts.push(r.stopReason ? `dừng: ${r.stopReason}` : "dừng giữa chừng");
     if (r.failedBatch) parts.push(`lỗi ở lô ${r.failedBatch}`);

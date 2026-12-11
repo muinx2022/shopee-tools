@@ -18,12 +18,12 @@ const lockMsg = (items) => `cant not delete item : lock: ${items.map(([id, msg])
 const lockResp = (items) => ({ status: 200, json: { code: 1000105005, message: lockMsg(items) } });
 
 /** Seller Centre + Hub giả: POST xoá thật sự đưa SP khỏi live, trừ `locked` (Set). behaviour(n, body, state) → phản hồi ghi đè (nếu trả null thì chạy mặc định). */
-const world = ({ live, hubItems, locked = new Set(), behaviour = null }) => {
-  const state = { live: [...live], posts: [], shopInfo: 0, current: 0, claims: 0 };
+const world = ({ live, hubItems, locked = new Set(), behaviour = null, cancelAfterPosts = null, claimFailAfterPosts = null }) => {
+  const state = { live: [...live], posts: [], shopInfo: 0, current: 0, claims: 0, shopId: 7, liveReads: 0 };
   const fetchJson = async (url) => {
     const u = new URL(url);
-    if (u.pathname === "/api/selleraccount/shop_info/") { state.shopInfo++; return ok({ shop_id: 7, name: "shop7" }); }
-    if (u.pathname.endsWith("/search_product_list")) return ok({ products: state.live.map((id) => ({ id, name: `L${id}`, parent_sku: `L${id}` })), page_info: { cursor: "", total: state.live.length } });
+    if (u.pathname === "/api/selleraccount/shop_info/") { state.shopInfo++; return ok({ shop_id: state.shopId, name: `shop${state.shopId}` }); }
+    if (u.pathname.endsWith("/search_product_list")) { state.liveReads++; return ok({ products: state.live.map((id) => ({ id, name: `L${id}`, parent_sku: `L${id}` })), page_info: { cursor: "", total: state.live.length } }); }
     if (u.pathname.endsWith("/get_draft_product_list")) return ok({ products: [], page_info: { total: 0, page_number: 1 } });
     throw new Error("URL lạ " + url);
   };
@@ -40,8 +40,8 @@ const world = ({ live, hubItems, locked = new Set(), behaviour = null }) => {
   return {
     state, fetchJson, postJson,
     getPending: async () => ({ ok: true, pending: hub() }),
-    getCurrent: async () => { state.current++; return { ok: true, current: { requestId: 5, shopId: 7, status: "pending", createdAt: "2026-11-27T01:00:00Z", confirmedCount: hubItems.length } }; },
-    claim: async () => { state.claims++; return { ok: true }; },
+    getCurrent: async () => { state.current++; return { ok: true, current: { requestId: 5, shopId: 7, status: cancelAfterPosts !== null && state.posts.length >= cancelAfterPosts ? "cancelled" : "pending", createdAt: "2026-11-27T01:00:00Z", confirmedCount: hubItems.length } }; },
+    claim: async () => { state.claims++; return claimFailAfterPosts !== null && state.posts.length >= claimFailAfterPosts ? { ok: false, reason: "bên khác giữ chỗ" } : { ok: true }; },
   };
 };
 const run = async (w, extra = {}) => {
@@ -63,8 +63,16 @@ test("parseLockRefusal: câu thật; nhiều itemID; msg lạ; không đọc đ�
   assert.deepEqual(plain(core.parseLockRefusal(200, multi, [11, 22, 33])), [{ id: 11, msg: `${PROMO}; in order` }, { id: 22, msg: "Some other lock" }]);
   assert.equal(core.lockReason("Some other lock"), "Shopee khoá không cho xoá (Some other lock)");
   assert.equal(core.lockReason(""), "Shopee khoá không cho xoá");
-  // không có code nhưng message có "lock:" vẫn nhận
-  assert.deepEqual(plain(core.parseLockRefusal(200, { message: "lock: {itemID: 5, [msg: z]}" }, [5])), [{ id: 5, msg: "z" }]);
+  // PHẢI có đúng mã khoá: chỉ có "lock:" thì không
+  assert.equal(core.parseLockRefusal(200, { message: "lock: {itemID: 5, [msg: z]}" }, [5]), null);
+  assert.deepEqual(plain(core.parseLockRefusal(200, { code: 1000105005, message: "lock: {itemID: 5, [msg: z]}" }, [5])), [{ id: 5, msg: "z" }]);
+  // bốn câu bị nhận nhầm trước đây
+  assert.equal(core.parseLockRefusal(200, { code: 1000105005, message: "cant not delete item : item is under review {itemID: 5}" }, [5]), null);
+  assert.equal(core.parseLockRefusal(200, { code: 1000105005, message: "too many requests, retry later. itemID: 5" }, [5]), null);
+  assert.equal(core.parseLockRefusal(200, { code: 99, message: "account block: itemID: 5 [msg: x]" }, [5]), null);
+  assert.equal(core.parseLockRefusal(200, { code: 1000105005, message: "please unlock: itemID: 5 [msg: x]" }, [5]), null);
+  assert.equal(core.parseLockRefusal(200, { code: 99, message: "lock: {itemID: 5, [msg: x]}" }, [5]), null);                   // sai mã
+  assert.equal(core.parseLockRefusal(200, { code: 1000105005, message: "lock: {itemID: 5}, {itemID: 6, [msg: y]}" }, [5, 6]), null);   // một id thiếu msg
   // không phải khoá
   assert.equal(core.parseLockRefusal(200, { code: 1000105005, message: "không có id" }, [A]), null);          // không có itemID
   assert.equal(core.parseLockRefusal(200, { code: 1000105005 }, [A]), null);                                  // không có message
@@ -159,15 +167,94 @@ test("khoá mà không đọc lại được để xác nhận ⇒ dừng như l
   assert.match(r.error, /không đọc lại được để xác nhận/);
 });
 
-test("trần số lần chịu khoá (số lô gốc + 1): lần vượt trần xử lý như lỗi lô, dừng", async () => {
+test("trần số lần khoá (dự phòng): chạm trần ⇒ dừng gửi, lượt vẫn 'xong kèm ghi chú' (Hub đã chốt done), phần chưa xoá nêu rõ — không phải lỗi để thử lại", async () => {
   const planned = ids(6);
   const first = (body) => [body.product_id_list[0], PROMO];
   const w = world({ live: planned, hubItems: planned, behaviour: (n, body) => lockResp([first(body)]) });   // luôn khoá SP đầu, không xoá gì
-  const { r } = await run(w, { batchSizeOverride: 3 });
-  // lô1 [0,1,2] khoá 0 → bổ sung [1,2] khoá 1 (lần 2) → lô2 [3,4,5] khoá 3 (lần 3) → bổ sung [4,5] khoá 4 = lần 4 > trần 3 ⇒ lỗi
-  assert.deepEqual(w.state.posts.map((p) => p.length), [3, 2, 3, 2]);
+  const { r } = await run(w, { batchSizeOverride: 3, lockRefusalCapOverride: 2 });
+  assert.deepEqual(w.state.posts.map((p) => p.length), [3, 2, 1]);   // lô 1, bổ sung [1,2], bổ sung [2] (lần 3 > trần 2 ⇒ dừng); lô 2 KHÔNG gửi
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.lockCapHit, true);
+  assert.deepEqual(plain(r.lockedItems.map((l) => l.id)), planned.slice(0, 3));
+  assert.equal(r.report.verified, true);
+  assert.match(r.report.message, /3 SP khác chưa xoá — tạo yêu cầu mới/);
+  assert.match(core.buildLockNote(r), /3 SP khác chưa xoá — tạo yêu cầu mới cho phần còn lại/);
+});
+
+test("Shopee chỉ nêu SP khoá ĐẦU TIÊN mỗi lần (lô 10, khoá ở vị trí 2 và 5): gửi lại phần còn lại tới hết ⇒ mọi SP xoá được đều xoá, cả hai SP khoá được báo", async () => {
+  const planned = ids(10);
+  const w = world({
+    live: planned, hubItems: planned, locked: new Set([planned[2], planned[5]]),
+    behaviour: (n, body, st, del) => {
+      const lk = body.product_id_list.filter((id) => id === planned[2] || id === planned[5]);
+      if (n <= 2) { del(body, new Set(body.product_id_list)); return lockResp([[lk[0], PROMO]]); }   // chỉ nêu id khoá đầu tiên, bỏ qua hết các SP còn lại
+      return null;
+    },
+  });
+  const { r } = await run(w);
+  assert.deepEqual(w.state.posts.map((p) => p.length), [10, 9, 8]);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(plain([r.deleted, r.requested]), [8, 10]);
+  assert.deepEqual(plain(r.lockedItems.map((l) => l.id).sort()), [planned[2], planned[5]].sort());
+  assert.equal(r.report.stopped, false);
+  assert.deepEqual(plain(r.remainingIds.sort()), [planned[2], planned[5]].sort());
+});
+
+test("lô bổ sung lại bị khoá (nêu SP khác): quyết toán đủ — SP xoá được xoá, các SP khoá đều được báo", async () => {
+  const [a, b, c] = ids(3);
+  const w = world({
+    live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]),
+    behaviour: (n, body, st, del) => (n === 1 ? (del(body, new Set([a, c])), lockResp([[b, PROMO]])) : n === 2 ? (del(body, new Set([a])), lockResp([[a, "Item in flash sale"]])) : null),   // lô bổ sung [a, c]: xoá c rồi khoá a
+  });
+  const { r } = await run(w);
+  assert.deepEqual(w.state.posts, [[a, b, c], [a, c]]);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(plain([r.deleted, r.requested, r.remainingIds.sort()]), [1, 3, [a, b].sort()]);
+  assert.match(r.report.message, /khuyến mãi/);
+  assert.match(r.report.message, /Item in flash sale/);
+});
+
+test("Hub huỷ / mất giữ chỗ GIỮA lô khoá và lô bổ sung: dừng, báo ĐÚNG (verified, không 'báo đã xoá nhưng vẫn còn hiện'), SP chưa xoá là notDeleted", async () => {
+  for (const [ten, opt] of [["Hub huỷ", { cancelAfterPosts: 1 }], ["mất giữ chỗ", { claimFailAfterPosts: 1 }]]) {
+    const [a, b, c] = ids(3);
+    const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), ...opt, behaviour: (n, body, st, del) => (n === 1 ? (del(body, new Set([a, c])), lockResp([[b, PROMO]])) : null) });
+    const { r } = await run(w);
+    assert.equal(w.state.posts.length, 1, ten);
+    assert.equal(r.stopped, true, ten);
+    assert.deepEqual(plain(r.uncertainIds), [], ten);
+    assert.equal(r.report.verified, true, ten);
+    assert.deepEqual(plain([r.report.deletedItemIds, r.report.notDeletedItemIds.sort()]), [[], [a, b, c].sort()], ten);
+    assert.ok(!/vẫn còn hiện/.test(r.report.message), ten);
+    assert.match(r.report.message, /khoá không xoá được/, ten);
+  }
+});
+
+test("lô bổ sung báo XONG (code 0): dấu 'Shopee từ chối' của lần khoá bị bỏ — SP vẫn còn hiện sau đó là 'chưa kết luận' (verified:false), không phải 'chưa xoá'", async () => {
+  const [a, b, c] = ids(3);
+  const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), behaviour: (n, body, st, del) => (n === 1 ? (del(body, new Set([a, c])), lockResp([[b, PROMO]])) : n === 2 ? { status: 200, json: { code: 0, message: "success" } } : null) });   // lô 2 báo xong mà không xoá gì
+  const { r } = await run(w);
+  assert.deepEqual(plain(r.uncertainIds.sort()), [a, c].sort());
+  assert.equal(r.report.verified, false);
+});
+
+test("đổi shop NGAY TRONG lần đọc lại sau khoá ⇒ dừng, shopChanged + skipSync, không gửi gì nữa", async () => {
+  const [a, b, c] = ids(3);
+  const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), behaviour: (n, body, st, del) => { if (n === 1) { del(body, new Set([a, c])); st.shopId = 8; return lockResp([[b, PROMO]]); } return null; } });
+  const { r } = await run(w);
+  assert.equal(w.state.posts.length, 1);
+  assert.equal(r.shopChanged, true);
+  assert.equal(r.skipSync, true);
   assert.equal(r.ok, false);
-  assert.match(r.error, /1000105005|code=/);
+});
+
+test("không đọc lại thêm khi không có gì để theo dõi (lô một SP bị khoá): không thêm lần đọc nào ngoài prepare / fresh / đọc lại cuối, và id bị Shopee từ chối KHÔNG kéo dài vòng chờ", async () => {
+  const [b] = ids(1);
+  const waits = [];
+  const w = world({ live: [b], hubItems: [b], locked: new Set([b]) });
+  const { r } = await run(w, { sleep: async (ms) => { waits.push(ms); } });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(w.state.liveReads, 3);                                   // prepare + fresh + đọc lại cuối (không thêm lần đọc ở handleLock, không chờ settle)
+  assert.ok(!waits.includes(3000));
 });
 
 test("Dừng sau lô bị khoá ⇒ không gửi lô sau, stopped:true, SP khoá vẫn được ghi", async () => {

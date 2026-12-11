@@ -716,7 +716,7 @@ public sealed partial class HubClient : IDisposable
         if (r.StatusCode == HttpStatusCode.NotFound) return null;
         r.EnsureSuccessStatusCode();
         var body = await r.Content.ReadFromJsonAsync<SellerShopPendingDeleteListResponse>(ct);
-        return body?.Requests ?? [];
+        return body?.Requests;   // thân rỗng / không có "requests" (null, {}) ⇒ KHÔNG biết danh sách ⇒ null (người gọi không dọn gì); chỉ mảng thật (kể cả rỗng) mới là danh sách
     }
 
     /// <summary>Yêu cầu <c>unconfirmed</c> gần nhất của shop + id đã gửi lệnh xoá (<c>GET delete-requests/unconfirmed</c>); null = không có (404). Lỗi khác ném. Dùng _http.</summary>

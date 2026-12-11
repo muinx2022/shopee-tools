@@ -17,7 +17,8 @@ public sealed partial class MainViewModel
     [NotifyCanExecuteChangedFor(nameof(XuatLuoiCommand))]
     private bool _dangXuatLuoi;
 
-    private bool CoTheXuatLuoi() => !DangXuatLuoi && _filteredRows.Count > 0;
+    /// <summary>Bật khi lưới có dòng, không đang xuất và dữ liệu đã đọc xong (đang tải lại / lần tải lỗi thì lưới có thể là bản cũ hoặc dở dang — không xuất).</summary>
+    private bool CoTheXuatLuoi() => !DangXuatLuoi && !SpDangTai && !SpLoi && _filteredRows.Count > 0;
 
     /// <summary>Nhãn bộ lọc dùng cho tên file mặc định: tab (+ loại vi phạm) + các lọc phụ đang bật, ngăn bằng "-".</summary>
     internal string NhanBoLocXuat()
@@ -60,12 +61,19 @@ public sealed partial class MainViewModel
                 : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             var duongDan = Prompts.PickSaveFile("Xuất Excel — lưới Đồng bộ Shopee", macDinh, thuMuc);
             if (string.IsNullOrWhiteSpace(duongDan)) return;      // huỷ hộp thoại
+            var duoi = LuoiShopeeXlsx.ChuanHoaDuoiXlsx(duongDan);   // gõ tên.xls / không đuôi ⇒ ghi .xlsx (ClosedXML chỉ ghi định dạng xlsx)
+            if (!string.Equals(duoi, duongDan, StringComparison.Ordinal) && File.Exists(duoi)
+                && !Prompts.Confirm("Xuất Excel", $"File {duoi} đã có. Ghi đè?")) return;
+            duongDan = duoi;
             await Task.Run(() => LuoiShopeeXlsx.Ghi(duongDan, dong, cot, tenShop));
             Log($"Đã xuất {dong.Count} dòng → {duongDan}");
         }
         catch (Exception ex)
         {
-            var msg = $"Xuất Excel lỗi: {ex.Message} (file đang mở ở Excel hoặc không có quyền ghi? Đóng file / chọn chỗ khác rồi thử lại.)";
+            // Gợi ý "file đang mở" CHỈ với lỗi ghi file (IO / quyền); lỗi khác nói đúng lỗi của nó.
+            var msg = ex is IOException or UnauthorizedAccessException
+                ? $"Xuất Excel lỗi: {ex.Message} (file đang mở ở Excel hoặc không có quyền ghi? Đóng file / chọn chỗ khác rồi thử lại.)"
+                : $"Xuất Excel lỗi: {ex.Message}";
             Log(msg);
             Prompts.ShowError("Xuất Excel", msg);
         }
