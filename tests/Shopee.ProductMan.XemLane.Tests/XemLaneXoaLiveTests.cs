@@ -409,4 +409,89 @@ public class XemLaneXoaLiveTests
         Assert.True(rig.MucTieu.Count >= 1);
         Assert.Null(rig.Host.TrangThaiYeuCauXoa(12)?.ThuLaiTu);   // shop bị hoãn không bị ghi "đã thử"
     }
+
+    private static void ThanCanhBao(Rig rig, string ghiChu)
+    {
+        rig.Host.ThanXoaSpDangBan = (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) =>
+        {
+            rig.MucTieu.Add(mucTieu);
+            phien.Process = rig.R.TaoCuaSo().TienTrinh;
+            foreach (var l in mucTieu.Keys) { khiXong(new KetQuaQuanLySpMotShop(l, "S", true, ghiChu, null, CanhBao: true)); }
+            return Task.FromResult(new KetQuaQuanLySp([], 0, false, null, null));
+        };
+    }
+
+    [Fact]
+    public async Task SpBiShopeeKhoa_LuotXongKemGhiChu_KhongTinhLoi_KhongLuiNhip_GhiDongKetQua_NhipNenBo30Phut()
+    {
+        using var rig = new Rig();
+        rig.R.Svc.ThuMucTrangThai = rig.R.Svc.BaseDir;
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        const string ghiChu = "đã xoá 1/2 — 1 SP không xoá được: SP đang trong chương trình khuyến mãi (id 56020012051)";
+        ThanCanhBao(rig, ghiChu);
+        var ack = rig.Host.RequestAutoDeleteLive([MucYc(5, 7, 2)], userInitiated: true);
+        Assert.Equal(AutoDeleteLiveState.Started, ack.State);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+        var tt = rig.Host.TrangThaiYeuCauXoa(7)!;
+        Assert.Equal(0, tt.SoLanLoi);
+        Assert.Null(tt.LyDoCuoi);
+        Assert.False(tt.NguoiDungDung);
+        Assert.Equal(rig.Gio + XemLaneHost.XoaLiveNghiThuLai, tt.ThuLaiTu);   // nghỉ ngắn cố định, KHÔNG lùi nhịp theo bậc lỗi
+        lock (rig.R.Nhat) { Assert.Contains(rig.R.Nhat, d => d.Contains("yêu cầu #7") && d.Contains(ghiChu) && !d.Contains("lỗi lần")); }
+        var nhip = rig.Host.RequestAutoDeleteLive([MucYc(5, 7, 2)], false);   // chưa tới giờ ⇒ im lặng
+        Assert.Equal(AutoDeleteLiveState.Nothing, nhip.State);
+        Assert.False(nhip.Blocked);
+        Assert.Single(rig.MucTieu);
+        // Hub đã chốt done ⇒ nhịp nền kế dọn trạng thái im lặng.
+        rig.Gio += TimeSpan.FromMinutes(5);
+        rig.Host.DonTrangThaiYeuCauDaXong([]);
+        Assert.Null(rig.Host.TrangThaiYeuCauXoa(7));
+    }
+
+    [Fact]
+    public async Task EntryLoiCu_YeuCauDaDoneTrenHub_NhipNenDonImLang_KhongMoTrinhDuyet_KhongDemLoiThem()
+    {
+        using var rig = new Rig();
+        rig.R.Svc.ThuMucTrangThai = rig.R.Svc.BaseDir;
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        ThanLoi(rig);
+        for (var n = 1; n <= 4; n++)
+        {
+            rig.Host.RequestAutoDeleteLive([MucYc(5, 7)], userInitiated: n == 1);
+            await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+            rig.Gio += XemLaneHost.LuiNhipXoaLive(n) + TimeSpan.FromSeconds(1);
+        }
+        Assert.Equal(4, rig.Host.TrangThaiYeuCauXoa(7)!.SoLanLoi);   // giống máy thật: "lỗi lần 4/5"
+        var soLuot = rig.MucTieu.Count;
+        var soCuaSo = rig.R.CuaSo.Count;
+        var nhatTruoc = rig.R.Nhat.Count;
+
+        rig.Host.DonTrangThaiYeuCauDaXong([(5L, 8L)]);                  // yêu cầu #7 không còn pending (đã done), shop có yêu cầu khác
+        Assert.Null(rig.Host.TrangThaiYeuCauXoa(7));
+        Assert.Equal(soLuot, rig.MucTieu.Count);                        // không chạy lượt nào
+        Assert.Equal(soCuaSo, rig.R.CuaSo.Count);                       // không mở cửa sổ / trình duyệt
+        Assert.Equal(nhatTruoc, rig.R.Nhat.Count);                      // không ghi dòng nhật ký nào
+        Assert.False(rig.Host.DangXoaSpTuDong);
+        using var host2 = new XemLaneHost(rig.R.Svc) { GioXoaLive = () => rig.Gio };   // đã lưu bền
+        Assert.Null(host2.TrangThaiYeuCauXoa(7));
+    }
+
+    [Fact]
+    public async Task DonTrangThai_GiuYeuCauConPending_VaYeuCauVuaCapNhat()
+    {
+        using var rig = new Rig();
+        rig.R.Svc.ThuMucTrangThai = rig.R.Svc.BaseDir;
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        ThanLoi(rig);
+        rig.Host.RequestAutoDeleteLive([MucYc(5, 7)], userInitiated: true);
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+        rig.Gio += TimeSpan.FromMinutes(1);
+        rig.Host.DonTrangThaiYeuCauDaXong([]);                          // mới cập nhật 1 phút: chưa dọn (tránh đua với yêu cầu mới)
+        Assert.NotNull(rig.Host.TrangThaiYeuCauXoa(7));
+        rig.Gio += TimeSpan.FromMinutes(5);
+        rig.Host.DonTrangThaiYeuCauDaXong([(5L, 7L)]);                  // vẫn pending trên Hub: giữ
+        Assert.NotNull(rig.Host.TrangThaiYeuCauXoa(7));
+        rig.Host.DonTrangThaiYeuCauDaXong([]);
+        Assert.Null(rig.Host.TrangThaiYeuCauXoa(7));
+    }
 }

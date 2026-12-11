@@ -1332,6 +1332,21 @@ public class QuanLySpRigTests
     }
 
     [Fact]
+    public void DocKetQua_CanhBao_OkKemGhiChu_LaLuotXongCoCanhBao_KhongPhaiLoi_CuThiNhuTruoc()
+    {
+        var kh = OrdersBridgeSession.DocKetQuaQuanLySpMotShop("""{"ok":true,"viec":"deleteLive","tomTat":"đã xoá 1/2 — 1 SP không xoá được","canhBao":"sp-bi-khoa"}""", "a", "A", out var loai);
+        Assert.True(kh.Ok); Assert.True(kh.CanhBao); Assert.Null(loai); Assert.Equal("đã xoá 1/2 — 1 SP không xoá được", kh.TomTat);
+        // extension cũ (không có canhBao) và canhBao rỗng / sai kiểu ⇒ như trước
+        foreach (var j in new[] { """{"ok":true,"tomTat":"x"}""", """{"ok":true,"tomTat":"x","canhBao":""}""", """{"ok":true,"tomTat":"x","canhBao":true}""" })
+        {
+            Assert.False(OrdersBridgeSession.DocKetQuaQuanLySpMotShop(j, "a", "A", out _).CanhBao);
+        }
+        // canhBao chỉ đi kèm ok:true — lượt lỗi vẫn là lỗi
+        var loi = OrdersBridgeSession.DocKetQuaQuanLySpMotShop("""{"ok":false,"tomTat":"HTTP 500","canhBao":"sp-bi-khoa"}""", "a", "A", out _);
+        Assert.False(loi.Ok); Assert.False(loi.CanhBao);
+    }
+
+    [Fact]
     public void LyDoDungTheoLoai_NamLoaiDungCaLuot_CauNoiDungNguyenNhan()
     {
         var hub = OrdersBridgeSession.LyDoDungTheoLoai("hub", "S", "Hub từ chối token (HTTP 401)");

@@ -280,7 +280,12 @@
       write(DELETE_LIVE_KEY, { state: "deleting", inst, count: live.count, at: now() });
       const c = await ops.confirmDeleteLive(live.planId, String(live.count));
       const text = typeof c?.text === "string" ? c.text : null;
-      if (c?.ok === true && c.stopped !== true) { write(DELETE_LIVE_KEY, { state: "done", inst, count: live.count, text, at: now() }); return; }
+      if (c?.ok === true && c.stopped !== true) {
+        // Lượt chạy trọn mà có SP bị Shopee KHOÁ không cho xoá (đang khuyến mãi…): vẫn là "xong", kèm id + ghi chú để app không coi là lỗi / không thử lại.
+        const khoaIds = Array.isArray(c.lockedIds) ? c.lockedIds.filter((n) => Number.isSafeInteger(n)) : [];
+        write(DELETE_LIVE_KEY, { state: "done", inst, count: live.count, text, ...(khoaIds.length > 0 ? { khoaIds, ghiChu: typeof c.lockNote === "string" ? c.lockNote : null } : {}), at: now() });
+        return;
+      }
       failDeleteLive(c?.stopped === true ? (text ?? "đã dừng theo yêu cầu") : (c?.error ?? text ?? "xoá SP đang bán không thành công"));
     };
     const deleteLiveStart = async (d) => {
@@ -308,7 +313,7 @@
         case "nothing":
           return { ok: true, running: false, done: true, success: true, nothing: true, finalized: st.finalized === true, count: 0, text: st.text ?? null };
         case "done":
-          return { ok: true, running: false, done: true, success: true, nothing: false, count: st.count ?? null, text: st.text ?? null };
+          return { ok: true, running: false, done: true, success: true, nothing: false, count: st.count ?? null, text: st.text ?? null, ...(Array.isArray(st.khoaIds) && st.khoaIds.length > 0 ? { khoaIds: st.khoaIds, ghiChu: st.ghiChu ?? null } : {}) };
         case "failed":
           return { ok: true, running: false, done: true, success: false, reason: st.reason ?? "không rõ lý do", loai: st.loai ?? "other" };
         default:

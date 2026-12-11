@@ -873,11 +873,14 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       text = `✗ Chưa kết luận: ${unsure} SP Shopee báo đã xoá nhưng vẫn còn hiện — bấm "Xác nhận lại lần xoá trước" sau vài phút (Shopee có thể cập nhật chậm). ` +
         `Chắc chắn đã xoá: ${r.deleted}; chắc chắn chưa xoá (lô Shopee TỪ CHỐI rõ: code khác 0 / 429 / 403): ${remaining.length - unsure}${r.stopped ? `; lượt đã dừng giữa chừng${r.stopReason ? ` (${r.stopReason})` : ""}` : ""}. Hub giữ yêu cầu ở trạng thái chờ xác nhận.`;
     }
+    // Lượt chạy TRỌN, chỉ còn SP Shopee KHOÁ không cho xoá (vd đang khuyến mãi): xong kèm ghi chú, không phải lỗi.
+    else if (r.ok === true && !r.stopped && !r.failedBatch && (r.lockedItems ?? []).length > 0) text = `✓ ${plan.shopName ?? ""} (shop_id ${plan.shopId}): ${core.buildLockNote(r)}.`;
     else if (r.stopped) text = `Đã dừng${r.stopReason ? ` (${r.stopReason})` : ""}: đã xoá ${r.deleted}/${r.requested} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}); ${remaining.length} còn trên Shopee (gửi ${r.sentBatches}/${r.totalBatches} lô).`;
     else if (r.failedBatch) text = `✗ ${r.error}`;
     else if (r.ok && r.requested === 0) text = "Không còn SP nào trong yêu cầu để xoá (đã không còn đang bán, hoặc Hub đã bỏ khỏi yêu cầu).";
     else text = `${remaining.length === 0 ? "✓" : "✗"} Đã xoá ${r.deleted}/${r.requested} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}); ${remaining.length} còn trên Shopee` +
       `${remaining.length > 0 ? ` (id: ${core.idList(remaining)})` : ""}.`;
+    if ((r.lockedItems ?? []).length > 0 && !(r.ok === true && !r.stopped && !r.failedBatch)) text += `\nSP bị Shopee khoá không xoá được: ${core.buildLockNote(r)}.`;
     if (r.shrunk) {
       text += `\nKế hoạch ${r.shrunk.planned} → chỉ gửi ${r.shrunk.toSend} (không còn đang bán: ${r.shrunk.notLive}, Hub đã bỏ khỏi yêu cầu: ${r.shrunk.droppedByHub}).`;
     }
@@ -943,7 +946,9 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         try { const s = await syncOnce(lines, { rateLimitRetry: false }); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
-      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
+      // lockedIds / lockNote: CHỈ khi lượt chạy trọn mà còn SP bị Shopee khoá (app coi là xong kèm ghi chú); lượt lỗi / dừng thì không có.
+      const lockedOk = r.ok === true && !r.stopped && !r.failedBatch && (r.lockedItems ?? []).length > 0;
+      return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null, ...(lockedOk ? { lockedIds: r.lockedItems.map((l) => l.id), lockNote: core.buildLockNote(r) } : {}) }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
     } catch (e) {
       pending = null;
       const text = `✗ Lỗi: ${e?.message || e}`;

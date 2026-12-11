@@ -39,6 +39,9 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
             return Ack;
         }
 
+        public List<IReadOnlyCollection<(long ShopId, long RequestId)>> DaDon { get; } = [];
+        public void DonTrangThaiYeuCauDaXong(IReadOnlyCollection<(long ShopId, long RequestId)> conPending) => DaDon.Add(conPending);
+
         public Task<MoShopResult> QueryAsync(MoShopRequest request, CancellationToken ct = default) => Task.FromResult(new MoShopResult(true, MoShopCodes.Ok, "", MoShopResult.EntryDirect, "A"));
         public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default) => Task.FromResult(new MoShopResult(true, MoShopCodes.Ok, "", MoShopResult.EntryDirect, "A"));
         public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default) => Task.FromResult(false);
@@ -210,6 +213,21 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         await vm.TuXoaTheoNhipNenAsync();
         Assert.Empty(auto.Requests);
         Assert.Equal(2, hub.PendingListCalls);
+    }
+
+    [Fact]
+    public async Task NhipNen_BaoHostDanhSachYeuCauConPending_KeCaRong_HubLoiHoacCuThiKhongBao()
+    {
+        var (vm, hub, auto) = Setup();
+        hub.PendingList = null;                                          // Hub cũ / lỗi: không biết danh sách ⇒ không dọn gì
+        await vm.TuXoaTheoNhipNenAsync();
+        Assert.Empty(auto.DaDon);
+        hub.PendingList = [];                                            // biết chắc rỗng (vd #7 đã done) ⇒ host dọn trạng thái cũ
+        await vm.TuXoaTheoNhipNenAsync();
+        Assert.Empty(Assert.Single(auto.DaDon));
+        hub.PendingList = [new(9, 7, "pending", Now, 0, 3, 0, null, null, null, null, null, ConfirmedCount: 3, AutoDelete: true), new(8, 7, "done", Now, 0, 3, 0, null, null, null, null, null)];
+        await vm.TuXoaTheoNhipNenAsync();
+        Assert.Equal([(7L, 9L)], auto.DaDon[^1]);                        // chỉ yêu cầu còn pending
     }
 
     [Fact]

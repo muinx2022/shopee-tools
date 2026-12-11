@@ -70,6 +70,7 @@ export function tomTatXoaNhap(r) {
 
 /** Chữ tóm tắt kết quả xoá SP ĐANG BÁN theo yêu cầu từ câu trả lời `deleteLiveStatus` đã xong (thành công). */
 export function tomTatXoaLive(r) {
+  if (Array.isArray(r.khoaIds) && r.khoaIds.length > 0 && r.ghiChu) return cat(r.ghiChu);   // lượt xong nhưng có SP bị Shopee khoá (đang khuyến mãi…)
   if (r.nothing === true) return cat(r.text || "Shop không có yêu cầu xoá SP nào cần làm.");
   return cat(r.text || `Đã xoá ${r.count ?? "các"} SP đang bán.`);
 }
@@ -160,7 +161,7 @@ export async function doSellerApp(cmd) {
   let daGui = false;
   const run = { huy: false, tabId: null, viec, khoa };
   let daGuiStart = false;   // đã gửi (hoặc định gửi) videoStart / deleteDraftsStart: lượt video / xoá nháp có thể đang chạy trong trang
-  const chot = async (ok, tomTat, loai) => {
+  const chot = async (ok, tomTat, loai, canhBao) => {
     if (daGui || run.huy) return;
     daGui = true;
     // Mọi đường lỗi của lượt VIDEO / XOÁ NHÁP phải bảo Product Man dừng (lệnh start có thể đã tới nơi dù câu trả lời bị mất) — làm TRƯỚC khi báo app, kẻo app chuyển tab đi.
@@ -170,6 +171,7 @@ export async function doSellerApp(cmd) {
     }
     const data = { ok, viec: viec || String(cmd.viec || ""), tomTat: cat(tomTat) };
     if (!ok) data.loai = LOAI_KET_QUA.includes(loai) ? loai : "other";
+    if (ok && canhBao) data.canhBao = canhBao;   // ok:true KÈM cảnh báo: lượt xong nhưng không xoá hết vì lý do KHÔNG phải lỗi (SP bị Shopee khoá). App cũ bỏ qua trường lạ ⇒ coi là xong.
     send({ action: "pageData", kind: "sellerAppKetQua", token, data });
   };
 
@@ -266,7 +268,7 @@ export async function doSellerApp(cmd) {
             if (r.result && r.result.ok === true) await chot(true, r.result.text || "Đã đồng bộ SP.");
             else { const ly = String(r.error || (r.result && r.result.text) || "đồng bộ không thành công"); await chot(false, ly, phanLoaiLoi(ly)); }
           } else if (viec === "deleteLive") {
-            if (r.success === true) await chot(true, tomTatXoaLive(r));
+            if (r.success === true) await chot(true, tomTatXoaLive(r), undefined, Array.isArray(r.khoaIds) && r.khoaIds.length > 0 && r.ghiChu ? "sp-bi-khoa" : undefined);
             else {
               daGuiStart = false;                                  // Product Man đã báo xong (thất bại): không còn lượt nào để dừng
               const ly = String(r.reason || "xoá SP đang bán không thành công");

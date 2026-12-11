@@ -189,6 +189,40 @@ public sealed partial class XemLaneHost
         }
     }
 
+    /// <summary>
+    /// Lượt xong NHƯNG có SP Shopee KHOÁ không cho xoá (vd đang khuyến mãi): đây là lượt HOÀN TẤT, KHÔNG phải lỗi — không tăng số lần lỗi, không lùi nhịp theo bậc. Hub đã chốt yêu cầu <c>done</c>
+    /// (extension báo kết quả trước khi báo app); trạng thái giữ như lượt xong thường (nghỉ ngắn <see cref="XoaLiveNghiThuLai"/>, phòng khi Hub chưa nhận kết quả) và bị dọn ở nhịp nền kế
+    /// (<see cref="DonTrangThaiYeuCauDaXong"/>). Ghi dòng kết quả cho người dùng.
+    /// </summary>
+    private void GhiHoanTatCoGhiChu(MucXoaLive m, string ghiChu)
+    {
+        GhiThanhCong(m);
+        Log(null, $"[Tự xoá SP đang bán] {m.Ten ?? m.SellerShopId.ToString(CultureInfo.InvariantCulture)} (yêu cầu #{m.RequestId}): {ghiChu}; gỡ khỏi khuyến mãi / mở khoá trên Shopee rồi tạo yêu cầu xoá mới nếu vẫn muốn xoá.");
+    }
+
+    /// <summary>
+    /// Nhịp nền hỏi Hub được danh sách yêu cầu CÒN pending (kể cả rỗng): trạng thái bền của yêu cầu KHÔNG còn trong đó (đã <c>done</c> / huỷ / thay) thì bỏ im lặng — không mở trình duyệt, không đếm lỗi,
+    /// không ghi log. Không đụng yêu cầu đang chạy / vừa cập nhật (&lt; 2 phút: tránh đua với yêu cầu mới tạo).
+    /// </summary>
+    public void DonTrangThaiYeuCauDaXong(IReadOnlyCollection<(long ShopId, long RequestId)> conPending)
+    {
+        try
+        {
+            lock (_khoaHangXoaLive)
+            {
+                if (_xoaLiveDangChay) { return; }
+                var d = DocTrangThaiXoa();
+                var gioi = GioXoaLive() - TimeSpan.FromMinutes(2);
+                var bo = d.Where(kv => kv.Value.CapNhat < gioi && kv.Value.RequestId != 0 && !conPending.Contains((kv.Value.ShopId, kv.Value.RequestId))
+                                       && !_hangXoaLive.Any(m => m.Khoa == kv.Key)).Select(kv => kv.Key).ToList();
+                if (bo.Count == 0) { return; }
+                foreach (var k in bo) { d.Remove(k); }
+                LuuTrangThaiXoa();
+            }
+        }
+        catch (Exception ex) { Log(null, "[Tự xoá SP đang bán] không dọn được trạng thái yêu cầu đã xong: " + ex.Message); }
+    }
+
     private void GhiLoi(MucXoaLive m, string lyDo)
     {
         int n;
@@ -459,7 +493,7 @@ public sealed partial class XemLaneHost
                     // kẻo nhịp nền thử lại sau 30'); huỷ không do người dùng (đóng tài khoản / thoát app) thì không ghi gì để nhịp nền nạp lại.
                     var hoanChuaThuLai = mot is { LaHoanChuaThuLai: true } && _luotCuoiBiDung;
                     if (hoanChuaThuLai) { if (dung) { GhiNguoiDungDung(m); } }
-                    else if (mot is not null) { if (mot.Ok) { GhiThanhCong(m); } else { GhiLoi(m, mot.TomTat); } }
+                    else if (mot is not null) { if (mot.Ok && mot.CanhBao) { GhiHoanTatCoGhiChu(m, mot.TomTat); } else if (mot.Ok) { GhiThanhCong(m); } else { GhiLoi(m, mot.TomTat); } }
                     else if (dung) { GhiNguoiDungDung(m); }
                     else if (!_luotCuoiBiDung) { GhiLoi(m, "lượt chạy dừng sớm trước khi tới shop này"); }
                     // _luotCuoiBiDung mà không phải người dùng Dừng (đóng tài khoản / thoát app): không ghi gì, nhịp nền nạp lại.

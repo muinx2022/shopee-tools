@@ -1107,6 +1107,11 @@
     let stopped = false;
     let shrunk = null;
     let planned = new Set();
+    // Shopee KHOÁ từng SP (spec.lockRefusal, vd SP đang khuyến mãi): id bị khoá → lý do; số lần chịu khoá tối đa (maxLock = số lô gốc + 1); id đã gửi lại một lần (lô bổ sung).
+    const lockedMap = new Map();
+    const resent = new Set();
+    let lockRefusals = 0;
+    let maxLock = 0;
     // Cỡ lô + khoảng nghỉ riêng từng việc (spec.batchSize / delayMinMs / delayMaxMs); mặc định = thông số xoá.
     const batchSize = deps.batchSizeOverride ?? spec.batchSize ?? LIMITS.deleteBatch;   // batchSizeOverride: chỉ để test ép lô nhỏ, không dùng ở production
     const dMin = spec.delayMinMs ?? LIMITS.deleteDelayMinMs;
@@ -1150,20 +1155,62 @@
         uncertainIds: remainingIds.filter((id) => !explicitFailed.has(id)),
         failedBatch,
       };
+      // Id bị Shopee khoá mà đọc lại vẫn còn (id đã mất thì tin đọc lại: không tính là khoá).
+      const lockedItems = [...lockedMap].filter(([id]) => remainingSet.has(id)).map(([id, msg]) => ({ id, msg }));
+      if (lockedMap.size > 0) { result.lockedItems = lockedItems; result.lockRefusals = lockRefusals; }
       if (failure) {
         result.error = `${failText}: thực tế ${spec.did} ${gone}, còn ${after.items.length} ${noun}` +
           (remainingIds.length > 0 ? `; id đã gửi ${spec.verb} mà còn: ${idList(remainingIds)}` : "") + "; không gửi các lô sau";
         return result;
       }
       if (remainingIds.length > 0) {
+        // Phần còn lại CHỈ gồm SP Shopee khoá rõ ràng (và không có gì chưa kết luận) = lượt đã chạy trọn, kèm ghi chú: không phải lỗi.
+        const lockedSet = new Set(lockedItems.map((l) => l.id));
+        if (remainingIds.every((id) => lockedSet.has(id)) && result.uncertainIds.length === 0) return { ...result, ok: true };
         result.error = `đã gửi ${spec.verb} ${attempted.size} ${noun} nhưng đọc lại còn ${remainingIds.length} id: ${idList(remainingIds)}`;
         return result;
       }
       return { ...result, ok: true };
     };
 
+    // Shopee TỪ CHỐI CẢ LÔ vì khoá từng SP (spec.lockRefusal nhận ra): id được nêu = chắc chắn chưa xoá, KHÔNG dừng các lô sau. Đọc lại (chờ Shopee cập nhật) để biết SP khác của lô có mất không
+    // (lô thật: SP còn lại VẪN bị xoá dù có lỗi); SP không bị nêu mà còn → gửi lại ĐÚNG MỘT lần ở lô bổ sung ngay sau (chắc bị bỏ qua cùng SP khoá). Lỗi đọc lại / đổi shop → dừng như lỗi lô.
+    const handleLock = async (i, locks) => {
+      lockRefusals++;
+      for (const l of locks) { lockedMap.set(l.id, l.msg); explicitFailed.add(l.id); }
+      base.sentBatches++;
+      base.sentIds += batches[i].length;
+      const watch = batches[i].filter((id) => !lockedMap.has(id));
+      let present;
+      try {
+        progress({ done: i + 1, total: batches.length, stopping: false, text: `Shopee khoá ${locks.length} ${noun} ở lô ${i + 1} — đang đọc lại để biết SP còn lại có mất không… Đừng đóng hay F5 tab này.` });
+        await control.wait(sleep, delay());
+        let after = await (spec.reread ?? readDrafts)(deps);
+        present = new Set(after.items.map((x) => x.id));
+        for (let k = 0; k < (spec.settleTries ?? 0) && watch.some((id) => present.has(id)) && after.shop.shopId === plan.shopId; k++) {
+          await sleep(spec.settleMs ?? 3000);
+          after = await (spec.reread ?? readDrafts)(deps);
+          present = new Set(after.items.map((x) => x.id));
+        }
+        if (after.shop.shopId !== plan.shopId) {
+          return { ret: { ...base, sentAny: true, postsIssued, shrunk, shopChanged: true, skipSync: true, error: `đã gửi ${postsIssued} POST nhưng khi đọc lại shop là ${after.shop.shopId} (khác ${plan.shopId}) — không xác nhận được, không đồng bộ` } };
+        }
+      } catch (e) {
+        return { failure: { i, reason: `Shopee khoá SP ở lô này nhưng không đọc lại được để xác nhận: ${e instanceof SyncError ? e.message : describeErr(e)}` } };
+      }
+      const leftover = watch.filter((id) => present.has(id));
+      const again = leftover.filter((id) => !resent.has(id));
+      for (const id of leftover) if (!again.includes(id)) explicitFailed.add(id);   // đã gửi lại một lần rồi: Shopee từ chối rõ, chắc chắn chưa xoá
+      if (again.length > 0) {
+        for (const id of again) resent.add(id);
+        batches.splice(i + 1, 0, again);
+        base.totalBatches = batches.length;
+      }
+      return {};
+    };
+
     try {
-      spec.prepare(plan, typed, deps);                          // kế hoạch / số gõ sai → ném; kế hoạch bị tráo id → ném, không gửi gì
+      spec.prepare(plan, typed, deps);                        // kế hoạch / số gõ sai → ném; kế hoạch bị tráo id → ném, không gửi gì
       // Đã bấm Dừng ngay từ lúc bắt đầu (trước cả lần đọc lại): không làm gì.
       if (control.stopped) return { ...base, ok: true, stopped: true, [done]: 0, requested: plan.items.length };
 
@@ -1179,6 +1226,7 @@
       batches = buildIdBatches(fresh.toSend, batchSize, spec.verb);
       planned = new Set(fresh.toSend);
       base.totalBatches = batches.length;
+      maxLock = batches.length + 1;
       if (fresh.toSend.length === 0) return { ...base, ok: true, shrunk, [done]: 0, requested: 0, remainingTotal: fresh.total };
 
       const url = `${ORIGIN}${spec.api}?${spec.query ? `${spec.query}&` : ""}${cdsQuery(cds)}`;
@@ -1232,6 +1280,16 @@
         }
         if (i === 0) log?.(`${spec.logLabel} lô 1 response (HTTP ${r.status}): ${trunc(r.json)}`);
         const o = spec.outcome(r.status, r.json, batches[i]);
+        if (!o.ok && spec.lockRefusal && lockRefusals < maxLock) {
+          let locks = null;
+          try { locks = spec.lockRefusal(r.status, r.json, batches[i]); } catch (_) { locks = null; }
+          if (locks) {
+            const h = await handleLock(i, locks);
+            if (h.ret) return h.ret;
+            if (h.failure) { failure = h.failure; break; }
+            continue;
+          }
+        }
         if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: (r.status === 429 || r.status === 403) ? `${o.reason} [lệnh: ${apiPathOf(url)}]` : o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
         base.sentBatches++;
         base.sentIds += batches[i].length;
@@ -2069,6 +2127,42 @@
     };
   };
 
+  /** Mã lỗi Shopee khi KHOÁ từng SP không cho xoá (vd SP đang trong chương trình khuyến mãi): HTTP 200 + code này + message "…lock: {itemID: N, [lockID: K, msg: …]}". */
+  const SHOPEE_LOCK_CODE = 1000105005;
+  const LOCK_PROMOTION_REASON = "SP đang trong chương trình khuyến mãi — gỡ khỏi khuyến mãi trên Shopee rồi tạo yêu cầu xoá mới";
+  /** Lý do dễ hiểu cho một `msg` khoá của Shopee ("MPSKU has promotion…" ⇒ khuyến mãi; khác ⇒ nguyên văn). */
+  const lockReason = (msg) => {
+    const m = String(msg ?? "").trim();
+    if (/has promotion/i.test(m)) return LOCK_PROMOTION_REASON;
+    return m ? `Shopee khoá không cho xoá (${m})` : "Shopee khoá không cho xoá";
+  };
+  /**
+   * Nhận ra lỗi KHOÁ TỪNG SP của Shopee ở một lô xoá. Hàm thuần, thận trọng: chỉ trả mảng [{ id, msg }] khi HTTP 200, (code === SHOPEE_LOCK_CODE HOẶC message chứa "lock:"),
+   * message nêu ít nhất một `itemID: <số>` và MỌI id nêu đều thuộc lô vừa gửi (id lạ ⇒ không tin cách đọc ⇒ null ⇒ dừng như lỗi thường). Không đọc được ⇒ null.
+   */
+  const parseLockRefusal = (status, json, batchIds) => {
+    if (status !== 200 || !isObj(json) || !Array.isArray(batchIds)) return null;
+    let text = null;
+    for (const h of [json, isObj(json.data) ? json.data : {}]) {
+      for (const k of ["message", "msg", "error_msg", "err_msg", "errmsg"]) if (text === null && typeof h[k] === "string" && h[k].trim()) text = h[k];
+    }
+    if (text === null) return null;
+    if (!(json.code === SHOPEE_LOCK_CODE || /lock\s*:/i.test(text))) return null;
+    const inBatch = new Set(batchIds);
+    const hits = [...text.matchAll(/itemID\s*:\s*(\d+)/gi)];
+    if (hits.length === 0) return null;
+    const found = new Map();   // id → các msg
+    for (let n = 0; n < hits.length; n++) {
+      const id = toId(Number(hits[n][1]));
+      if (id === null || !inBatch.has(id)) return null;
+      const seg = text.slice(hits[n].index + hits[n][0].length, n + 1 < hits.length ? hits[n + 1].index : text.length);
+      const list = found.get(id) ?? [];
+      for (const m of seg.matchAll(/msg\s*:\s*([^\]]*)/gi)) { const v = m[1].replace(/[\s})]+$/, "").trim(); if (v && !list.includes(v)) list.push(v); }
+      found.set(id, list);
+    }
+    return [...found].map(([id, msgs]) => ({ id, msg: msgs.join("; ") }));
+  };
+
   /** Phản hồi API xoá SP đang bán: như deleteOutcome (HTTP 200 + code === 0 / error === 0), riêng 429 / 403 dùng câu báo của hiển thị bản nháp (cùng cầu nối). */
   const deleteLiveOutcome = (status, json, ids) => {
     if (status === 429) return { ok: false, reason: RATE_LIMIT_MSG, failedIds: [], definite: true };
@@ -2078,6 +2172,19 @@
     // code 0 nhưng kèm danh sách lỗi theo id) không chứng minh được "chưa xoá": lô có thể đã xoá rồi mà response hỏng — id còn hiện sau khi chờ thì CHƯA kết luận.
     const definite = !o.ok && status === 200 && isObj(json) && [json.code, json.error].some((v) => typeof v === "number" && Number.isFinite(v) && v !== 0);
     return { ...o, definite };
+  };
+
+  /** Gom SP bị khoá theo lý do: "<lý do> (id a, b); <lý do khác> (id c)". */
+  const lockSummary = (locked) => {
+    const groups = new Map();
+    for (const l of locked) { const why = lockReason(l.msg); groups.set(why, [...(groups.get(why) ?? []), l.id]); }
+    return [...groups].map(([why, ids]) => `${why} (id ${idList(ids)})`).join("; ");
+  };
+  /** Ghi chú ngắn cho APP khi lượt xoá chạy trọn mà có SP bị khoá: "đã xoá 1/2 — 1 SP không xoá được: <lý do> (id …)". Không có SP khoá ⇒ null. */
+  const buildLockNote = (r) => {
+    const locked = Array.isArray(r?.lockedItems) ? r.lockedItems : [];
+    if (locked.length === 0) return null;
+    return trunc(`đã xoá ${r.deleted ?? 0}/${r.requested ?? 0} — ${locked.length} SP không xoá được: ${lockSummary(locked)}`, 400);
   };
 
   /**
@@ -2102,7 +2209,11 @@
           : `chưa xác nhận được kết quả xoá (đã gửi ${r.postsIssued} lô, ${attemptedItemIds.length} id)${r.stopReason ? `; dừng: ${r.stopReason}` : ""}: ${r.error ?? "không đọc lại được danh sách"}`, 500),
       };
     }
-    const parts = [`đã xoá ${r.goneIds.length}/${r.requested}`, `còn ${r.remainingIds.length} chưa xoá`];
+    const locked = Array.isArray(r.lockedItems) ? r.lockedItems : [];
+    const otherLeft = r.remainingIds.length - locked.length;
+    const parts = locked.length > 0
+      ? [`đã xoá ${r.goneIds.length}/${r.requested}`, `${locked.length} SP Shopee khoá không xoá được: ${lockSummary(locked)}`, ...(otherLeft > 0 ? [`${otherLeft} SP khác chưa xoá`] : [])]
+      : [`đã xoá ${r.goneIds.length}/${r.requested}`, `còn ${r.remainingIds.length} chưa xoá`];
     if (r.stopped) parts.push(r.stopReason ? `dừng: ${r.stopReason}` : "dừng giữa chừng");
     if (r.failedBatch) parts.push(`lỗi ở lô ${r.failedBatch}`);
     return {
@@ -2185,6 +2296,7 @@
       preflight: async (d) => (typeof d.bridgePing === "function" && (await d.bridgePing()) ? null : BRIDGE_MISSING_MSG),
       body: (ids) => ({ product_id_list: ids }),
       outcome: deleteLiveOutcome,
+      lockRefusal: parseLockRefusal,
       reread: rereadLiveAndDrafts,
       settleTries: LIMITS.settleTries, settleMs: LIMITS.settleMs,
       beforeBatch: async (d, p, i) => {
@@ -3158,7 +3270,7 @@
       idList, draftId, apiPathOf, tagApiPath, describeErr, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,
-      parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, buildFinalizeEmptyReport, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,
+      parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, buildFinalizeEmptyReport, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, buildLockNote, parseLockRefusal, lockReason, SHOPEE_LOCK_CODE, assertDeleteLiveBody, createDeleteLiveSession,
       shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
       VIDEO_DUP_SKU_REASON, VIDEO_UNVERIFIED_REASON, verifyAfterSave, VIDEO, VIDEO_UI, VIDEO_SAVE_LABEL, VIDEO_LIST_URL, VIDEO_WATCH_PREFIX, VIDEO_WATCH_SKIP, VIDEO_LIVE_SAVE_SUFFIX, isSaveEventFor, videoSkuKey, normText, videoEditPath, videoEditUrl, videoUrlMatches, isVideoListUrl, isVideoJob, planVideoCandidates, matchVideoPlan,

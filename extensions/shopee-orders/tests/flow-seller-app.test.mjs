@@ -640,3 +640,15 @@ test("deleteLive + Dừng: gửi deleteLiveStop rồi CHỜ trang báo lượt x
   await c3;
   assert.equal(ketQua().length, 0);
 });
+
+test("deleteLive: Product Man báo xong KÈM SP bị Shopee khoá ⇒ MỘT gói ok:true + canhBao 'sp-bi-khoa' + tomTat = ghi chú; không khoá ⇒ không có canhBao", async () => {
+  datLai();
+  const ghiChu = "đã xoá 1/2 — 1 SP không xoá được: SP đang trong chương trình khuyến mãi (id 56020012051)";
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "deleteLiveStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, nothing: false, count: 2, text: "dài dòng", khoaIds: [56020012051], ghiChu };
+  });
+  await sa.doSellerApp({ token: "kh1", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteLive", tomTat: ghiChu, canhBao: "sp-bi-khoa" }]);
+});

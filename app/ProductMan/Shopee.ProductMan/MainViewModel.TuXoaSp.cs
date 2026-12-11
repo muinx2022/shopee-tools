@@ -107,7 +107,10 @@ public sealed partial class MainViewModel
         {
             if (_moShop is not IAutoProductMan auto) return;
             var ds = await _shopee.ListPendingDeleteRequestsAsync();
-            if (ds is null || ds.Count == 0) return;
+            if (ds is null) return;   // Hub lỗi / cũ (404): không biết danh sách ⇒ không dọn gì
+            // Biết chắc danh sách yêu cầu còn pending (kể cả rỗng): trạng thái bền của yêu cầu đã done / huỷ / thay thì bỏ im lặng.
+            auto.DonTrangThaiYeuCauDaXong(ds.Where(r => r.Status == SellerShopDeleteStatuses.Pending).Select(r => (r.ShopId, r.RequestId)).ToList());
+            if (ds.Count == 0) return;
             // Chỉ yêu cầu autoDelete (Hub cũ không có cờ ⇒ false ⇒ bỏ). Mỗi shop lấy yêu cầu MỚI nhất.
             var muc = ds.Where(r => r.Status == SellerShopDeleteStatuses.Pending && r.ConfirmedCount is > 0 && r.AutoDelete)
                 .GroupBy(r => r.ShopId).Select(g => g.OrderByDescending(r => r.RequestId).First()).Select(r => MucTieuTuXoa(r.ShopId, null, r)).ToList();

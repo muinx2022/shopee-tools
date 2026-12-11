@@ -191,6 +191,12 @@ public interface IAutoProductMan
     /// <param name="userInitiated">true = người dùng vừa tạo yêu cầu (bỏ dấu "đã Dừng" + số lần lỗi của đúng các yêu cầu được gửi); false = nhịp nền 5 phút (bỏ qua yêu cầu đã Dừng / quá số lần lỗi / đang lùi nhịp).</param>
     AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated, bool dongCuaSoDangMo = false) => AutoDeleteLiveAck.Unsupported;
 
+    /// <summary>
+    /// Nhịp nền vừa hỏi Hub được danh sách yêu cầu xoá CÒN pending (kể cả rỗng): host bỏ im lặng trạng thái bền (lùi nhịp / số lần lỗi) của yêu cầu không còn trong danh sách (đã <c>done</c> / huỷ / thay) —
+    /// không mở trình duyệt, không ghi log. Hub lỗi / 404 (không biết danh sách) ⇒ KHÔNG gọi. Mặc định: không làm gì.
+    /// </summary>
+    void DonTrangThaiYeuCauDaXong(IReadOnlyCollection<(long ShopId, long RequestId)> conPending) { }
+
     /// <summary>Có cửa sổ list shop đang SỐNG mà là của NGƯỜI DÙNG (không phải lượt tự động / mở dở nào) — Product Man hỏi xác nhận trước khi cho tự xoá đóng nó. Mặc định false.</summary>
     bool CuaSoListShopCuaNguoiDung => false;
 

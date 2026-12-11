@@ -985,3 +985,17 @@ test("content.js: HTTP 403 ở danh sách ⇒ câu lỗi cũng nêu [lệnh: pat
   const m = await chayDongBo(c);
   assert.match(m.error, /HTTP 403 \[lệnh: \/api\/v3\/mpsku\/list\/v2\/get_draft_product_list\]/);
 });
+
+test("deleteLiveStart: lượt xong mà có SP bị Shopee khoá ⇒ status success KÈM khoaIds + ghiChu; lượt thường không có hai trường này", async () => {
+  const t = dungDrive({ ops: { confirmDeleteLive: async () => ({ ok: true, stopped: false, text: "✓ x", lockedIds: [56020012051], lockNote: "đã xoá 1/2 — 1 SP không xoá được: khuyến mãi (id 56020012051)" }) } });
+  await hoi(t, "deleteLiveStart");
+  await settle();
+  const r = await hoi(t, "deleteLiveStatus");
+  assert.deepEqual([r.done, r.success, r.khoaIds, r.ghiChu], [true, true, [56020012051], "đã xoá 1/2 — 1 SP không xoá được: khuyến mãi (id 56020012051)"]);
+  const t2 = dungDrive();
+  await hoi(t2, "deleteLiveStart");
+  await settle();
+  const r2 = await hoi(t2, "deleteLiveStatus");
+  assert.equal("khoaIds" in r2, false);
+  assert.equal("ghiChu" in r2, false);
+});

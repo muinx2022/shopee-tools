@@ -48,8 +48,8 @@ public static class ViecQuanLySpExt
 /// <summary>Một câu tiến độ của lượt Quản lý SP: shop thứ <paramref name="ShopSo"/>/<paramref name="TongShop"/> đang chạy và chữ extension báo.</summary>
 public sealed record TienDoQuanLySp(int ShopSo, int TongShop, string ShopName, string Text);
 
-/// <summary>Kết quả Quản lý SP của MỘT shop (<paramref name="Ok"/> = extension báo xong không lỗi). <paramref name="Loai"/> = <c>loai</c> lỗi (vd "rate-limit" = Shopee từ chối riêng shop này bằng 429); null khi OK / không phân loại.</summary>
-public sealed record KetQuaQuanLySpMotShop(string ShopLogin, string ShopName, bool Ok, string TomTat, string? Loai = null)
+/// <summary>Kết quả Quản lý SP của MỘT shop (<paramref name="Ok"/> = extension báo xong không lỗi). <paramref name="Loai"/> = <c>loai</c> lỗi (vd "rate-limit" = Shopee từ chối riêng shop này bằng 429); null khi OK / không phân loại. <paramref name="CanhBao"/> = extension báo xong (Ok) NHƯNG có SP không xoá được vì Shopee KHOÁ (vd đang khuyến mãi): lượt đã hoàn tất, <paramref name="TomTat"/> là ghi chú cho người dùng — KHÔNG phải lỗi.</summary>
+public sealed record KetQuaQuanLySpMotShop(string ShopLogin, string ShopName, bool Ok, string TomTat, string? Loai = null, bool CanhBao = false)
 {
     /// <summary>Shop bị Shopee từ chối (403 / 429) và được HOÃN cuối lượt nhưng CHƯA được thử lại (kết quả thử lại có tiền tố "thử lại:"): kết quả này chưa phải kết luận cuối.</summary>
     public bool LaHoanChuaThuLai => !Ok && Loai is "rate-limit" or "forbidden" && !TomTat.StartsWith("thử lại:", StringComparison.Ordinal);
@@ -733,7 +733,9 @@ public sealed partial class OrdersBridgeSession
             if (!ok && r.TryGetProperty("loai", out var l) && l.ValueKind == JsonValueKind.String) { loai = l.GetString(); }
             if (tomTat.Length == 0) { tomTat = ok ? "xong" : "không rõ lý do"; }
             if (!ok) { loai = PhanLoaiTheoTomTat(loai, tomTat); }
-            return new KetQuaQuanLySpMotShop(shopLogin, shopName, ok, tomTat);
+            // canhBao (extension mới, chỉ đi kèm ok:true): lượt xong kèm ghi chú. Extension cũ không gửi ⇒ false ⇒ hành vi như trước.
+            var canhBao = ok && r.TryGetProperty("canhBao", out var cb) && cb.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(cb.GetString());
+            return new KetQuaQuanLySpMotShop(shopLogin, shopName, ok, tomTat, null, canhBao);
         }
         catch (JsonException)
         {
