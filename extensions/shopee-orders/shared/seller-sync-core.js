@@ -240,6 +240,9 @@
             await deps.sleep(Math.min(1000, left));
           }
           if (deps.cancelled?.()) throw new SyncError("đã huỷ trong lúc chờ Shopee hết giới hạn tần suất");
+          const tiep = `Đang đọc tiếp ${nhan}…`;   // hết chờ: bỏ câu "chờ N giây" cũ khỏi dòng tiến độ
+          deps.log?.(tiep);
+          try { deps.progress?.({ text: tiep }); } catch (_) { /* tiến độ là phụ */ }
         }
       }
     };
@@ -722,7 +725,7 @@
    * log(line), now().
    */
   const runSync = async (deps0) => {
-    const deps = { ...deps0, fetchJson: withSyncRateLimitRetry(deps0) };   // chỉ đường ĐỌC của đồng bộ được thử lại khi 429
+    const deps = deps0.rateLimitRetry === false ? deps0 : { ...deps0, fetchJson: withSyncRateLimitRetry(deps0) };   // chỉ lượt đồng bộ do người dùng / app bấm được thử lại tại chỗ khi 429; các lần đồng bộ lại SAU việc khác (rateLimitRetry:false) giữ hành vi cũ
     const { cds, log, now = Date.now } = deps;
     const started = now();
     try {

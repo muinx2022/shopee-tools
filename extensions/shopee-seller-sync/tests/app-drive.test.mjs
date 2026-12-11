@@ -271,9 +271,9 @@ test("videoStart gửi lại khi đang lập kế hoạch ⇒ đã nhận (alrea
 // ───────────────────────────── nối dây trong content.js (VM) ─────────────────────────────
 
 const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7", fetchHook = null, cds = "cds-abc" }) => {
-  const state = { sent: [], pushes: 0, posted: [], msgListeners: [], fetches: [], locks: 0 };
+  const state = { sent: [], pushes: 0, posted: [], msgListeners: [], fetches: [], locks: 0, texts: [] };
   const els = new Map();
-  const mk = () => { const h = {}; return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
+  const mk = () => { const h = {}; let t = ""; return { style: {}, hidden: false, disabled: false, get textContent() { return t; }, set textContent(v) { t = v; state.texts.push(v); }, value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
   const root = { innerHTML: "", querySelector: (sel) => { if (!els.has(sel)) els.set(sel, mk()); return els.get(sel); } };
   const host = { ...mk(), attachShadow: () => root };
   const respond = (json) => ({ ok: true, status: 200, json: async () => json, text: async () => JSON.stringify(json) });
@@ -944,4 +944,44 @@ test("nguồn: app-drive.js xoá SP đang bán chỉ qua ops của panel (prepar
   assert.ok(nho.includes("confirmDeleteLive: (planId, typed) => confirmDeleteLive(planId, typed)"));
   assert.ok(nho.includes("canDeleteLive: async () => { await quietReady; return deleteLiveNow === true && appDriveKeyNow !== null; }"));
   assert.ok(CONTENT.includes("r.deleteCheck === true && r.deleteLive === true"));
+});
+
+// ── content.js fetchJson: apiPath chỉ là PATHNAME; tiến độ chờ 429 đi qua render (plans/2026-12-11-dong-bo-khong-dung-vi-mot-shop-429.md) ──
+const chayDongBo = async (c) => {
+  await c.ban({ __ssApp: true, id: "z0", khoa: KEY, cmd: "syncStart" });
+  for (let i = 1; i < 60; i++) {
+    await c.ban({ __ssApp: true, id: "z" + i, khoa: KEY, cmd: "syncStatus" });
+    const m = plain(c.state.posted.at(-1)?.m);
+    if (m?.done === true) return m;
+  }
+  throw new Error("đồng bộ không xong");
+};
+const h429 = (p) => (p.endsWith("/get_draft_product_list") ? { ok: false, status: 429, json: async () => ({}), text: async () => "" } : null);
+
+test("content.js fetchJson: 429 kéo dài ⇒ câu lỗi cuối nêu [lệnh: PATH] chỉ pathname (không query / SPC_CDS), message gốc vẫn nằm trong câu", async () => {
+  const c = loadContent({ mode: modeFile(FILE_XEM), fetchHook: h429 });
+  const m = await chayDongBo(c);
+  assert.equal(m.result.ok, false);
+  assert.ok(m.error.includes("Shopee đang giới hạn tần suất (HTTP 429)"), m.error);
+  assert.ok(m.error.includes("[lệnh: /api/v3/mpsku/list/v2/get_draft_product_list]"), m.error);
+  assert.ok(!m.error.includes("SPC_CDS") && !m.error.includes("cds-abc") && !m.error.includes("?"), m.error);
+  assert.equal(Drive.classifyError(m.error), "rate-limit");
+});
+
+test("content.js fetchJson: 429 một lần rồi OK ⇒ đồng bộ xong; tiến độ qua render: 'chờ N giây' rồi 'Đang đọc tiếp …' (hết chữ chờ cũ)", async () => {
+  let lan = 0;
+  const c = loadContent({ mode: modeFile(FILE_XEM), fetchHook: (p) => (p.endsWith("/get_draft_product_list") && ++lan === 1 ? h429(p) : null) });
+  const m = await chayDongBo(c);
+  assert.equal(m.result.ok, true, JSON.stringify(m));
+  const chu = c.state.texts;
+  const iCho = chu.findIndex((t) => /Shopee giới hạn tần suất ở danh sách bản nháp trang 1 — chờ 30 giây rồi đọc tiếp \(lần 1\/3\)/.test(t));
+  const iTiep = chu.findIndex((t) => t === "Đang đọc tiếp danh sách bản nháp trang 1…");
+  assert.ok(iCho >= 0, chu.join(" | "));
+  assert.ok(iTiep > iCho, chu.join(" | "));
+});
+
+test("content.js: HTTP 403 ở danh sách ⇒ câu lỗi cũng nêu [lệnh: path]; forbidden vẫn nhận ra", async () => {
+  const c = loadContent({ mode: modeFile(FILE_XEM), fetchHook: (p) => (p.endsWith("/get_draft_product_list") ? { ok: false, status: 403, json: async () => ({}), text: async () => "" } : null) });
+  const m = await chayDongBo(c);
+  assert.match(m.error, /HTTP 403 \[lệnh: \/api\/v3\/mpsku\/list\/v2\/get_draft_product_list\]/);
 });

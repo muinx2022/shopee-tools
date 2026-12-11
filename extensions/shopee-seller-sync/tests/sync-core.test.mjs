@@ -531,8 +531,10 @@ test("đồng bộ: 266 nháp, trang 4 bị 429 một lần ⇒ chờ 30 giây �
   assert.equal(f.dem.get(4), 2);   // trang 4: 429 rồi OK
   for (const n of [1, 2, 3, 5, 6]) assert.equal(shopee.calls.filter((u) => u.includes("get_draft_product_list") && u.includes(`page_number=${n}&`)).length, 1, `trang ${n} chỉ đọc một lần`);
   assert.equal(sleeps.filter((ms) => ms === 1000).length, 30);   // 30 giây chờ, theo từng giây (huỷ được)
-  assert.equal(tienDo.length, 1);
+  assert.equal(tienDo.length, 2);
   assert.match(tienDo[0], /danh sách bản nháp trang 4 — chờ 30 giây rồi đọc tiếp \(lần 1\/3\)/);
+  assert.equal(tienDo[1], "Đang đọc tiếp danh sách bản nháp trang 4…");   // hết chờ: chữ "chờ N giây" không ở lại
+
 });
 
 test("đồng bộ: 429 kéo dài qua mọi lần chờ (30 / 60 / 120 giây) ⇒ RATE_LIMIT_MSG kèm tên lệnh, KHÔNG có ảnh chụp", async () => {
@@ -582,4 +584,17 @@ test("đồng bộ: 429 NGOÀI đồng bộ (collectDrafts gọi thẳng, như �
   const f = voi429(shopee, { page: 2 });
   await assert.rejects(core.collectDrafts({ fetchJson: f.fetchJson, cds: "c", sleep: async () => {}, random: () => 0 }), (e) => e.message === core.RATE_LIMIT_MSG);
   assert.equal(f.dem.get(2), 1);
+});
+
+test("đồng bộ lại SAU việc khác (rateLimitRetry:false): 429 ném NGAY như trước, không chờ, không tiến độ", async () => {
+  const shopee = fakeShopee({ drafts: range(266, 1000).map((i) => draft(i, "d" + i)) });
+  const f = voi429(shopee, { page: 4, lanBi429: "mai" });
+  const sleeps = [];
+  const tienDo = [];
+  const r = await core.runSync(deps({ ...shopee, fetchJson: f.fetchJson }, { sleep: async (ms) => { sleeps.push(ms); }, progress: (p) => tienDo.push(p.text), extraLists: false, rateLimitRetry: false }));
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes(core.RATE_LIMIT_MSG));
+  assert.equal(f.dem.get(4), 1);
+  assert.equal(sleeps.filter((ms) => ms === 1000).length, 0);
+  assert.deepEqual(tienDo, []);
 });

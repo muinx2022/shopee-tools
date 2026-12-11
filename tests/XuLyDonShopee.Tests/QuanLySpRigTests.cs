@@ -616,24 +616,161 @@ public class QuanLySpRigTests
     }
 
     [Fact]
-    public async Task RateLimit429_HaiShopLienTiep_ThuLaiSauChoVan429_DungCaLuotVoiCauHaiShopLienTiep_KhongThuLaiCuoiLuot()
+    public async Task RateLimit429_HaiShopKeNhauMaiBi429_ShopThuHaiSauChoVan429_HoanCuoiLuot_KhongDungLuot()
     {
         await using var b = await Ban.DungAsync();
-        b.TraLoi = (n, token, rig) => n is 1 or 2 or 3 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, n);
+        DatNShop(b, 4);
+        // Hai shop mạn tính KỀ NHAU (s2, s3): s2 429 hoãn · s3 429 ⇒ chờ 10' · thử lại s3 vẫn 429 ⇒ HOÃN (không dừng) · s4 ok · cuối lượt thử lại s2, s3.
+        b.TraLoi = (n, token, rig) => token is "1002" or "1003" ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, n);
 
-        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null));
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+
+        Assert.Null(kq.LyDoDung);                         // lượt CHẠY HẾT
+        Assert.Equal(4, kq.Shops.Count);
+        Assert.Equal(new[] { OrdersBridgeSession.ChoSauRateLimit, OrdersBridgeSession.ChoThuLai403 }, b.LanCho);
+        Assert.Equal(new[] { "1001", "1002", "1003", "1003", "1004", "1002", "1003" }, TokenCacLenh(b));
+        Assert.Equal(2, kq.Shops.Count(x => !x.Ok));
+        Assert.Contains("Shopee từ chối riêng 2 shop (429", kq.CauTongKet(ViecQuanLySp.DongBo));
+    }
+
+    [Fact]
+    public async Task RateLimit429_BaShopLienTiep_DungCaLuotVoiCauBaShopLienTiep_KhongThuLaiCuoiLuot()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 5);
+        // s1 429 hoãn · s2 429 ⇒ chờ 10', thử lại 429 ⇒ hoãn · s3 429 = shop thứ BA liên tiếp ⇒ dừng.
+        b.TraLoi = (n, token, rig) => token is "1001" or "1002" or "1003" ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, n);
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
 
         Assert.NotNull(kq.LyDoDung);
         Assert.StartsWith(OrdersBridgeSession.TienToLyDoRateLimitLienTiep, kq.LyDoDung);
-        Assert.Contains("Shop Một rồi Shop Hai", kq.LyDoDung);
-        Assert.Equal(2, kq.Shops.Count);                  // shop 3 không được chạy
-        Assert.False(kq.Shops[0].Ok);
-        Assert.False(kq.Shops[1].Ok);
-        Assert.Single(b.LanCho);                          // chỉ MỘT lần chờ 10'; dừng ⇒ không có thử lại cuối lượt (không chờ 3')
-        Assert.Equal(3, b.HanhDong.Count(a => a == "sellerApp"));
+        Assert.Contains("ba shop liên tiếp (Shop 1, Shop 2, Shop 3)", kq.LyDoDung);
+        Assert.Equal(3, kq.Shops.Count);                  // shop 4, 5 không được chạy
+        Assert.Equal(new[] { OrdersBridgeSession.ChoSauRateLimit }, b.LanCho);   // một lần chờ 10'; dừng ⇒ không có chờ 3' / thử lại cuối lượt
+        Assert.Equal(new[] { "1001", "1002", "1002", "1003" }, TokenCacLenh(b));
         var cau = kq.CauTongKet(ViecQuanLySp.DongBo);
         Assert.Contains("DỪNG SỚM", cau);
-        Assert.DoesNotContain("Shopee từ chối riêng", cau);   // lượt dừng vì giới hạn thật, không phải "riêng shop"
+        Assert.DoesNotContain("Shopee từ chối riêng", cau);
+    }
+
+    [Fact]
+    public async Task RateLimit429_Xen403_429_403_429_TrungTinh_429ThuHaiVanChoNguoi()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 3);
+        // s1 429 (hoãn) · s2 403 (trung tính, KHÔNG đặt lại bộ đếm) · s3 429 ⇒ shop 429 liền trước (s1) còn tính ⇒ chờ 10' rồi thử lại s3 (ok).
+        b.TraLoi = (n, token, rig) => token == "1001" && n == 1 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : token == "1002" && n == 2 ? GuiLoi(rig, token, "lỗi gọi Shopee: HTTP 403", "other")
+            : token == "1003" && n == 3 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : GuiOk(rig, token, n);
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(OrdersBridgeSession.ChoSauRateLimit, b.LanCho[0]);   // chờ nguội trước khi thử lại s3
+        Assert.Equal(new[] { OrdersBridgeSession.ChoSauRateLimit, OrdersBridgeSession.ChoThuLai403 }, b.LanCho);
+        Assert.Equal(new[] { "1001", "1002", "1003", "1003", "1001", "1002" }, TokenCacLenh(b));
+        Assert.All(kq.Shops, x => Assert.True(x.Ok));
+    }
+
+    [Fact]
+    public async Task Forbidden403_BaShopLienTiep_KhongChoNguoi_KhongDung_CuoiLuotThuLaiTungShop()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 6);
+        b.TraLoi = (n, token, rig) => token is "1002" or "1003" or "1004" && b.GoiSellerApp.Count(g => g.Contains($"\"token\":\"{token}\"")) == 1
+            ? GuiLoi(rig, token, "lỗi gọi Shopee: HTTP 403 (chưa gửi gì lên Hub)", "other") : GuiOk(rig, token, n);
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(new[] { OrdersBridgeSession.ChoThuLai403 }, b.LanCho);   // 403 KHÔNG phải 429: không chờ 10', không dừng
+        Assert.Equal(new[] { "1001", "1002", "1003", "1004", "1005", "1006", "1002", "1003", "1004" }, TokenCacLenh(b));
+        Assert.All(kq.Shops, x => Assert.True(x.Ok));
+    }
+
+    [Fact]
+    public async Task RateLimit429_CuoiLuot_403XenGiua_TrungTinh_HaiLan429CachNhauBoi403VanLaLien()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 6);
+        // Hoãn s2 (429), s4 (403), s6 (429). Thử lại: s2 429 · s4 403 (trung tính) · s6 429 ⇒ hai lần 429 LIỀN (403 không chen) ⇒ đủ ba shop đã thử (s6 là lần cuối nên không còn gì để bỏ).
+        b.TraLoi = (n, token, rig) => token is "1002" or "1006" ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : token == "1004" ? GuiLoi(rig, token, "HTTP 403", "other") : GuiOk(rig, token, n);
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(new[] { "1001", "1002", "1003", "1004", "1005", "1006", "1002", "1004", "1006" }, TokenCacLenh(b));
+    }
+
+    [Fact]
+    public async Task RateLimit429_CuoiLuot_Hai429LienDuoi403KhongChen_NgungThuShopConLai_403TrungTinhGiuBoDem()
+    {
+        await using var b = await Ban.DungAsync();
+        DatNShop(b, 8);
+        // Hoãn s2 (429), s4 (403), s6 (429), s8 (429). Thử lại: s2 429 (1) · s4 403 (trung tính, vẫn 1) · s6 429 (2) ⇒ ngừng, s8 không thử lại.
+        b.TraLoi = (n, token, rig) => token is "1002" or "1006" or "1008" ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : token == "1004" ? GuiLoi(rig, token, "HTTP 403", "other") : GuiOk(rig, token, n);
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 60);
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(new[] { "1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008", "1002", "1004", "1006" }, TokenCacLenh(b));
+        Assert.Contains("không thử lại cuối lượt", kq.Shops[7].TomTat);
+    }
+
+    [Fact]
+    public async Task Dung_TrongQuangChoCuoiLuot_LuotKetThucNgay_ShopHoanGiuLoiDau_KhongGuiLenhThuLai()
+    {
+        await using var b = await Ban.DungAsync();
+        b.TraLoi = (n, token, rig) => n == 2 ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit") : GuiOk(rig, token, n);
+        using var cts = new CancellationTokenSource();
+        var bao = new List<KetQuaQuanLySpMotShop>();
+        b.Phien.ChoNguoiQuanLySpChoTest = (d, ct) => { b.LanCho.Add(d); cts.Cancel(); ct.ThrowIfCancellationRequested(); return Task.CompletedTask; };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null, cts.Token, khiXongShop: bao.Add)));
+
+        Assert.Equal(new[] { OrdersBridgeSession.ChoThuLai403 }, b.LanCho);        // dừng đúng ở quãng chờ 3' cuối lượt
+        Assert.Equal(new[] { "111", "222", "333" }, TokenCacLenh(b));              // KHÔNG có lệnh thử lại nào
+        Assert.Equal(3, bao.Count);
+        Assert.False(bao[1].Ok);
+        Assert.DoesNotContain("thử lại:", bao[1].TomTat);                          // shop hoãn giữ nguyên lỗi lần đầu
+        Assert.True(bao[1].LaHoanChuaThuLai);
+    }
+
+    [Fact]
+    public async Task XoaSpDangBan_429LeMotShop_HoanCuoiLuot_ThuLaiXacMinhLaiVaMangShopId_ShopMoRaSaiThiKhongGuiLenh()
+    {
+        await using var b = await Ban.DungAsync();
+        b.TraLoi = (n, token, rig) => token == "222" && b.GoiSellerApp.Count(g => g.Contains("\"token\":\"222\"")) == 1
+            ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteLive", tomTat = "✓ Đã xoá" } });
+        var muc = new Dictionary<string, string> { ["shop.mot"] = "111", ["shop.hai"] = "222", ["shop.ba"] = "333" };
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, mucTieuXoaLive: muc));
+
+        Assert.Null(kq.LyDoDung);
+        Assert.Equal(new[] { "111", "222", "333", "222" }, TokenCacLenh(b));
+        foreach (var g in b.GoiSellerApp)
+        {
+            var r = JsonDocument.Parse(g).RootElement;
+            Assert.Equal("deleteLive", r.GetProperty("viec").GetString());
+            Assert.Equal(r.GetProperty("token").GetString(), r.GetProperty("shopId").GetString());   // shopId ĐÃ XÁC MINH (= shop_id của yêu cầu)
+        }
+        Assert.True(b.SoLanDocShop >= 8);                 // xác minh chạy lại cả ở lần thử lại
+        Assert.StartsWith("thử lại:", kq.Shops[1].TomTat);
+
+        // Lần thử lại: bảng yêu cầu nhắm shop_id KHÁC shop mà tab mở ra ⇒ KHÔNG gửi lệnh xoá nào cho shop 222 ở lần thử lại.
+        await using var b2 = await Ban.DungAsync();
+        var lan = 0;
+        b2.DocShop = rk => rk == "222" && lan++ >= 2 ? (999L, "Shop Lạ") : (long.Parse(rk), rk == "111" ? "Shop Một" : rk == "222" ? "Shop Hai" : "Shop Ba");
+        b2.TraLoi = (n, token, rig) => token == "222" ? GuiLoi(rig, token, "Shopee trả HTTP 429", "rate-limit")
+            : rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "deleteLive", tomTat = "✓ Đã xoá" } });
+        var kq2 = await ChoAsync(b2.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.XoaSpDangBan, Khoa, null, mucTieuXoaLive: muc));
+        Assert.Equal(new[] { "111", "222", "333" }, TokenCacLenh(b2));
+        Assert.Contains("sai shop", kq2.Shops[1].TomTat);
     }
 
     [Fact]
@@ -867,21 +1004,34 @@ public class QuanLySpRigTests
     [Theory]
     // loai, số shop 429 liền trước, số lần đã chờ nguội, đã thử lại sau chờ → hành động
     [InlineData("rate-limit", 0, 0, false, "ThuLaiCuoiLuot")]      // 429 ở shop đầu / sau shop xong: Shopee từ chối RIÊNG shop này ⇒ hoãn
-    [InlineData("rate-limit", 0, 1, false, "ThuLaiCuoiLuot")]
     [InlineData("rate-limit", 0, 2, false, "ThuLaiCuoiLuot")]      // đã hết lần chờ nhưng 429 lẻ vẫn chỉ hoãn
     [InlineData("rate-limit", 1, 0, false, "ChoRoiThuLai")]        // shop trước cũng 429 ⇒ giới hạn thật ⇒ chờ nguội
-    [InlineData("rate-limit", 2, 1, false, "ChoRoiThuLai")]
-    [InlineData("rate-limit", 1, 2, false, "DungCaLuot")]          // hết lần chờ mà vẫn liên tiếp ⇒ dừng
-    [InlineData("rate-limit", 1, 0, true, "DungCaLuot")]           // thử lại sau chờ vẫn 429 ⇒ dừng
-    [InlineData("rate-limit", 0, 0, true, "DungCaLuot")]
+    [InlineData("rate-limit", 1, 1, false, "ChoRoiThuLai")]
+    [InlineData("rate-limit", 1, 2, false, "DungCaLuot")]          // hết lần chờ mà vẫn hai shop liên tiếp ⇒ dừng
+    [InlineData("rate-limit", 1, 0, true, "ThuLaiCuoiLuot")]       // thử lại sau chờ vẫn 429 ⇒ HOÃN (không dừng)
+    [InlineData("rate-limit", 0, 0, true, "ThuLaiCuoiLuot")]
+    [InlineData("rate-limit", 2, 0, false, "DungCaLuot")]          // shop thứ BA liên tiếp ⇒ dừng (không chờ nguội thêm)
+    [InlineData("rate-limit", 3, 1, false, "DungCaLuot")]
     [InlineData("forbidden", 0, 0, false, "ThuLaiCuoiLuot")]
-    [InlineData("forbidden", 1, 0, false, "ThuLaiCuoiLuot")]
+    [InlineData("forbidden", 2, 0, false, "ThuLaiCuoiLuot")]
     [InlineData("login", 0, 0, false, "DungCaLuot")]
     [InlineData("other", 0, 0, false, "DiTiep")]
     [InlineData("other", 1, 0, false, "DiTiep")]
     [InlineData(null, 0, 0, false, "DiTiep")]
     public void QuyetDinhSauLoaiLoi_MaTran(string? loai, int truoc, int daCho, bool daThuLai, string mong)
         => Assert.Equal(mong, OrdersBridgeSession.QuyetDinhSauLoaiLoi(loai, truoc, daCho, daThuLai).ToString());
+
+    [Theory]
+    // loai, bộ đếm trước → bộ đếm sau (429 +1; 403 trung tính; còn lại 0)
+    [InlineData("rate-limit", 0, 1)]
+    [InlineData("rate-limit", 2, 3)]
+    [InlineData("forbidden", 0, 0)]
+    [InlineData("forbidden", 1, 1)]
+    [InlineData("forbidden", 2, 2)]
+    [InlineData("other", 2, 0)]
+    [InlineData(null, 1, 0)]
+    public void CapNhatBoDem429_403TrungTinh(string? loai, int truoc, int sau)
+        => Assert.Equal(sau, OrdersBridgeSession.CapNhatBoDem429(loai, truoc));
 
     [Theory]
     // loai, số lần 429 liền (kể cả lần vừa xong) → hành động sau MỘT lần thử lại cuối lượt
@@ -900,13 +1050,14 @@ public class QuanLySpRigTests
     [Fact]
     public void QuyetDinhSauLoaiLoi_ChuoiShop_BoDemDatLaiKhiShopKhong429()
     {
+        // 429, other (đặt lại), 429, 403 (trung tính), 429 ⇒ chờ nguội, rồi 429 liền ⇒ ba shop ⇒ dừng.
         var chuoi = new[] { "rate-limit", "other", "rate-limit", "forbidden", "rate-limit", "rate-limit" };
-        var mong = new[] { "ThuLaiCuoiLuot", "DiTiep", "ThuLaiCuoiLuot", "ThuLaiCuoiLuot", "ThuLaiCuoiLuot", "ChoRoiThuLai" };
+        var mong = new[] { "ThuLaiCuoiLuot", "DiTiep", "ThuLaiCuoiLuot", "ThuLaiCuoiLuot", "ChoRoiThuLai", "DungCaLuot" };
         var dem = 0;
         for (var i = 0; i < chuoi.Length; i++)
         {
             Assert.Equal(mong[i], OrdersBridgeSession.QuyetDinhSauLoaiLoi(chuoi[i], dem, 0, false).ToString());
-            dem = chuoi[i] == "rate-limit" ? dem + 1 : 0;
+            dem = OrdersBridgeSession.CapNhatBoDem429(chuoi[i], dem);
         }
     }
 
@@ -916,9 +1067,9 @@ public class QuanLySpRigTests
         var shops = new List<KetQuaQuanLySpMotShop> { new("a", "Shop A", true, "xong"), new("v", "Vtinho Store", false, "thử lại: HTTP 429", "rate-limit") };
         var le = new KetQuaQuanLySp(shops, 2, false, null, null).CauTongKet(ViecQuanLySp.DongBo);
         Assert.Contains("Shopee từ chối riêng 1 shop (429, không phải giới hạn chung): Vtinho Store", le);
-        var dung = new KetQuaQuanLySp(shops, 3, false, OrdersBridgeSession.LyDoDungRateLimitLienTiep("A", "B", 0), null).CauTongKet(ViecQuanLySp.DongBo);
+        var dung = new KetQuaQuanLySp(shops, 3, false, OrdersBridgeSession.LyDoDungRateLimitLienTiep(new[] { "A", "B" }, 0), null).CauTongKet(ViecQuanLySp.DongBo);
         Assert.DoesNotContain("Shopee từ chối riêng", dung);
-        Assert.Contains("DỪNG SỚM: Shopee giới hạn tần suất (429) ở hai shop liên tiếp (A rồi B)", dung);
+        Assert.Contains("DỪNG SỚM: Shopee giới hạn tần suất (429) ở hai shop liên tiếp (A, B)", dung);
     }
 
     [Theory]

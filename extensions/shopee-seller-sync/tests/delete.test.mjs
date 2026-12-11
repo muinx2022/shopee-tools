@@ -670,3 +670,20 @@ test("Dừng bấm ngay sau begin() (trước mọi await): không gửi, không
   assert.equal(session.running, false);
 });
 
+
+test("xoá bản nháp: lô POST bị 429 / 403 ⇒ lý do lô lỗi nêu [lệnh: path của API xoá bản nháp] (chỉ path); lỗi khác thì không", async () => {
+  for (const status of [429, 403, 500]) {
+    const w = world({ drafts: range(45, 1000) });
+    let n = 0;
+    const post = async (url, body) => (++n === 2 ? { status, json: {} } : w.postJson(url, body));
+    const { deps } = mkDeps({ ...w, postJson: post });
+    const plan = (await core.prepareDeleteDrafts(deps)).plan;
+    const r = await core.deleteDrafts(deps, plan, "45");
+    assert.equal(r.ok, false, String(status));
+    if (status === 500) assert.ok(!r.error.includes("[lệnh:"), r.error);
+    else {
+      assert.ok(r.error.includes(`[lệnh: ${core.API.deleteDraft}]`), `${status}: ${r.error}`);
+      assert.ok(!r.error.includes("SPC_CDS"), r.error);
+    }
+  }
+});

@@ -455,7 +455,11 @@ public sealed partial class XemLaneHost
                 {
                     KetQuaQuanLySpMotShop? mot;
                     lock (ketQuaShop) { ketQuaShop.TryGetValue(m.ShopLogin, out mot); }
-                    if (mot is not null) { if (mot.Ok) { GhiThanhCong(m); } else { GhiLoi(m, mot.TomTat); } }
+                    // Shop 403 / 429 đã HOÃN cuối lượt mà lượt bị huỷ TRƯỚC khi nó được thử lại (Dừng giữa quãng chờ cuối lượt): chưa có kết quả thật ⇒ Dừng của người dùng ghi dấu Dừng (không ghi lỗi,
+                    // kẻo nhịp nền thử lại sau 30'); huỷ không do người dùng (đóng tài khoản / thoát app) thì không ghi gì để nhịp nền nạp lại.
+                    var hoanChuaThuLai = mot is { LaHoanChuaThuLai: true } && _luotCuoiBiDung;
+                    if (hoanChuaThuLai) { if (dung) { GhiNguoiDungDung(m); } }
+                    else if (mot is not null) { if (mot.Ok) { GhiThanhCong(m); } else { GhiLoi(m, mot.TomTat); } }
                     else if (dung) { GhiNguoiDungDung(m); }
                     else if (!_luotCuoiBiDung) { GhiLoi(m, "lượt chạy dừng sớm trước khi tới shop này"); }
                     // _luotCuoiBiDung mà không phải người dùng Dừng (đóng tài khoản / thoát app): không ghi gì, nhịp nền nạp lại.

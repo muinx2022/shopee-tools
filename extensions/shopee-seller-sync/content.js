@@ -214,10 +214,11 @@
   };
 
   /** Một lượt đồng bộ (không đụng cờ busy / khoá — người gọi giữ). */
-  const syncOnce = async (lines) => {
+  /** rateLimitRetry:false = đồng bộ lại SAU một việc khác (xoá / hiển thị / gắn video): KHÔNG chờ 429 tại chỗ (các luồng đó có luật 429 riêng, giữ khoá / trạng thái lâu thì hại). */
+  const syncOnce = async (lines, { rateLimitRetry = true } = {}) => {
     const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
     const r = await core.syncAndPush({
-      fetchJson, cds: cookies?.cds, shopUserId: cookies?.shopUserId, sleep, log: logTo(lines), progress: (p) => render(p.text),   // chờ 429: chữ tiến độ mới ⇒ app-drive syncStatus ⇒ gói sellerAppTienDo
+      fetchJson, cds: cookies?.cds, shopUserId: cookies?.shopUserId, sleep, log: logTo(lines), rateLimitRetry, progress: (p) => render(p.text),   // chờ 429: chữ tiến độ mới ⇒ app-drive syncStatus ⇒ gói sellerAppTienDo
     }, (snapshot) => {
       render(`Đã đọc ${snapshot.items.length} SP — đang gửi Hub…`);
       return send({ type: "SELLER_SYNC_PUSH", snapshot });
@@ -359,7 +360,7 @@
       let syncOk = false;
       if ((r.sentAny || r.stopped) && !r.skipSync) {
         render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+        try { const s = await syncOnce(lines, { rateLimitRetry: false }); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
       return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines }, "delete", writeFlags(r, { syncOk }));
@@ -495,7 +496,7 @@ ${core.publishQuotaText(plan.quota ?? null)}`, count: null, skippedCount: 0, ski
             if (attempt > 0) { render(`${text}
 Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000} giây rồi đồng bộ lại…`); await sleep(PUBLISH_SYNC_RETRY_MS); render(`${text}
 Đang đồng bộ lại lên Hub…`); }
-            try { last = { r: await syncOnce(lines) }; } catch (e) { last = { e }; }
+            try { last = { r: await syncOnce(lines, { rateLimitRetry: false }) }; } catch (e) { last = { e }; }
             if (last.r ? last.r.ok || !isLimited(last.r) : !isLimited(last.e)) break;
           }
           text += last.r ? "\n" + describe(last.r) : `\n✗ Đồng bộ lại lỗi: ${last.e?.message || last.e}`;
@@ -939,7 +940,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       // Đã gửi POST nào (kể cả lô lỗi) hoặc dừng → đồng bộ lại. Shop đã đổi thì KHÔNG đồng bộ (dữ liệu shop khác).
       if ((r.sentAny || r.stopped) && !r.skipSync) {
         render(`${text}\nĐang đồng bộ lại lên Hub…`);
-        try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+        try { const s = await syncOnce(lines, { rateLimitRetry: false }); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       }
       render(text);
       return withReload({ ok: Boolean(r.ok), stopped: Boolean(r.stopped), text, log: lines, reported: r.report ? r.report : null }, "deleteLive", writeFlags(r, { report: r.report, reportedOk, syncOk }));
@@ -988,7 +989,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       text += "\n" + reported;
       render(`${text}\nĐang đồng bộ lại lên Hub…`);
       let syncOk = false;
-      try { const s = await syncOnce(lines); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
+      try { const s = await syncOnce(lines, { rateLimitRetry: false }); syncOk = s.ok === true; text += "\n" + describe(s); } catch (e) { text += `\n✗ Đồng bộ lại lỗi: ${e?.message || e}`; }
       render(text);
       return withReload({ ok: reported.startsWith("✓"), text, log: lines, reported: r.report }, "reconfirm", { ok: true, report: r.report, reportedOk: reported.startsWith("✓"), syncOk });
     } catch (e) {
@@ -1288,7 +1289,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     let ok = false;
     let text;
     try {
-      const s = await syncOnce(lines);
+      const s = await syncOnce(lines, { rateLimitRetry: false });
       ok = s.ok === true;
       text = describe(s);
     } catch (e) {

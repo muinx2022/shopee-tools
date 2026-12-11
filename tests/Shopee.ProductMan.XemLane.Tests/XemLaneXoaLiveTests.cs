@@ -172,6 +172,36 @@ public class XemLaneXoaLiveTests
     }
 
     [Fact]
+    public async Task NguoiDungDung_TrongQuangChoCuoiLuot_ShopHoan429_GhiDauDungKhongGhiLoi_NhipNenBoQua()
+    {
+        // Shop 429 đã HOÃN cuối lượt (kết quả đầu = lỗi 429 chưa thử lại) mà người dùng Dừng giữa quãng chờ cuối lượt: ghi dấu Dừng theo yêu cầu, KHÔNG ghi lỗi (lỗi ⇒ nhịp nền thử lại sau 30').
+        using var rig = new Rig();
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        var batDau = new TaskCompletionSource();
+        rig.Host.ThanXoaSpDangBan = async (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) =>
+        {
+            phien.Process = rig.R.TaoCuaSo().TienTrinh;
+            khiXong(new KetQuaQuanLySpMotShop("shop.mot", "Shop Một", false, "lỗi gọi Shopee: HTTP 429", "rate-limit"));
+            batDau.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);   // quãng chờ cuối lượt
+            return null!;
+        };
+        rig.Host.RequestAutoDeleteLive([Muc(5)], true);
+        await batDau.Task;
+
+        rig.Host.DungQuanLySp();
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+
+        var tt = rig.Host.TrangThaiYeuCauXoa(-5)!;
+        Assert.True(tt.NguoiDungDung);
+        Assert.Equal(0, tt.SoLanLoi);
+        rig.Gio += TimeSpan.FromMinutes(10);
+        var nen = rig.Host.RequestAutoDeleteLive([Muc(5)], false);
+        Assert.True(nen.Blocked);                          // dấu Dừng chặn nhịp nền (không phải lùi nhịp vì lỗi)
+        Assert.Contains("bạn đã Dừng", nen.Message);
+    }
+
+    [Fact]
     public async Task NutDungCuaRibbon_CloseListShop_DungLuotTuXoaDoHostTuChay_GhiCungDauDungTheoYeuCau()
     {
         // Ribbon không còn cửa sổ tiến độ: nút Dừng của ribbon gọi IAutoProductMan.CloseListShop() — PHẢI là đường Dừng cũ (dấu "người dùng Dừng" bền theo yêu cầu).

@@ -458,6 +458,8 @@ test("lô lỗi → dừng ngay, không gửi lô sau. T4: CHỈ Shopee TỪ CH�
     assert.equal(r.ok, false, name);
     assert.equal(r.failedBatch, 2, name);
     assert.match(r.error, re, name);
+    if (name === "429" || name === "403") assert.ok(r.error.includes(`[lệnh: ${core.API.deleteLive}]`), `${name}: ${r.error}`);   // nêu lệnh POST bị từ chối (chỉ path)
+    else assert.ok(!r.error.includes("[lệnh:"), name);
     assert.deepEqual(plain(r.report.deletedItemIds), planned.slice(0, 20), name);
     assert.deepEqual(plain(r.report.notDeletedItemIds), planned.slice(20, 40), name);   // Shopee từ chối rõ + còn live → chắc chắn chưa xoá
     assert.deepEqual(plain([r.report.verified, r.report.stopped, r.uncertainIds]), [true, true, []], name);
