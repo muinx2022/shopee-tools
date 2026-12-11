@@ -44,18 +44,34 @@
   };
 
   /**
-   * Shop của tab: ƯU TIÊN `cnsc_shop_id` trong URL, THIẾU thì lấy từ Shopee shop_info của tab (`ops.shopId()` — cùng nguồn panel tin; sau khi app bấm "Chi tiết" ở trang chọn shop, URL có thể KHÔNG còn cnsc_shop_id).
-   * Cả hai cùng có mà KHÁC nhau ⇒ `mismatch` (không tin bên nào). Không có nguồn nào ⇒ id null. shop_info lỗi / không có ops.shopId ⇒ chỉ dùng URL (như cũ).
+   * Shop của tab: ƯU TIÊN `cnsc_shop_id` trong URL, THIẾU thì lấy từ Shopee shop_info của tab (`ops.shopId()` → `{id, error}` — cùng nguồn panel tin; sau khi app bấm "Chi tiết" ở trang chọn shop URL có thể KHÔNG còn cnsc_shop_id).
+   * Cả hai cùng có mà KHÁC nhau ⇒ `mismatch` (không tin bên nào). Không có nguồn nào ⇒ id null (kèm `loi` nếu shop_info lỗi). URL có id mà shop_info LỖI ⇒ dùng URL (như cũ). Trang chọn shop ⇒ ops.shopId trả id null ⇒ từ chối.
+   * KHÔNG nhớ kết quả: mỗi lần gọi đọc mới (ops.shopId chỉ gộp các lần gọi đang bay).
    */
   const tabShop = async (ops) => {
     const url = shopIdOfUrl(ops.url());
     let info = null;
+    let loi = null;
     if (typeof ops.shopId === "function") {
-      try { const v = await ops.shopId(); info = /^\d+$/.test(String(v ?? "")) ? String(v) : null; } catch (_) { info = null; }
+      try {
+        const v = await ops.shopId();
+        const raw = v !== null && typeof v === "object" ? v.id : v;
+        info = /^\d+$/.test(String(raw ?? "")) ? String(raw) : null;
+        if (v !== null && typeof v === "object" && typeof v.error === "string" && v.error) loi = v.error;
+      } catch (e) { loi = (e && e.message) || String(e); }
     }
-    if (url !== null && info !== null && url !== info) return { id: null, mismatch: true, nguon: "xung-dot" };
-    if (url !== null) return { id: url, mismatch: false, nguon: "url" };
-    return { id: info, mismatch: false, nguon: info !== null ? "shop_info" : null };
+    if (url !== null && info !== null && url !== info) return { id: null, mismatch: true, url, info, loi: null, nguon: "xung-dot" };
+    if (url !== null) return { id: url, mismatch: false, url, info, loi: null, nguon: "url" };
+    return { id: info, mismatch: false, url, info, loi: info === null ? loi : null, nguon: info !== null ? "shop_info" : null };
+  };
+
+  /** Lý do từ chối bắt đầu việc xoá khi shop của tab không khớp lệnh (null = khớp). */
+  const lyDoShopLech = (t, yeuCau) => {
+    if (!/^\d+$/.test(yeuCau)) return { reason: "shop-mismatch", detail: "lệnh thiếu shopId hợp lệ" };
+    if (t.mismatch) return { reason: "shop-mismatch", detail: `sai shop — tab ở shop ${t.info} theo shop_info, URL ${t.url}, yêu cầu ${yeuCau} — không xoá gì` };
+    if (t.id === null) return t.loi ? { reason: "shop-mismatch", detail: `không đọc được shop_info của tab: ${t.loi}` } : { reason: "shop-mismatch", detail: "tab không ở shop nào (trang chọn shop / không có shop_id)" };
+    if (t.id !== yeuCau) return { reason: "shop-mismatch", detail: `sai shop — tab ở shop ${t.id}, yêu cầu ${yeuCau} — không xoá gì` };
+    return null;
   };
 
   /**
@@ -64,7 +80,7 @@
    * @param {() => Promise<string|null>} o.getKey   khoá hợp lệ của cửa sổ này, hoặc null (không được điều khiển).
    * @param {() => Promise<boolean>} [o.canDelete]   cửa sổ này có được XOÁ bản nháp không (cờ `deleteDrafts` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt Xoá bản nháp). Mặc định: không.
    * @param {() => Promise<boolean>} [o.canDeleteLive]   cửa sổ này có được XOÁ SP ĐANG BÁN theo yêu cầu không (cờ RIÊNG `deleteLive` của app-config.json — chỉ cửa sổ xem mở riêng cho lượt tự xoá; KHÔNG dùng chung cờ xoá nháp). Mặc định: không.
-   * @param {object} o.ops        việc thật của content.js: url(), shopId() → Promise<string|null> (shop_info của tab; tuỳ chọn), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
+   * @param {object} o.ops        việc thật của content.js: url(), shopId() → Promise<{id: string|null, error: string|null}> (shop_info của tab; tuỳ chọn; null ở trang chọn shop), text(), run(), prepareVideo(), livePlanId(), confirmVideo(planId, {autoContinue}), cancelVideo(), stopVideo(), videoGet(),
    *                              prepareDelete(), liveDeletePlan() → {planId, count}|null, confirmDelete(typed, planId), cancelDelete(), stopDelete(), deleteGet() → {running, progress};
    *                              xoá SP đang bán (CHÍNH hàm của panel): prepareDeleteLive(), liveDeleteLivePlan() → {planId, count, shopId, requestId, oneClick, confirmedCount, autoDelete}|null, confirmDeleteLive(planId, typed), finalizeDeleteLiveEmpty(p) → {ok, error?} (chốt yêu cầu autoDelete rỗng trên Hub), cancelDeleteLive(), stopDeleteLive(), deleteLiveGet() → {running, progress}.
    * @param {{get:(k:string)=>string|null,set:(k:string,v:string)=>void}} o.storage  sessionStorage (đã bọc try).
@@ -173,9 +189,12 @@
     // Tái dùng ĐÚNG lõi của nút bấm tay: prepareDelete() (đọc hết nháp + live, lập kế hoạch có planId) rồi confirmDelete(typed, planId). Người gõ số được thay bằng CHÍNH số đếm + planId của kế hoạch vừa lập
     // (app đã hỏi xác nhận MỘT lần ở phía C# trước khi chạy). Không có lõi xoá mới: mọi kiểm tra (kế hoạch quá hạn, shop đổi, id trùng SP đang hoạt động bị loại) vẫn do content.js / sync-core.js làm.
     const failDelete = (reason) => write(DELETE_KEY, { state: "failed", inst, reason: String(reason ?? "không rõ lý do"), loai: classifyError(reason), at: now() });
-    const deletePipeline = async () => {
+    const deletePipeline = async (shopIdLenh) => {
       const p = await ops.prepareDelete();
       if (!p?.ok) { failDelete(p?.error); return; }
+      // Chốt thứ hai: shop CỦA KẾ HOẠCH (shop_info lúc đọc bản nháp) PHẢI bằng shop của lệnh; không có shopId trong kết quả ⇒ không tin.
+      const shopKeHoach = p.summary?.shopId ?? p.shopId;
+      if (String(shopKeHoach ?? "") !== shopIdLenh) { ops.cancelDelete(); failDelete(`sai shop — kế hoạch xoá bản nháp thuộc shop ${shopKeHoach ?? "không rõ"}, lệnh nhắm shop ${shopIdLenh} — không xoá gì`); return; }
       if (p.empty === true || !(p.summary?.count > 0)) { write(DELETE_KEY, { state: "nothing", inst, text: typeof p.text === "string" ? p.text : "Shop không có bản nháp nào để xoá", at: now() }); return; }
       // planId + số đếm của CHÍNH kế hoạch đang giữ trong trang (không tin số nào khác): kế hoạch đã bị thay / quá hạn ⇒ không xoá.
       const live = ops.liveDeletePlan();
@@ -190,12 +209,12 @@
       // Cổng XOÁ (một lần / shop): cần cờ deleteDrafts của cửa sổ + shopId MÀ APP ĐÃ XÁC MINH khớp shop của tab này. Thiếu / lệch ⇒ từ chối, không đọc, không xoá gì.
       if ((await canDelete()) !== true) return { ok: false, reason: "delete-not-enabled" };
       const yeuCau = typeof d?.shopId === "string" || typeof d?.shopId === "number" ? String(d.shopId) : "";
-      const tab = (await tabShop(ops)).id;
-      if (!/^\d+$/.test(yeuCau) || tab === null || tab !== yeuCau) return { ok: false, reason: "shop-mismatch" };
+      const lech = lyDoShopLech(await tabShop(ops), yeuCau);
+      if (lech) return { ok: false, ...lech };
       const st = read(DELETE_KEY);
       if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };   // lệnh trước bị mất câu trả lời rồi app gửi lại
       write(DELETE_KEY, { state: "preparing", inst, at: now() });
-      deletePipeline().catch((e) => failDelete(msgOf(e)));
+      deletePipeline(yeuCau).catch((e) => failDelete(msgOf(e)));
       return { ok: true, started: true };
     };
     const deleteStatus = async () => {
@@ -267,8 +286,8 @@
     const deleteLiveStart = async (d) => {
       if ((await canDeleteLive()) !== true) return { ok: false, reason: "delete-not-enabled" };
       const yeuCau = typeof d?.shopId === "string" || typeof d?.shopId === "number" ? String(d.shopId) : "";
-      const tab = (await tabShop(ops)).id;
-      if (!/^\d+$/.test(yeuCau) || tab === null || tab !== yeuCau) return { ok: false, reason: "shop-mismatch" };
+      const lech = lyDoShopLech(await tabShop(ops), yeuCau);
+      if (lech) return { ok: false, ...lech };
       const st = read(DELETE_LIVE_KEY);
       if (st && st.inst === inst && (st.state === "preparing" || st.state === "deleting")) return { ok: true, started: true, already: true };
       write(DELETE_LIVE_KEY, { state: "preparing", inst, at: now() });
@@ -306,7 +325,7 @@
     const dispatch = async (cmd, d) => {
       switch (cmd) {
         case "ping": return { ok: true, shopId: shopIdOfUrl(ops.url()) };   // NHANH: chỉ URL (không gọi mạng) — app ping mỗi 3 giây
-        case "shopId": { const t = await tabShop(ops); return { ok: true, shopId: t.id, nguon: t.nguon, mismatch: t.mismatch }; }   // CHẬM (shop_info ≤30s): app chỉ hỏi khi ping không có id và việc là xoá
+        case "shopId": { const t = await tabShop(ops); return { ok: true, shopId: t.id, nguon: t.nguon, mismatch: t.mismatch, urlShopId: t.url, infoShopId: t.info, error: t.loi }; }   // CHẬM (shop_info ≤30s): app chỉ hỏi khi ping không có id và việc là xoá
         case "syncStart": return syncStart();
         case "syncStatus": return syncStatus();
         case "videoStart": return videoStart();

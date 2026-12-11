@@ -52,6 +52,10 @@ public class RibbonTuDongTests
         public bool CoCuaSoListShop => Co;
         public event Action? CuaSoListShopDoi;
         public void Phat() => CuaSoListShopDoi?.Invoke();
+        public bool XoaTuDong { get; set; }
+        public bool DangXoaSpTuDong => XoaTuDong;
+        public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged;
+        public void PhatXoa(AutoDeleteLiveStatus s) => AutoDeleteLiveStatusChanged?.Invoke(s);
     }
 
     private static (AutoProductManRibbon R, AutoGia A, List<string> Hoi, List<string> Bao) Dung(bool dongY = true, Func<AutoJob, string?>? kiem = null)
@@ -328,7 +332,8 @@ public class RibbonTuDongTests
 
         await r.DongBoCommand.ExecuteAsync(null);
 
-        Assert.Equal(["Đang chạy một việc khác."], bao);
+        Assert.Empty(bao);                                                  // host đã ghi lý do vào log Product Man: ribbon không báo lần hai
+        Assert.Equal("Đang chạy một việc khác.", r.TrangThai);
         Assert.False(r.DangChay);
     }
 
@@ -473,13 +478,61 @@ public class RibbonTuDongTests
     [Fact]
     public async Task MoListShopChuaMo_BaoLyDoRaNguoiDung_KhongGiaVoDaMo()
     {
-        // Hook trả Started=false (vd cửa sổ xem đang bận): ribbon báo đúng câu lý do, không coi là đã mở.
+        // Hook trả Started=false (vd cửa sổ xem đang bận): ribbon đặt đúng câu lý do ở dòng trạng thái (host ghi log), không coi là đã mở.
         var a = new AutoGia { Cho = new TaskCompletionSource<AutoRunResult>() };
         var bao = new List<string>();
         var r = new AutoProductManRibbon(a, (_, _) => Task.FromResult(true), null, bao.Add);
         a.Cho.SetResult(new AutoRunResult(false, "Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)"));
         await r.MoListShopCommand.ExecuteAsync(null);
-        Assert.Equal(["Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)"], bao);
+        Assert.Empty(bao);                                   // host đã ghi lý do vào log Product Man: ribbon KHÔNG báo lần hai
         Assert.Equal("Cửa sổ xem đang bận (Tự động Product Man — Đồng bộ SP)", r.TrangThai);
+    }
+
+    [Fact]
+    public void DungBat_KhiHostTuXoaSpDangChay_KhongCanLuotCuaRibbon_VaDungDongListShop()
+    {
+        var (r, a, _, _) = Dung();
+        Assert.False(r.DungCommand.CanExecute(null));
+        var doi = 0;
+        r.DungCommand.CanExecuteChanged += (_, _) => doi++;
+
+        a.XoaTuDong = true;                                      // lượt tự xoá do HOST tự chạy (nhịp nền / sau khi tạo yêu cầu): ribbon không có DangChay
+        a.PhatXoa(new AutoDeleteLiveStatus("Bắt đầu tự xoá SP đang bán của 1 shop...", false));
+        Assert.False(r.DangChay);
+        Assert.True(r.DungCommand.CanExecute(null));
+        Assert.True(doi > 0);
+
+        r.DungCommand.Execute(null);                             // cùng đường Dừng của host (CloseListShop ⇒ ghi dấu "người dùng Dừng" theo yêu cầu)
+        Assert.Equal(1, a.Dong);
+
+        a.XoaTuDong = false;
+        a.PhatXoa(new AutoDeleteLiveStatus("Xong", true));
+        Assert.False(r.DungCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void ShellBaoCauTuDong_CoProductMan_VaoLog_KhongHopThoai_MainNull_ThiHopThoai()
+    {
+        var hop = new List<string>();
+        var nguon = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
+        Assert.Contains("thongBao: cau => BaoCauTuDong(ProductMan.Tab.Main, cau,", nguon);      // dây nối thật của Shell dùng đúng hàm này
+
+        ShellViewModel.BaoCauTuDong(null, "lý do A", hop.Add);                                  // Product Man bị chặn / chưa khởi động
+        Assert.Equal(["lý do A"], hop);
+
+        var hang = new List<Action>();
+        var dir = Path.Combine(Path.GetTempPath(), "shopee-pm-shell-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new Shopee.Core.MassUpload.Seller.SellerAccountStore(Path.Combine(dir, "a.json"), Path.Combine(dir, "p"));
+            var vm = new Shopee.Upload.MainViewModel(store, hang.Add, _ => true, showBrowserFeatures: false);
+            hang.Clear();
+            ShellViewModel.BaoCauTuDong(vm, "lý do B", hop.Add);
+            foreach (var h in hang.ToArray()) h();
+            Assert.Equal(["lý do A"], hop);                                                     // có Product Man: KHÔNG hộp thoại
+            Assert.Contains("[Tự động] lý do B", vm.LogText);
+        }
+        finally { try { File.Delete(Path.Combine(dir, "a.json")); } catch { } try { Directory.Delete(dir); } catch { } }
     }
 }

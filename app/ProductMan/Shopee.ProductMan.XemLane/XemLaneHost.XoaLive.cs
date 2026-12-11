@@ -107,9 +107,10 @@ public sealed partial class XemLaneHost
     /// <summary>Cửa sổ list shop đang sống mà là của người dùng (không phải lượt tự động / việc mở dở nào đang giữ nó).</summary>
     public bool CuaSoListShopCuaNguoiDung => CuaSoHoSoXemDangMo && !DangMoHoSoXem && !DangChayTuDong && !_xoaLiveDangChay;
 
-    private void BaoTrangThaiXoaLive(string cau, bool xong)
+    private void BaoTrangThaiXoaLive(string cau, bool xong, bool vaoLog = true)
     {
         DatTrangThai(cau);
+        if (vaoLog) { PhatNhatKyTuDong(null, TienToCu + " " + cau); }
         try { AutoDeleteLiveStatusChanged?.Invoke(new AutoDeleteLiveStatus(cau, xong)); } catch { /* người nghe hỏng không được làm vỡ việc */ }
     }
 
@@ -351,7 +352,7 @@ public sealed partial class XemLaneHost
         catch (Exception ex) { Log(null, "[Tự xoá SP đang bán] lỗi: " + ex); }
     }
 
-    /// <summary>Gọi cuối mỗi việc tự động KHÁC (sau khi form báo xong): còn hàng tự xoá ⇒ chạy ngay (cửa sổ còn lại là của việc vừa xong, được đóng); việc vừa bị Dừng ⇒ bỏ lượt hàng này
+    /// <summary>Gọi cuối mỗi việc tự động KHÁC (sau khi lượt tự động báo xong): còn hàng tự xoá ⇒ chạy ngay (cửa sổ còn lại là của việc vừa xong, được đóng); việc vừa bị Dừng ⇒ bỏ lượt hàng này
     /// (KHÔNG tạm dừng gì thêm: nhịp nền kế tiếp nạp lại các yêu cầu còn pending).</summary>
     private void TiepTucHangXoaLiveSauViec(bool biDung)
     {
@@ -442,7 +443,7 @@ public sealed partial class XemLaneHost
                 finally { _khiXongShopXoaLive = null; }
                 if (cau is null)
                 {
-                    // Race: việc khác chiếm form giữa lúc kiểm tra và lúc chạy ⇒ lượt này KHÔNG chạy gì: trả lại hàng, không đánh dấu đã thử.
+                    // Race: việc khác chiếm lượt giữa lúc kiểm tra và lúc chạy ⇒ lượt này KHÔNG chạy gì: trả lại hàng, không đánh dấu đã thử.
                     lock (_khoaHangXoaLive) { _hangXoaLive.InsertRange(0, chay); }
                     cauCuoi = "Đang có việc tự động khác — tự xoá SP chạy ngay sau khi nó xong.";
                     break;
@@ -489,7 +490,7 @@ public sealed partial class XemLaneHost
     private bool DangXoaLiveGiuaChung => _xoaLiveDangChay && _viecDangChay == ViecQuanLySp.XoaSpDangBan && _xoaLiveDaCoTienDo && _quanLySpCts is not null;
 
     /// <summary>
-    /// Dừng của người dùng (nút Dừng của form / "Đóng list shop"): ghi dấu "người dùng Dừng" (lượt xoá ghi bền THEO yêu cầu) rồi
+    /// Dừng của người dùng (nút Dừng / "Đóng list shop" của ribbon Product Man — cùng một đường, cả lượt do ribbon lẫn lượt host tự chạy): ghi dấu "người dùng Dừng" (lượt xoá ghi bền THEO yêu cầu) rồi
     /// — đang giữa lượt xoá ⇒ chỉ huỷ token lượt (session gửi <c>sellerAppStop</c> và CHỜ extension báo kết thúc ≤ <see cref="HanChoXoaLiveDung"/>), giết Brave khi lượt thoát hoặc hết hạn;
     /// — còn lại ⇒ đóng ngay như cũ.
     /// </summary>

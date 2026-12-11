@@ -379,69 +379,75 @@ public class QuanLySpViewModelTests
     }
 
     [Fact]
-    public async Task TienDoVaKetQuaTungShop_VaoLogProductMan_CauTongKetCuoi_NhatKyTaiKhoan()
+    public async Task LogProductMan_ChiSuKienDaChon_MoiSuKienMotDong_MotTienTo_KhongNhipTienDo_KhongChatterPhien()
     {
         using var rig = new Rig();
         var id = rig.ThemTaiKhoan("a@mail.com");
-        rig.Vm.NhipLogTienDo = TimeSpan.Zero;
         var log = new List<string>();
         rig.Vm.NhatKyTuDong += d => { lock (log) { log.Add(d); } };
+        var tienDoRibbon = new List<string>();
         rig.RotQuanLySp((phien, viec, khoa, tienDo, khiXong, ct) =>
         {
-            tienDo(new TienDoQuanLySp(2, 3, "Shop Hai", "Đang gắn video: SP 5/100"));
+            // Phiên giả phát đủ loại dòng như phiên thật (đi qua đúng callback log của host: "[Cửa sổ xem] " + m vào tệp, lọc vào log Product Man).
+            var ghi = (Action<string>)typeof(OrdersBridgeSession).GetField("_log", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(phien)!;
+            ghi("Đang mở trình duyệt, đăng nhập Shopee…");                                    // chatter ⇒ KHÔNG vào log
+            ghi("[Quản lý SP — Gắn video] 3 shop — bắt đầu.");                                // host đã phát dòng mở lượt ⇒ KHÔNG
+            ghi("[Quản lý SP — Gắn video 1/3] Shop Một: mở Chi tiết...");                      // bắt đầu shop ⇒ CÓ
+            tienDo(new TienDoQuanLySp(1, 3, "Shop Một", "Đang gắn video: SP 1/100"));         // nhịp tiến độ ⇒ chỉ ribbon
+            tienDo(new TienDoQuanLySp(1, 3, "Shop Một", "Đang gắn video: SP 2/100"));
             var m1 = new KetQuaQuanLySpMotShop("shop.mot", "Shop Một", true, "Gắn video xong: gắn 5");
-            var m2 = new KetQuaQuanLySpMotShop("shop.hai", "Shop Hai", false, "Chưa mở app Shopee Upload");
+            ghi("[Quản lý SP — Gắn video 1/3] Shop Một: XONG — Gắn video xong: gắn 5");        // kết quả đã phát từ baoShop ⇒ KHÔNG lặp
             khiXong(m1);
+            ghi("Nghỉ ~60s trước shop kế...");                                                 // nghỉ ⇒ CÓ
+            ghi("[Quản lý SP — Gắn video 2/3] Shop Hai: mở Chi tiết...");
+            var m2 = new KetQuaQuanLySpMotShop("shop.hai", "Shop Hai", false, "Chưa mở app Shopee Upload");
+            ghi("[Quản lý SP — Gắn video 2/3] Shop Hai: HỎNG — Chưa mở app Shopee Upload. Bỏ qua shop này, đi tiếp.");
             khiXong(m2);
             return Task.FromResult(new KetQuaQuanLySp([m1, m2], 3, false, "chưa mở app Shopee Upload", null));
         });
         var form = await rig.MoFormAsync(id);
+        var chayTienDo = new List<string>();
 
-        await rig.Vm.ChayQuanLySpAsync(id, ViecQuanLySp.Video);
+        await rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.Video, CancellationToken.None, chayTienDo.Add);
 
-        Assert.Equal("[Tự động] [a@mail.com] [2/3] Shop Hai: Đang gắn video: SP 5/100", Assert.Single(log, d => d.Contains("Đang gắn video: SP 5/100")));   // tiến độ
-        Assert.Contains("[Tự động] [a@mail.com] Shop Một: xong — Gắn video xong: gắn 5", log);                                                             // kết quả từng shop
-        Assert.Contains(log, d => d.StartsWith("[Tự động] [a@mail.com] Shop Hai: LỖI — Chưa mở app Shopee Upload", StringComparison.Ordinal));
-        Assert.Contains(log, d => d.Contains("Gắn video xong 1/3 shop, lỗi 1: Shop Hai") && d.Contains("DỪNG SỚM"));                                       // tổng kết
-        Assert.All(log, d => Assert.StartsWith(XemLaneHost.TienToLogTuDong, d));
+        string[] dong;
+        lock (log) { dong = log.ToArray(); }
+        Assert.All(dong, d =>
+        {
+            Assert.StartsWith(XemLaneHost.TienToLogTuDong + " ", d);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(d, @"\[Tự động( Product Man)?\]"));         // MỘT tiền tố
+            Assert.DoesNotContain("[Cửa sổ xem]", d);
+        });
+        Assert.Single(dong, d => d.Contains("Shop Một: mở Chi tiết"));                                                       // bắt đầu shop
+        Assert.Single(dong, d => d.Contains("Shop Hai: mở Chi tiết"));
+        Assert.Single(dong, d => d.Contains("Nghỉ ~60s"));
+        Assert.Single(dong, d => d.Contains("Shop Một: xong — Gắn video xong: gắn 5"));                                       // kết quả: đúng MỘT dòng (host)
+        Assert.Single(dong, d => d.Contains("Shop Hai: LỖI — Chưa mở app Shopee Upload"));
+        Assert.Single(dong, d => d.Contains("Gắn video xong 1/3 shop, lỗi 1: Shop Hai") && d.Contains("DỪNG SỚM"));            // tổng kết một dòng
+        Assert.Single(dong, d => d.Contains("mở list shop trên hồ sơ riêng"));                                               // mở lượt một dòng
+        Assert.DoesNotContain(dong, d => d.Contains("SP 1/100") || d.Contains("SP 2/100"));                                  // nhịp tiến độ KHÔNG vào log
+        Assert.DoesNotContain(dong, d => d.Contains("đăng nhập Shopee") || d.Contains("bắt đầu.") || d.Contains("XONG —") || d.Contains("HỎNG —"));
+        Assert.Contains("[1/3] Shop Một: Đang gắn video: SP 2/100", chayTienDo);                                              // tiến độ sống vẫn tới dòng trạng thái ribbon
         Assert.StartsWith("Gắn video xong 1/3 shop, lỗi 1: Shop Hai", form.TrangThai);
-        Assert.Contains("DỪNG SỚM", form.TrangThai);
-        var nhat = Nhat(rig, "a@mail.com");                                                                                                       // tệp / nhật ký xem-lane GIỮ NGUYÊN định dạng cũ
+        var nhat = Nhat(rig, "a@mail.com");                                                                                   // tệp / nhật ký xem-lane GIỮ NGUYÊN: vẫn đủ chatter
         Assert.Contains("[Tự động Product Man] Shop Một: xong", nhat);
         Assert.Contains("[Tự động Product Man] Shop Hai: LỖI", nhat);
+        Assert.Contains("đăng nhập Shopee", nhat);
     }
 
     [Fact]
-    public async Task TienDoVaoLog_CungShopChiKhiChuDoiVaQuaNhip_ShopMoiGhiNgay()
-    {
-        using var rig = new Rig();
-        var id = rig.ThemTaiKhoan("a@mail.com");
-        rig.Vm.NhipLogTienDo = TimeSpan.FromHours(1);                  // không bao giờ qua nhịp trong test
-        var log = new List<string>();
-        rig.Vm.NhatKyTuDong += d => { lock (log) { log.Add(d); } };
-        rig.RotQuanLySp((phien, viec, khoa, tienDo, khiXong, ct) =>
-        {
-            tienDo(new TienDoQuanLySp(1, 2, "A", "SP 1/9"));
-            tienDo(new TienDoQuanLySp(1, 2, "A", "SP 2/9"));            // cùng shop, chưa qua nhịp ⇒ không ghi
-            tienDo(new TienDoQuanLySp(2, 2, "B", "SP 1/4"));            // shop mới ⇒ ghi ngay
-            return Task.FromResult(new KetQuaQuanLySp([], 2, false, null, null));
-        });
-        await rig.MoFormAsync(id);
-
-        await rig.Vm.ChayQuanLySpAsync(id, ViecQuanLySp.DongBo);
-
-        Assert.Single(log, d => d.Contains("SP 1/9"));
-        Assert.DoesNotContain(log, d => d.Contains("SP 2/9"));
-        Assert.Single(log, d => d.Contains("[2/2] B: SP 1/4"));
-    }
-
-    [Fact]
-    public void DinhDangLogTuDong_ViecTuDongMangTienToTuDong_DongKhacMangCuaSoXem_TaiKhoanSauTienTo()
+    public void DinhDangLogTuDong_MotTienToTuDong_TaiKhoanSauTienTo_VaLocDongPhien()
     {
         Assert.Equal("[Tự động] [a@m.com] Shop X: xong", XemLaneHost.DinhDangLogTuDong("a@m.com", "[Tự động Product Man] Shop X: xong"));
         Assert.Equal("[Tự động] [Tự xoá SP đang bán] lỗi: x", XemLaneHost.DinhDangLogTuDong(null, "[Tự xoá SP đang bán] lỗi: x"));
-        Assert.Equal("[Cửa sổ xem] [a@m.com] Đã đóng cửa sổ list shop.", XemLaneHost.DinhDangLogTuDong("a@m.com", "Đã đóng cửa sổ list shop."));
-        Assert.Equal("[Cửa sổ xem] [Mở shop 5] ok", XemLaneHost.DinhDangLogTuDong(null, "[Mở shop 5] ok"));
+        Assert.True(XemLaneHost.LaDongSuKienTuDong("[Tự động Product Man] a"));
+        Assert.True(XemLaneHost.LaDongSuKienTuDong("[Tự xoá SP đang bán] a"));
+        Assert.False(XemLaneHost.LaDongSuKienTuDong("[Cửa sổ xem] Đang đăng nhập"));
+        Assert.False(XemLaneHost.LaDongSuKienTuDong("Đã đóng cửa sổ list shop."));
+        foreach (var co in new[] { "[Quản lý SP — Đồng bộ SP 2/9] Shop A: mở Chi tiết...", "Nghỉ ~75s trước shop kế...", "[Quản lý SP — X 1/2] A: Shopee đang giới hạn tần suất — chờ 10 phút rồi thử lại (lần chờ 1/3).", "Quản lý SP lỗi: nổ" })
+            Assert.True(XemLaneHost.LaDongPhienDangGhi(co), co);
+        foreach (var khong in new[] { "[Quản lý SP — X] 3 shop — bắt đầu.", "[Quản lý SP — X 1/3] A: XONG — ok", "[Quản lý SP — X 1/3] A: HỎNG — nổ", "[Quản lý SP — X 1/3] A: xác minh shop trước khi xoá SP đang bán...", "Đang đăng nhập" })
+            Assert.False(XemLaneHost.LaDongPhienDangGhi(khong), khong);
     }
 
     [Fact]

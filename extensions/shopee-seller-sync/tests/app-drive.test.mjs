@@ -270,7 +270,7 @@ test("videoStart gửi lại khi đang lập kế hoạch ⇒ đã nhận (alrea
 
 // ───────────────────────────── nối dây trong content.js (VM) ─────────────────────────────
 
-const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7" }) => {
+const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7", fetchHook = null, cds = "cds-abc" }) => {
   const state = { sent: [], pushes: 0, posted: [], msgListeners: [], fetches: [], locks: 0 };
   const els = new Map();
   const mk = () => { const h = {}; return { style: {}, hidden: false, disabled: false, textContent: "", value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
@@ -280,6 +280,8 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
   const fetchImpl = async (url) => {
     const p = new URL(url).pathname;
     state.fetches.push(p);
+    const hook = fetchHook?.(p);
+    if (hook) return hook;
     if (p === "/api/selleraccount/shop_info/") return respond(ok({ shop_id: 7, name: "shop7" }));
     if (p.endsWith("/search_product_list")) return respond(ok({ products: [{ id: 1, name: "SP 1", parent_sku: "B1" }], page_info: { cursor: "", total: 1 } }));
     if (p.endsWith("/get_draft_product_list")) return respond(ok({ products: [], page_info: { total: 0 } }));
@@ -301,7 +303,7 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
           state.sent.push(msg.type);
           switch (msg.type) {
             case "SELLER_APP_MODE": return mode();
-            case "SELLER_SYNC_COOKIES": return { cds: "cds-abc", shopUserId: "5" };
+            case "SELLER_SYNC_COOKIES": return { cds, shopUserId: "5" };
             case "SELLER_LOCK_ACQUIRE": state.locks++; return { ok: true, token: "t1" };
             case "SELLER_LOCK_HEARTBEAT": case "SELLER_LOCK_RELEASE": return { ok: true };
             case "SELLER_SYNC_PUSH": state.pushes++; return { kind: "ok", response: { gone: 0, finalized: true } };
@@ -525,7 +527,7 @@ test("deleteDraftsStart: thiếu shopId / shopId KHÁC shop của tab (cnsc_shop
 });
 
 test("deleteDraftsStart: shop KHÔNG có bản nháp ⇒ nothing (không gọi confirmDelete) với chữ 'không có bản nháp'", async () => {
-  const t = dungDrive({ ops: { prepareDelete: async () => ({ ok: true, empty: true, text: "Shop A (shop_id 777) không có bản nháp nào để xoá." }) } });
+  const t = dungDrive({ ops: { prepareDelete: async () => ({ ok: true, empty: true, shopId: "777", text: "Shop A (shop_id 777) không có bản nháp nào để xoá." }) } });
   await hoi(t, "deleteDraftsStart"); await settle();
   assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"));
   const r = await hoi(t, "deleteDraftsStatus");
@@ -703,8 +705,95 @@ test("lệnh `shopId`: trả id (URL ưu tiên, thiếu thì shop_info) + nguồ
   assert.deepEqual([n.shopId, n.nguon, n.mismatch], [null, null, false]);
 });
 
-test("content.js nối ops.shopId vào Shopee shop_info của panel (core.readShopInfo + fetchJsonTimed), không viết đầu đọc mới", () => {
-  assert.match(CONTENT, /shopId: \(\) => \{[\s\S]{0,900}core\.readShopInfo\(fetchJsonTimed, cookies\?\.cds\)/);
+test("deleteDraftsStart: kế hoạch (shop_info lúc đọc nháp) thuộc shop KHÁC lệnh ⇒ cancelDelete + failed 'sai shop', KHÔNG confirmDelete; kết quả empty thiếu / lệch shopId cũng bị từ chối", async () => {
+  for (const [ten, prep] of [
+    ["summary shop khác", { ok: true, empty: false, summary: { planId: "dp-1", count: 42, shopName: "Shop B", shopId: "888" } }],
+    ["empty shop khác", { ok: true, empty: true, shopId: "888", text: "Shop B không có bản nháp" }],
+    ["empty thiếu shopId", { ok: true, empty: true, text: "Shop không có bản nháp" }],
+  ]) {
+    const t = dungDrive({ ops: { prepareDelete: async () => prep } });
+    await hoi(t, "deleteDraftsStart", { shopId: "777" }); await settle();
+    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"), ten);
+    assert.ok(t.calls.includes("cancelDelete"), ten);
+    const r = await hoi(t, "deleteDraftsStatus");
+    assert.deepEqual([r.done, r.success, r.reason?.includes("sai shop")], [true, false, true], ten);
+  }
+});
+
+test("tabShop KHÔNG nhớ kết quả: mỗi lần start đọc shop_info mới (shop đổi giữa hai lệnh ⇒ lệnh sau bị từ chối)", async () => {
+  let id = "777";
+  const t = dungDrive({ ops: { url: () => "https://banhang.shopee.vn/portal/product/list/live/all", shopId: async () => ({ id, error: null }) } });
+  assert.equal((await hoi(t, "shopId")).shopId, "777");
+  id = "778";
+  const r = await hoi(t, "deleteLiveStart", { shopId: "777" });
+  assert.deepEqual([r.ok, r.reason], [false, "shop-mismatch"]);
+  assert.match(r.detail, /778/);
+});
+
+test("lỗi shop_info: lệnh `shopId` trả error; start từ chối kèm detail chứa lỗi; mismatch nêu cả hai id", async () => {
+  const KHONG_CNSC = "https://banhang.shopee.vn/portal/product/list/live/all";
+  const t = dungDrive({ ops: { url: () => KHONG_CNSC, shopId: async () => ({ id: null, error: "HTTP 403" }) } });
+  const a = await hoi(t, "shopId");
+  assert.deepEqual([a.shopId, a.error, a.mismatch], [null, "HTTP 403", false]);
+  const r = await hoi(t, "deleteDraftsStart", { shopId: "777" });
+  assert.equal(r.reason, "shop-mismatch");
+  assert.match(r.detail, /không đọc được shop_info.*HTTP 403/);
+  const x = await hoi(dungDrive({ ops: { shopId: async () => ({ id: "778", error: null }) } }), "shopId");
+  assert.deepEqual([x.mismatch, x.urlShopId, x.infoShopId], [true, "777", "778"]);
+});
+
+// ── ops.shopId THẬT của content.js qua harness loadContent ──
+const FILE_XOA_LIVE = JSON.stringify({ source: "orders-app", quietAuto: true, deleteCheck: true, appDriveKey: KEY, deleteLive: true });
+
+test("content.js ops.shopId: URL KHÔNG có cnsc_shop_id ⇒ đọc shop_info (cds hợp lệ), gộp các lần gọi đang bay, KHÔNG nhớ kết quả (gọi lại đọc mới)", async () => {
+  const c = loadContent({ mode: modeFile(FILE_XOA_LIVE), search: "" });
+  await settle();
+  const dem = () => c.state.fetches.filter((p) => p === "/api/selleraccount/shop_info/").length;
+  const n0 = dem();
+  // lệnh shopId của app: URL không có id ⇒ lấy từ shop_info (mock trả 7)
+  await c.ban({ __ssApp: true, id: "a1", khoa: KEY, cmd: "shopId" });
+  const r1 = plain(c.state.posted.at(-1)?.m);
+  assert.deepEqual([r1.ok, r1.shopId, r1.nguon, r1.mismatch], [true, "7", "shop_info", false]);
+  const n1 = dem();
+  assert.equal(n1 - n0, 1);
+  // hai lệnh đồng thời ⇒ gộp thành MỘT lần đọc
+  const song = [c.ban({ __ssApp: true, id: "a2", khoa: KEY, cmd: "shopId" }), c.ban({ __ssApp: true, id: "a3", khoa: KEY, cmd: "shopId" })];
+  await Promise.all(song);
+  assert.equal(c.state.fetches.filter((p) => p === "/api/selleraccount/shop_info/").length - n1, 1, "gộp lượt đang bay");
+  // gọi tiếp sau khi xong ⇒ đọc mới (không nhớ)
+  const n2 = c.state.fetches.filter((p) => p === "/api/selleraccount/shop_info/").length;
+  await c.ban({ __ssApp: true, id: "a4", khoa: KEY, cmd: "shopId" });
+  assert.equal(c.state.fetches.filter((p) => p === "/api/selleraccount/shop_info/").length - n2, 1, "không nhớ kết quả");
+});
+
+test("content.js ops.shopId: lỗi shop_info ⇒ trả error (không nhớ, lần sau đọc lại và thành công); cds không phải chuỗi ⇒ KHÔNG gọi mạng; trang chọn shop ⇒ id null không gọi mạng", async () => {
+  let loi = true;
+  const c = loadContent({ mode: modeFile(FILE_XOA_LIVE), search: "", fetchHook: (p) => (p === "/api/selleraccount/shop_info/" && loi ? { ok: false, status: 403 } : null) });
+  await settle();
+  await c.ban({ __ssApp: true, id: "e1", khoa: KEY, cmd: "shopId" });
+  const e1 = plain(c.state.posted.at(-1)?.m);
+  assert.equal(e1.shopId, null);
+  assert.match(e1.error, /HTTP 403/);
+  loi = false;
+  await c.ban({ __ssApp: true, id: "e2", khoa: KEY, cmd: "shopId" });
+  assert.equal(plain(c.state.posted.at(-1)?.m).shopId, "7", "lỗi không bị nhớ vĩnh viễn");
+
+  const khongCds = loadContent({ mode: modeFile(FILE_XOA_LIVE), search: "", cds: null });
+  await settle();
+  await khongCds.ban({ __ssApp: true, id: "c1", khoa: KEY, cmd: "shopId" });
+  const k = plain(khongCds.state.posted.at(-1)?.m);
+  assert.equal(k.shopId, null);
+  assert.match(k.error, /SPC_CDS/);
+  assert.equal(khongCds.state.fetches.length, 0, "không gửi SPC_CDS=undefined");
+
+  const chon = loadContent({ mode: modeFile(FILE_XOA_LIVE), pathname: "/portal/shop", search: "" });
+  await settle();
+  await chon.ban({ __ssApp: true, id: "p1", khoa: KEY, cmd: "shopId" });
+  const p = plain(chon.state.posted.at(-1)?.m);
+  assert.deepEqual([p.shopId, p.error], [null, null]);
+  assert.equal(chon.state.fetches.length, 0);
+  await chon.ban({ __ssApp: true, id: "p2", khoa: KEY, cmd: "deleteLiveStart", shopId: "7" });
+  assert.deepEqual([plain(chon.state.posted.at(-1)?.m).ok, plain(chon.state.posted.at(-1)?.m).reason], [false, "shop-mismatch"]);
 });
 
 test("deleteLiveStart: shop KHÔNG có yêu cầu / không còn SP đang bán ⇒ nothing (không confirmDeleteLive)", async () => {

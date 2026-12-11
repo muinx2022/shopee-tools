@@ -418,7 +418,7 @@ public sealed partial class OrdersBridgeSession
             {
                 var tcs = _channel.ArmSellerApp(token);
                 tcsLuot = tcs;
-                // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với tab (ping) và app-drive.js đối chiếu lần nữa với cnsc_shop_id trước khi xoá (một lần / shop).
+                // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với shop của tab (ping / lệnh shopId: cnsc_shop_id trong URL, thiếu thì Shopee shop_info) và app-drive.js đối chiếu lần nữa (cả shop của kế hoạch) trước khi xoá (một lần / shop).
                 object lenh = shopIdDaXacMinh is null
                     ? new { action = "sellerApp", token, viec = viecGoi, khoa }
                     : new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };

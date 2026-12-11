@@ -96,6 +96,13 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Nhóm "Tự động" của tab Product Man (cho test / soi).</summary>
     internal AutoProductManRibbon? AutoRibbon => _autoRibbon;
 
+    /// <summary>Báo một câu của ribbon "Tự động" (lý do từ chối / lỗi): có Product Man (<paramref name="main"/>) ⇒ ghi vào ô log (tiền tố <c>[Tự động]</c>), KHÔNG hộp thoại; Product Man bị chặn / chưa khởi động (null) ⇒ <paramref name="hopThoai"/> để câu không biến mất.</summary>
+    internal static void BaoCauTuDong(Shopee.Upload.MainViewModel? main, string cau, Action<string> hopThoai)
+    {
+        if (main is not null) main.GhiLogTuDong("[Tự động] " + cau);
+        else hopThoai(cau);
+    }
+
     partial void OnSelectedTabChanged(RibbonTab? value)
     {
         // Mở tab Product Man ⇒ nạp lại danh sách tài khoản check đơn (có thể vừa thêm / đổi tài khoản đang chọn bên check đơn).
@@ -254,7 +261,7 @@ public sealed partial class ShellViewModel : ObservableObject
             (IAutoProductMan?)moCuaSoXem ?? DisabledMoShopClient.Instance,
             xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy,
             kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
-            thongBao: cau => ProductMan.Tab.Main?.GhiLogTuDong("[Tự động] " + cau),   // không còn hộp thoại: lý do từ chối / lỗi vào ô log Product Man (dòng trạng thái ribbon vẫn hiện)
+            thongBao: cau => BaoCauTuDong(ProductMan.Tab.Main, cau, c => Dialogs.Notify(c, "Tự động Product Man", DialogIcon.Warning)),   // vào ô log Product Man; Product Man chưa chạy (Main null) ⇒ hộp thoại như cũ
             veUi: viec => { var d = System.Windows.Application.Current?.Dispatcher; if (d is null || d.CheckAccess()) viec(); else d.BeginInvoke(viec); });
         // Trạng thái của làn Xem (đăng nhập / chờ mã / từng shop) hiện ở ô "Trạng thái" của nhóm "Tự động" (Product Man): host phát từ luồng bất kỳ ⇒ về UI thread.
         if (XemLane is { } xemLane)

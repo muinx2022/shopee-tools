@@ -195,15 +195,25 @@ export async function doSellerApp(cmd) {
       await ngu(HAN_SELLER_APP.nhipPingMs);
     }
     if (run.huy) return;
-    // Sau "Chi tiết" ở trang chọn shop URL của tab có thể KHÔNG còn cnsc_shop_id ⇒ ping (chỉ đọc URL, nhanh) không có shopId. Việc XOÁ khi đó hỏi lệnh `shopId` (Product Man đọc Shopee shop_info của tab, ≤30s nên dùng hạn
-    // motTinMs chứ không phải moiPingMs của ping). Chỉ lấy id khi tab KHÔNG xung đột (URL và shop_info lệch nhau ⇒ mismatch ⇒ giữ nguyên "không rõ" để lượt bị từ chối). Không trả lời ⇒ thử lại tối đa 3 lần.
+    // Sau "Chi tiết" ở trang chọn shop URL của tab có thể KHÔNG còn cnsc_shop_id ⇒ ping (chỉ đọc URL, nhanh) không có shopId. Việc XOÁ khi đó hỏi lệnh `shopId` (Product Man đọc Shopee shop_info của tab; lệnh CHẬM nên dùng hạn
+    // motTinMs = 20 giây của một lệnh, không phải moiPingMs của ping). Không trả lời ⇒ thử lại (tối đa 3 lần). shop_info LỖI ⇒ phân loại bằng phanLoaiLoi: 429 / captcha / đăng nhập dừng NGAY với loại đó (app áp luật nghỉ / dừng như mọi lỗi
+    // của shop), lỗi tạm khác thử lại trong 3 lần rồi báo kèm nguyên văn lỗi (chứa "HTTP 403" thì app tự suy "forbidden"). URL ≠ shop_info ⇒ sai shop, báo cả hai id.
     if (VIEC_XOA.has(viec) && shopYeuCau && !pong.shopId) {
+      let loiShopInfo = null;
       for (let lan = 0; lan < 3 && !run.huy; lan++) {
         const r = await guiLenh(tabId, khoa, "shopId", HAN_SELLER_APP.motTinMs);
-        if (r && r.ok === true) { if (r.mismatch !== true && r.shopId) pong = { ...pong, shopId: String(r.shopId) }; break; }
+        if (r && r.ok === true) {
+          if (r.mismatch === true) { await chot(false, `sai shop — không xoá (tab ở shop ${r.infoShopId || "không rõ"} theo shop_info, URL ${r.urlShopId || "không rõ"}, yêu cầu ${shopYeuCau}).`, "other"); return; }
+          if (r.shopId) { pong = { ...pong, shopId: String(r.shopId) }; loiShopInfo = null; break; }
+          if (!r.error) break;                                  // tab không ở shop nào (trang chọn shop): từ chối bên dưới
+          loiShopInfo = String(r.error);
+          const loai = phanLoaiLoi(loiShopInfo);
+          if (loai !== "other") { await chot(false, `không đọc được shop_info của tab: ${loiShopInfo}`, loai); return; }
+        }
         await ngu(HAN_SELLER_APP.nhipPingMs);
       }
       if (run.huy) return;
+      if (loiShopInfo) { await chot(false, `không đọc được shop_info của tab: ${loiShopInfo}`, "other"); return; }
     }
     // XOÁ BẢN NHÁP là việc không hoàn tác: BẮT BUỘC có shopId đã xác minh phía app VÀ tab báo đúng shop đó (không "im lặng cho qua" khi tab không báo shop).
     if (VIEC_XOA.has(viec) && (!shopYeuCau || !pong.shopId || String(pong.shopId) !== shopYeuCau)) {
@@ -231,7 +241,7 @@ export async function doSellerApp(cmd) {
     if (batDau.ok !== true) {
       // "busy" ở lần gửi THỨ HAI trở đi (lần trước không nhận được câu trả lời — start của chính mình đã chạy) ⇒ coi như đã bắt đầu; ngoài ra là lỗi thật.
       if (!(batDau.reason === "busy" && soLanGuiStart > 1)) {
-        const ly = String(batDau.reason ?? batDau.error ?? "không bắt đầu được");
+        const ly = String(batDau.detail ?? batDau.reason ?? batDau.error ?? "không bắt đầu được");
         await chot(false, batDau.reason === "busy" ? "Product Man đang bận một lượt khác trong tab này." : ly, batDau.loai || phanLoaiLoi(ly));
         return;
       }

@@ -27,7 +27,7 @@
   };
   const NO_SHOP_HINT = "Chọn một shop trong danh sách để thao tác.";
   /** URL hiện tại của tab (bản giả trong test có thể chỉ có origin + pathname). */
-  let tabShopCache = null;   // { href, id, at, bay } — ops.shopId của cổng app-drive
+  let tabShopBay = null;   // { href, p, the } — lượt đọc shop_info ĐANG BAY của ops.shopId (cổng app-drive); không nhớ kết quả
   const currentUrl = () => { const l = globalThis.location; return l?.href ?? (l?.origin && l?.pathname ? l.origin + l.pathname : ""); };
   let busy = false;
   let lastText = "";
@@ -275,7 +275,7 @@
         const text = `Shop ${r.plan.shopName ?? ""} (shop_id ${r.plan.shopId}) không có bản nháp nào để xoá` +
           (r.plan.excludedLive.length ? ` (${r.plan.excludedLive.length} id trùng SP đang hoạt động đã bị loại).` : ".");
         render(text);
-        return { ok: true, empty: true, text };
+        return { ok: true, empty: true, text, shopId: r.plan.shopId };
       }
       pending = { kind: "delete", plan: r.plan, at: Date.now() };
       const summary = summaryOf(r.plan);
@@ -1803,26 +1803,28 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     },
     ops: {
       url: currentUrl,
-      // shop_id từ Shopee shop_info của tab (khi URL không còn cnsc_shop_id): CHÍNH đầu đọc của panel (core.readShopInfo + fetchJsonTimed ≤30s). Gộp lượt đang bay + nhớ 30 giây theo URL; lỗi ⇒ null (không nhớ).
+      // Shop của tab theo Shopee shop_info (khi URL không còn cnsc_shop_id): CHÍNH đầu đọc của panel (core.readShopInfo + fetchJsonTimed ≤30s). Trả {id, error}; trang chọn shop ⇒ {id:null} (không có shop để nhận).
+      // Chỉ GỘP các lần gọi đang bay cùng URL — KHÔNG nhớ kết quả (mỗi lượt xoá đọc mới), lỗi / ném đồng bộ cũng gỡ khỏi "đang bay".
       shopId: () => {
         const href = currentUrl();
-        const nho = tabShopCache;
-        if (nho?.href === href && nho.id && Date.now() - nho.at < 30_000) return Promise.resolve(nho.id);
-        if (nho?.href === href && nho.bay) return nho.bay;
-        const bay = (async () => {
+        if (dangOTrangChonShop(href)) return Promise.resolve({ id: null, error: null });
+        if (tabShopBay?.href === href) return tabShopBay.p;
+        const the = {};
+        const p = (async () => {
           try {
             const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
-            const shop = await core.readShopInfo(fetchJsonTimed, cookies?.cds);
-            const id = String(shop.shopId);
-            tabShopCache = { href, id, at: Date.now(), bay: null };
-            return id;
-          } catch (_) {
-            if (tabShopCache?.bay === bay) tabShopCache = null;
-            return null;
+            const cds = cookies?.cds;
+            if (typeof cds !== "string" || !cds) return { id: null, error: "không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại" };
+            const shop = await core.readShopInfo(fetchJsonTimed, cds);
+            return { id: String(shop.shopId), error: null };
+          } catch (e) {
+            return { id: null, error: e?.message || String(e) };
+          } finally {
+            if (tabShopBay?.the === the) tabShopBay = null;
           }
         })();
-        tabShopCache = { href, id: null, at: 0, bay };
-        return bay;
+        tabShopBay = { href, p, the };   // IIFE luôn await ít nhất một lần ⇒ `finally` chạy SAU dòng này
+        return p;
       },
       text: () => lastText,
       run: () => run(),

@@ -61,9 +61,10 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         DongBoCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.Sync), CoTheBam);
         GanVideoCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.Video), CoTheBam);
         XoaNhapCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.DeleteDrafts), CoTheBam);
-        DungCommand = new RelayCommand(Dung, () => DangChay);
+        DungCommand = new RelayCommand(Dung, () => DangChay || XoaTuDongDangChay);   // Dừng cả lượt TỰ XOÁ do host tự chạy (nhịp nền / sau khi tạo yêu cầu) — không còn cửa sổ có nút Dừng riêng
         DongListShopCommand = new RelayCommand(() => _auto.CloseListShop(), CoTheDongListShop);
         _auto.CuaSoListShopDoi += KhiCuaSoListShopDoi;
+        _auto.AutoDeleteLiveStatusChanged += _ => _veUi(NotifyCanExecute);   // lượt tự xoá bắt đầu / kết thúc ⇒ làm mới nút Dừng (UI thread)
 
         TrangThaiItem = new RibbonTextItem("Trạng thái", "Trạng thái của cửa sổ list shop (mở list shop / đăng nhập / từng shop)");
 
@@ -202,7 +203,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         {
             var r = await chay(cts.Token);
             TrangThai = r.Message;
-            if (!r.Started && r.Message.Length > 0) _thongBao(r.Message);
+            // Từ chối (r.Started = false): host đã ghi dòng vào log Product Man — ribbon chỉ đặt dòng trạng thái, KHÔNG báo lần hai.
         }
         catch (OperationCanceledException)
         {
@@ -220,7 +221,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         }
     }
 
-    /// <summary>Nút Dừng: huỷ lượt (việc tự động chạy qua token; mở list shop thì đóng cửa sổ xem — cả hai đều đi qua "Đóng list shop" của module check đơn).</summary>
+    /// <summary>Nút Dừng: huỷ lượt của ribbon (qua token) VÀ gọi "Đóng list shop" của module check đơn — chính đường Dừng host dùng cho lượt tự xoá SP đang bán (ghi dấu "người dùng Dừng" theo yêu cầu; "Chạy lại tự xoá" ở Product Man bỏ dấu).</summary>
     private void Dung()
     {
         try { _cts?.Cancel(); } catch { /* bỏ qua */ }

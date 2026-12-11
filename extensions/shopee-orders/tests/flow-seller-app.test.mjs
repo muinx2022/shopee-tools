@@ -498,6 +498,32 @@ test("xoá (deleteDrafts + deleteLive): ping KHÔNG có shopId (URL không còn 
   }
 });
 
+test("xoá: shop_info lỗi ⇒ phân loại bằng bộ phân loại sẵn có (429 ⇒ rate-limit, đăng nhập ⇒ login dừng NGAY; HTTP 403 ⇒ thử lại 3 lần rồi báo nguyên văn); lỗi tạm rồi thành công ⇒ chạy tiếp; mismatch nêu cả hai id", async () => {
+  const kich = (traShop) => (cmd) => (cmd === "ping" ? { ok: true, shopId: null } : cmd === "shopId" ? traShop() : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "x" });
+  const loi = (error) => ({ ok: true, shopId: null, nguon: null, mismatch: false, error });
+  for (const [ten, error, loai, soLan] of [["429", "Shopee đang giới hạn tần suất (429)", "rate-limit", 1], ["đăng nhập", "không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại", "login", 1], ["403", "HTTP 403", "other", 3]]) {
+    datLai();
+    const l = lapTrang(kich(() => loi(error)));
+    await sa.doSellerApp({ token: "r" + ten, viec: "deleteLive", khoa: KHOA, shopId: "777" });
+    assert.ok(!l.log.some((x) => x.cmd === "deleteLiveStart"), ten);
+    assert.equal(l.log.filter((x) => x.cmd === "shopId").length, soLan, ten);
+    const kq = ketQua().at(-1).data;
+    assert.deepEqual([kq.ok, kq.loai], [false, loai], ten);
+    assert.ok(kq.tomTat.includes(error), ten);
+  }
+  datLai();
+  let lan = 0;
+  const l2 = lapTrang(kich(() => (++lan < 2 ? loi("HTTP 500") : { ok: true, shopId: "777", nguon: "shop_info", mismatch: false, error: null })));
+  await sa.doSellerApp({ token: "tam", viec: "deleteLive", khoa: KHOA, shopId: "777" });
+  assert.ok(l2.log.some((x) => x.cmd === "deleteLiveStart"), "lỗi tạm thử lại rồi chạy");
+  datLai();
+  const l3 = lapTrang(kich(() => ({ ok: true, shopId: null, nguon: "xung-dot", mismatch: true, urlShopId: "777", infoShopId: "778", error: null })));
+  await sa.doSellerApp({ token: "lech", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
+  assert.ok(!l3.log.some((x) => x.cmd === "deleteDraftsStart"));
+  const t = ketQua().at(-1).data.tomTat;
+  assert.ok(t.includes("778") && t.includes("777") && t.includes("shop_info") && t.includes("URL"), t);
+});
+
 test("ping CÓ shopId (URL) ⇒ KHÔNG hỏi lệnh `shopId` (không thêm vòng chậm); việc không phải xoá không bao giờ hỏi", async () => {
   datLai();
   const l = lapTrang((cmd) => (cmd === "ping" ? { ok: true, shopId: "777" } : cmd === "deleteLiveStart" ? { ok: true, started: true } : { ok: true, running: false, done: true, success: true, nothing: true, text: "x" }));

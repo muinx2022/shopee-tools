@@ -34,8 +34,14 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
     public async Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (DangChayTuDong) return new AutoRunResult(false, "Đang chạy một việc tự động — đợi xong hoặc bấm Dừng.");
+        if (DangChayTuDong)
+        {
+            const string cauBan = "Đang chạy một việc tự động — đợi xong hoặc bấm Dừng.";
+            Log(null, "[Tự động Product Man] Mở list shop: " + cauBan);
+            return new AutoRunResult(false, cauBan);
+        }
         var (daMo, cau) = await MoListShopChoTuDongAsync(accountId);   // kết cục THẬT của khung xem (DangBan / huỷ / lỗi ⇒ chưa mở)
+        if (!daMo) { Log(EmailCua(accountId), "[Tự động Product Man] Mở list shop: " + cau); }   // từ chối / lỗi vào log Product Man một lần (ribbon không báo lại)
         return new AutoRunResult(daMo, cau);
     }
 
@@ -48,7 +54,6 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
     }
 
     public void CloseListShop() => DongListShop();
-
 
     public bool CoCuaSoListShop => NganXemDangDung;
 

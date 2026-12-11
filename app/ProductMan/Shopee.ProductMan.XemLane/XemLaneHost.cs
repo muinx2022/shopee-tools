@@ -44,7 +44,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     /// <summary>Phát mỗi khi <see cref="TrangThai"/> đổi (luồng bất kỳ).</summary>
     public event Action<string>? TrangThaiDoi;
 
-    /// <summary>Phát mỗi dòng nhật ký của làn Xem (luồng bất kỳ). Cũng đổ vào log Product Man (<see cref="NhatKyTuDong"/>) + <see cref="Trace"/>.</summary>
+    /// <summary>Phát mỗi dòng nhật ký của làn Xem (luồng bất kỳ). Tệp nhật ký + <see cref="Trace"/> nhận đủ; log Product Man (<see cref="NhatKyTuDong"/>) chỉ nhận sự kiện đã chọn.</summary>
     public event Action<string>? NhatKyMoi;
 
     /// <summary>Phát khi cửa sổ xem mở / đóng / đang mở dở (để UI làm mới nút).</summary>
@@ -56,13 +56,13 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         try { TrangThaiDoi?.Invoke(cau); } catch { /* người nghe hỏng không được làm vỡ khung */ }
     }
 
-    private void Log(string? taiKhoan, string cau)
+    private void Log(string? taiKhoan, string cau, bool vaoLogProductMan = true)
     {
         var dong = string.IsNullOrWhiteSpace(taiKhoan) ? cau : $"[{taiKhoan}] {cau}";
         if (!string.IsNullOrWhiteSpace(taiKhoan)) { _emailLogGanNhat = taiKhoan!; }
         Trace.WriteLine("[XemLane] " + dong);
         _tepNhatKy.Ghi(string.IsNullOrWhiteSpace(taiKhoan) ? _emailLogGanNhat : taiKhoan, cau);
-        PhatNhatKyTuDong(taiKhoan, cau);
+        if (vaoLogProductMan && LaDongSuKienTuDong(cau)) { PhatNhatKyTuDong(taiKhoan, cau); }
         try { NhatKyMoi?.Invoke(dong); } catch { /* người nghe hỏng không được làm vỡ khung */ }
     }
 
@@ -395,7 +395,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         var phien = new OrdersBridgeSession(userDataDir,
             m =>
             {
-                Log(email, "[Cửa sổ xem] " + m);
+                Log(email, "[Cửa sổ xem] " + m);   // tệp nhật ký + Trace: đủ mọi dòng
+                PhatDongPhien(email, m);           // log Product Man: chỉ sự kiện đã chọn (bắt đầu shop, nghỉ / chờ, lỗi cả lượt…)
                 // Đăng nhập / mã OTP / captcha có thể kéo dài vài phút: dòng mới nhất hiện ở trạng thái (ribbon Product Man) — chỉ khi lượt còn chạy, kẻo đè câu kết cục.
                 if (_xemDangMo) { DatTrangThai("[Cửa sổ xem] " + m); }
             }, _svc.InvoiceDir, province,

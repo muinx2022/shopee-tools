@@ -4,12 +4,12 @@ Làn **Xem** (cửa sổ list shop, cổng cầu nối 47822) thuộc **Product 
 
 ## Gồm gì
 
-- `XemLaneHost` (một thể hiện cho cả app, dựng ở `ShellViewModel`): "Mở list shop", "Mở shop" / "Mở shop để xoá", Tự động Đồng bộ / Gắn video / Xoá bản nháp, cửa sổ tiến độ. Cài `IMoCuaSoXem` + `IAutoProductMan`
+- `XemLaneHost` (một thể hiện cho cả app, dựng ở `ShellViewModel`): "Mở list shop", "Mở shop" / "Mở shop để xoá", Tự động Đồng bộ / Gắn video / Xoá bản nháp / Xoá SP đang bán (không còn cửa sổ tiến độ: log vào ô log Product Man). Cài `IMoCuaSoXem` + `IAutoProductMan`
   (hợp đồng ở `Shopee.ProductMan/Services/MoShopContracts.cs`, qua `InProcessMoCuaSoXem`), `IMoShopXuLy` (giao thức "Mở shop") và `ICuaSoXemGuard` (Core).
 - `IXemLaneServices`: mọi thứ host cần từ check đơn (DB/thư mục, tài khoản, và ba callback `OnShopListRead` / `OnProductCount` / `OnShopVerified`, `LayCauHinhHub`). Cài ở `Shopee.App/Infrastructure/XemLaneServices.cs` trên `AppServices` của Orders.
   Project này ref `XuLyDonShopee.Core` + `Shopee.ProductMan`, KHÔNG ref `XuLyDonShopee.App`.
 - `LuotTuDong`: trạng thái không giao diện của lượt tự động (hết cửa sổ tiến độ 11/12/2026). Log đi qua `XemLaneHost.NhatKyTuDong` (`XemLaneHost.NhatKyTuDong.cs`) vào ô log Product Man.
-- Nhật ký làn Xem đi vào Trace + `NhatKyMoi` + progress VM + file bền theo ngày `<Workspace>\logs\xem-lane-yyyy-MM-dd.log` (`XemLaneFileLog`, qua `IXemLaneServices.ThuMucNhatKy`), KHÔNG vào ActivityLog của check đơn. `TrangThaiDoi` hiện ở ô "Trạng thái" của nhóm Tự động (ribbon).
+- Nhật ký làn Xem đi vào Trace + `NhatKyMoi` + file bền theo ngày `<Workspace>\logs\xem-lane-yyyy-MM-dd.log` (`XemLaneFileLog`, qua `IXemLaneServices.ThuMucNhatKy`), KHÔNG vào ActivityLog của check đơn. Log Product Man (`NhatKyTuDong`) chỉ nhận SỰ KIỆN đã chọn (mở lượt, bắt đầu / kết quả từng shop, nghỉ / chờ 429 / thử lại, lỗi / từ chối, tổng kết, trạng thái tự xoá), mỗi sự kiện một dòng, một tiền tố `[Tự động]`; nhịp tiến độ chỉ ở dòng trạng thái ribbon. `TrangThaiDoi` hiện ở ô "Trạng thái" của nhóm Tự động (ribbon).
 
 ## Luật GIỮ NGUYÊN (đừng đổi — mất là mất cookie / kẹt)
 

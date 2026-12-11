@@ -172,6 +172,34 @@ public class XemLaneXoaLiveTests
     }
 
     [Fact]
+    public async Task NutDungCuaRibbon_CloseListShop_DungLuotTuXoaDoHostTuChay_GhiCungDauDungTheoYeuCau()
+    {
+        // Ribbon không còn cửa sổ tiến độ: nút Dừng của ribbon gọi IAutoProductMan.CloseListShop() — PHẢI là đường Dừng cũ (dấu "người dùng Dừng" bền theo yêu cầu).
+        using var rig = new Rig();
+        rig.TaiKhoanCoShop("a@mail.com", "shop.mot", "5");
+        var batDau = new TaskCompletionSource();
+        rig.Host.ThanXoaSpDangBan = async (phien, login, khoa, tienDo, khiXong, khiXacMinh, mucTieu, ct) =>
+        {
+            phien.Process = rig.R.TaoCuaSo().TienTrinh;
+            batDau.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return null!;
+        };
+        rig.Host.RequestAutoDeleteLive([Muc(5)], false);                    // lượt do HOST tự chạy (nhịp nền), ribbon không có lượt nào
+        await batDau.Task;
+        Assert.True(rig.Host.DangXoaSpTuDong);
+
+        ((IAutoProductMan)rig.Host).CloseListShop();                        // nút Dừng của ribbon
+        await XemRig.ChoAsync(() => !rig.Host.DangXoaSpTuDong);
+
+        Assert.True(rig.Host.TrangThaiYeuCauXoa(-5)!.NguoiDungDung);
+        rig.Gio += TimeSpan.FromMinutes(10);
+        var nen = rig.Host.RequestAutoDeleteLive([Muc(5)], false);
+        Assert.Equal(AutoDeleteLiveState.Nothing, nen.State);
+        Assert.True(nen.Blocked);
+    }
+
+    [Fact]
     public async Task HaiShopCungTaiKhoan_MotLuot_BangMucTieuChuaCaHai_ShopKhacTaiKhoanChayLuotSau()
     {
         using var rig = new Rig();

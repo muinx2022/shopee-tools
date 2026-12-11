@@ -132,7 +132,7 @@ public sealed partial class XemLaneHost
     private long? _quanLySpAccountId;
 
     /// <summary>
-    /// Huỷ lượt Quản lý SP (nếu có; <paramref name="accountId"/> khác null ⇒ chỉ khi nó là của tài khoản đó). Mọi đường Dừng của Product Man (nút Dừng của form, "Đóng list shop", thoát app, guard hồ sơ) gọi vào đây (check đơn KHÔNG còn gọi):
+    /// Huỷ lượt Quản lý SP (nếu có; <paramref name="accountId"/> khác null ⇒ chỉ khi nó là của tài khoản đó). Mọi đường Dừng của Product Man (nút Dừng của ribbon, "Đóng list shop", thoát app, guard hồ sơ) gọi vào đây (check đơn KHÔNG còn gọi):
     /// riêng <see cref="DongCuaSoHoSoXem"/> không đủ vì lượt còn đang CHỜ lượt xem cũ thoát thì chưa có token / cửa sổ nào để huỷ.
     /// </summary>
     internal void HuyQuanLySp(long? accountId = null)
@@ -174,9 +174,8 @@ public sealed partial class XemLaneHost
         var email = acc.Email;
         var ten = viec.TenViec();
         vm.BatDau(viec);
-        lock (_khoaLogTienDo) { _tienDoLogCuoi = string.Empty; _shopLogCuoi = -1; _lucLogTienDo = 0; }
         _viecDangChay = viec;
-        Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.");
+        Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.", vaoLogProductMan: false);   // dòng mở lượt vào log Product Man là cauBatDau bên dưới (một lần)
 
         string? cauCuoi = null;
         var moChoXoaNhap = false;       // đã gọi khung xem cho lượt Xoá bản nháp / Xoá SP đang bán (cửa sổ sinh ra mang cờ xoá ⇒ phải đóng khi xong)
@@ -222,9 +221,8 @@ public sealed partial class XemLaneHost
                         p =>
                         {
                             vm.CapNhatTienDo(p);
-                            GhiTienDoVaoLog(email, p);
                             try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
-                            if (viec == ViecQuanLySp.XoaSpDangBan) { _xoaLiveDaCoTienDo = true; BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false); }
+                            if (viec == ViecQuanLySp.XoaSpDangBan) { _xoaLiveDaCoTienDo = true; BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false, vaoLog: false); }   // nhịp tiến độ: chỉ dòng trạng thái, không vào log
                         };
                     Action<KetQuaQuanLySpMotShop> baoShop =
                         mot =>

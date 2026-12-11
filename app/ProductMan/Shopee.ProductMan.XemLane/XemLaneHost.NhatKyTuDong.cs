@@ -1,64 +1,67 @@
 using System;
-using XuLyDonShopee.Core.Services;
+using System.Text.RegularExpressions;
 
 namespace Shopee.ProductMan.XemLane;
 
 /// <summary>
-/// <b>Log của "Tự động Product Man"</b>: từ 11/12/2026 không còn cửa sổ tiến độ — mọi dòng nhật ký của làn Xem (đóng / mở list shop, tiến độ từng shop, KẾT QUẢ từng shop, tổng kết lượt, lỗi, lượt tự xoá SP)
-/// được phát qua <see cref="NhatKyTuDong"/> để ô log của Product Man (<c>MainViewModel.LogText</c>) hiện. Tệp nhật ký xem-lane (<c>XemLaneFileLog</c>) vẫn ghi y như cũ trong <see cref="Log"/>.
+/// <b>Log của "Tự động Product Man"</b>: từ 11/12/2026 không còn cửa sổ tiến độ — các SỰ KIỆN của việc tự động được phát qua <see cref="NhatKyTuDong"/> để ô log của Product Man (<c>MainViewModel.LogText</c>) hiện.
+/// Chỉ phát: bắt đầu lượt, bắt đầu từng shop ("mở Chi tiết"), KẾT QUẢ từng shop, các lần nghỉ / chờ 429 / thử lại, lỗi / từ chối, tổng kết lượt, dòng trạng thái của lượt tự xoá SP đang bán.
+/// KHÔNG phát: nhịp tiến độ (câu tiến độ sống chỉ ở dòng trạng thái ribbon), nhật ký thô của phiên cầu nối (đăng nhập, từng bước extension…) — những thứ đó vẫn vào tệp nhật ký xem-lane (<c>XemLaneFileLog</c>) như cũ.
+/// Mỗi sự kiện CHỈ MỘT dòng: dòng giống hệt dòng vừa phát (sau khi bỏ tiền tố / tài khoản) bị bỏ.
 /// </summary>
 public sealed partial class XemLaneHost
 {
     /// <summary>Tiền tố mọi dòng của việc tự động trong log Product Man.</summary>
     internal const string TienToLogTuDong = "[Tự động]";
 
-    /// <summary>Tiền tố dòng của làn Xem KHÔNG thuộc việc tự động (Mở shop, đóng cửa sổ list shop…) trong log Product Man.</summary>
-    internal const string TienToLogXem = "[Cửa sổ xem]";
+    private const string TienToCu = "[Tự động Product Man]";
+    private const string TienToTuXoa = "[Tự xoá SP đang bán]";
 
     /// <summary>Một dòng log đã định dạng cho log Product Man (luồng bất kỳ — người nghe tự chuyển về UI thread, nên gom lô).</summary>
     public event Action<string>? NhatKyTuDong;
 
-    /// <summary>Nhịp tối thiểu giữa hai dòng TIẾN ĐỘ cùng một shop (chữ tiến độ của extension đổi theo từng SP — không đẩy hết vào log). Test đặt 0.</summary>
-    internal TimeSpan NhipLogTienDo { get; set; } = TimeSpan.FromSeconds(5);
+    private readonly object _khoaLogPm = new();
+    private string _thanLogPmCuoi = string.Empty;
 
-    private readonly object _khoaLogTienDo = new();
-    private string _tienDoLogCuoi = string.Empty;
-    private int _shopLogCuoi = -1;
-    private long _lucLogTienDo;
-
-    /// <summary>PURE — dòng log Product Man từ một dòng nhật ký xem-lane: dòng của việc tự động / tự xoá mang <c>[Tự động]</c>, còn lại mang <c>[Cửa sổ xem]</c>; tên tài khoản (nếu có) ngay sau tiền tố.</summary>
+    /// <summary>PURE — dòng log Product Man: <c>[Tự động] [tài khoản] nội dung</c> (tiền tố cũ <c>[Tự động Product Man]</c> được thay bằng MỘT tiền tố <c>[Tự động]</c>).</summary>
     internal static string DinhDangLogTuDong(string? taiKhoan, string cau)
     {
-        const string cu = "[Tự động Product Man]";
-        var thuocTuDong = cau.StartsWith(cu, StringComparison.Ordinal) || cau.StartsWith("[Tự xoá SP đang bán]", StringComparison.Ordinal);
-        var than = cau.StartsWith(cu, StringComparison.Ordinal) ? cau[cu.Length..].TrimStart() : cau;
+        var than = cau.StartsWith(TienToCu, StringComparison.Ordinal) ? cau[TienToCu.Length..].TrimStart() : cau;
         var tk = string.IsNullOrWhiteSpace(taiKhoan) ? string.Empty : $"[{taiKhoan}] ";
-        return $"{(thuocTuDong ? TienToLogTuDong : TienToLogXem)} {tk}{than}";
+        return $"{TienToLogTuDong} {tk}{than}";
     }
 
+    /// <summary>PURE — dòng nhật ký xem-lane do HOST viết cho việc tự động / tự xoá (mang tiền tố riêng) ⇒ là sự kiện đã chọn lọc, được phát.</summary>
+    internal static bool LaDongSuKienTuDong(string cau)
+        => cau.StartsWith(TienToCu, StringComparison.Ordinal) || cau.StartsWith(TienToTuXoa, StringComparison.Ordinal);
+
+    private static readonly Regex MauDongPhienDangGhi = new(
+        @": mở Chi tiết\.\.\.$|^Nghỉ ~|\(lần chờ \d+/\d+\)|chờ \d+ phút rồi thử lại|^Quản lý SP lỗi:|^Quản lý SP: hết thời gian|đã dừng — chờ extension|extension báo lượt xoá đã kết thúc|hết hạn chờ — đóng cửa sổ|không gửi được lệnh huỷ|không xác minh chắc được shop",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// PURE — dòng của PHIÊN cầu nối (Quản lý SP) nào đáng vào log Product Man: bắt đầu shop, nghỉ / chờ nguội / thử lại, lỗi cả lượt, chờ extension báo xoá xong, cảnh báo xác minh.
+    /// Loại: "XONG — / HỎNG —" của từng shop (kết quả đã phát từ <c>baoShop</c>), "bắt đầu" (host đã phát dòng mở lượt), "xác minh shop trước khi xoá…", chatter đăng nhập / extension.
+    /// </summary>
+    internal static bool LaDongPhienDangGhi(string m) => MauDongPhienDangGhi.IsMatch(m);
+
+    /// <summary>Phát một dòng vào log Product Man (đã lọc, chống trùng liên tiếp). Không ném.</summary>
     private void PhatNhatKyTuDong(string? taiKhoan, string cau)
     {
         var h = NhatKyTuDong;
         if (h is null) { return; }
+        var than = cau.StartsWith(TienToCu, StringComparison.Ordinal) ? cau[TienToCu.Length..].Trim() : cau.Trim();
+        lock (_khoaLogPm)
+        {
+            if (than == _thanLogPmCuoi) { return; }
+            _thanLogPmCuoi = than;
+        }
         try { h(DinhDangLogTuDong(taiKhoan, cau)); } catch { /* người nghe hỏng không được làm vỡ khung */ }
     }
 
-    /// <summary>
-    /// Ghi một dòng TIẾN ĐỘ vào log Product Man: shop mới ⇒ ghi ngay; cùng shop thì chỉ khi chữ đổi VÀ đã qua <see cref="NhipLogTienDo"/> kể từ dòng tiến độ trước.
-    /// Kết quả từng shop + tổng kết đã ghi riêng qua <see cref="Log"/> (không qua nhịp này).
-    /// </summary>
-    private void GhiTienDoVaoLog(string email, TienDoQuanLySp p)
+    /// <summary>Dòng từ phiên cầu nối: chỉ phát khi <see cref="LaDongPhienDangGhi"/>.</summary>
+    private void PhatDongPhien(string? taiKhoan, string m)
     {
-        var chu = ChuTienDoTuDong(p);
-        lock (_khoaLogTienDo)
-        {
-            var bay = Environment.TickCount64;
-            var shopMoi = p.ShopSo != _shopLogCuoi;
-            if (!shopMoi && (chu == _tienDoLogCuoi || bay - _lucLogTienDo < (long)NhipLogTienDo.TotalMilliseconds)) { return; }
-            _tienDoLogCuoi = chu;
-            _shopLogCuoi = p.ShopSo;
-            _lucLogTienDo = bay;
-        }
-        PhatNhatKyTuDong(email, "[Tự động Product Man] " + chu);
+        if (LaDongPhienDangGhi(m)) { PhatNhatKyTuDong(taiKhoan, m); }
     }
 }
