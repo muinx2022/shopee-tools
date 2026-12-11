@@ -1102,6 +1102,7 @@
     const done = spec.doneKey;
     const base = { ok: false, sentAny: false, postsIssued: 0, sentBatches: 0, sentIds: 0, totalBatches: 0, [done]: null, remainingIds: [], remainingTotal: null, failedIds: [] };
     let postsIssued = 0;
+    const noSettle = new Set();   // id Shopee NÊU là SP bị khoá: không cần chờ "Shopee cập nhật chậm" ở vòng settle cuối (các id khác — kể cả lô bị từ chối lạ — vẫn chờ như trước)
     const explicitFailed = new Set();   // id của lô Shopee TỪ CHỐI RÕ RÀNG (outcome.definite: HTTP 200 + code / error là số khác 0, hoặc 429 / 403): chắc chắn chưa xoá. 5xx, body không phải JSON, 200 thiếu code, lỗi mạng / hết hạn cầu nối, lô báo thành công: KHÔNG nằm ở đây (có thể đã xoá).
     let batches = [];
     let stopped = false;
@@ -1134,7 +1135,7 @@
         after = await (spec.reread ?? readDrafts)(deps);
         remainingIds = remainingOf(after);
         // Shopee có thể cập nhật danh sách chậm: còn id đã gửi vẫn hiện thì chờ rồi đọc lại (tối đa spec.settleTries lần) trước khi kết luận "chưa xoá".
-        for (let k = 0; k < (spec.settleTries ?? 0) && remainingIds.some((id) => !explicitFailed.has(id)) && after.shop.shopId === plan.shopId; k++) {   // id Shopee TỪ CHỐI rõ (kể cả SP bị khoá) không cần chờ: không có gì để Shopee "cập nhật chậm"
+        for (let k = 0; k < (spec.settleTries ?? 0) && remainingIds.some((id) => !noSettle.has(id)) && after.shop.shopId === plan.shopId; k++) {   // chỉ id SP bị khoá (Shopee nêu tên) khỏi chờ; còn lại chờ như mọi lô
           progress({ done: base.sentBatches, total: batches.length, stopping: stopped, text: `Còn ${remainingIds.length} ${noun} đã gửi ${spec.verb} vẫn hiện — chờ Shopee cập nhật rồi đọc lại (${k + 1}/${spec.settleTries})… Đừng đóng hay F5 tab này.` });
           await sleep(spec.settleMs ?? 3000);
           after = await (spec.reread ?? readDrafts)(deps);
@@ -1180,21 +1181,22 @@
     // chỉ là chốt dự phòng. Lô bổ sung đi qua ĐÚNG đầu vòng lặp như mọi lô (Dừng, hỏi lại Hub, giữ chỗ, shop_info) và chỉ gồm id đã nằm trong `allowed`. Lỗi đọc lại / đổi shop → dừng như lỗi lô.
     const handleLock = async (i, locks) => {
       lockRefusals++;
-      for (const l of locks) { lockedMap.set(l.id, l.msg); explicitFailed.add(l.id); }
+      for (const l of locks) { lockedMap.set(l.id, l.msg); explicitFailed.add(l.id); noSettle.add(l.id); }   // CHỈ id Shopee nêu tên mới chắc chắn "chưa xoá" ngay lúc này
       base.sentBatches++;
       base.sentIds += batches[i].length;
       const watch = batches[i].filter((id) => !lockedMap.has(id));
-      // Shopee từ chối CẢ lô ⇒ id không bị nêu mà còn hiện là CHƯA xoá (không phải "chưa kết luận"): đánh dấu ngay để Dừng / Hub huỷ ngay sau đây vẫn ra kết luận đúng. Bỏ dấu khi lô bổ sung của chúng báo xong.
-      for (const id of watch) explicitFailed.add(id);
-      if (lockRefusals > maxLock) { lockCapHit = true; return { stop: true }; }
-      if (watch.length === 0 || control.stopped) return {};   // không có gì để theo dõi / đã bấm Dừng: khỏi đọc lại thêm — kết luận xoá chỉ lấy từ lần đọc lại đầy đủ cuối lượt
+      // SP không bị nêu: Shopee thật vẫn XOÁ chúng dù lô bị từ chối (danh sách có thể trễ 1–2 lần đọc) ⇒ KHÔNG kết luận "chưa xoá" khi chưa đọc lại đủ.
+      if (watch.length === 0) { if (control.stopped) stopped = true; return lockRefusals > maxLock ? (lockCapHit = true, { stop: true }) : {}; }
+      if (control.stopped) { stopped = true; return {}; }   // đã bấm Dừng: khỏi đọc lại thêm — để kiểm cuối lượt (có vòng chờ) kết luận; lô cuối bị khoá lúc Dừng vẫn tính là Dừng
       let present;
+      let settled = true;   // vòng chờ chạy đủ (không bị Dừng cắt ngang) — chỉ khi đó "còn hiện" mới đủ để coi là Shopee chưa xoá
       try {
         progress({ done: i + 1, total: batches.length, stopping: false, text: `Shopee khoá ${locks.length} ${noun} ở lô ${i + 1} — đang đọc lại để biết SP còn lại có mất không… Đừng đóng hay F5 tab này.` });
         await control.wait(sleep, delay());
         let after = await (spec.reread ?? readDrafts)(deps);
         present = new Set(after.items.map((x) => x.id));
         for (let k = 0; k < (spec.settleTries ?? 0) && watch.some((id) => present.has(id)) && after.shop.shopId === plan.shopId; k++) {
+          if (control.stopped) { settled = false; break; }
           await sleep(spec.settleMs ?? 3000);
           after = await (spec.reread ?? readDrafts)(deps);
           present = new Set(after.items.map((x) => x.id));
@@ -1205,7 +1207,11 @@
       } catch (e) {
         return { failure: { i, reason: `Shopee khoá SP ở lô này nhưng không đọc lại được để xác nhận: ${e instanceof SyncError ? e.message : describeErr(e)}` } };
       }
+      if (control.stopped) stopped = true;
       const leftover = watch.filter((id) => present.has(id));
+      // Còn hiện SAU vòng chờ đủ = Shopee không xoá: đánh dấu (để gửi lại ở lô bổ sung; dấu bị bỏ ngay khi lô bổ sung ĐƯỢC GỬI — xem vòng lặp). Vòng chờ bị Dừng cắt thì không đánh dấu.
+      if (settled) for (const id of leftover) explicitFailed.add(id);
+      if (lockRefusals > maxLock) { lockCapHit = true; return { stop: true }; }
       if (leftover.length > 0) {
         batches.splice(i + 1, 0, leftover);
         base.totalBatches = batches.length;
@@ -1269,6 +1275,8 @@
         progress({ done: i, total: batches.length, stopping: false, text: `Đang ${spec.verb} lô ${i + 1}/${batches.length} (${batches[i].length} ${noun})… Đừng đóng hay F5 tab này.` });
         postsIssued++;
         for (const id of batches[i]) attempted.add(id);   // tính TRƯỚC khi chờ phản hồi
+        const daDanhDau = batches[i].filter((id) => explicitFailed.has(id));   // dấu "Shopee từ chối" của lần khoá trước (lô bổ sung): lô này được GỬI nên dấu hết nghĩa — lỗi mạng / 5xx để lại "chưa kết luận" như lô thường
+        for (const id of daDanhDau) explicitFailed.delete(id);
         let r;
         try {
           r = await postJson(url, spec.body(batches[i]));
@@ -1276,6 +1284,7 @@
           if (e instanceof GuardBlockedError) {   // bị chặn TRƯỚC khi gửi: không tính là đã gửi POST, id lô này không vào danh sách "đã gửi"
             postsIssued--;
             for (const id of batches[i]) attempted.delete(id);
+            for (const id of daDanhDau) explicitFailed.add(id);   // chưa gửi thật: trả lại dấu
             failure = { i, reason: e.message };
             break;
           }
@@ -1292,11 +1301,11 @@
             if (h.ret) return h.ret;
             if (h.failure) { failure = h.failure; break; }
             if (h.stop) break;
+            if (stopped) break;
             continue;
           }
         }
         if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: (r.status === 429 || r.status === 403) ? `${o.reason} [lệnh: ${apiPathOf(url)}]` : o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
-        for (const id of batches[i]) explicitFailed.delete(id);   // lô báo xong: dấu "Shopee từ chối" của lần khoá trước (lô bổ sung) hết nghĩa — kiểm bằng đọc lại như thường
         base.sentBatches++;
         base.sentIds += batches[i].length;
         if (o.failedIds.length > 0) base.failedIds.push(...o.failedIds);

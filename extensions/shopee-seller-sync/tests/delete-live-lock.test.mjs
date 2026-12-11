@@ -18,16 +18,16 @@ const lockMsg = (items) => `cant not delete item : lock: ${items.map(([id, msg])
 const lockResp = (items) => ({ status: 200, json: { code: 1000105005, message: lockMsg(items) } });
 
 /** Seller Centre + Hub giả: POST xoá thật sự đưa SP khỏi live, trừ `locked` (Set). behaviour(n, body, state) → phản hồi ghi đè (nếu trả null thì chạy mặc định). */
-const world = ({ live, hubItems, locked = new Set(), behaviour = null, cancelAfterPosts = null, claimFailAfterPosts = null }) => {
-  const state = { live: [...live], posts: [], shopInfo: 0, current: 0, claims: 0, shopId: 7, liveReads: 0 };
+const world = ({ live, hubItems, locked = new Set(), behaviour = null, cancelAfterPosts = null, claimFailAfterPosts = null, lagReads = 0 }) => {
+  const state = { live: [...live], posts: [], shopInfo: 0, current: 0, claims: 0, shopId: 7, liveReads: 0, lagged: new Map() };   // lagged: id đã xoá thật nhưng danh sách còn liệt kê thêm `lagReads` lần đọc (Shopee cập nhật chậm)
   const fetchJson = async (url) => {
     const u = new URL(url);
     if (u.pathname === "/api/selleraccount/shop_info/") { state.shopInfo++; return ok({ shop_id: state.shopId, name: `shop${state.shopId}` }); }
-    if (u.pathname.endsWith("/search_product_list")) { state.liveReads++; return ok({ products: state.live.map((id) => ({ id, name: `L${id}`, parent_sku: `L${id}` })), page_info: { cursor: "", total: state.live.length } }); }
+    if (u.pathname.endsWith("/search_product_list")) { state.liveReads++; const ghost = [...state.lagged.keys()]; for (const [id, n] of state.lagged) { if (n <= 1) state.lagged.delete(id); else state.lagged.set(id, n - 1); } return ok({ products: [...state.live, ...ghost].map((id) => ({ id, name: `L${id}`, parent_sku: `L${id}` })), page_info: { cursor: "", total: state.live.length + ghost.length } }); }
     if (u.pathname.endsWith("/get_draft_product_list")) return ok({ products: [], page_info: { total: 0, page_number: 1 } });
     throw new Error("URL lạ " + url);
   };
-  const del = (body, skip = new Set()) => { for (const id of body.product_id_list) if (!locked.has(id) && !skip.has(id)) { const i = state.live.indexOf(id); if (i >= 0) state.live.splice(i, 1); } };
+  const del = (body, skip = new Set()) => { for (const id of body.product_id_list) if (!locked.has(id) && !skip.has(id)) { const i = state.live.indexOf(id); if (i >= 0) { state.live.splice(i, 1); if (lagReads > 0) state.lagged.set(id, lagReads); } } };
   const postJson = async (url, body) => {
     state.posts.push(plain(body.product_id_list));
     const custom = behaviour?.(state.posts.length, body, state, del);
@@ -280,4 +280,61 @@ test("khoá lạ (msg khác) ⇒ lý do 'Shopee khoá không cho xoá (<msg>)'; 
   assert.equal(r2.ok, false);
   assert.equal(r2.failedBatch, 1);
   assert.equal(r2.lockedItems, undefined);
+});
+
+// ── Sửa phản biện vòng 2: KHÔNG kết luận "chưa xoá" khi chưa đọc lại đủ (danh sách Shopee trễ 1–2 lần đọc) ──
+test("N7+B: khoá ở lô CUỐI rồi Dừng (đúng lúc POST đang bay) ⇒ stopped:true; SP không bị nêu được kiểm cuối CÓ vòng chờ: xoá thật thì tính đã xoá, chỉ SP khoá là chưa xoá", async () => {
+  const [a, b, c] = ids(3);
+  const control = core.makeStopControl();
+  const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), lagReads: 2, behaviour: (n, body, st, del) => { if (n === 1) { del(body); control.stop(); return lockResp([[b, PROMO]]); } return null; } });
+  const { r } = await run(w, { control });
+  assert.equal(w.state.posts.length, 1);
+  assert.equal(r.stopped, true);
+  assert.equal(r.report.stopped, true);
+  assert.deepEqual(plain(r.uncertainIds), []);
+  assert.equal(r.report.verified, true);
+  assert.deepEqual(plain([r.report.deletedItemIds.sort(), r.report.notDeletedItemIds]), [[a, c].sort(), [b]]);
+});
+
+test("N8: lô bổ sung gặp lỗi mạng ⇒ SP của nó 'chưa kết luận' (verified:false), không bị dấu từ chối của lần khoá trước biến thành 'chưa xoá'; nếu thật ra đã xoá thì tính đã xoá", async () => {
+  for (const thatDaXoa of [false, true]) {
+    const [a, b, c] = ids(3);
+    const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), lagReads: 1, behaviour: (n, body, st, del) => {
+      if (n === 1) return lockResp([[b, PROMO]]);                                   // Shopee không xoá gì (a, c còn hiện sau vòng chờ) ⇒ gửi lại
+      if (n === 2) { if (thatDaXoa) del(body); throw new Error("mất mạng"); }
+      return null;
+    } });
+    const { r } = await run(w);
+    assert.deepEqual(w.state.posts, [[a, b, c], [a, c]]);
+    if (thatDaXoa) {
+      assert.deepEqual(plain(r.uncertainIds), []);
+      assert.deepEqual(plain(r.report.deletedItemIds.sort()), [a, c].sort());
+    } else {
+      assert.deepEqual(plain(r.uncertainIds.sort()), [a, c].sort());
+      assert.equal(r.report.verified, false);
+      assert.deepEqual(plain(r.report.notDeletedItemIds), []);
+    }
+  }
+});
+
+test("N9: refusal giống khoá nhưng parser chặt từ chối (code là chuỗi) ⇒ lỗi lô thường: vẫn có vòng chờ settle nên SP đã xoá (danh sách trễ) tính là đã mất (goneIds); SP còn lại chưa kết luận", async () => {
+  const [a, b, c] = ids(3);
+  const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), lagReads: 2, behaviour: (n, body, st, del) => { del(body); return { status: 200, json: { code: "1000105005", message: lockMsg([[b, PROMO]]) } }; } });
+  const { r } = await run(w);
+  assert.equal(w.state.posts.length, 1);
+  assert.equal(r.lockedItems, undefined);                                           // không phải khoá
+  assert.deepEqual(plain(r.goneIds.sort()), [a, c].sort());                          // vòng chờ chạy: đọc lại thấy a, c đã mất
+  assert.deepEqual(plain(r.uncertainIds), [b]);                                     // code lạ không phải từ chối rõ ⇒ b chưa kết luận (không "chưa xoá")
+  assert.equal(r.report.verified, false);
+});
+
+test("C: Dừng NGAY TRONG vòng chờ sau khoá ⇒ không gửi lô bổ sung, SP không bị nêu không bị coi là 'chưa xoá' (chưa kết luận ⇒ verified:false), stopped:true", async () => {
+  const [a, b, c] = ids(3);
+  const control = core.makeStopControl();
+  const w = world({ live: [a, b, c], hubItems: [a, b, c], locked: new Set([b]), behaviour: (n, body) => (n === 1 ? lockResp([[b, PROMO]]) : null) });   // Shopee không xoá a, c
+  const { r } = await run(w, { control, sleep: async (ms) => { if (ms === 3000 && w.state.posts.length >= 1) control.stop(); } });
+  assert.equal(w.state.posts.length, 1);
+  assert.equal(r.stopped, true);
+  assert.deepEqual(plain(r.uncertainIds.sort()), [a, c].sort());
+  assert.equal(r.report.verified, false);
 });
