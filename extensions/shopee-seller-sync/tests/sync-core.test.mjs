@@ -459,3 +459,127 @@ test("live trả data chỉ có page_info: total 0 (số / chuỗi) → danh sá
   assert.equal(noDraft.ok, true, noDraft.error);
 });
 
+
+// ── Tên lệnh bị Shopee từ chối (plans/2026-12-11-dong-bo-khong-dung-vi-mot-shop-429.md): path nằm ở `apiPath`, KHÔNG đổi `message` ──
+test("apiPathOf: chỉ path, bỏ query (SPC_CDS / id) và fragment", () => {
+  assert.equal(core.apiPathOf(core.ORIGIN + "/api/v3/mpsku/list/v2/get_product_list?SPC_CDS=abc&cnsc_shop_id=1#x"), "/api/v3/mpsku/list/v2/get_product_list");
+  assert.equal(core.apiPathOf("/api/x?y=1"), "/api/x");
+  assert.equal(core.apiPathOf(null), "");
+});
+
+test("tagApiPath + describeErr: message không đổi, chữ hiện ra có [lệnh: path] và KHÔNG có query", () => {
+  const e = core.tagApiPath(new Error(core.RATE_LIMIT_MSG), core.ORIGIN + "/api/v3/a/b?SPC_CDS=secret");
+  assert.equal(e.message, core.RATE_LIMIT_MSG);
+  assert.equal(e.apiPath, "/api/v3/a/b");
+  assert.equal(core.describeErr(e), core.RATE_LIMIT_MSG + " [lệnh: /api/v3/a/b]");
+  assert.ok(!core.describeErr(e).includes("secret"));
+  assert.equal(core.describeErr(new Error("HTTP 500")), "HTTP 500");
+  assert.equal(core.describeErr("lỗi chuỗi"), "lỗi chuỗi");
+});
+
+for (const [ten, msgOf, hopLe] of [
+  ["429", () => core.RATE_LIMIT_MSG, (t) => t.includes(core.RATE_LIMIT_MSG)],
+  ["403", () => "HTTP 403", (t) => /\bHTTP 403\b/.test(t)],
+  ["500", () => "HTTP 500", (t) => t.includes("HTTP 500")],
+]) {
+  test(`runSync: ${ten} từ lệnh đọc danh sách ⇒ câu lỗi cuối nêu tên lệnh (không query), không gửi gì`, async () => {
+    const shopee = fakeShopee({ live: range(3).map((i) => draft(i, "s")), drafts: [] });
+    const thuong = shopee.fetchJson;
+    const fetchJson = async (url, ...rest) => {
+      if (url.includes("search_product_list") || url.includes("get_product_list")) throw core.tagApiPath(new Error(msgOf()), url);
+      return thuong(url, ...rest);
+    };
+    const r = await core.runSync(deps({ ...shopee, fetchJson }));
+    assert.equal(r.ok, false);
+    assert.ok(hopLe(r.error), r.error);
+    assert.match(r.error, /\[lệnh: \/api\/[^\s?\]]+\]/, r.error);
+    assert.ok(!r.error.includes("SPC_CDS") && !r.error.includes("?"), r.error);
+  });
+}
+
+test("runWriteBatches: 429 / 403 ở POST xoá SP đang bán ⇒ lý do nêu path của lệnh POST", () => {
+  // deleteLiveOutcome thuần giữ nguyên chữ (so sánh nguyên văn ở nơi khác); path được nối ở chỗ ghép lý do lô lỗi (đã phủ bằng delete-live*.test).
+  assert.equal(core.deleteLiveOutcome(429, null, [1]).reason, core.RATE_LIMIT_MSG);
+  assert.equal(core.deleteLiveOutcome(403, null, [1]).reason, core.FORBIDDEN_MSG);
+});
+
+// ── Đồng bộ chịu 429 khi đọc trang (plans/2026-12-11-dong-bo-khong-dung-vi-mot-shop-429.md, Thay đổi 3) ──
+/** fetchJson của shopee giả, nhưng lần gọi trang bản nháp `page` thứ `lan` (1 = lần đầu) ném 429 có gắn apiPath (như content.js fetchJson). */
+const voi429 = (shopee, { page, lanBi429 = [1] }) => {
+  const dem = new Map();
+  const fetchJson = async (url, ...rest) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith("/get_draft_product_list") && Number(u.searchParams.get("page_number")) === page) {
+      const n = (dem.get(page) ?? 0) + 1;
+      dem.set(page, n);
+      if (lanBi429 === "mai" || lanBi429.includes(n)) throw core.tagApiPath(new Error(core.RATE_LIMIT_MSG), url);
+    }
+    return shopee.fetchJson(url, ...rest);
+  };
+  return { fetchJson, calls: shopee.calls, dem };
+};
+
+test("đồng bộ: 266 nháp, trang 4 bị 429 một lần ⇒ chờ 30 giây đúng MỘT lần, đọc lại CHỈ trang 4, đủ 266 SP", async () => {
+  const shopee = fakeShopee({ live: [], drafts: range(266, 1000).map((i) => draft(i, "d" + i)) });
+  const f = voi429(shopee, { page: 4 });
+  const sleeps = [];
+  const tienDo = [];
+  const r = await core.runSync(deps({ ...shopee, fetchJson: f.fetchJson }, { sleep: async (ms) => { sleeps.push(ms); }, progress: (p) => tienDo.push(p.text), extraLists: false }));
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.snapshot.items.length, 266);
+  assert.ok(r.snapshot.completeStatuses.includes("draft"));
+  assert.equal(f.dem.get(4), 2);   // trang 4: 429 rồi OK
+  for (const n of [1, 2, 3, 5, 6]) assert.equal(shopee.calls.filter((u) => u.includes("get_draft_product_list") && u.includes(`page_number=${n}&`)).length, 1, `trang ${n} chỉ đọc một lần`);
+  assert.equal(sleeps.filter((ms) => ms === 1000).length, 30);   // 30 giây chờ, theo từng giây (huỷ được)
+  assert.equal(tienDo.length, 1);
+  assert.match(tienDo[0], /danh sách bản nháp trang 4 — chờ 30 giây rồi đọc tiếp \(lần 1\/3\)/);
+});
+
+test("đồng bộ: 429 kéo dài qua mọi lần chờ (30 / 60 / 120 giây) ⇒ RATE_LIMIT_MSG kèm tên lệnh, KHÔNG có ảnh chụp", async () => {
+  const shopee = fakeShopee({ drafts: range(266, 1000).map((i) => draft(i, "d" + i)) });
+  const f = voi429(shopee, { page: 4, lanBi429: "mai" });
+  const sleeps = [];
+  const r = await core.runSync(deps({ ...shopee, fetchJson: f.fetchJson }, { sleep: async (ms) => { sleeps.push(ms); }, extraLists: false }));
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes(core.RATE_LIMIT_MSG), r.error);
+  assert.match(r.error, /\[lệnh: \/api\/v3\/mpsku\/list\/v2\/get_draft_product_list\]/);
+  assert.ok(!r.error.includes("?"), r.error);
+  assert.equal(f.dem.get(4), 4);   // 1 + 3 lần thử lại
+  assert.equal(sleeps.filter((ms) => ms === 1000).length, 30 + 60 + 120);
+  assert.equal(r.snapshot, undefined);
+});
+
+test("đồng bộ: huỷ (deps.cancelled) trong lúc chờ 429 ⇒ dừng ngay, không đọc lại", async () => {
+  const shopee = fakeShopee({ drafts: range(266, 1000).map((i) => draft(i, "d" + i)) });
+  const f = voi429(shopee, { page: 4, lanBi429: "mai" });
+  let ngu = 0;
+  const r = await core.runSync(deps({ ...shopee, fetchJson: f.fetchJson }, { sleep: async () => { ngu++; }, cancelled: () => ngu >= 3, extraLists: false }));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /đã huỷ trong lúc chờ/);
+  assert.equal(f.dem.get(4), 1);
+  assert.ok(ngu <= 4);
+});
+
+test("đồng bộ: nghỉ giữa các trang BẢN NHÁP dùng LIMITS.draftDelayMinMs–MaxMs (2–4 giây); trang live vẫn 0,3–0,8 giây", async () => {
+  assert.equal(core.LIMITS.draftDelayMinMs, 2000);
+  assert.equal(core.LIMITS.draftDelayMaxMs, 4000);
+  assert.deepEqual(plain(core.LIMITS.syncRateLimitWaitsMs), [30000, 60000, 120000]);
+  const shopee = fakeShopee({ live: range(100).map((i) => draft(i, "s")), drafts: range(100, 1000).map((i) => draft(i, "d")) });
+  const sleeps = [];
+  const r = await core.runSync(deps(shopee, { sleep: async (ms) => { sleeps.push(ms); }, random: () => 0, extraLists: false }));
+  assert.equal(r.ok, true, r.error);
+  const live = sleeps.filter((ms) => ms === core.LIMITS.delayMinMs).length;
+  const nhap = sleeps.filter((ms) => ms === core.LIMITS.draftDelayMinMs).length;
+  assert.equal(live, 2);   // 100 live / 48 = 3 trang ⇒ 2 nghỉ
+  assert.equal(nhap, 2);   // 100 nháp / 48 = 3 trang ⇒ 2 nghỉ
+  const toiDa = [];
+  await core.runSync(deps(fakeShopee({ drafts: range(100, 1000).map((i) => draft(i, "d")) }), { sleep: async (ms) => { toiDa.push(ms); }, random: () => 0.999999, extraLists: false }));
+  assert.ok(toiDa.includes(core.LIMITS.draftDelayMaxMs));
+});
+
+test("đồng bộ: 429 NGOÀI đồng bộ (collectDrafts gọi thẳng, như đường xoá) KHÔNG được thử lại", async () => {
+  const shopee = fakeShopee({ drafts: range(100, 1000).map((i) => draft(i, "d")) });
+  const f = voi429(shopee, { page: 2 });
+  await assert.rejects(core.collectDrafts({ fetchJson: f.fetchJson, cds: "c", sleep: async () => {}, random: () => 0 }), (e) => e.message === core.RATE_LIMIT_MSG);
+  assert.equal(f.dem.get(2), 1);
+});

@@ -53,6 +53,9 @@
     extraPageSizes: [48, 12], // vi phạm / chờ duyệt: thử 48, từ chối (code != 0) thì 12 (cỡ trang của chính Seller Centre) — như bản nháp
     delayMinMs: 300,
     delayMaxMs: 800,
+    draftDelayMinMs: 2000,    // nghỉ giữa hai TRANG bản nháp: danh sách Shopee siết nhất (shop 266 nháp bị 429 ở trang 4 khi nghỉ 0,3–0,8 giây) — chậm hơn live / vi phạm / chờ duyệt
+    draftDelayMaxMs: 4000,
+    syncRateLimitWaitsMs: Object.freeze([30_000, 60_000, 120_000]),   // ĐỒNG BỘ: một lần ĐỌC danh sách gặp HTTP 429 thì chờ chừng này rồi đọc lại CÙNG URL (tối đa 3 lần), hết lượt mới ném RATE_LIMIT_MSG; chỉ phía đọc của đồng bộ (xoá / hiển thị / gắn video không dùng)
     maxText: 500,             // khớp SellerShopLimits.MaxTextLength của Hub
     maxSku: 200,              // khớp SellerShopLimits.MaxSkuLength
     maxVariationsJson: 64 * 1024,
@@ -70,6 +73,24 @@
   });
 
   class SyncError extends Error {}
+  /** Đường dẫn API (CHỈ path, KHÔNG query — query mang SPC_CDS và id) của một URL Seller Centre; không đọc được ⇒ "". */
+  const apiPathOf = (url) => {
+    const s = String(url ?? "");
+    if (!s) return "";
+    try { return new URL(s, ORIGIN).pathname; } catch (_) { return s.startsWith("/") ? s.split(/[?#]/)[0] : ""; }
+  };
+  /** Gắn path của lệnh bị Shopee từ chối vào Error (thuộc tính `apiPath`) — KHÔNG đổi `message` (nhiều chỗ so sánh nguyên văn với RATE_LIMIT_MSG / "HTTP 403"). Trả chính lỗi đó. */
+  const tagApiPath = (err, url) => {
+    const p = apiPathOf(url);
+    if (p && err instanceof Error) err.apiPath = p;
+    return err;
+  };
+  /** Câu mô tả lỗi cho CHỮ HIỆN RA: message + " [lệnh: /api/…]" nếu lỗi mang `apiPath`. Chỉ dùng khi ghép câu cuối cho người dùng, không dùng để so sánh. */
+  const describeErr = (e) => {
+    const m = String(e?.message || e);
+    const p = typeof e?.apiPath === "string" ? e.apiPath : "";
+    return p && !m.includes(p) ? `${m} [lệnh: ${p}]` : m;
+  };
   /** Đọc thiếu so với total (thường do thứ tự trang bị xáo khi SP mới chen lên đầu) — cả lượt được thử lại MỘT lần. */
   class ShortReadError extends SyncError {}
   /** Số user gõ không khớp số bản nháp — chưa xoá gì, kế hoạch còn nguyên để gõ lại. */
@@ -183,6 +204,46 @@
 
   const pause = async (sleep, random) =>
     sleep(LIMITS.delayMinMs + Math.floor(random() * (LIMITS.delayMaxMs - LIMITS.delayMinMs + 1)));
+  /** Nghỉ giữa hai trang BẢN NHÁP (chậm hơn `pause`). */
+  const pauseDraft = async (sleep, random) =>
+    sleep(LIMITS.draftDelayMinMs + Math.floor(random() * (LIMITS.draftDelayMaxMs - LIMITS.draftDelayMinMs + 1)));
+
+  /** Tên danh sách (cho câu tiến độ) của URL đang đọc: bản nháp kèm số trang, live, còn lại thì path. */
+  const listLabelOf = (url) => {
+    const u = String(url ?? "");
+    const path = apiPathOf(u);
+    if (path === API.draft) { const n = /[?&]page_number=(\d+)/.exec(u)?.[1]; return n ? `danh sách bản nháp trang ${n}` : "danh sách bản nháp"; }
+    if (path === API.live) return "danh sách SP đang bán";
+    return path || "Seller Centre";
+  };
+
+  /**
+   * ĐỒNG BỘ — bọc fetchJson: gặp HTTP 429 (RATE_LIMIT_MSG) thì chờ LIMITS.syncRateLimitWaitsMs[k] rồi đọc lại ĐÚNG URL đó (các trang đã đọc được giữ nguyên, không đọc lại từ trang 1);
+   * hết lượt vẫn 429 ⇒ ném lại chính lỗi 429 (mang apiPath) để app áp luật "429 liên tiếp". Lỗi khác ném ngay. Chờ theo từng giây: `deps.cancelled()` thì thôi ngay (SyncError), và mỗi lần chờ phát
+   * `deps.progress({text})` (content.js nối vào render ⇒ app-drive syncStatus ⇒ gói sellerAppTienDo làm mới hạn im lặng của app).
+   */
+  const withSyncRateLimitRetry = (deps) => {
+    const raw = deps.fetchJson;
+    return async (url, ...rest) => {
+      const waits = LIMITS.syncRateLimitWaitsMs;
+      for (let k = 0; ; k++) {
+        try {
+          return await raw(url, ...rest);
+        } catch (e) {
+          if (e?.message !== RATE_LIMIT_MSG || k >= waits.length) throw e;
+          const nhan = listLabelOf(url);
+          const text = `Shopee giới hạn tần suất ở ${nhan} — chờ ${Math.round(waits[k] / 1000)} giây rồi đọc tiếp (lần ${k + 1}/${waits.length})`;
+          deps.log?.(text);
+          try { deps.progress?.({ text }); } catch (_) { /* tiến độ là phụ */ }
+          for (let left = waits[k]; left > 0; left -= 1000) {
+            if (deps.cancelled?.()) throw new SyncError("đã huỷ trong lúc chờ Shopee hết giới hạn tần suất");
+            await deps.sleep(Math.min(1000, left));
+          }
+          if (deps.cancelled?.()) throw new SyncError("đã huỷ trong lúc chờ Shopee hết giới hạn tần suất");
+        }
+      }
+    };
+  };
 
   /** Trang đầu thử lần lượt các cỡ trang: code != 0 với cỡ lớn thì thử cỡ nhỏ hơn; mọi cỡ đều lỗi → ném lỗi của cỡ cuối. */
   const firstPage = async (fetchJson, makeUrl, sizes, what, log) => {
@@ -281,7 +342,7 @@
     let last = all.length;
     while (last > 0 && last >= pageSize) {
       if (++page > maxPages) throw new SyncError(`bản nháp: quá ${maxPages} trang — dừng, không gửi`);
-      await pause(sleep, random);
+      await pauseDraft(sleep, random);
       const what = `bản nháp trang ${page}`;
       const json = await fetchJson(url(first.size, page));
       // Số bản nháp chia hết cỡ trang: trang kế (quá cuối) Shopee trả code 0 mà không có data. Chỉ coi là hết khi đã đọc đủ total SP khác nhau.
@@ -542,7 +603,7 @@
       if (e instanceof Error && e.message === RATE_LIMIT_MSG) throw e;   // 429: như đồng bộ hiện tại — hỏng cả lượt
       // 403 (HTTP 403 / FORBIDDEN_MSG): như live — hỏng cả lượt, dừng đọc các danh sách còn lại; app (OrdersBridgeSession.PhanLoaiTheoTomTat) nhận ra "HTTP 403" ⇒ shop "forbidden", thử lại cuối lượt.
       if (e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG)) throw e;
-      const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}`;
+      const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${describeErr(e)}`;
       log?.(`CẢNH BÁO: bỏ danh sách ${spec.label} (${error}) — live + bản nháp vẫn đồng bộ`);
       return { ok: false, spec, error };
     }
@@ -660,7 +721,8 @@
    * deps: fetchJson(url) → JSON (ném khi lỗi mạng / HTTP), cds (cookie SPC_CDS), shopUserId (SPC_U, có thể null), sleep(ms), random(),
    * log(line), now().
    */
-  const runSync = async (deps) => {
+  const runSync = async (deps0) => {
+    const deps = { ...deps0, fetchJson: withSyncRateLimitRetry(deps0) };   // chỉ đường ĐỌC của đồng bộ được thử lại khi 429
     const { cds, log, now = Date.now } = deps;
     const started = now();
     try {
@@ -681,7 +743,7 @@
         },
       };
     } catch (e) {
-      const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}`;
+      const error = e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${describeErr(e)}`;
       log?.(`DỪNG: ${error}`);
       return { ok: false, error };
     }
@@ -947,7 +1009,7 @@
         },
       };
     } catch (e) {
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee: ${describeErr(e)}` };
     }
   };
 
@@ -1015,7 +1077,7 @@
           remainingIds = remainingOf(after);
         }
       } catch (e) {
-        return { ...base, sentAny, postsIssued, stopped, shrunk, failedBatch, error: `${failText ?? "Đã gửi"} — đã gửi ${postsIssued} POST nhưng KHÔNG đọc lại được danh sách để xác nhận: ${e instanceof SyncError ? e.message : e?.message || e}` };
+        return { ...base, sentAny, postsIssued, stopped, shrunk, failedBatch, error: `${failText ?? "Đã gửi"} — đã gửi ${postsIssued} POST nhưng KHÔNG đọc lại được danh sách để xác nhận: ${e instanceof SyncError ? e.message : describeErr(e)}` };
       }
       if (after.shop.shopId !== plan.shopId) {
         return { ...base, sentAny, postsIssued, stopped, shrunk, failedBatch, shopChanged: true, skipSync: true, error: `đã gửi ${postsIssued} POST nhưng khi đọc lại shop là ${after.shop.shopId} (khác ${plan.shopId}) — không xác nhận được, không đồng bộ` };
@@ -1106,12 +1168,12 @@
             failure = { i, reason: e.message };
             break;
           }
-          failure = { i, reason: `lỗi mạng: ${e?.message || e} — chưa rõ lô này đã ${spec.verb} chưa` };
+          failure = { i, reason: `lỗi mạng: ${describeErr(e)} — chưa rõ lô này đã ${spec.verb} chưa` };
           break;
         }
         if (i === 0) log?.(`${spec.logLabel} lô 1 response (HTTP ${r.status}): ${trunc(r.json)}`);
         const o = spec.outcome(r.status, r.json, batches[i]);
-        if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
+        if (!o.ok) { if (o.definite === true) for (const id of batches[i]) explicitFailed.add(id); failure = { i, reason: (r.status === 429 || r.status === 403) ? `${o.reason} [lệnh: ${apiPathOf(url)}]` : o.reason }; base.failedIds.push(...o.failedIds); break; }   // NỐI thêm: không làm mất id lỗi của các lô trước
         base.sentBatches++;
         base.sentIds += batches[i].length;
         if (o.failedIds.length > 0) base.failedIds.push(...o.failedIds);
@@ -1121,7 +1183,7 @@
       return await finalize(failure);
     } catch (e) {
       const typedMismatch = e instanceof ConfirmMismatchError;
-      const raw = e?.message || String(e);
+      const raw = e instanceof SyncError ? (e.message || String(e)) : describeErr(e);
       const message = e instanceof SyncError ? raw : `lỗi: ${raw}`;
       // Lỗi bất ngờ SAU khi đã gửi POST: vẫn đọc lại để báo số thật + để người gọi đồng bộ lại.
       if (postsIssued > 0) {
@@ -1889,7 +1951,7 @@
         request: { requestId: p.requestId, createdAt: p.createdAt, days: p.days, mode: p.mode, count: p.items.length + p.excluded.length, itemCount: p.items.length, excludedCount: p.excluded.length },
       };
     } catch (e) {
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${describeErr(e)}` };
     }
   };
 
@@ -1930,7 +1992,7 @@
         },
       };
     } catch (e) {
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${describeErr(e)}` };
     }
   };
 
@@ -2170,7 +2232,7 @@
       const u = await fetchDeleteUnconfirmed(deps, shop.shopId);
       return u === null ? { ok: true, none: true } : { ok: true, none: false, request: { requestId: u.requestId, createdAt: u.createdAt, count: u.attempted.length } };
     } catch (e) {
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi: ${describeErr(e)}` };
     }
   };
 
@@ -2199,7 +2261,7 @@
         },
       };
     } catch (e) {
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / Hub: ${describeErr(e)}` };
     }
   };
 
@@ -2531,7 +2593,7 @@
             info = await readProductInfo(deps.fetchJson, deps.cds, c.productId, c.kind === "draft");
           } catch (e) {
             if (e === CANCEL) throw e;
-            if (e?.message === RATE_LIMIT_MSG) throw new SyncError(`${RATE_LIMIT_MSG} — dừng, chưa kiểm xong`);
+            if (e?.message === RATE_LIMIT_MSG) throw new SyncError(`${describeErr(e)} — dừng, chưa kiểm xong`);
             skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: `không đọc được thông tin SP (${trunc(e?.message || e, 120)})` });
             continue;
           }
@@ -2554,7 +2616,7 @@
       };
     } catch (e) {
       if (e === CANCEL) return { ok: false, cancelled: true, error: "đã huỷ trong lúc đọc" };
-      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / app: ${e?.message || e}` };
+      return { ok: false, error: e instanceof SyncError ? e.message : `lỗi gọi Shopee / app: ${describeErr(e)}` };
     }
   };
 
@@ -3033,8 +3095,8 @@
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
-      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, locateRows, readShopInfo, collectLive, collectDrafts, runSync, syncAndPush, keysOf,
-      idList, draftId, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
+      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, locateRows, readShopInfo, collectLive, collectDrafts, withSyncRateLimitRetry, runSync, syncAndPush, keysOf,
+      idList, draftId, apiPathOf, tagApiPath, describeErr, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,
       parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, buildFinalizeEmptyReport, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, assertDeleteLiveBody, createDeleteLiveSession,

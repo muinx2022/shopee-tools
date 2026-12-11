@@ -48,8 +48,8 @@ public static class ViecQuanLySpExt
 /// <summary>Một câu tiến độ của lượt Quản lý SP: shop thứ <paramref name="ShopSo"/>/<paramref name="TongShop"/> đang chạy và chữ extension báo.</summary>
 public sealed record TienDoQuanLySp(int ShopSo, int TongShop, string ShopName, string Text);
 
-/// <summary>Kết quả Quản lý SP của MỘT shop (<paramref name="Ok"/> = extension báo xong không lỗi).</summary>
-public sealed record KetQuaQuanLySpMotShop(string ShopLogin, string ShopName, bool Ok, string TomTat);
+/// <summary>Kết quả Quản lý SP của MỘT shop (<paramref name="Ok"/> = extension báo xong không lỗi). <paramref name="Loai"/> = <c>loai</c> lỗi (vd "rate-limit" = Shopee từ chối riêng shop này bằng 429); null khi OK / không phân loại.</summary>
+public sealed record KetQuaQuanLySpMotShop(string ShopLogin, string ShopName, bool Ok, string TomTat, string? Loai = null);
 
 /// <summary>
 /// Kết quả cả lượt Quản lý SP.
@@ -78,6 +78,12 @@ public sealed record KetQuaQuanLySp(
         }
         // ≤ 3 shop lỗi: tên đã nằm trong phần chi tiết; nhiều hơn thì liệt kê ĐỦ tên để người dùng chạy lại.
         if (hong.Count > 3) { cau += ". Cần chạy lại: " + string.Join(", ", hong.Select(h => h.ShopName)); }
+        // 429 ở MỘT shop (không phải giới hạn chung): nói rõ là Shopee từ chối riêng shop đó; lượt dừng vì 429 liên tiếp thì lý do dừng đã nói.
+        var riengShop = hong.Where(s => s.Loai == "rate-limit").Select(s => s.ShopName).ToList();
+        if (riengShop.Count > 0 && LyDoDung?.StartsWith(OrdersBridgeSession.TienToLyDoRateLimitLienTiep, StringComparison.Ordinal) != true)
+        {
+            cau += $". Shopee từ chối riêng {riengShop.Count} shop (429, không phải giới hạn chung): " + string.Join(", ", riengShop);
+        }
         if (LyDoDung is not null) { cau += $". DỪNG SỚM: {LyDoDung}"; }
         else if (Loi is not null) { cau += $". Lỗi: {Loi}"; }
         return cau;
@@ -218,7 +224,10 @@ public sealed partial class OrdersBridgeSession
         }
 
         var soLanCho429 = 0;
-        var shopCan403 = new List<(int ViTriShop, int ViTriKetQua)>();
+        // Số shop LIỀN TRƯỚC (kể cả shop vừa xong) kết thúc bằng 429: 429 lẻ một shop là Shopee từ chối RIÊNG shop đó (hoãn cuối lượt), 429 ở shop kế tiếp mới là giới hạn thật (chờ nguội).
+        var so429LienTiep = 0;
+        string? tenShop429Truoc = null;
+        var cuoiLuot = new List<(int ViTriShop, int ViTriKetQua, string Loai)>();
 
         for (var i = 0; i < shops.Count; i++)
         {
@@ -228,25 +237,29 @@ public sealed partial class OrdersBridgeSession
             ThemKetQua(kc.Mot);
             var viTriKq = ketQua.Count - 1;
             var daThuLaiSauCho = false;
+            var so429Truoc = so429LienTiep;
             string? dungCaLuot = null;
 
             while (true)
             {
                 if (kc.DungCaLuot is not null) { dungCaLuot = kc.DungCaLuot; break; }
-                var hanhDong = QuyetDinhSauLoaiLoi(kc.Loai, soLanCho429, daThuLaiSauCho);
+                var hanhDong = QuyetDinhSauLoaiLoi(kc.Loai, so429Truoc, soLanCho429, daThuLaiSauCho);
                 if (hanhDong == HanhDongSauLoi.DungCaLuot)
                 {
-                    dungCaLuot = LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat);
-                    if (kc.Loai == "rate-limit" && soLanCho429 > 0)
-                    {
-                        dungCaLuot += $" (đã chờ {soLanCho429} lần x {ChoSauRateLimit.TotalMinutes:0} phút mà Shopee vẫn giới hạn)";
-                    }
+                    dungCaLuot = kc.Loai == "rate-limit"
+                        ? LyDoDungRateLimitLienTiep(tenShop429Truoc ?? "shop trước", shop.ShopName, soLanCho429)
+                        : LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat);
                     break;
                 }
-                if (hanhDong == HanhDongSauLoi.ThuLaiCuoiLuot) { shopCan403.Add((i, viTriKq)); break; }
+                if (hanhDong == HanhDongSauLoi.ThuLaiCuoiLuot)
+                {
+                    cuoiLuot.Add((i, viTriKq, kc.Loai ?? "forbidden"));
+                    if (kc.Loai == "rate-limit") { L($"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}: Shopee từ chối riêng shop này (429) — hoãn thử lại cuối lượt, không chờ nguội."); }
+                    break;
+                }
                 if (hanhDong == HanhDongSauLoi.DiTiep) { break; }
 
-                // ChoRoiThuLai (429): về picker, chờ nguội, rồi thử lại ĐÚNG shop này một lần.
+                // ChoRoiThuLai (429 ở shop thứ HAI liên tiếp = giới hạn thật): về picker, chờ nguội, rồi thử lại ĐÚNG shop này một lần.
                 var veTruoc = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
                 if (veTruoc != KetQuaVePicker.VeDuoc) { return $"không về được trang chọn shop sau shop {shop.ShopName}"; }
                 soLanCho429++;
@@ -274,6 +287,10 @@ public sealed partial class OrdersBridgeSession
             }
             if (kc.BoQuaDongTab) { return $"captcha khi chạy shop {shop.ShopName}"; }
 
+            // Bộ đếm 429 liên tiếp: shop kết thúc bằng 429 (đã hoãn) ⇒ +1; mọi kết cục khác (xong, lỗi khác, 403, thử lại sau chờ nguội thành công) ⇒ về 0.
+            if (kc.Loai == "rate-limit") { so429LienTiep = so429Truoc + 1; tenShop429Truoc = shop.ShopName; }
+            else { so429LienTiep = 0; tenShop429Truoc = null; }
+
             var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
             if (ve != KetQuaVePicker.VeDuoc)
             {
@@ -283,28 +300,39 @@ public sealed partial class OrdersBridgeSession
             if (i < shops.Count - 1) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
         }
 
-        // Cuối lượt: các shop bị Shopee chặn 403 được thử lại MỘT lần sau một quãng nguội.
-        if (shopCan403.Count > 0)
+        // Cuối lượt: các shop bị Shopee chặn 403 hoặc từ chối riêng bằng 429 được thử lại MỘT lần sau một quãng nguội (cùng routine từng shop như lần đầu — gồm xác minh shop + shopId của lệnh xoá).
+        if (cuoiLuot.Count > 0)
         {
-            var cau = $"{shopCan403.Count} shop bị Shopee chặn (403) — chờ {ChoThuLai403.TotalMinutes:0} phút rồi thử lại";
-            L($"[Quản lý SP — {nhan}] {cau}: {string.Join(", ", shopCan403.Select(x => shops[x.ViTriShop].ShopName))}.");
-            BaoTienDo(shopCan403[0].ViTriShop, shops[shopCan403[0].ViTriShop].ShopName, cau);
+            var loaiChu = cuoiLuot.Any(x => x.Loai == "rate-limit") && cuoiLuot.Any(x => x.Loai != "rate-limit") ? "403 và 429" : cuoiLuot.Any(x => x.Loai == "rate-limit") ? "429" : "403";
+            var cau = $"{cuoiLuot.Count} shop bị Shopee từ chối ({loaiChu}) — chờ {ChoThuLai403.TotalMinutes:0} phút rồi thử lại";
+            L($"[Quản lý SP — {nhan}] {cau}: {string.Join(", ", cuoiLuot.Select(x => shops[x.ViTriShop].ShopName))}.");
+            BaoTienDo(cuoiLuot[0].ViTriShop, shops[cuoiLuot[0].ViTriShop].ShopName, cau);
             await ChoQuanLySpAsync(ChoThuLai403, ct).ConfigureAwait(false);
 
-            for (var k = 0; k < shopCan403.Count; k++)
+            var so429CuoiLuot = 0;
+            var dungThuLai = false;
+            var daThuMot = false;
+            for (var k = 0; k < cuoiLuot.Count; k++)
             {
                 ct.ThrowIfCancellationRequested();
-                var (viTriShop, viTriKq) = shopCan403[k];
+                var (viTriShop, viTriKq, _) = cuoiLuot[k];
                 var shop = shops[viTriShop];
-                if (k > 0) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+                if (dungThuLai)
+                {
+                    // Hai lần thử lại liền đều 429: Shopee đang siết — KHÔNG gõ thêm; giữ lỗi cũ, ghi rõ là không thử lại.
+                    var cu = ketQua[viTriKq];
+                    ThayKetQua(viTriKq, cu with { TomTat = cu.TomTat + " — không thử lại cuối lượt (hai shop thử lại liền trước đó vẫn bị 429)" });
+                    continue;
+                }
+                if (daThuMot) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+                daThuMot = true;
                 var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
                 ThayKetQua(viTriKq, kc.Mot);
 
+                so429CuoiLuot = kc.Loai == "rate-limit" ? so429CuoiLuot + 1 : 0;
+                var hanhDong = QuyetDinhSauThuLaiCuoiLuot(kc.Loai, so429CuoiLuot);
                 string? dung = kc.DungCaLuot;
-                if (dung is null && QuyetDinhSauLoaiLoi(kc.Loai, soLanCho429, daThuLaiSauCho: true) == HanhDongSauLoi.DungCaLuot)
-                {
-                    dung = LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat);
-                }
+                if (dung is null && hanhDong == HanhDongThuLaiCuoiLuot.DungCaLuot) { dung = LyDoDungTheoLoai(kc.Loai, shop.ShopName, kc.Mot.TomTat); }
                 if (dung is not null)
                 {
                     if (!kc.BoQuaDongTab)
@@ -316,6 +344,11 @@ public sealed partial class OrdersBridgeSession
                     return dung;
                 }
                 if (kc.BoQuaDongTab) { return $"captcha khi chạy shop {shop.ShopName}"; }
+                if (hanhDong == HanhDongThuLaiCuoiLuot.DungThuLaiCacShopConLai)
+                {
+                    dungThuLai = true;
+                    L($"[Quản lý SP — {nhan}] Hai shop thử lại liền vẫn bị 429 — dừng thử lại các shop còn lại để khỏi dồn dập Shopee.");
+                }
 
                 var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
                 if (ve != KetQuaVePicker.VeDuoc) { return $"không về được trang chọn shop sau shop {shop.ShopName}"; }
@@ -358,7 +391,7 @@ public sealed partial class OrdersBridgeSession
         var boQuaDongTab = false;
         var daGuiLenh = false;
         TaskCompletionSource<string?>? tcsLuot = null;   // tcs của lệnh sellerApp đang chờ (để Dừng lượt xoá SP đang bán chờ gói "đã dừng" của extension)
-        KetCucMotShopQlsp Xong() => new(mot!, loai, dungCaLuot, boQuaDongTab);
+        KetCucMotShopQlsp Xong() => new(mot! with { Loai = loai }, loai, dungCaLuot, boQuaDongTab);
         KetCucMotShopQlsp Captcha(string tomTat, string lyDo)
         {
             mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, tomTat);
@@ -491,25 +524,59 @@ public sealed partial class OrdersBridgeSession
         DiTiep,
         /// <summary>Dừng cả lượt.</summary>
         DungCaLuot,
-        /// <summary>429: về picker, chờ nguội rồi thử lại đúng shop này.</summary>
+        /// <summary>429 ở shop thứ HAI liên tiếp (giới hạn thật): về picker, chờ nguội rồi thử lại đúng shop này.</summary>
         ChoRoiThuLai,
-        /// <summary>403: ghi lại, sang shop kế; cuối lượt thử lại một lần.</summary>
+        /// <summary>403, hoặc 429 lẻ một shop (Shopee từ chối RIÊNG shop đó): ghi lại, sang shop kế; cuối lượt thử lại một lần.</summary>
         ThuLaiCuoiLuot,
     }
 
+    /// <summary>Câu mở đầu lý do dừng vì 429 ở hai shop liên tiếp (<see cref="LyDoDungRateLimitLienTiep"/>) — để câu tổng kết nhận ra.</summary>
+    internal const string TienToLyDoRateLimitLienTiep = "Shopee giới hạn tần suất (429) ở hai shop liên tiếp";
+
     /// <summary>
-    /// PURE — quyết định sau lỗi theo <c>loai</c>. 429 (<c>rate-limit</c>): còn lần chờ (&lt; <see cref="SoLanChoRateLimitToiDa"/>) và đây chưa phải lần thử lại-sau-chờ ⇒ <see cref="HanhDongSauLoi.ChoRoiThuLai"/>; ngược lại dừng cả lượt.
+    /// PURE — quyết định sau lỗi theo <c>loai</c>, với <paramref name="soShop429LienTiepTruoc"/> = số shop LIỀN TRƯỚC shop này đã kết thúc bằng 429 (0 = shop trước không 429 / đây là shop đầu).
+    /// 429 (<c>rate-limit</c>): chưa thử lại-sau-chờ và <paramref name="soShop429LienTiepTruoc"/> = 0 ⇒ <see cref="HanhDongSauLoi.ThuLaiCuoiLuot"/> (Shopee từ chối RIÊNG shop này: không chờ nguội, thử lại cuối lượt);
+    /// shop trước cũng 429 (≥ 1) ⇒ trông như giới hạn thật: còn lần chờ (&lt; <see cref="SoLanChoRateLimitToiDa"/>) và chưa thử lại-sau-chờ ⇒ <see cref="HanhDongSauLoi.ChoRoiThuLai"/>; hết lần chờ / thử lại vẫn 429 ⇒ dừng cả lượt.
     /// 403 (<c>forbidden</c>) ⇒ <see cref="HanhDongSauLoi.ThuLaiCuoiLuot"/>. Loại nặng khác (<see cref="LyDoDungTheoLoai"/> khác null) ⇒ dừng; còn lại đi tiếp. null ⇒ đi tiếp.
     /// </summary>
-    internal static HanhDongSauLoi QuyetDinhSauLoaiLoi(string? loai, int soLanDaChoRateLimit, bool daThuLaiSauCho)
+    internal static HanhDongSauLoi QuyetDinhSauLoaiLoi(string? loai, int soShop429LienTiepTruoc, int soLanDaChoRateLimit, bool daThuLaiSauCho)
     {
         if (loai == "rate-limit")
         {
-            return !daThuLaiSauCho && soLanDaChoRateLimit < SoLanChoRateLimitToiDa ? HanhDongSauLoi.ChoRoiThuLai : HanhDongSauLoi.DungCaLuot;
+            if (daThuLaiSauCho) { return HanhDongSauLoi.DungCaLuot; }
+            if (soShop429LienTiepTruoc <= 0) { return HanhDongSauLoi.ThuLaiCuoiLuot; }
+            return soLanDaChoRateLimit < SoLanChoRateLimitToiDa ? HanhDongSauLoi.ChoRoiThuLai : HanhDongSauLoi.DungCaLuot;
         }
         if (loai == "forbidden") { return HanhDongSauLoi.ThuLaiCuoiLuot; }
         return LyDoDungTheoLoai(loai, string.Empty, string.Empty) is not null ? HanhDongSauLoi.DungCaLuot : HanhDongSauLoi.DiTiep;
     }
+
+    /// <summary>Hành động sau MỘT lần thử lại cuối lượt (<see cref="QuyetDinhSauThuLaiCuoiLuot"/>).</summary>
+    internal enum HanhDongThuLaiCuoiLuot
+    {
+        /// <summary>Ghi kết quả (thử lại: …), thử shop kế trong danh sách.</summary>
+        DiTiep,
+        /// <summary>Hai lần thử lại liền đều 429: không thử các shop còn lại (giữ lỗi cũ).</summary>
+        DungThuLaiCacShopConLai,
+        /// <summary>Loại nặng (login, no-app, hub, no-ext…): dừng cả lượt.</summary>
+        DungCaLuot,
+    }
+
+    /// <summary>
+    /// PURE — sau một lần thử lại CUỐI LƯỢT: 429 KHÔNG chờ nguội thêm, chỉ ghi lỗi; nhưng <paramref name="soLan429LienTiepCuoiLuot"/> (kể cả lần vừa xong) ≥ 2 ⇒ ngừng thử các shop còn lại.
+    /// Loại nặng khác ⇒ dừng cả lượt; 403 và lỗi thường ⇒ đi tiếp.
+    /// </summary>
+    internal static HanhDongThuLaiCuoiLuot QuyetDinhSauThuLaiCuoiLuot(string? loai, int soLan429LienTiepCuoiLuot)
+    {
+        if (loai == "rate-limit") { return soLan429LienTiepCuoiLuot >= 2 ? HanhDongThuLaiCuoiLuot.DungThuLaiCacShopConLai : HanhDongThuLaiCuoiLuot.DiTiep; }
+        if (loai == "forbidden") { return HanhDongThuLaiCuoiLuot.DiTiep; }
+        return LyDoDungTheoLoai(loai, string.Empty, string.Empty) is not null ? HanhDongThuLaiCuoiLuot.DungCaLuot : HanhDongThuLaiCuoiLuot.DiTiep;
+    }
+
+    /// <summary>PURE — lý do dừng cả lượt khi hai shop liên tiếp đều bị 429 (<paramref name="soLanDaCho"/> = số lần đã chờ nguội trong lượt này).</summary>
+    internal static string LyDoDungRateLimitLienTiep(string shopTruoc, string shop, int soLanDaCho)
+        => $"{TienToLyDoRateLimitLienTiep} ({shopTruoc} rồi {shop}) — Shopee đang giới hạn tần suất thật, không phải từ chối riêng một shop; chờ một lúc rồi chạy lại phần còn lại"
+           + (soLanDaCho > 0 ? $" (đã chờ {soLanDaCho} lần x {ChoSauRateLimit.TotalMinutes:0} phút mà Shopee vẫn giới hạn)" : string.Empty);
 
     /// <summary>PURE — khoảng nghỉ giữa hai shop: cả ba việc dùng chung <see cref="NghiQuanLySpToiThieu"/>–<see cref="NghiQuanLySpToiDa"/> (1–2 phút).</summary>
     internal static (TimeSpan ToiThieu, TimeSpan ToiDa) KhoangNghiGiuaShop(ViecQuanLySp viec)

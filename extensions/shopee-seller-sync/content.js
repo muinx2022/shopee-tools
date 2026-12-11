@@ -68,8 +68,9 @@
         headers: { accept: "application/json, text/plain, */*", "caller-source": "local_pc", locale: "vi" },
         ...(ctl ? { signal: ctl.signal } : {}),
       });
-      if (res.status === 429) throw new Error(core.RATE_LIMIT_MSG);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // apiPath = đường dẫn (không query) của lệnh bị từ chối: chỉ để GHÉP chữ báo người dùng (core.describeErr); message giữ nguyên vì nhiều chỗ so sánh nguyên văn.
+      if (res.status === 429) throw core.tagApiPath(new Error(core.RATE_LIMIT_MSG), url);
+      if (!res.ok) throw core.tagApiPath(new Error(`HTTP ${res.status}`), url);
       return await res.json();                                      // đọc body CÒN trong hạn (timer chỉ tắt sau khi đọc xong)
     } catch (e) {
       if (ctl?.signal.aborted) throw new Error(`quá ${Math.round(timeoutMs / 1000)} giây không có trả lời từ Seller Centre (${url.slice(core.ORIGIN.length).split("?")[0]})`);
@@ -216,7 +217,7 @@
   const syncOnce = async (lines) => {
     const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
     const r = await core.syncAndPush({
-      fetchJson, cds: cookies?.cds, shopUserId: cookies?.shopUserId, sleep, log: logTo(lines),
+      fetchJson, cds: cookies?.cds, shopUserId: cookies?.shopUserId, sleep, log: logTo(lines), progress: (p) => render(p.text),   // chờ 429: chữ tiến độ mới ⇒ app-drive syncStatus ⇒ gói sellerAppTienDo
     }, (snapshot) => {
       render(`Đã đọc ${snapshot.items.length} SP — đang gửi Hub…`);
       return send({ type: "SELLER_SYNC_PUSH", snapshot });
