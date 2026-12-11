@@ -1,6 +1,6 @@
 # Tự xoá SP đang bán theo yêu cầu (không bắt user bấm trên extension) + sửa tab Vi phạm rỗng
 
-Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: 3A+3B XONG — Hub deploy 2026-12-11 06:39 (migration 18 đã chạy, backup Shopee.Hub.Web.dll.bak-20261211-063914), Suite publish 06:39 · 3C chờ mẫu Response JSON
+Ngày: 2026-12-11 · Nhánh: `feat/harvest-app` · Trạng thái: 3A+3B XONG — Hub deploy 2026-12-11 06:39 (migration 18 đã chạy, backup Shopee.Hub.Web.dll.bak-20261211-063914), Suite publish lại 2026-12-11 (vòng 3: commit 3fd5339) · 3C chờ mẫu Response JSON
 
 ## 1. Yêu cầu (nguyên văn)
 
