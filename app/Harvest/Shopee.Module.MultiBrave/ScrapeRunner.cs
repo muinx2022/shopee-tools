@@ -27,6 +27,9 @@ public interface IScrapeAccountPool
     /// <summary>Captcha → LOẠI tk khỏi khung NGAY (bỏ grace 2 lần): khung thiếu → BorrowAsync tự bù tk thay
     /// thế, phần dòng dở VÁ bằng tk khác. Việc xóa profile + log do handler ngoài lo; KHÔNG đánh dấu tk lỗi.</summary>
     void Quarantine(ScrapeAccountSpec spec);
+    /// <summary>Đăng nhập tk Shopee thất bại → LOẠI VĨNH VIỄN khỏi khung (KHÔNG xoay vòng lại kể cả khi hết kho)
+    /// và nhả giữ chỗ sau khi handler ngoài đã đánh dấu Failed trong AccountStore.</summary>
+    void FailAccount(ScrapeAccountSpec spec) => Quarantine(spec);
 }
 
 public readonly record struct AccountCooldown(int Seconds, bool SetAside);
@@ -56,6 +59,9 @@ public sealed class ScrapeRunner
     /// CẦN xóa profile để lần chạy sau ép login mới. KHÔNG đánh dấu tk lỗi (không Disabled, không vào lưới
     /// lỗi, không báo Hub). Handler ngoài lo xóa profile + log.</summary>
     public event Action<string, string>? AccountCaptchaDropped;
+    /// <summary>(accountId, label, reason) — tk Shopee KHÔNG ĐĂNG NHẬP ĐƯỢC khi scrape: đánh dấu Failed (Disabled)
+    /// trong kho tài khoản để loại bỏ khỏi danh sách acc đang dùng được, đồng thời loại vĩnh viễn khỏi pool chạy.</summary>
+    public event Action<string, string, string>? AccountLoginFailed;
     /// <summary>(from, to) — khoảng dòng vừa cào XONG (để lưu tiến độ resume). Báo theo từng chunk.</summary>
     public event Action<int, int>? RowsCompleted;
     /// <summary>Dòng đang được mở để scrape (chỉ số sản phẩm của lượt chạy).</summary>
@@ -232,10 +238,10 @@ public sealed class ScrapeRunner
 
                     if (ct.IsCancellationRequested) { pool.Release(spec); break; }
 
-                    // Phân loại tk lỗi (luật thuần ScrapeFailurePolicy.Decide): CAPTCHA → loại khỏi kho (xử lý
-                    // sau); lỗi HẠ TẦNG TOÀN CỤC → dừng cả job; PROXY/lỗi khác → cho nghỉ rồi tự quay lại kho;
-                    // không lỗi → trả về kho ngay (phần dở sẽ vá bằng tk khác đang rảnh).
-                    var action = ScrapeFailurePolicy.Decide(res.Errored, res.IsCaptcha, res.Reason);
+                    // Phân loại tk lỗi (luật thuần ScrapeFailurePolicy.Decide): lỗi HẠ TẦNG TOÀN CỤC → dừng cả job;
+                    // ĐĂNG NHẬP THẤT BẠI → đánh dấu Failed & loại khỏi danh sách acc; CAPTCHA → loại khỏi khung
+                    // (xử lý sau); PROXY/lỗi khác → cho nghỉ rồi đổi tk; không lỗi → trả về kho ngay.
+                    var action = ScrapeFailurePolicy.Decide(res.Errored, res.IsCaptcha, res.IsLoginFailed, res.Reason);
                     if (action == ScrapeFailureAction.StopJob)
                     {
                         // KEY PROXY CHẾT: cả kho tk Shopee dùng CHUNG một key nên cho tk nghỉ rồi vá bằng tk khác
@@ -258,7 +264,18 @@ public sealed class ScrapeRunner
                         try { jobCts.Cancel(); } catch { }   // các khối P1/P2… đang chạy cũng dừng theo
                         break;
                     }
-                    if (action == ScrapeFailureAction.Quarantine)
+                    if (action == ScrapeFailureAction.FailAccount)
+                    {
+                        // Không đăng nhập được tk Shopee → đánh dấu Failed (Disabled) & loại khỏi danh sách acc + khung
+                        // (không xoay vòng lại). Gọi handler đánh dấu Failed TRƯỚC pool.FailAccount để giữ reservation
+                        // trong lúc lưu AccountStore, tránh worker khác mượn lại trước khi cờ Disabled kịp ghi.
+                        var reasonText = string.IsNullOrWhiteSpace(res.Reason) ? "Không đăng nhập được Shopee" : res.Reason;
+                        try { AccountLoginFailed?.Invoke(spec.Id, spec.Label, reasonText); }
+                        finally { pool.FailAccount(spec); }
+                        InstanceStatus?.Invoke(key, "✘ Đăng nhập thất bại");
+                        InstanceLog?.Invoke(key, $"✘ {spec.Label}: {reasonText} → đánh dấu Failed & loại khỏi danh sách acc, đổi tk khác.");
+                    }
+                    else if (action == ScrapeFailureAction.Quarantine)
                     {
                         // Captcha → LOẠI tk khỏi khung NGAY lần đầu (bỏ grace 2 lần). Khung thiếu → bù tk
                         // thay thế; phần dòng dở VÁ bằng tk khác (logic dưới). Báo lên UI để XÓA profile
@@ -286,7 +303,7 @@ public sealed class ScrapeRunner
 
                     var nextFrom = Math.Max(from, lastDone + 1);
                     var progressed = lastDone >= from;
-                    var nextStall = progressed ? 0 : stall + 1;
+                    var nextStall = ComputeNextStall(progressed, action, stall);
                     if (nextStall >= MaxStallRetries)
                     {
                         var stallReason = string.IsNullOrWhiteSpace(res.Reason) ? "không tiến" : res.Reason;
@@ -316,11 +333,18 @@ public sealed class ScrapeRunner
         catch (Exception ex) { InstanceLog?.Invoke(key, "✘ " + ex.Message); }
     }
 
+    /// <summary>Tính bộ đếm kẹt liên tiếp cho phần dòng chưa xong: <see cref="ScrapeFailureAction.FailAccount"/>
+    /// xảy ra trước khi mở dòng SP nên KHÔNG tăng stall (tránh bỏ oan dòng SP vì 3 tk liên tiếp đăng nhập lỗi).</summary>
+    internal static int ComputeNextStall(bool progressed, ScrapeFailureAction action, int currentStall) =>
+        action == ScrapeFailureAction.FailAccount ? currentStall : (progressed ? 0 : currentStall + 1);
+
     /// <summary>Chuỗi hiển thị cột "Trạng thái" (cột 3) theo TỪNG DÒNG: "Đang mở dòng X…" / "Đang tải video
     /// dòng X…" thay cho "Đang chạy — proxy". Đọc pha + dòng hiện tại do engine ghi vào cfg mỗi nhịp.</summary>
     internal static string RowStatus(InstanceConfig cfg, HarvestRunOptions? harvest = null)
     {
         var row = harvest.ShowRow(cfg.CurrentRow);
+        if (cfg.LoginFailed)
+            return "✘ Đăng nhập thất bại";
         // CAPTCHA ưu tiên CAO NHẤT — hiện NGAY ở cột Trạng thái, không để các nhịp "Đang mở dòng…" đè mất.
         if (cfg.CaptchaError)
             return row is > 0 ? $"🚫 Captcha dòng {row} — giải tay" : "🚫 Captcha — giải tay";
@@ -337,7 +361,8 @@ public sealed class ScrapeRunner
         };
     }
 
-    internal readonly record struct ChunkResult(bool Errored, string Reason, int LastCompletedRow, bool IsCaptcha);
+    internal readonly record struct ChunkResult(
+        bool Errored, string Reason, int LastCompletedRow, bool IsCaptcha, bool IsLoginFailed = false);
 
     /// <summary>Dòng cuối ĐÃ scrape xong của 1 chunk (đọc từ cfg do engine ghi per-row). Toán nằm ở
     /// <see cref="Shopee.Core.Scrape.ScrapeChunkMath.ClampLastDone"/> (thuần, có test) — nhớ: giá trị LỚN HƠN
@@ -476,6 +501,13 @@ public sealed class ScrapeRunner
         if (Shopee.Core.Harvest.HarvestSinkFailure.Is(msg) || Shopee.Core.Harvest.HarvestWorkbookLockedException.Is(msg)
             || Shopee.Core.Harvest.HarvestPanelClickFailure.Is(msg))
             return new ChunkResult(true, msg, 0, false);
+        // Lỗi HẠ TẦNG TOÀN CỤC (key proxy chết) → GIỮ NGUYÊN thông điệp gốc (KEY_EXPIRED…) để dừng job.
+        if (ProxyFailure.IsFleetWideProxyFailure(msg))
+            return new ChunkResult(true, msg, 0, false);
+        // Đăng nhập tk Shopee thất bại → PHẢI đứng TRƯỚC luật "captcha"/"verify" (thông điệp lỗi đăng nhập có thể
+        // nêu "vướng OTP/xác minh/captcha khi đăng nhập" nhưng vẫn phải đánh dấu Failed & loại khỏi danh sách acc).
+        if (cfg.LoginFailed)
+            return new ChunkResult(true, string.IsNullOrWhiteSpace(msg) ? "Không đăng nhập được Shopee" : msg, 0, false, IsLoginFailed: true);
         var captcha = cfg.CaptchaError
             || msg.Contains("captcha", StringComparison.OrdinalIgnoreCase)
             || msg.Contains("verify", StringComparison.OrdinalIgnoreCase);
@@ -489,9 +521,6 @@ public sealed class ScrapeRunner
         if (captcha) return new ChunkResult(true, "Captcha/verify", 0, true);   // IsCaptcha=true → quarantine
         // (URL captcha KHÔNG đi qua ChunkResult: đã lưu thẳng vào cfg.CaptchaUrl ở LauncherRunnerLoop, nơi
         //  "Kiểm tra tk lỗi" đọc lại. Field CaptchaUrl trên record này từng chỉ-ghi-không-đọc → đã bỏ.)
-        // Lỗi HẠ TẦNG TOÀN CỤC (key proxy chết) → GIỮ NGUYÊN thông điệp gốc (KEY_EXPIRED…) thay vì gộp thành
-        // "Lỗi proxy" ở dòng dưới: AutoWorkerAsync cần chuỗi này để nhận ra ca dừng-job + báo lý do thật lên Hub.
-        if (ProxyFailure.IsFleetWideProxyFailure(msg)) return new ChunkResult(true, msg, 0, false);
         if (proxy) return new ChunkResult(true, "Lỗi proxy", 0, false);
         if (string.Equals(phase, "error", StringComparison.OrdinalIgnoreCase))
             return new ChunkResult(true, string.IsNullOrWhiteSpace(msg) ? "Lỗi" : msg, 0, false);

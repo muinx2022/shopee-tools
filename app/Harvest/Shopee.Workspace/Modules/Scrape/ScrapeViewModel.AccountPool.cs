@@ -11,13 +11,14 @@ public sealed partial class ScrapeViewModel
     // chung nên các job RỜI nhau), CHỈ xoay vòng TRONG khung → app cũ chỉ thấy ngần ấy thiết bị ổn định,
     // tái dùng profile bền (import 1 lần) → KHÔNG churn → không bị đá phiên. Captcha → LOẠI khỏi khung NGAY
     // (bỏ grace) + bù tk thay thế; hết tk dư → BorrowAsync trả null → worker dừng → "hết tk → dừng job".
-    private sealed class SessionAccountPool : IScrapeAccountPool
+    internal sealed class SessionAccountPool : IScrapeAccountPool
     {
         private readonly string _sheet;
         private readonly object _lock = new();
         private readonly List<ShopeeAccount> _frame;
         private readonly HashSet<string> _borrowed = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _dropped = new(StringComparer.Ordinal);   // captcha → loại khỏi khung
+        private readonly HashSet<string> _dropped = new(StringComparer.Ordinal);   // captcha/lỗi tạm → loại khỏi khung (có thể xoay lại)
+        private readonly HashSet<string> _failed = new(StringComparer.Ordinal);    // đăng nhập thất bại → loại VĨNH VIỄN, KHÔNG xoay lại
         private readonly Dictionary<string, DateTimeOffset> _cooldown = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _fail = new(StringComparer.Ordinal);
         private long _lru;
@@ -50,10 +51,10 @@ public sealed partial class ScrapeViewModel
                 int usable, borrowedCount;
                 lock (_lock)
                 {
-                    usable = _frame.Count(a => !a.Disabled && !_dropped.Contains(a.Id));
+                    usable = _frame.Count(a => !a.Disabled && !_failed.Contains(a.Id) && !_dropped.Contains(a.Id));
                     borrowedCount = _borrowed.Count;
                 }
-                // Khung THIẾU so với cỡ ban đầu (do tk lỗi/captcha bị loại) → bù NGAY 1 tk mới từ kho trước khi chọn.
+                // Khung THIẾU so với cỡ ban đầu (do tk lỗi/captcha/login failed bị loại) → bù NGAY 1 tk mới từ kho trước khi chọn.
                 if (usable < _targetSize && Environment.TickCount64 >= Interlocked.Read(ref _noReplUntilTick))
                 {
                     if (await TryTopUpAsync(ct).ConfigureAwait(false)) continue;   // đã bù → vòng lại mượn tk mới
@@ -63,7 +64,7 @@ public sealed partial class ScrapeViewModel
                 {
                     var now = DateTimeOffset.UtcNow;
                     var pick = _frame
-                        .Where(a => !a.Disabled && !_dropped.Contains(a.Id) && !_borrowed.Contains(a.Id)
+                        .Where(a => !a.Disabled && !_failed.Contains(a.Id) && !_dropped.Contains(a.Id) && !_borrowed.Contains(a.Id)
                                     && (!_cooldown.TryGetValue(a.Id, out var until) || until <= now))
                         .OrderBy(a => a.LastUsedTick)        // nghỉ lâu nhất trong khung trước → luân phiên nghỉ
                         .FirstOrDefault();
@@ -74,11 +75,11 @@ public sealed partial class ScrapeViewModel
                         ShopeeAccountUsage.Shared.MarkInUse(pick.Id);
                         return ShopeeAccountSpecFactory.ToScrapeSpec(pick, _sheet);
                     }
-                    usable = _frame.Count(a => !a.Disabled && !_dropped.Contains(a.Id));
+                    usable = _frame.Count(a => !a.Disabled && !_failed.Contains(a.Id) && !_dropped.Contains(a.Id));
                     borrowedCount = _borrowed.Count;
                     // Nếu đã thử hết toàn bộ tk trong kho và không còn tk nào dùng được → mở khoá xoay vòng lại từ đầu
-                    // để các process không bao giờ bị dừng giữa chừng.
-                    if (usable == 0 && _dropped.Count > 0 && _frame.Any(a => !a.Disabled && !_borrowed.Contains(a.Id)))
+                    // (CHỈ mở lại _dropped; tk _failed / Disabled bị loại vĩnh viễn, KHÔNG bao giờ xoay lại).
+                    if (usable == 0 && _dropped.Count > 0 && _frame.Any(a => !a.Disabled && !_failed.Contains(a.Id) && !_borrowed.Contains(a.Id)))
                     {
                         _dropped.Clear();
                         _cooldown.Clear();
@@ -103,7 +104,7 @@ public sealed partial class ScrapeViewModel
                 IReadOnlyCollection<string> frameIds;
                 lock (_lock)
                 {
-                    if (_frame.Count(a => !a.Disabled && !_dropped.Contains(a.Id)) >= _targetSize)
+                    if (_frame.Count(a => !a.Disabled && !_failed.Contains(a.Id) && !_dropped.Contains(a.Id)) >= _targetSize)
                         return true;   // worker khác vừa bù đủ → coi như thành công, vòng lại mượn
                     frameIds = _frame.Select(a => a.Id).ToArray();
                 }
@@ -161,10 +162,26 @@ public sealed partial class ScrapeViewModel
             Interlocked.Exchange(ref _noReplUntilTick, 0);
         }
 
+        public void FailAccount(ScrapeAccountSpec spec)
+        {
+            // Đăng nhập thất bại → loại VĨNH VIỄN khỏi khung (KHÔNG xoay vòng lại kể cả khi _dropped.Clear) + bù tk mới.
+            lock (_lock)
+            {
+                _failed.Add(spec.Id);
+                _dropped.Remove(spec.Id);
+                _borrowed.Remove(spec.Id);
+                _cooldown.Remove(spec.Id);
+                if (Find(spec.Id) is { } a) a.Disabled = true;
+            }
+            ShopeeAccountUsage.Shared.MarkReleased(spec.Id);
+            ShopeeAccountUsage.Shared.ReleaseReservation(spec.Id);
+            Interlocked.Exchange(ref _noReplUntilTick, 0);
+        }
+
         public List<string> ActiveFrameIds()
         {
             lock (_lock)
-                return _frame.Where(a => !a.Disabled && !_dropped.Contains(a.Id)).Select(a => a.Id).ToList();
+                return _frame.Where(a => !a.Disabled && !_failed.Contains(a.Id) && !_dropped.Contains(a.Id)).Select(a => a.Id).ToList();
         }
 
         public List<string> AllFrameIds()

@@ -96,9 +96,38 @@ internal sealed partial class BraveInstanceSession
                 var profileRoot = ResolveProfileRoot()
                     ?? throw new InvalidOperationException("Profile chưa sẵn sàng — Start instance này trước.");
 
-                if (!await EnsureShopeeLoggedInAsync(loopToken).ConfigureAwait(false))
-                    throw new InvalidOperationException(
-                        "Không đăng nhập được Shopee (captcha/OTP hoặc sai tài khoản) — bỏ qua instance này.");
+                var loginResult = await EnsureShopeeLoggedInAsync(loopToken).ConfigureAwait(false);
+                if (loginResult.Outcome != ShopeeLoginOutcome.LoggedIn)
+                {
+                    if (_config is not null)
+                    {
+                        _config.RunnerRunning = false;
+                        if (loginResult.Outcome == ShopeeLoginOutcome.LoginFailed)
+                        {
+                            _config.LoginFailed = true;
+                            _config.RunnerPhase = "error";
+                            _config.LastRunnerMessage = string.IsNullOrWhiteSpace(loginResult.Reason)
+                                ? "Không đăng nhập được Shopee"
+                                : loginResult.Reason;
+                        }
+                        else if (loginResult.Outcome == ShopeeLoginOutcome.TrafficBlocked)
+                        {
+                            _config.RunnerPhase = "traffic-switch";
+                            _config.LastRunnerMessage = string.IsNullOrWhiteSpace(loginResult.Reason)
+                                ? "Shopee chặn traffic khi đăng nhập — đổi tài khoản."
+                                : loginResult.Reason;
+                        }
+                        else
+                        {
+                            _config.RunnerPhase = "error";
+                            _config.LastRunnerMessage = string.IsNullOrWhiteSpace(loginResult.Reason)
+                                ? "Lỗi tạm khi mở đăng nhập Shopee — đổi tài khoản."
+                                : loginResult.Reason;
+                        }
+                    }
+                    Log($"Dừng instance do đăng nhập Shopee chưa thành công: {_config?.LastRunnerMessage}");
+                    return;
+                }
 
                 var harvestOptions = HarvestOptions ?? throw new InvalidOperationException("Chế độ Harvest thiếu HarvestOptions (sink).");
 

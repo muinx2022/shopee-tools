@@ -123,7 +123,7 @@ public sealed partial class AccountsViewModel : ObservableObject
         var total = AccountStore.Shared.Accounts.Count;
         var err = ErroredCount;
         Status = err > 0
-            ? $"{Items.Count} hiển thị · {total} tổng · ⚠ {err} dính captcha/lỗi (lọc \"Bị lỗi\" để xem)."
+            ? $"{Items.Count} hiển thị · {total} tổng · ⚠ {err} bị lỗi/failed (lọc \"Bị lỗi\" để xem)."
             : $"{Items.Count} hiển thị · {total} tổng.";
         OnPropertyChanged(nameof(ErroredCount));
         OnPropertyChanged(nameof(ImportNotice));

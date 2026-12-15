@@ -82,6 +82,10 @@ public sealed class InstanceConfig
     public bool TrafficRechecked { get; set; }
     /// <summary>URL trang lúc dính captcha (để lưu vào tk Shopee → "Kiểm tra tk lỗi" mở đúng trang đó).</summary>
     public string? CaptchaUrl { get; set; }
+    /// <summary>Đăng nhập Shopee thất bại ở phiên chạy này (sai tài khoản/mật khẩu, bị khóa, vướng xác minh/OTP…)
+    /// → đánh dấu Failed (Disabled) và loại khỏi danh sách acc đang dùng được.</summary>
+    [JsonIgnore]
+    public bool LoginFailed { get; set; }
     public List<RunnerLogEntry> RunLog { get; set; } = [];
     public DateTimeOffset? ProgressSyncedAt { get; set; }
 

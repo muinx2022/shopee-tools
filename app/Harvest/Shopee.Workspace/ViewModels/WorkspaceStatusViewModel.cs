@@ -28,7 +28,12 @@ public sealed partial class WorkspaceStatusViewModel : ObservableObject
     {
         try
         {
-            ShopeeAccountText = $"{AccountStore.Shared.Accounts.Count} acc Shopee";
+            var all = AccountStore.Shared.Accounts;
+            var active = all.Count(a => !a.Disabled);
+            var failed = all.Count - active;
+            ShopeeAccountText = failed > 0
+                ? $"{active}/{all.Count} acc Shopee ({failed} failed)"
+                : $"{all.Count} acc Shopee";
             ProxyText = $"{KiotProxyPoolStore.Shared.Count} proxy";
             OnPropertyChanged(nameof(MachineText));
         }

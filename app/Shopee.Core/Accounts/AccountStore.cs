@@ -123,6 +123,37 @@ public sealed class AccountStore
         lock (_lock) return SaveLocked();
     }
 
+    /// <summary>Đánh dấu tài khoản thất bại (Disabled = true, LastError = reason, xóa CaptchaUrl cũ), lưu file
+    /// nguyên tử và phát <see cref="Changed"/> (ngoài khoá) để UI lập tức loại khỏi danh sách "Còn dùng được".
+    /// Trả false nếu không tìm thấy tài khoản hoặc lưu file lỗi (tự hoàn tác trong bộ nhớ).</summary>
+    public bool MarkFailed(string id, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        bool saved;
+        lock (_lock)
+        {
+            var acc = _accounts.FirstOrDefault(a => a.Id == id);
+            if (acc is null) return false;
+            var prevDisabled = acc.Disabled;
+            var prevError = acc.LastError;
+            var prevCaptcha = acc.CaptchaUrl;
+            acc.Disabled = true;
+            acc.LastError = reason;
+            acc.CaptchaUrl = null;
+            try { saved = _repo.SaveAccounts(_accounts); }
+            catch { saved = false; }
+            if (!saved)
+            {
+                acc.Disabled = prevDisabled;
+                acc.LastError = prevError;
+                acc.CaptchaUrl = prevCaptcha;
+                return false;
+            }
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
     /// <summary>Ghi captcha / vòng xoay / Disabled (cùng file; giữ tên cũ cho chỗ gọi — không phát <see cref="Changed"/>).</summary>
     public bool SaveOverlayOnly()
     {

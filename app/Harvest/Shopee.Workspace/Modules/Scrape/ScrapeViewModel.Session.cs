@@ -92,6 +92,13 @@ public sealed partial class ScrapeViewModel
                 return null;
             }
         }
+
+        /// <summary>Gỡ tài khoản vừa bị đánh dấu Failed khỏi kho dự trữ của phiên hiện tại (các sheet sau sẽ không lấy lại).</summary>
+        public void RemoveAvailable(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            lock (AllocLock) Available.RemoveAll(x => x.Id == id);
+        }
     }
 
     internal sealed class JobHandle

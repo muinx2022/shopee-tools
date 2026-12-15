@@ -91,7 +91,7 @@ internal sealed partial class BraveInstanceSession : IDisposable, ISessionMonito
     public void SetShopeeSessionProfileDir(string? dir) => _shopee.SetSessionProfileDir(dir);
 
     /// <summary>Đảm bảo profile đã đăng nhập Shopee trước khi scrape.</summary>
-    public Task<bool> EnsureShopeeLoggedInAsync(CancellationToken cancellationToken = default) =>
+    public Task<ShopeeLoginResult> EnsureShopeeLoggedInAsync(CancellationToken cancellationToken = default) =>
         _shopee.EnsureLoggedInAsync(cancellationToken);
 
     public async Task<bool> WaitForCdpReadyAsync(

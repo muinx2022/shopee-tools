@@ -10,6 +10,8 @@ public enum ScrapeFailureAction
     None,
     /// <summary>Captcha → LOẠI tk khỏi khung (đổi tk khác, phần dở vá).</summary>
     Quarantine,
+    /// <summary>Đăng nhập tk Shopee thất bại → đánh dấu Failed (Disabled), loại khỏi list acc &amp; khung, đổi tk khác.</summary>
+    FailAccount,
     /// <summary>Lỗi HẠ TẦNG TOÀN CỤC (key proxy chết; Harvest: lưu dữ liệu lỗi / workbook đang bị app Update ghi) → DỪNG cả job: đổi tk vô ích, vá/bỏ dòng chỉ tổ thủng dữ liệu.</summary>
     StopJob,
     /// <summary>Lỗi tạm của một tk (proxy lẻ/đứt) → cho tk nghỉ, vá phần dở bằng tk khác.</summary>
@@ -20,9 +22,14 @@ public enum ScrapeFailureAction
 /// test được bằng hàm thuần.</summary>
 public static class ScrapeFailurePolicy
 {
-    /// <summary>Quyết định theo kết quả 1 khối: captcha ưu tiên trước (giữ nguyên hành vi cũ), rồi tới lỗi
-    /// hạ tầng toàn cục, còn lại là lỗi tạm → cooldown.</summary>
-    public static ScrapeFailureAction Decide(bool errored, bool isCaptcha, string? reason)
+    /// <summary>Quyết định theo kết quả 1 khối (bản 3 tham số giữ tương thích).</summary>
+    public static ScrapeFailureAction Decide(bool errored, bool isCaptcha, string? reason) =>
+        Decide(errored, isCaptcha, isLoginFailed: false, reason);
+
+    /// <summary>Quyết định theo kết quả 1 khối: lỗi hạ tầng toàn cục dừng cả job; đăng nhập Shopee thất bại →
+    /// <see cref="ScrapeFailureAction.FailAccount"/> (đánh dấu Failed &amp; loại khỏi list acc); captcha khi đang
+    /// scrape → <see cref="ScrapeFailureAction.Quarantine"/>; còn lại là lỗi tạm → cooldown.</summary>
+    public static ScrapeFailureAction Decide(bool errored, bool isCaptcha, bool isLoginFailed, string? reason)
     {
         if (!errored) return ScrapeFailureAction.None;
         // Harvest: sink (outbox) lỗi = hạ tầng máy, không phải lỗi tk → dừng job như key proxy chết. Scrape không bao
@@ -32,8 +39,9 @@ public static class ScrapeFailurePolicy
         if (HarvestWorkbookLockedException.Is(reason)) return ScrapeFailureAction.StopJob;
         // Harvest GĐ7: bấm nút hộp nổi trượt liên tiếp (zoom / bị che) → việc của máy, không phải tk.
         if (HarvestPanelClickFailure.Is(reason)) return ScrapeFailureAction.StopJob;
-        if (isCaptcha) return ScrapeFailureAction.Quarantine;
         if (ProxyFailure.IsFleetWideProxyFailure(reason)) return ScrapeFailureAction.StopJob;
+        if (isLoginFailed) return ScrapeFailureAction.FailAccount;
+        if (isCaptcha) return ScrapeFailureAction.Quarantine;
         return ScrapeFailureAction.Cooldown;
     }
 

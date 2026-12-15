@@ -64,7 +64,7 @@ public sealed class AccountItemViewModel : ObservableObject
     public bool Disabled
     {
         get => Model.Disabled;
-        set { if (Model.Disabled != value) { Model.Disabled = value; OnPropertyChanged(); } }
+        set { if (Model.Disabled != value) { Model.Disabled = value; OnChanged(nameof(Disabled), nameof(UsageStatus), nameof(UsageStatusBrush)); } }
     }
 
     public string Username => Model.Username;
@@ -72,16 +72,19 @@ public sealed class AccountItemViewModel : ObservableObject
     public string ProxySummary => Model.ProxySummary;
     public string LastError => Model.LastError ?? "";   // lý do dính captcha/lỗi (khi xem bộ lọc "Bị lỗi")
 
-    /// <summary>Tình trạng dùng tk theo lượt chạy hiện tại (Đang/Đã/Chưa dùng). Không chạy gì → "Chưa dùng".</summary>
-    public string UsageStatus => ShopeeAccountUsage.Shared.Status(Model.Id);
+    /// <summary>Tình trạng dùng tk theo lượt chạy hiện tại (Failed / Đang / Đã / Chưa dùng).
+    /// Tài khoản đã bị đánh dấu Disabled/Failed luôn hiển thị "Failed" màu đỏ (kể cả khi đang rảnh).</summary>
+    public string UsageStatus => Model.Disabled
+        ? "Failed"
+        : ShopeeAccountUsage.Shared.Status(Model.Id);
 
-    /// <summary>Màu chữ cột Tình trạng theo giá trị (xanh=đang · accent=đã · đỏ=captcha · xám=chưa).
+    /// <summary>Màu chữ cột Tình trạng theo giá trị (xanh=đang · accent=đã · đỏ=failed/captcha · xám=chưa).
     /// Brush lấy từ <see cref="AppBrushes"/> (đã Freeze) vì dòng lưới có thể dựng từ luồng nền.</summary>
     public Brush UsageStatusBrush => UsageStatus switch
     {
         "Đang dùng" => AppBrushes.Success,
         "Đã dùng" => AppBrushes.Accent,
-        "⚠ Captcha" => AppBrushes.Danger,
+        "Failed" or "⚠ Captcha" => AppBrushes.Danger,
         _ => AppBrushes.Muted,
     };
 

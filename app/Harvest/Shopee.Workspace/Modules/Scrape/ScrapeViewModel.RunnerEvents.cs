@@ -1,7 +1,9 @@
 using System.IO;
+using Shopee.Core.Accounts;
 using Shopee.Core.Browser;
 using Shopee.Core.Infrastructure;
 using Shopee.Modules.MultiBrave;
+using Shopee.Workspace.Infrastructure;
 
 namespace Shopee.Workspace.Modules.Scrape;
 
@@ -31,6 +33,28 @@ public sealed partial class ScrapeViewModel
             var inst = Instances.FirstOrDefault(x => x.Key == K(key));
             if (inst is not null) { inst.AccountName = account; inst.RangeText = range; }
         });
+        runner.AccountLoginFailed += (id, label, reason) =>
+        {
+            // Không đăng nhập được tk Shopee: đánh dấu Failed (Disabled = true + LastError) và lưu ngay vào
+            // AccountStore (phát Changed → UI tự loại khỏi danh sách "Còn dùng được", chuyển sang "Bị lỗi / captcha").
+            var failedNote = $"Failed ({DateTime.Now:dd/MM HH:mm}): {reason}";
+            var saved = AccountStore.Shared.MarkFailed(id, failedNote);
+            _session?.RemoveAvailable(id);
+            OnUi(() =>
+            {
+                var now = DateTime.Now.ToString("HH:mm:ss");
+                var row = ErroredAccounts.FirstOrDefault(x => x.Id == id);
+                if (row is null) ErroredAccounts.Insert(0, new ErroredAccountRow(id, label, failedNote, now));
+                else { row.Reason = failedNote; row.Time = now; }
+
+                var text = saved
+                    ? $"✘ [{jobName}] Tk Shopee \"{label}\" không đăng nhập được ({reason}) → đã đánh dấu Failed & loại khỏi danh sách acc, đổi tk khác chạy tiếp."
+                    : $"⚠ [{jobName}] Tk Shopee \"{label}\" không đăng nhập được ({reason}) → đã loại khỏi lượt chạy nhưng không lưu được trạng thái Failed vào accounts.json.";
+                LogAcc(account.Id, jobName, text);
+            });
+            // Xóa profile trên luồng nền (best-effort) — phiên đăng nhập đã thất bại, không còn cookie hợp lệ để giữ.
+            _ = Task.Run(() => DeleteAccountProfilesBestEffort(id, label, account.Id, jobName));
+        };
         runner.AccountCaptchaDropped += (id, label) =>
         {
             // Captcha khi scrape: tk đã bị LOẠI khỏi khung (đổi tk khác). KHÔNG đánh dấu tk lỗi (không
