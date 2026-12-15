@@ -6,11 +6,12 @@
 // sang nhánh `*Direct` ở cuối file; nhánh KHÔNG direct không đổi một dòng hành vi.
 import { ctx, send, ensureListTab, LOI_MAT_TAB_SHOP } from "./core.js";
 import { execInTab } from "./exec.js";
-import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL, SELLER_HOME_URL, SELLER_LOGIN_HOSTS } from "./constants.js";
+import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL, SELLER_HOME_URL, SELLER_LOGIN_HOSTS, MAX_SHOP_PAGES } from "./constants.js";
 import {
   pageIsLoginForm, pageLocateByText, pageDumpClickables, pageShopRowCount,
   pageScanShopList, pageReadToShip, pageScrollDetailIntoView, pageLocateDetailRect, pageReadShopInfo,
-  pageHighlightShopRow,
+  pageHighlightShopRow, pageShopPickerState, pageLocateShopPagerNext, pageLocateShopPagerPrev,
+  pageLocateShopPagerPage, pageDumpShopPager,
 } from "./page-funcs.js";
 import { sleep } from "./shared/util.js";
 import { waitForTabComplete } from "./shared/tab-wait.js";
@@ -193,21 +194,249 @@ async function ensureShopPicker(tabId) {
   return "stuck";
 }
 
-// Đọc danh sách shop.
+/// Các nhịp/hạn của phân trang bảng chọn shop (/portal/shop) — gom object để test rút ngắn; production giữ nguyên.
+export const NHIP_PHAN_TRANG_SHOP = {
+  nghiDoLaiMs: 400,             // nhịp nghỉ giữa lần đo 1 (cuộn) và lần đo 2 (toạ độ thật) nút pager — cùng nhịp pager.js
+  choDoiTrangMs: 10000,         // chờ bảng shop đổi hàng sau cú bấm pager
+  nhipPollMs: 300,              // nhịp poll kiểm bảng đổi
+  nghiSauLatMs: 400,            // nghỉ lắng ngắn sau khi trang mới đã hiện dòng
+  soLanBamLai: 1,               // số lần bấm lại khi click trượt thật (cả dòng lẫn activePage đều chưa đổi)
+  choDongTrangHienTaiMs: 15000, // poll chờ dòng khi KHÔNG có pager (giữ nguyên hành vi 1 trang cũ)
+  choDongKhiCoPagerMs: 1000,    // khi CÓ pager & bảng đã có dòng, chờ ngắn trước khi lật sang trang khác
+};
+
+async function docTrangThaiPicker(tabId) {
+  try {
+    const r = await execInTab(tabId, pageShopPickerState, []);
+    return r && typeof r === "object" ? r : null;
+  } catch (e) { return null; }
+}
+
+// Tìm nút pager theo HAI NHỊP: nhịp 1 kiểm xem có nút + cuộn instant; nếu có nút thì gắn debugger TRƯỚC
+// (banner "đang gỡ lỗi" đẩy viewport xuống ~40px) rồi nghỉ ngắn và đo nhịp 2 để cú bấm đầu tiên trúng tâm.
+// Nếu không có nút / đã là trang active → trả NGAY (không gắn debugger, không ngủ).
+async function timNutPagerHaiNhip(tabId, pageFunc, args, daHuy) {
+  let nhip1 = null;
+  try { nhip1 = await execInTab(tabId, pageFunc, args || []); } catch (e) { nhip1 = null; }
+  if (!nhip1 || nhip1.alreadyActive) return nhip1;
+  if (daHuy && daHuy()) return null;
+  await ensureDbg(tabId);
+  if (daHuy && daHuy()) return null;
+  if (NHIP_PHAN_TRANG_SHOP.nghiDoLaiMs > 0) await sleep(NHIP_PHAN_TRANG_SHOP.nghiDoLaiMs);
+  if (daHuy && daHuy()) return null;
+  let nhip2 = null;
+  try { nhip2 = await execInTab(tabId, pageFunc, args || []); } catch (e) { nhip2 = null; }
+  return nhip2 || nhip1;
+}
+
+// Chờ các dòng shop (rowSig) THẬT SỰ đổi so với `before`, bỏ qua trạng thái đang tải (0 dòng / spinner).
+// Phân biệt rõ "pager đã nhảy số trang nhưng API chậm" (pagerJumped) với "click trượt thật" (unchanged) để
+// caller KHÔNG bấm chồng lần 2 gây nhảy cóc mất trang.
+async function choBangShopDoi(tabId, before, timeoutMs, daHuy) {
+  const beforeSig = before && before.rowSig ? before.rowSig : "";
+  const beforePage = before && before.activePage ? before.activePage : "";
+  const dl = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < dl) {
+    if (daHuy && daHuy()) return { status: "cancelled" };
+    await sleep(NHIP_PHAN_TRANG_SHOP.nhipPollMs);
+    if (daHuy && daHuy()) return { status: "cancelled" };
+    const u = await urlCuaTab(tabId);
+    if (/\/verify/i.test(u)) return { status: "verify", url: u };
+    last = await docTrangThaiPicker(tabId);
+    if (!last || last.count === 0 || last.loading) continue;
+    if (last.rowSig && last.rowSig !== beforeSig) return { status: "changed", state: last };
+  }
+  if (daHuy && daHuy()) return { status: "cancelled" };
+  const u = await urlCuaTab(tabId);
+  if (/\/verify/i.test(u)) return { status: "verify", url: u };
+  last = await docTrangThaiPicker(tabId);
+  if (!last || last.count === 0 || last.loading) return { status: "loading", state: last };
+  if (last.rowSig && last.rowSig !== beforeSig) return { status: "changed", state: last };
+  if (beforePage && last.activePage && last.activePage !== beforePage) return { status: "pagerJumped", state: last };
+  return { status: "unchanged", state: last };
+}
+
+// Bấm một nút pager (Next / Prev / số trang) bằng trustedClick và chờ bảng đổi dòng.
+// Nếu trượt thật → bấm lại tối đa `soLanBamLai` lần; nếu pager đã nhảy / đang tải → CHỈ chờ thêm, không bấm lại.
+async function bamNutPagerVaChoDoi(tabId, pageFunc, args, daHuy) {
+  const before = await docTrangThaiPicker(tabId);
+  const nut = await timNutPagerHaiNhip(tabId, pageFunc, args, daHuy);
+  if (daHuy && daHuy()) return { ok: false, cancelled: true };
+  if (!nut) return { ok: false, noButton: true, state: before };
+  if (nut.alreadyActive) return { ok: true, alreadyActive: true, state: before };
+  await trustedClick(tabId, nut.x, nut.y);
+  let res = await choBangShopDoi(tabId, before, NHIP_PHAN_TRANG_SHOP.choDoiTrangMs, daHuy);
+
+  for (let lai = 0; res.status !== "changed" && res.status !== "verify" && res.status !== "cancelled" && lai < NHIP_PHAN_TRANG_SHOP.soLanBamLai; lai++) {
+    if (res.status === "loading" || res.status === "pagerJumped") {
+      // Cú bấm đầu đã ăn (hoặc bảng đang tải) — CẤM bấm lại kẻo nhảy cóc 2 trang; chỉ chờ thêm 1 nhịp.
+      res = await choBangShopDoi(tabId, before, NHIP_PHAN_TRANG_SHOP.choDoiTrangMs, daHuy);
+      break;
+    }
+    const nut2 = await timNutPagerHaiNhip(tabId, pageFunc, args, daHuy);
+    if (daHuy && daHuy()) return { ok: false, cancelled: true };
+    if (!nut2) break;
+    if (nut2.alreadyActive) {
+      res = await choBangShopDoi(tabId, before, NHIP_PHAN_TRANG_SHOP.choDoiTrangMs, daHuy);
+      break;
+    }
+    await trustedClick(tabId, nut2.x, nut2.y);
+    res = await choBangShopDoi(tabId, before, NHIP_PHAN_TRANG_SHOP.choDoiTrangMs, daHuy);
+  }
+
+  if (res.status === "cancelled") return { ok: false, cancelled: true };
+  if (res.status === "verify") return { ok: false, verify: true, url: res.url };
+  if (res.status === "changed") {
+    if (NHIP_PHAN_TRANG_SHOP.nghiSauLatMs > 0) await sleep(NHIP_PHAN_TRANG_SHOP.nghiSauLatMs);
+    if (daHuy && daHuy()) return { ok: false, cancelled: true };
+    return { ok: true, state: res.state };
+  }
+  return { ok: false, stuck: true, state: res.state };
+}
+
+// Đưa bảng chọn shop về TRANG 1 (ưu tiên bấm thẳng nút số "1"; đường lui bấm Prev tới khi hết).
+async function veTrangMotPicker(tabId, daHuy) {
+  const st = await docTrangThaiPicker(tabId);
+  if (!st || !st.hasPager || st.activePage === "1") return { ok: true, alreadyFirst: true, state: st };
+  const bam1 = await bamNutPagerVaChoDoi(tabId, pageLocateShopPagerPage, [1], daHuy);
+  if (bam1.cancelled || bam1.verify || bam1.ok) return bam1;
+  if (!bam1.noButton) return bam1; // thấy nút "1" nhưng kẹt
+
+  // Đường lui: không có nút số "1" (pager chỉ có mũi tên Prev/Next) → bấm Prev tới khi tắt.
+  let daBam = false;
+  let lastState = st;
+  for (let i = 0; i < MAX_SHOP_PAGES; i++) {
+    if (daHuy && daHuy()) return { ok: false, cancelled: true };
+    const prev = await bamNutPagerVaChoDoi(tabId, pageLocateShopPagerPrev, [], daHuy);
+    if (prev.cancelled || prev.verify) return prev;
+    if (prev.noButton) return { ok: true, alreadyFirst: !daBam, state: lastState };
+    if (!prev.ok) return prev;
+    daBam = true;
+    lastState = prev.state;
+    if (lastState && lastState.activePage === "1") return { ok: true, state: lastState };
+  }
+  return { ok: false, stuck: true, state: lastState };
+}
+
+// Đọc danh sách shop (hỗ trợ phân trang: quét lần lượt từ trang 1 tới trang cuối, gộp bỏ trùng, lưu gợi ý
+// trang vào `ctx.shopPageMap`, rồi best-effort về lại trang 1). Trang đơn không có pager → giữ nguyên tốc độ cũ.
 export async function doReadShopList(direct) {
   if (direct === true) { await doReadShopListDirect(); return; }
   if (!(await ensureListTab(BANHANG_HOSTS))) { send({ action: "error", message: "chưa thấy tab /portal/shop — SW thấy các tab: [" + ctx.lastTabUrls.join(" | ") + "]" }); return; }
   // Poll chờ bảng shop render (tr[data-row-key]) — production chờ tới ~20s; ở đây 15s. Đọc một phát dễ trúng lúc
   // bảng CHƯA render → 0 shop.
   const deadline = Date.now() + 15000;
-  let json = "[]";
+  let firstArr = [];
   while (Date.now() < deadline) {
+    const u = await urlCuaTab(ctx.listTabId);
+    if (/\/verify/i.test(u)) { send({ action: "captcha", message: u }); return; }
+    let json = "[]";
     try { json = (await execInTab(ctx.listTabId, pageScanShopList, [])) || "[]"; } catch (e) { json = "[]"; }
-    let n = 0; try { n = JSON.parse(json).length; } catch (e) {}
-    if (n > 0) break;
+    try { firstArr = JSON.parse(json) || []; } catch (e) { firstArr = []; }
+    if (firstArr.length > 0) break;
     await sleep(500);
   }
-  send({ action: "pageData", kind: "shopList", data: json });
+  if (firstArr.length === 0) {
+    send({ action: "pageData", kind: "shopList", data: "[]" });
+    return;
+  }
+
+  // Nếu picker đang đứng sẵn ở trang > 1 (vd: đọc lại list giữa chừng) → về trang 1 TRƯỚC để quét đủ 1 → cuối.
+  const initState = await docTrangThaiPicker(ctx.listTabId);
+  if (initState && initState.hasPager && initState.activePage && initState.activePage !== "1") {
+    const ve1 = await veTrangMotPicker(ctx.listTabId);
+    if (ve1.verify) { send({ action: "captcha", message: ve1.url || "" }); return; }
+    if (ve1.ok) {
+      try {
+        const j1 = (await execInTab(ctx.listTabId, pageScanShopList, [])) || "[]";
+        const a1 = JSON.parse(j1) || [];
+        if (a1.length > 0) firstArr = a1;
+      } catch (e) {}
+    }
+  }
+
+  const all = [];
+  const seen = new Set();
+  const pageMap = {};
+  const visitedSigs = new Set();
+  let pageNo = 1;
+
+  const ghiTrang = (arr, trangSo) => {
+    for (const s of arr) {
+      if (!s) continue;
+      const k = String(s.rowKey || "").trim();
+      if (k) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        pageMap[k] = trangSo;
+      }
+      all.push(s);
+    }
+  };
+
+  ghiTrang(firstArr, 1);
+  const st1 = await docTrangThaiPicker(ctx.listTabId);
+  if (st1 && st1.rowSig) visitedSigs.add(st1.rowSig);
+
+  let daLatTrang = false;
+  while (pageNo < MAX_SHOP_PAGES) {
+    const lat = await bamNutPagerVaChoDoi(ctx.listTabId, pageLocateShopPagerNext, []);
+    if (lat.verify) { send({ action: "captcha", message: lat.url || "" }); return; }
+    if (lat.noButton) break; // không có pager hoặc nút trang sau đã disabled → hết trang THẬT
+    if (!lat.ok) {
+      let dump = "";
+      try { dump = (await execInTab(ctx.listTabId, pageDumpShopPager, [600])) || ""; } catch (e) {}
+      send({
+        action: "progress",
+        message: "đọc bảng shop: lật sang trang " + (pageNo + 1) + " trượt — dừng ở " + pageNo + " trang (" + all.length + " shop)." + (dump ? " Pager: " + dump : ""),
+      });
+      break;
+    }
+    daLatTrang = true;
+    const sigMoi = lat.state && lat.state.rowSig ? lat.state.rowSig : "";
+    if (sigMoi && visitedSigs.has(sigMoi)) {
+      send({
+        action: "progress",
+        message: "đọc bảng shop: trang " + (pageNo + 1) + " trùng dấu trang đã quét — dừng ở " + pageNo + " trang.",
+      });
+      break;
+    }
+    if (sigMoi) visitedSigs.add(sigMoi);
+    pageNo++;
+    let arr = [];
+    try {
+      const j = (await execInTab(ctx.listTabId, pageScanShopList, [])) || "[]";
+      arr = JSON.parse(j) || [];
+    } catch (e) { arr = []; }
+    ghiTrang(arr, pageNo);
+  }
+
+  if (pageNo >= MAX_SHOP_PAGES) {
+    let conSau = null;
+    try { conSau = await execInTab(ctx.listTabId, pageLocateShopPagerNext, []); } catch (e) { conSau = null; }
+    if (conSau) {
+      send({
+        action: "progress",
+        message: "đọc bảng shop: chạm trần " + MAX_SHOP_PAGES + " trang (" + all.length + " shop) mà vẫn còn trang sau — kiểm tra lại giới hạn.",
+      });
+    }
+  }
+
+  ctx.shopPageMap = pageMap;
+  try { chrome.storage.session.set({ shopPageMap: pageMap }); } catch (e) {}
+
+  if (daLatTrang) {
+    send({
+      action: "progress",
+      message: "đọc bảng shop: " + all.length + " shop qua " + pageNo + " trang.",
+    });
+    // Best-effort về lại trang 1 để shop đầu tiên (hoặc người dùng Mở list shop) thấy ngay trang 1.
+    const ve1 = await veTrangMotPicker(ctx.listTabId);
+    if (ve1.verify) { send({ action: "captcha", message: ve1.url || "" }); return; }
+  }
+
+  send({ action: "pageData", kind: "shopList", data: JSON.stringify(all) });
 }
 
 // Nút "Mở list shop" (C#): NHẢ chrome.debugger khỏi tab picker rồi thôi. Chạy ở nước cờ CUỐI của lượt đó —
@@ -329,6 +558,122 @@ export async function openShopDetail(shopId, direct) {
   try { await moChiTietThuong(shopId, mo, heBoMo); } finally { lenhMoDangChay.delete(dangChay); xong(); }
 }
 
+// Tìm + cuộn tới nút "Chi tiết" của `shopId` trên bảng chọn shop (có phân trang).
+//  1) Kiểm NGAY trên trang hiện tại (0 nhịp lật khi chạy tuần tự các shop cùng trang).
+//  2) Không có pager (1 trang đơn) → poll tới `choDongTrangHienTaiMs` như cũ.
+//  3) Có pager → nhảy nhanh theo gợi ý `ctx.shopPageMap[shopId]`, rồi quét tiến bằng Next, cuối cùng vòng về
+//     trang 1 quét các trang chưa ghé (mỗi trang ghé tối đa MỘT lần nhờ `visitedSigs`).
+async function timVaCuonToiShopTrenPicker(tabId, shopId, cu) {
+  let scrolled = false;
+  try { scrolled = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { scrolled = false; }
+  if (scrolled) return { found: true, pagesChecked: 1 };
+  if (cu()) return { found: false, cancelled: true, pagesChecked: 1 };
+
+  const st = await docTrangThaiPicker(tabId);
+  if (!st || !st.hasPager) {
+    const rowDeadline = Date.now() + NHIP_PHAN_TRANG_SHOP.choDongTrangHienTaiMs;
+    while (Date.now() < rowDeadline && !cu()) {
+      await sleep(500);
+      if (cu()) break;
+      try { scrolled = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { scrolled = false; }
+      if (scrolled) return { found: true, pagesChecked: 1 };
+    }
+    return { found: false, cancelled: cu(), pagesChecked: 1 };
+  }
+
+  // Có pager: chờ ngắn trang hiện tại lắng (nếu dòng vừa kịp render), rồi mới lật trang.
+  if (NHIP_PHAN_TRANG_SHOP.choDongKhiCoPagerMs > 0) {
+    const shortDl = Date.now() + NHIP_PHAN_TRANG_SHOP.choDongKhiCoPagerMs;
+    while (Date.now() < shortDl && !cu()) {
+      await sleep(Math.min(300, NHIP_PHAN_TRANG_SHOP.choDongKhiCoPagerMs));
+      if (cu()) break;
+      try { scrolled = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { scrolled = false; }
+      if (scrolled) return { found: true, pagesChecked: 1 };
+    }
+  }
+  if (cu()) return { found: false, cancelled: true, pagesChecked: 1 };
+
+  const curSt = (await docTrangThaiPicker(tabId)) || st;
+  const visitedSigs = new Set();
+  if (curSt && curSt.rowSig) visitedSigs.add(curSt.rowSig);
+  let pagesChecked = 1;
+
+  const capNhatBanDo = (state) => {
+    if (!state || !/^\d+$/.test(state.activePage || "")) return;
+    if (!ctx.shopPageMap || typeof ctx.shopPageMap !== "object") ctx.shopPageMap = {};
+    ctx.shopPageMap[shopId] = Number(state.activePage);
+    try { chrome.storage.session.set({ shopPageMap: ctx.shopPageMap }); } catch (e) {}
+  };
+
+  // Bước A: nhảy nhanh theo gợi ý trang từ lần `readShopList` gần nhất (nếu khác trang đang đứng).
+  const hintPage = ctx.shopPageMap && Number(ctx.shopPageMap[shopId]);
+  if (Number.isInteger(hintPage) && hintPage >= 1 && String(hintPage) !== (curSt && curSt.activePage)) {
+    const nhay = await bamNutPagerVaChoDoi(tabId, pageLocateShopPagerPage, [hintPage], cu);
+    if (nhay.cancelled || cu()) return { found: false, cancelled: true, pagesChecked };
+    if (nhay.verify) return { found: false, verify: true, url: nhay.url, pagesChecked };
+    if (nhay.ok) {
+      const sig = nhay.state && nhay.state.rowSig ? nhay.state.rowSig : "";
+      if (!sig || !visitedSigs.has(sig)) {
+        if (sig) visitedSigs.add(sig);
+        pagesChecked++;
+        let hit = false;
+        try { hit = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { hit = false; }
+        if (hit) { capNhatBanDo(nhay.state); return { found: true, pagesChecked }; }
+      }
+    }
+  }
+
+  // Bước B: quét tiến bằng Next từ trang đang đứng.
+  while (pagesChecked < MAX_SHOP_PAGES && !cu()) {
+    const lat = await bamNutPagerVaChoDoi(tabId, pageLocateShopPagerNext, [], cu);
+    if (lat.cancelled || cu()) return { found: false, cancelled: true, pagesChecked };
+    if (lat.verify) return { found: false, verify: true, url: lat.url, pagesChecked };
+    if (!lat.ok) break;
+    const sig = lat.state && lat.state.rowSig ? lat.state.rowSig : "";
+    if (sig && visitedSigs.has(sig)) break;
+    if (sig) visitedSigs.add(sig);
+    pagesChecked++;
+    let hit = false;
+    try { hit = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { hit = false; }
+    if (hit) { capNhatBanDo(lat.state); return { found: true, pagesChecked }; }
+  }
+
+  // Bước C: vòng về trang 1 để quét nốt các trang đứng trước điểm bắt đầu (thử lại cuối vòng / nhảy ngược).
+  if (!cu() && pagesChecked < MAX_SHOP_PAGES) {
+    const nowSt = await docTrangThaiPicker(tabId);
+    if (nowSt && nowSt.activePage !== "1") {
+      const ve1 = await veTrangMotPicker(tabId, cu);
+      if (ve1.cancelled || cu()) return { found: false, cancelled: true, pagesChecked };
+      if (ve1.verify) return { found: false, verify: true, url: ve1.url, pagesChecked };
+      if (ve1.ok && !ve1.alreadyFirst) {
+        const sig1 = ve1.state && ve1.state.rowSig ? ve1.state.rowSig : "";
+        if (!sig1 || !visitedSigs.has(sig1)) {
+          if (sig1) visitedSigs.add(sig1);
+          pagesChecked++;
+          let hit1 = false;
+          try { hit1 = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { hit1 = false; }
+          if (hit1) { capNhatBanDo(ve1.state); return { found: true, pagesChecked }; }
+        }
+        while (pagesChecked < MAX_SHOP_PAGES && !cu()) {
+          const lat = await bamNutPagerVaChoDoi(tabId, pageLocateShopPagerNext, [], cu);
+          if (lat.cancelled || cu()) return { found: false, cancelled: true, pagesChecked };
+          if (lat.verify) return { found: false, verify: true, url: lat.url, pagesChecked };
+          if (!lat.ok) break;
+          const sig = lat.state && lat.state.rowSig ? lat.state.rowSig : "";
+          if (sig && visitedSigs.has(sig)) break;
+          if (sig) visitedSigs.add(sig);
+          pagesChecked++;
+          let hit = false;
+          try { hit = (await execInTab(tabId, pageScrollDetailIntoView, [shopId])) === true; } catch (e) { hit = false; }
+          if (hit) { capNhatBanDo(lat.state); return { found: true, pagesChecked }; }
+        }
+      }
+    }
+  }
+
+  return { found: false, cancelled: cu(), pagesChecked };
+}
+
 async function moChiTietThuong(shopId, mo, boMoc) {
   const thay = () => mo !== heMoMoi;                             // một openShopDetail MỚI đã thay lệnh này ⇒ thôi LẶNG, không động vào gì
   const cu = () => thay() || boMoc !== heBoMo;                   // lệnh này đã bị thay / bị bỏ
@@ -345,16 +690,16 @@ async function moChiTietThuong(shopId, mo, boMoc) {
   await donTabShopMoCoi();
   if (cu()) return;
 
-  // POLL chờ ĐÚNG dòng shopId render (KHÔNG đọc 1 phát — dòng có thể chưa render / picker vừa nav lại sau nghỉ).
-  let scrolled = false;
-  const rowDeadline = Date.now() + 15000;
-  while (Date.now() < rowDeadline && !cu()) {
-    scrolled = await execInTab(ctx.listTabId, pageScrollDetailIntoView, [shopId]);
-    if (scrolled) break;
-    await sleep(500);
+  // Tìm ĐÚNG dòng shopId — trước hết trên trang hiện tại (0 nhịp lật khi chạy tuần tự trong cùng trang),
+  // nếu không có và bảng có phân trang thì nhảy nhanh theo gợi ý `ctx.shopPageMap[shopId]` rồi quét lần lượt
+  // các trang còn lại (có vòng về trang 1 cho ca thử lại cuối vòng / nhảy ngược).
+  const tim = await timVaCuonToiShopTrenPicker(ctx.listTabId, shopId, cu);
+  if (cu() || tim.cancelled) return;
+  if (tim.verify) { send({ action: "captcha", message: tim.url || "rơi trang verify khi lật trang tìm shop" }); return; }
+  if (!tim.found) {
+    guiLoi("không thấy nút Chi tiết của shop " + shopId + (tim.pagesChecked > 1 ? " (đã tìm qua " + tim.pagesChecked + " trang)" : ""));
+    return;
   }
-  if (cu()) return;
-  if (!scrolled) { guiLoi("không thấy nút Chi tiết của shop " + shopId); return; }
   await sleep(350);
   if (cu()) return;
   const c = await execInTab(ctx.listTabId, pageLocateDetailRect, [shopId]);

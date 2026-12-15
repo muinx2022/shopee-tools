@@ -58,6 +58,224 @@ export function pageLocateDetailRect(shopId) {
   return null;
 }
 
+// Trạng thái hiện tại của bảng chọn shop (/portal/shop) để lật trang AN TOÀN:
+//  · `rowSig` CHỈ gồm danh sách data-row-key của các dòng hiện có ("<count>|<k1,k2,...>") — CỐ Ý KHÔNG gộp
+//    `activePage` vào đây! Vì trên EDS React, bấm trang sau làm `activePage` nhảy NGAY trước khi API trả dòng
+//    mới; gộp vào là tưởng bảng đã đổi rồi quét trùng trang cũ và bỏ sót trang sau.
+//  · `activePage` tách riêng để phân biệt "click trượt thật" (được bấm lại) với "pager đã nhảy, bảng chỉ tải chậm"
+//    (CHỈ chờ thêm, cấm bấm lại kẻo nhảy cóc mất trang).
+//  · `hasPager` = trang hiện có thanh phân trang hay không (1 trang đơn không có pager → không tốn nhịp chờ/quét).
+// Tự chứa (world MAIN).
+export function pageShopPickerState() {
+  const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const rows = document.querySelectorAll("tr[data-row-key]");
+  const keys = [];
+  for (const r of rows) {
+    const k = typeof r.getAttribute === "function" ? (r.getAttribute("data-row-key") || "").trim() : "";
+    if (k) keys.push(k);
+  }
+  const rowSig = keys.length + "|" + keys.join(",");
+
+  let activePage = "";
+  const activeSels = [
+    ".eds-react-table-pagination li.eds-react-pagination-pager__page.active",
+    "li.eds-react-pagination-pager__page.active",
+    "li.eds-pager__page.active",
+    "[class*='pagination'] li[class*='active']",
+    "[class*='pagination'] [aria-current='page']",
+    "[class*='pager'] li[class*='active']",
+    "[class*='pager'] [aria-current='page']",
+  ];
+  for (const sel of activeSels) {
+    let el = null;
+    try { el = document.querySelector(sel); } catch (e) {}
+    if (!el) continue;
+    const t = norm(el.textContent);
+    if (/^\d+$/.test(t)) { activePage = t; break; }
+  }
+
+  let hasPager = activePage !== "";
+  if (!hasPager) {
+    const pagerSels = [
+      "button.eds-react-pagination-pager__button-next",
+      "button.eds-react-pagination-pager__button-prev",
+      "li.eds-react-pagination-pager__page",
+      ".eds-pager button.eds-pager__button-next",
+      "li.eds-pager__page",
+      "[class*='pagination'] button[class*='next']",
+      "[class*='pager'] button[class*='next']",
+      "[class*='pagination'] li[class*='next']",
+    ];
+    for (const sel of pagerSels) {
+      let els;
+      try { els = document.querySelectorAll(sel); } catch (e) { continue; }
+      for (const el of els) {
+        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        if (r && r.width > 0 && r.height > 0) { hasPager = true; break; }
+      }
+      if (hasPager) break;
+    }
+  }
+
+  let loading = false;
+  const loadSels = [
+    ".eds-react-table-loading",
+    ".eds-react-spin-spinning",
+    ".eds-loading-indicator",
+    "[class*='shop-table'] [class*='loading']",
+  ];
+  for (const sel of loadSels) {
+    let els;
+    try { els = document.querySelectorAll(sel); } catch (e) { continue; }
+    for (const el of els) {
+      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.height > 0) { loading = true; break; }
+    }
+    if (loading) break;
+  }
+
+  return { count: keys.length, rowSig: rowSig, activePage: activePage, loading: loading, hasPager: hasPager };
+}
+
+// Nút "trang sau" còn DÙNG ĐƯỢC trên bảng chọn shop (/portal/shop — ưu tiên EDS React, hỗ trợ cả EDS Vue & generic)
+// → toạ độ {x,y} (cuộn behavior:"instant"); null = hết trang (disabled) hoặc không có pager. Tự chứa (world MAIN).
+export function pageLocateShopPagerNext() {
+  const sels = [
+    ".eds-react-table-pagination button.eds-react-pagination-pager__button-next",
+    "button.eds-react-pagination-pager__button-next",
+    ".eds-react-pagination button[class*='next']",
+    ".eds-pager button.eds-pager__button-next",
+    "li.eds-pager__next button",
+    "[class*='pagination'] button[class*='next']",
+    "[class*='pager'] button[class*='next']",
+    "[class*='pagination'] li[class*='next'] button",
+    "[class*='pagination'] li[class*='next']",
+  ];
+  const isDisabled = (el) => {
+    if (!el) return true;
+    if (el.disabled === true) return true;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") return true;
+    const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+    if (cls.split(/\s+/).some((c) => c.indexOf("disabled") >= 0)) return true;
+    const p = el.parentElement;
+    if (p && String(p.tagName || "").toUpperCase() === "LI") {
+      if (typeof p.getAttribute === "function" && p.getAttribute("aria-disabled") === "true") return true;
+      const pcls = (typeof p.className === "string" ? p.className : "").toLowerCase();
+      if (pcls.split(/\s+/).some((c) => c.indexOf("disabled") >= 0)) return true;
+    }
+    return false;
+  };
+  for (const sel of sels) {
+    let els;
+    try { els = document.querySelectorAll(sel); } catch (e) { continue; }
+    for (const el of els) {
+      const r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!r0 || !(r0.width > 0 && r0.height > 0)) continue;
+      if (isDisabled(el)) continue;
+      try { el.scrollIntoView({ block: "center", behavior: "instant" }); }
+      catch (e) { try { el.scrollIntoView({ block: "center" }); } catch (e2) {} }
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }
+  }
+  return null;
+}
+
+// Nút "trang trước" còn DÙNG ĐƯỢC trên bảng chọn shop (đường lui về trang 1 nếu không thấy ô số "1"). Tự chứa.
+export function pageLocateShopPagerPrev() {
+  const sels = [
+    ".eds-react-table-pagination button.eds-react-pagination-pager__button-prev",
+    "button.eds-react-pagination-pager__button-prev",
+    ".eds-react-pagination button[class*='prev']",
+    ".eds-pager button.eds-pager__button-prev",
+    "li.eds-pager__prev button",
+    "[class*='pagination'] button[class*='prev']",
+    "[class*='pager'] button[class*='prev']",
+    "[class*='pagination'] li[class*='prev'] button",
+    "[class*='pagination'] li[class*='prev']",
+  ];
+  const isDisabled = (el) => {
+    if (!el) return true;
+    if (el.disabled === true) return true;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") return true;
+    const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+    if (cls.split(/\s+/).some((c) => c.indexOf("disabled") >= 0)) return true;
+    const p = el.parentElement;
+    if (p && String(p.tagName || "").toUpperCase() === "LI") {
+      if (typeof p.getAttribute === "function" && p.getAttribute("aria-disabled") === "true") return true;
+      const pcls = (typeof p.className === "string" ? p.className : "").toLowerCase();
+      if (pcls.split(/\s+/).some((c) => c.indexOf("disabled") >= 0)) return true;
+    }
+    return false;
+  };
+  for (const sel of sels) {
+    let els;
+    try { els = document.querySelectorAll(sel); } catch (e) { continue; }
+    for (const el of els) {
+      const r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!r0 || !(r0.width > 0 && r0.height > 0)) continue;
+      if (isDisabled(el)) continue;
+      try { el.scrollIntoView({ block: "center", behavior: "instant" }); }
+      catch (e) { try { el.scrollIntoView({ block: "center" }); } catch (e2) {} }
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }
+  }
+  return null;
+}
+
+// Nút số trang cụ thể (`pageNum`, vd 1, 2, 3) trên pager bảng chọn shop → {alreadyActive:true} | {x,y} | null.
+// Bỏ qua ô `...` (dot/ellipsis) và mọi phần tử nằm trong dropdown chọn page-size. Tự chứa (world MAIN).
+export function pageLocateShopPagerPage(pageNum) {
+  const target = String(pageNum == null ? "" : pageNum).trim();
+  if (!/^\d+$/.test(target)) return null;
+  const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const sels = [
+    ".eds-react-table-pagination li.eds-react-pagination-pager__page",
+    "li.eds-react-pagination-pager__page",
+    "li.eds-pager__page",
+    "[class*='pagination'] li",
+    "[class*='pager'] li",
+    "[class*='pagination'] button",
+    "[class*='pager'] button",
+  ];
+  for (const sel of sels) {
+    let els;
+    try { els = document.querySelectorAll(sel); } catch (e) { continue; }
+    for (const el of els) {
+      const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+      if (cls.indexOf("dot") >= 0 || cls.indexOf("ellipsis") >= 0) continue;
+      if (typeof el.closest === "function" && el.closest("[class*='size'], [class*='select'], [class*='dropdown']")) continue;
+      if (norm(el.textContent) !== target) continue;
+      const r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (!r0 || !(r0.width > 0 && r0.height > 0)) continue;
+      const tokens = cls.split(/\s+/);
+      const isActive = tokens.some((c) => c === "active" || c.endsWith("-active") || c.endsWith("--active"))
+        || (typeof el.getAttribute === "function" && el.getAttribute("aria-current") === "page");
+      if (isActive) return { alreadyActive: true };
+      if (el.disabled === true || (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true")
+        || tokens.some((c) => c.indexOf("disabled") >= 0)) continue;
+      try { el.scrollIntoView({ block: "center", behavior: "instant" }); }
+      catch (e) { try { el.scrollIntoView({ block: "center" }); } catch (e2) {} }
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }
+  }
+  return null;
+}
+
+// Chẩn đoán HTML rút gọn của khối phân trang /portal/shop khi lật trang lỗi (chỉ để log). Tự chứa (world MAIN).
+export function pageDumpShopPager(maxHtml) {
+  const cap = maxHtml > 0 ? maxHtml : 600;
+  for (const el of document.querySelectorAll(".eds-react-table-pagination, [class*='pagination'], [class*='pager']")) {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!r || !(r.width > 0 && r.height > 0)) continue;
+    const html = (el.outerHTML || "").replace(/\s+/g, " ").trim();
+    if (html) return html.slice(0, cap);
+  }
+  return "";
+}
+
 // Đọc số "Chờ Lấy Hàng" từ to-do box → text ô .item-title (đúng khuôn FindToShipTitleAsync). null nếu chưa có.
 export function pageReadToShip() {
   const norm = (s) => (s || "").replace(/\s+/g, " ").trim();

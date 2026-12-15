@@ -215,12 +215,15 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// im; cộng biên để phản hồi thành công ở sát cuối lát vẫn tới kịp, không bị tính là hết lát).</summary>
         internal static readonly TimeSpan BienLatChoDangNhapTay = TimeSpan.FromSeconds(20);
 
-        /// <summary>Đọc bảng shop ở <c>/portal/shop</c> (chỉ quét DOM trang đang mở). Ở chế độ vào thẳng, lệnh
-        /// <c>readShopList</c> có <c>direct:true</c> và đọc API <c>shop_info</c> (poll ≤15s) — vẫn nằm trong hạn này.</summary>
-        internal static readonly TimeSpan ShopList = TimeSpan.FromSeconds(30);
+        /// <summary>Đọc bảng shop ở <c>/portal/shop</c>: extension phân trang qua mọi trang (tới
+        /// <c>MAX_SHOP_PAGES</c>) rồi về trang 1; nới 30s → 120s (cùng mức <see cref="Orders"/>) để tài khoản nhiều
+        /// trang không hết hạn giữa chừng. Ở chế độ vào thẳng, lệnh <c>readShopList</c> có <c>direct:true</c> và đọc
+        /// API <c>shop_info</c> (poll ≤15s) — vẫn nằm gọn trong hạn này.</summary>
+        internal static readonly TimeSpan ShopList = TimeSpan.FromSeconds(120);
 
-        /// <summary>Mở "Chi tiết" một shop (trusted click + chờ tab shop lên).</summary>
-        internal static readonly TimeSpan Detail = TimeSpan.FromSeconds(45);
+        /// <summary>Mở "Chi tiết" một shop (có thể phải lật trang trên <c>/portal/shop</c> tìm đúng dòng + trusted
+        /// click + chờ tab shop lên). Nới 45s → 90s cho trường hợp cần nhảy/quét qua nhiều trang trước khi bấm.</summary>
+        internal static readonly TimeSpan Detail = TimeSpan.FromSeconds(90);
 
         /// <summary>Đọc số "Chờ Lấy Hàng" trên tab shop (chỉ quét DOM).</summary>
         internal static readonly TimeSpan ToShip = TimeSpan.FromSeconds(30);
@@ -1055,6 +1058,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     CaptchaSeen = true;
                     // Hoàn tất mọi chặng ĐANG chờ (bất kể pha nào) để C# thoát nhanh + kiểm CaptchaSeen.
                     _atSellerTcs.TrySetResult(false);
+                    _shopListTcs.TrySetResult(null);
                     _detailTcs.TrySetResult("captcha");
                     _ordersTcs.TrySetResult(null);
                     _finalsTcs.TrySetResult(null);

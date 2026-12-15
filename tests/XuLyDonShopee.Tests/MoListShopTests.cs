@@ -117,6 +117,68 @@ public class MoListShopTests
     }
 
     /// <summary>
+    /// Khi bảng shop phân trang và extension rơi <c>/verify</c> giữa chặng <c>readShopList</c>:
+    /// <see cref="OrdersBridgeChannel"/> phải đánh thức <c>_shopListTcs</c> NGAY (không treo hết 120s),
+    /// trả danh sách rỗng và KHÔNG bắn <c>onShopListRead</c> với dữ liệu rỗng.
+    /// </summary>
+    [Fact]
+    public async Task DocDanhSachShop_GapCaptchaKhiLatTrang_ThoatNgay_KhongBanCallback()
+    {
+        await using var rig = await BridgeTestRig.StartAsync();
+
+        var lanBan = 0;
+        var chay = OrdersBridgeSession.DocDanhSachShopAsync(
+            rig.Channel,
+            _ => lanBan++,
+            CancellationToken.None);
+
+        using (var lenh = await rig.NhanLenhAsync())
+        {
+            Assert.Equal("readShopList", lenh.RootElement.GetProperty("action").GetString());
+        }
+        await rig.GuiAsync(new { action = "captcha", message = "https://banhang.shopee.vn/verify/traffic" });
+
+        var shops = await chay.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(rig.Channel.CaptchaSeen);
+        Assert.Empty(shops);
+        Assert.Equal(0, lanBan);
+    }
+
+    /// <summary>
+    /// <see cref="OrdersBridgeSession.DocXongThiDungAsync"/> nhận gói <c>captcha</c> khi lật trang list shop
+    /// phải trả <c>Captcha = true</c> và vẫn nhả debugger.
+    /// </summary>
+    [Fact]
+    public async Task DocXongThiDung_GapCaptchaKhiLatTrang_TraCaptcha_VaVanNhaDebugger()
+    {
+        await using var rig = await BridgeTestRig.StartAsync();
+
+        var chay = OrdersBridgeSession.DocXongThiDungAsync(
+            rig.Channel, null, rig.Log, CancellationToken.None);
+
+        using (var lenh = await rig.NhanLenhAsync())
+        {
+            Assert.Equal("readShopList", lenh.RootElement.GetProperty("action").GetString());
+        }
+        await rig.GuiAsync(new { action = "captcha", message = "https://banhang.shopee.vn/verify/traffic" });
+
+        var ket = await chay.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(ket.Captcha);
+        Assert.Empty(ket.Shops);
+        Assert.Equal("detachDebugger", await ThuNhanThemLenhAsync(rig, 500));
+    }
+
+    /// <summary>Hạn chặng <c>ShopList</c> và <c>Detail</c> đủ rộng cho bảng <c>/portal/shop</c> nhiều trang.</summary>
+    [Fact]
+    public void ChoChang_ShopListVaDetail_DuNganSachChoBangShopPhanTrang()
+    {
+        Assert.True(OrdersBridgeChannel.ChoChang.ShopList >= TimeSpan.FromSeconds(120));
+        Assert.True(OrdersBridgeChannel.ChoChang.Detail >= TimeSpan.FromSeconds(90));
+    }
+
+    /// <summary>
     /// Chờ <paramref name="cho"/> ms xem còn lệnh nào bay đi nữa không; hết giờ = không còn ⇒ null.
     /// <para><b>Lượt trả null là lượt CUỐI dùng được.</b> Hết hạn chờ là <c>BridgeTestRig</c> huỷ token của
     /// <c>ReceiveAsync</c>, mà lượt huỷ đó ABORT luôn <c>ClientWebSocket</c> — mọi lượt nhận sau chỉ còn ném

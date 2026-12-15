@@ -166,6 +166,10 @@ public sealed partial class OrdersBridgeSession
             }
 
             var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            if (_channel.CaptchaSeen)
+            {
+                return new KetQuaQuanLySp(ketQua, 0, true, null, "Rơi vào trang verify/captcha khi đọc danh sách shop.");
+            }
             if (viec == ViecQuanLySp.XoaSpDangBan && mucTieuXoaLive is not null)
             {
                 // Chỉ các shop CÓ yêu cầu xoá (nhãn picker khớp bảng đích); shop khác không mở, không xác minh, không nghỉ chờ.

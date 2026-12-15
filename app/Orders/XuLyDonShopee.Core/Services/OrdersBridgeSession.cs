@@ -887,6 +887,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Action<string>? log, CancellationToken ct, int viTriShop = 0)
     {
         var shops = await DocDanhSachShopAsync(channel, onShopListRead, ct).ConfigureAwait(false);
+        if (channel.CaptchaSeen)
+        {
+            return new KetQuaDoDomKm(null, null, true, "Rơi vào trang verify/captcha khi đọc danh sách shop.");
+        }
         if (shops.Count == 0)
         {
             return new KetQuaDoDomKm(null, null, false, "Không đọc được shop nào (đã tới /portal/shop chưa?).");
@@ -969,6 +973,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Action<string>? log, CancellationToken ct, int viTriShop = 0)
     {
         var shops = await DocDanhSachShopAsync(channel, onShopListRead, ct).ConfigureAwait(false);
+        if (channel.CaptchaSeen)
+        {
+            return new KetQuaDoDomFlash(null, null, true, "Rơi vào trang verify/captcha khi đọc danh sách shop.");
+        }
         if (shops.Count == 0)
         {
             return new KetQuaDoDomFlash(null, null, false, "Không đọc được shop nào (đã tới /portal/shop chưa?).");
@@ -1419,6 +1427,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
         bool CaLuotKhongDo() => ketQua.Count > 0 && ketQua.All(s => s.NgayMaiKhongDo && !s.DaTao);
 
         var shops = await DocDanhSachShopAsync(channel, onShopListRead, ct).ConfigureAwait(false);
+        if (channel.CaptchaSeen) { return new KetQuaKm(ketQua, true, "Rơi vào trang verify/captcha khi đọc danh sách shop."); }
         if (shops.Count == 0) { return new KetQuaKm(ketQua, false, "Không đọc được shop nào."); }
 
         // LỌC SHOP ĐÃ XONG HÔM NAY (gói flash thứ 2 trở đi) — NGAY SAU khi đọc picker, TRƯỚC mọi phép đếm.
@@ -1940,11 +1949,17 @@ public sealed partial class OrdersBridgeSession : IDisposable
             await ThuNhaDebuggerAsync(channel, log, ct).ConfigureAwait(false);
             return new OrdersBridgeSliceResult(Array.Empty<ShopListItem>(), null, null, false, ex.Message);
         }
-        log?.Invoke(vaoThang
-            ? $"Đã vào banhang.shopee.vn — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem."
-            : $"Đã tới trang chọn shop — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem.");
+        var captcha = channel.CaptchaSeen;
+        if (!captcha)
+        {
+            log?.Invoke(vaoThang
+                ? $"Đã vào banhang.shopee.vn — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem."
+                : $"Đã tới trang chọn shop — {shops.Count} shop. DỪNG tại đây, cửa sổ Brave để nguyên cho bạn xem.");
+        }
         await ThuNhaDebuggerAsync(channel, log, ct).ConfigureAwait(false);
-        return new OrdersBridgeSliceResult(shops, null, null, false, null);
+        return captcha
+            ? new OrdersBridgeSliceResult(Array.Empty<ShopListItem>(), null, null, true, "Rơi vào trang verify/captcha khi đọc danh sách shop.")
+            : new OrdersBridgeSliceResult(shops, null, null, false, null);
     }
 
     /// <summary>
@@ -2540,6 +2555,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
         var tcs = channel.ArmShopList();
         await channel.SendAsync(VaoThangBanHang.LenhDocDanhSachShop(vaoThang)).ConfigureAwait(false);
         var json = await channel.AwaitAsync(tcs, OrdersBridgeChannel.ChoChang.ShopList, ct).ConfigureAwait(false);
+        if (channel.CaptchaSeen)
+        {
+            return Array.Empty<ShopListItem>();
+        }
         var shops = ShopeeLoginService.ParseShopListJson(json);
         if (vaoThang)
         {
@@ -2741,6 +2760,11 @@ public sealed partial class OrdersBridgeSession : IDisposable
 
         // Callback tab "Shops" bắn lại ở đây là CỐ Ý: danh sách shop có thể đã đổi giữa hai lượt đọc.
         var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+        if (_channel.CaptchaSeen)
+        {
+            L("Mở lại trình duyệt nhưng rơi vào trang verify/captcha khi đọc danh sách shop — KHÔNG thử tiếp, dừng vòng.");
+            return null;
+        }
         L($"Đã mở lại trình duyệt và về trang chọn shop — đọc lại được {shops.Count} shop.");
         return shops;
     }
@@ -2837,6 +2861,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
 
             // Đọc danh sách shop (picker) — callback tab "Shops" nằm trong helper: App lưu MỌI shop, kể cả 0 đơn.
             var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            if (_channel.CaptchaSeen)
+            {
+                return new OrdersBridgeRunResult(0, 0, 0, 0, true, "Rơi vào trang verify/captcha khi đọc danh sách shop.");
+            }
             shopCount = shops.Count;
             L(vaoThang
                 ? $"Đọc được shop của tài khoản ({shops.Count} shop) — bắt đầu check đơn."
@@ -3279,6 +3307,10 @@ public sealed partial class OrdersBridgeSession : IDisposable
         // 1) Đọc danh sách shop.
         await _channel.SendAsync(VaoThangBanHang.LenhDocDanhSachShop(vaoThang)).ConfigureAwait(false);
         var shopListJson = await _channel.AwaitAsync(_channel.ShopList, OrdersBridgeChannel.ChoChang.ShopList, ct).ConfigureAwait(false);
+        if (_channel.CaptchaSeen)
+        {
+            return new OrdersBridgeSliceResult(Array.Empty<ShopListItem>(), null, null, true, "Rơi vào trang verify/captcha khi đọc danh sách shop.");
+        }
         var shops = ShopeeLoginService.ParseShopListJson(shopListJson);
         if (vaoThang)
         {

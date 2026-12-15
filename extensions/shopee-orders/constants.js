@@ -14,6 +14,7 @@ export const ORDER_DETAIL_PREFIX = "https://banhang.shopee.vn/portal/sale/order/
 export const SHIPPING_SETTINGS_URL = "https://banhang.shopee.vn/portal/all-settings/shipping";
 export const RETURNS_URL = "https://banhang.shopee.vn/portal/sale/returnrefundcancel"; // trang "Trả hàng/Hoàn tiền/Hủy".
 export const MAX_ORDER_PAGES = 10; // chốt chặn số trang quét (khớp MaxSyncPages phía C#).
+export const MAX_SHOP_PAGES = 30;  // chốt chặn số trang bảng chọn shop (/portal/shop) — chống vòng vô hạn khi pager lỗi.
 export const MAX_ORDER_PRODUCTS = 20;     // trần số sản phẩm đọc/đơn ở trang chi tiết (vượt → cắt + cờ bicat cho C# log).
 // Trần số dòng trả hàng đọc trong MỘT lượt, GỘP MỌI TRANG (khớp TraHangParser.TranDongMoiLuot phía C#).
 // Trước 09/08/2026 là 50 và chỉ đọc trang đầu; nay có phân trang nên trần này mới là thứ chặn thật.

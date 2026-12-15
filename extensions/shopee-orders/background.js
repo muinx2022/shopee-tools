@@ -221,9 +221,12 @@ async function khoiPhucTabShop(id) {
 // phần trên; phản biện 11/08/2026).
 function noiLaiTuStorage() {
   try {
-    chrome.storage.session.get(["wsPort", "listTabId", "shopTabId"], (v) => {
+    chrome.storage.session.get(["wsPort", "listTabId", "shopTabId", "shopPageMap"], (v) => {
       if (v && v.listTabId != null && ctx.listTabId == null) ctx.listTabId = v.listTabId;
       if (v && v.shopTabId != null) { khoiPhucTabShop(v.shopTabId).catch(() => {}); }
+      if (v && v.shopPageMap && typeof v.shopPageMap === "object" && Object.keys(ctx.shopPageMap).length === 0) {
+        ctx.shopPageMap = v.shopPageMap;
+      }
       bridge.connect(v && v.wsPort ? v.wsPort : undefined);
     });
   } catch (e) { bridge.connect(); }

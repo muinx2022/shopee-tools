@@ -2005,4 +2005,26 @@ public class QuanLySpRigTests
         Assert.Null(kq2.ShopGayDung);
         Assert.Null(b.Phien.ShopGayDungLuotNay);
     }
+
+    [Fact]
+    public async Task ReadShopList_GapCaptchaKhiLatTrang_TraCaptchaNgay_KhongMoShopNao()
+    {
+        await using var b = await Ban.DungAsync();
+        var chenCu = b.Ext.Chen;
+        b.Ext.Chen = async (a, lan, g) =>
+        {
+            if (a == "readShopList")
+            {
+                await b.Rig.GuiAsync(new { action = "captcha", message = "https://banhang.shopee.vn/verify/traffic" });
+                return true;
+            }
+            return await chenCu!(a, lan, g);
+        };
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null), 10);
+
+        Assert.True(kq.Captcha);
+        Assert.Empty(kq.Shops);
+        Assert.Equal(0, b.Ext.Dem("openShopDetail"));
+    }
 }

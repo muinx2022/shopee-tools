@@ -19,6 +19,10 @@ export const ctx = {
   // vào giữa lúc nó đang validate mà bỏ kết quả — không còn cửa sổ vài ms hồi sinh id đã đóng / đè null lên
   // id vừa mở (ghi nợ NHẸ-6 của đợt 11/08).
   theHeTabShop: 0,
+  // Bản đồ gợi ý `rowKey (shopId) -> số trang (1-based)` đọc được ở lần `readShopList` gần nhất.
+  // Chỉ là GỢI Ý nhảy nhanh cho `openShopDetail` khi /portal/shop phân trang; mất (SW restart) hoặc lệch
+  // (danh sách đổi trang) thì `openShopDetail` vẫn quét đủ các trang nên KHÔNG phụ thuộc vào nó.
+  shopPageMap: {},
 };
 
 // ---- WebSocket ------------------------------------------------------------
