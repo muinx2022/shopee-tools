@@ -83,15 +83,7 @@
                     @{ var rb = OrdersRunBtn(a); }
                     <button class="opbtn @rb.Css" disabled="@rb.Disabled" title="@rb.Title"
                             @onclick="() => OnOrdersRunClick(a)">@rb.Label</button>
-                    @* Ba vòng CHƯƠNG TRÌNH — chạy bằng cấu hình đã lưu của tài khoản, y đường lịch tự động
-                       nhưng bỏ cửa "tới hạn"/"máy chủ trì". Máy nhận lệnh giữ luật ƯU TIÊN FLASH và trả lý do
-                       từ chối qua ack (hiện ở dòng ⚠ ngay dưới cụm nút này). *@
-                    @foreach (var v in OrdersVongs)
-                    {
-                        var vb = OrdersVongBtn(a, v.Action, v.MoTa);
-                        <button class="opbtn @vb.Css" disabled="@vb.Disabled" title="@vb.Title"
-                                @onclick="() => OnOrdersVongClick(a, v.Action, v.MoTa)">@vb.Label</button>
-                    }
+                    @* KM / Combo / Flash Sale đã tách sang tab Marketing trên app (chạy độc lập, không điều khiển từ Hub). *@
                     @* KHÔNG có nút "Đăng nhập lại" ở đây — ranh giới người dùng chốt: với Đơn hàng/Shopee,
                        HUB CHỈ NHÌN VÀ CHẠY, còn đăng nhập thế nào là việc của client tự lo. Ranh giới này KHÔNG
                        đổi sau 11/08/2026 dù gương giờ có giữ mật khẩu: hub giữ mật khẩu để MÁY KHÁC kéo về,
@@ -377,8 +369,7 @@
         // flash đang chạy nhường sau shop hiện tại. Ngược hẳn ý người bấm.
         if (DispatchViewLogic.OrdersDangBan(a.SessionState, a.LatCat))
             return new("✖ Dừng", OrdersCommandActions.StopAll, "cancel",
-                $"Dừng mọi hoạt động của {a.Login}: check đơn + lượt KM/Combo/Flash đang chạy của tài khoản này "
-                + "+ huỷ lượt hoãn. Máy vẫn chạy tài khoản khác. KHÔNG tắt lịch tự động.", note);
+                $"Dừng phiên check đơn của {a.Login}. Máy vẫn chạy tài khoản khác.", note);
 
         if (OrdersHolder(a.Login) is { } holder && !string.Equals(holder, _oMach, StringComparison.Ordinal))
             return new("▶ Chạy", "", "blocked",
@@ -390,52 +381,8 @@
         return new("▶ Chạy", OrdersCommandActions.Run, "run", tieuDe, note);
     }
 
-    /// <summary>Ba vòng chương trình chạy được từ hub, theo ĐÚNG thứ tự hiện trên lưới. Một danh sách chứ
-    /// không ba khối markup chép tay: nút, tooltip và chỗ bấm phải luôn nói cùng một hành động.</summary>
-    private static readonly (string Action, string MoTa)[] OrdersVongs =
-    [
-        (OrdersCommandActions.RunKm, "vòng \"KM của Shop\""),
-        (OrdersCommandActions.RunCombo, "vòng \"Combo Khuyến Mãi\""),
-        (OrdersCommandActions.RunFlash, "một gói \"Flash Sale Của Shop\" (ngày đích D+1)"),
-    ];
-
-    /// <summary>
-    /// Nút chạy MỘT VÒNG CHƯƠNG TRÌNH (KM · Combo · Flash Sale) cho một dòng tài khoản.
-    /// <para>Khoá theo ĐÚNG hai cửa của nút check đơn: lệnh đang bay (chờ ack) và tài khoản đang bị máy KHÁC
-    /// giữ. KHÔNG khoá theo <c>SessionState</c> — một vòng chương trình vốn TỰ tạm dừng check đơn rồi chạy lại
-    /// nó khi xong, nên "đang check đơn" không phải lý do từ chối.</para>
-    /// <para>Từ 04/09/2026 hub CÓ thấy một phần: gương mang tên lát cắt đang chạy, nên ba nút mờ sẵn khi máy
-    /// đang bận (một máy = một lát cắt tại một thời điểm — cùng hồ sơ Brave, cùng cổng cầu nối). Cửa cuối vẫn
-    /// là máy: nó biết cả gói flash tự động lẫn lượt vừa khởi động chưa kịp lên gương, nên lý do từ chối vẫn
-    /// về theo ack và hiện ở dòng "⚠ …".</para>
-    /// </summary>
-    private OpBtn OrdersVongBtn(OrdersMirrorAccount a, string action, string moTa)
-    {
-        var nhan = OrdersActionLabel(action);
-        if (PendingOrdersCmd(a.Login) is { } p)
-            return new(nhan, "", "blocked",
-                $"Đang chờ máy {_oHost} xác nhận lệnh {OrdersActionLabel(p.Action)} gửi {FleetStateService.Ago(p.CreatedAt)}.");
-
-        // Máy đang giữ một lát cắt — kể cả CHO TÀI KHOẢN KHÁC: lượt thứ hai sẽ bị chính app từ chối, và người
-        // vận hành chỉ biết điều đó sau 5–12s chờ ack.
-        if (DispatchViewLogic.LatCatCuaMay(_oAccounts) is { } dangChay)
-            return new(nhan, "", "blocked",
-                $"Máy đang chạy {dangChay.LatCat} cho {dangChay.Login} — mỗi máy chỉ chạy một lượt tại một thời điểm.");
-
-        if (OrdersHolder(a.Login) is { } holder && !string.Equals(holder, _oMach, StringComparison.Ordinal))
-            return new(nhan, "", "blocked",
-                $"Tài khoản {a.Login} đang chạy ở máy {HostName(holder)} — 1 tài khoản chỉ chạy 1 máy tại một thời điểm.");
-
-        return new(nhan, action, "run",
-            $"Chạy {moTa} cho {a.Login} trên máy {_oHost} bằng CẤU HÌNH ĐÃ LƯU của tài khoản. Check đơn tạm dừng, "
-            + "xong sẽ tự chạy lại. Máy từ chối nếu đang có gói Flash Sale / lượt khác chạy (lý do hiện ở dòng ⚠).");
-    }
-
     // Một click = MỘT lệnh (huỷ lại được bằng chính nút đó khi phiên đã chạy) — không xác nhận 2 bước.
     private void OnOrdersRunClick(OrdersMirrorAccount a) => GuiLenhOrders(a, OrdersRunBtn(a));
-
-    private void OnOrdersVongClick(OrdersMirrorAccount a, string action, string moTa)
-        => GuiLenhOrders(a, OrdersVongBtn(a, action, moTa));
 
     /// <summary>Gửi lệnh của MỘT nút đã dựng. Một chỗ duy nhất tạo lệnh + dựng câu báo cho cả bốn nút.</summary>
     private void GuiLenhOrders(OrdersMirrorAccount a, OpBtn b)

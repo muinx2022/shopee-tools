@@ -7,7 +7,13 @@ namespace Shopee.Upload;
 public sealed partial class MainViewModel
 {
     [ObservableProperty] private string _videoServerText = "Phục vụ video cho extension: chưa khởi động.";
+    private bool _videoServerFailed;
 
     /// <summary>App báo kết quả mở máy chủ (gọi trên luồng UI).</summary>
-    public void SetVideoServerStatus(VideoServerStatus status) => VideoServerText = status.Text;
+    public void SetVideoServerStatus(VideoServerStatus status)
+    {
+        VideoServerText = status.Text;
+        _videoServerFailed = !status.IsRunning;
+        CapNhatChanGanVideo();
+    }
 }

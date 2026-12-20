@@ -15,14 +15,11 @@ namespace XuLyDonShopee.Core.Models;
 public sealed record AppGeneralSettings(string InvoiceFolder, int OrderIntervalMinutes)
 {
     /// <summary>
-    /// Chu kỳ theo dõi đơn mặc định (phút) — <b>120'</b> (người dùng chốt 01/09/2026; trước đó 90', và trước
-    /// nữa là 30' cố định trong <c>AccountSession.RunAsync</c>).
-    /// <para><b>Vì sao NỚI</b>: từ 01/09 vòng Flash Sale chạy thành nhiều GÓI NHỎ, mỗi gói chiếm đúng KHE NGHỈ
-    /// giữa hai vòng check đơn — nên khe nghỉ phải đủ chỗ cho một gói ~2 shop (2 × ~40 phút). Khe ngắn hơn
-    /// <c>KmLichTuDong.PhutKheToiThieuChoGoi</c> (75') thì nhịp bỏ qua hẳn, tức flash sẽ không bao giờ chạy.
-    /// Người dùng cũng nhận xét độc lập rằng 90' "vẫn hơi dày".</para>
+    /// Chu kỳ theo dõi đơn mặc định (phút) — <b>120'</b>.
     /// <para>Đây là MẶC ĐỊNH cho máy mới / DB chưa có khoá <c>order_interval_minutes</c>; máy đã lưu giá trị cũ
-    /// giữ nguyên giá trị đó cho tới khi người dùng (hoặc bước deploy) đổi.</para>
+    /// giữ nguyên giá trị đó cho tới khi người dùng đổi trong Cài đặt. Từ 15/12/2026 KM / Combo / Flash Sale đã
+    /// tách sang Tab Marketing (làn riêng) nên chu kỳ check đơn hoàn toàn độc lập, không còn ràng buộc với lịch
+    /// khuyến mãi.</para>
     /// </summary>
     public const int DefaultOrderIntervalMinutes = 120;
 

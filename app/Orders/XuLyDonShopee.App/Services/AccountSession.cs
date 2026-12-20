@@ -540,12 +540,22 @@ public partial class AccountSession : ObservableObject, IAccountSession
                     // Dựng LẠI MỖI VÒNG qua cửa chung `DungLoginChoVong` (kiểu đăng nhập + shop_id đã lưu theo TÀI KHOẢN): lần đầu
                     // ghi xong thì vòng sau phải so — dựng một lần ngoài vòng là shop "đầu tiên đăng nhập nhầm" được chấp nhận mãi mãi.
                     var loginVong = DungLoginChoVong(acc);
-                    var bridge = new OrdersBridgeSession(userDataDir, log, invoiceDir, province, syncCallback,
+                    OrdersBridgeSession? bridge = null;
+                    bridge = new OrdersBridgeSession(userDataDir, log, invoiceDir, province, syncCallback,
                         finalDoneSns: () => _services.Orders.GetOrderSnsWithFinalAmount(_accountId),
-                        // Tab "Shops": lưu danh sách shop + tăng đếm mỗi đơn arrange theo (tài khoản, shop, ngày yyyy-MM-dd giờ địa phương).
+                        // Tab "Shops": lưu danh sách shop + xoá shop không còn trong tài khoản (khi đọc đủ trang).
                         onShopListRead: shops =>
                         {
-                            _services.Results.UpsertShopsTheoKieu(_accountId, shops, acc.KieuDangNhap);
+                            var dayDu = bridge?.DanhSachShopDayDu ?? true;
+                            var daXoa = _services.Results.UpsertShopsTheoKieu(_accountId, shops, acc.KieuDangNhap, xoaShopKhongCon: dayDu);
+                            if (!dayDu)
+                            {
+                                log("Danh sách shop đọc chưa đủ trang — giữ nguyên các shop đã lưu trước đó (không xoá bớt).");
+                            }
+                            else if (daXoa.Count > 0)
+                            {
+                                log(AppServices.CauLogXoaShopKhongCon(daXoa));
+                            }
                             // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được — chạy nền, mỗi nhãn một lần mỗi phiên app.
                             _services.BaoDanhShop.BaoNen(_accountId, shops, log);
                             // Vào thẳng: nói ra shop THẬT đã đọc được (tên + shop_id) trên trạng thái phiên — người dùng
@@ -716,39 +726,11 @@ public partial class AccountSession : ObservableObject, IAccountSession
                             + "phần shop chưa chạy; vòng cắt tiếp theo sẽ quay về interval đầy.");
                     }
 
-                    // Nghỉ trước chu kỳ kế (hủy giữa chừng → thoát vòng). Ghi mốc dự kiến để nhật ký cho
-                    // biết phiên vẫn sống trong lúc không có hoạt động trình duyệt.
+                    // Nghỉ trước chu kỳ kế (hủy giữa chừng → thoát vòng). KM / Combo / Flash Sale đã tách sang Tab
+                    // Marketing (làn riêng) nên check đơn chạy thẳng theo chu kỳ cài đặt, không còn nhường khung.
                     var nextRunAt = DateTime.Now.AddMinutes(phutNghi);
-
-                    // NHƯỜNG KHUNG 2–6h SÁNG CHO LUỒNG KM. Người dùng chốt: "tới gần 2h sáng thì không tự đặt vòng
-                    // kế nữa, phải đặt sau 6h". Ba điều kiện của lượt nhường (bật tự động · máy này chủ trì · đêm
-                    // nay thực sự tới hạn) nằm trọn trong `NenNhuongKhung` — đọc xmldoc ở đó TRƯỚC khi sửa, nhất là
-                    // vế "máy chủ trì" vì nó là CHẶN TẠM của pha A mà pha B (hạng mục B1) phải gỡ.
-                    //
-                    // Vì sao dời điểm BẮT ĐẦU chứ không cắt vòng đang chạy: hai luồng tranh nhau MỘT hồ sơ Brave và
-                    // MỘT cổng cầu nối 47821, nên chúng loại trừ nhau về mặt vật lý. Nhưng luồng KM có đường mượn hồ
-                    // sơ (tạm dừng check đơn rồi chạy lại) nên va chạm không mất dữ liệu — dời trước chỉ để khỏi
-                    // phải dùng tới đường đó mỗi đêm.
-                    var nhuongKhung = KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap,
-                        _services.KmConfig.Get(_accountId), _services.MayNay?.Invoke(), nextRunAt, DateTime.Now);
-                    var sauKhiNhuong = KmLichTuDong.HoanVongCheckDon(nextRunAt, nhuongKhung);
-                    if (sauKhiNhuong != nextRunAt)
-                    {
-                        log(KmLichTuDong.CauHoanVong(nextRunAt, sauKhiNhuong));
-                        phutNghi = (int)Math.Ceiling((sauKhiNhuong - DateTime.Now).TotalMinutes);
-                        nextRunAt = sauKhiNhuong;
-                    }
-
                     log($"Vòng kế tiếp dự kiến bắt đầu lúc {nextRunAt:HH:mm:ss}.");
 
-                    // ĐANG NGHỈ, và khe nghỉ kéo dài tới `nextRunAt` — phơi mốc cho nhịp lịch Flash Sale (từ
-                    // 01/09/2026 mỗi gói flash chiếm đúng một khe nghỉ). Đặt SAU `HoanVongCheckDon` là bắt buộc:
-                    // mốc trước khi dời không phải mốc thật, xem `IAccountSession.ThoiDiemVongKe`.
-                    //
-                    // ⚠ ĐẶT CẢ KHI `phutNghi` là kỳ nghỉ NGẮN 15' sau một vòng bị cắt. Nghỉ vẫn là nghỉ, và mốc
-                    // phải nói thật; việc "khe này quá ngắn, đừng chen gói vào" là quyết định của nhịp flash
-                    // (`KmLichTuDong.PhutKheToiThieuChoGoi` = 60'), không phải của chỗ này. Giấu mốc ở đây là giấu
-                    // một trạng thái CÓ THẬT khỏi mọi người đọc khác.
                     DatThoiDiemVongKe(nextRunAt);
                     // Nhánh production GIỮ NGUYÊN câu chờ `Task.Delay` như bản trước (test đọc nguồn `FlashGoiKheNghiTests.ThoiDiemVongKe_...` tìm đúng chuỗi này); chỗ nối test là nhánh if.
                     try
@@ -777,13 +759,6 @@ public partial class AccountSession : ObservableObject, IAccountSession
 
                     var phutNghiLoi = 5;
                     var nextRunAt = DateTime.Now.AddMinutes(phutNghiLoi);
-                    if (KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap,
-                        _services.KmConfig.Get(_accountId), _services.MayNay?.Invoke(), nextRunAt, DateTime.Now))
-                    {
-                        var hoanToi = KmLichTuDong.HoanVongCheckDon(nextRunAt, true);
-                        log($"[{_logLabel}] Lịch KM/Combo đang giữ khung 01:00–04:00 — hoãn vòng check đơn sau lỗi tới {hoanToi:HH:mm dd/MM}");
-                        nextRunAt = hoanToi;
-                    }
                     DatThoiDiemVongKe(nextRunAt);
                     var delayLoi = nextRunAt - DateTime.Now;
                     if (delayLoi > TimeSpan.Zero)

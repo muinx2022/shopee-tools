@@ -146,6 +146,31 @@ public sealed partial class MainViewModel
 
     private bool CanSelectAll() => ShowSelectColumn && !IsDeleteBusy && _filteredRows.Any(r => r.CanSelect);
 
+    /// <summary>Ô <c>check_all</c> bấm được khi đang ở chế độ chọn, không bận xoá và lưới có ít nhất một dòng tick được.</summary>
+    public bool CanCheckAll => CanSelectAll();
+
+    /// <summary>Ô tick <c>check_all</c> ở tiêu đề cột chọn của lưới SP: <see langword="true"/> = đã chọn hết mọi dòng tick được trong lưới (mọi trang),
+    /// <see langword="false"/> = chưa chọn dòng nào trong lưới (hoặc không có dòng tick được), <see langword="null"/> = chọn một phần.
+    /// Gán <see langword="true"/> / <see langword="null"/> → chọn hết dòng tick được trong lưới; gán <see langword="false"/> → bỏ chọn các dòng trong lưới (giữ nguyên SP đã chọn đang bị bộ lọc ẩn).</summary>
+    public bool? CheckAll
+    {
+        get
+        {
+            if (!ShowSelectColumn) return false;
+            var total = 0;
+            var selected = 0;
+            foreach (var row in _filteredRows)
+            {
+                if (!row.CanSelect) continue;
+                total++;
+                if (_selectedUnsold.Contains(row.ItemId)) selected++;
+                if (selected > 0 && selected < total) return null;
+            }
+            return total == 0 ? false : selected == total;
+        }
+        set => SetFilteredSelection(value ?? true);
+    }
+
     private bool CanClearSelection() => !IsDeleteBusy && _selectedUnsold.Count > 0;
 
     /// <summary>Báo giao diện + nút: tập chọn / lọc / cảnh báo / trạng thái bận đổi.</summary>
@@ -160,6 +185,8 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(SelectedCountText));
         OnPropertyChanged(nameof(CoTheXemDaChon));
         OnPropertyChanged(nameof(SelectAllText));
+        OnPropertyChanged(nameof(CheckAll));
+        OnPropertyChanged(nameof(CanCheckAll));
         OnPropertyChanged(nameof(DeleteButtonText));
         OnPropertyChanged(nameof(DeleteBlockReason));
         OnPropertyChanged(nameof(CanRequestDelete));
@@ -210,17 +237,26 @@ public sealed partial class MainViewModel
         SetDeleteStatus(null);
     }
 
-    /// <summary>Nút "Chọn tất cả (N)": chọn mọi dòng TICK ĐƯỢC đang hiện trên lưới (kết quả lọc ở chế độ "không bán được"; SP đang hoạt động chưa mất ở chế độ thủ công).</summary>
-    [RelayCommand(CanExecute = nameof(CanSelectAll))]
-    private void SelectAllUnsold()
+    private void SetFilteredSelection(bool select)
     {
-        foreach (var row in _filteredRows.Where(r => r.CanSelect))
+        if (!CanSelectAll())
         {
-            _selectedUnsold.Add(row.ItemId);
-            row.SetSelectedSilently(true);
+            OnPropertyChanged(nameof(CheckAll));
+            return;
+        }
+        foreach (var row in _filteredRows)
+        {
+            if (!row.CanSelect) continue;
+            if (select) _selectedUnsold.Add(row.ItemId);
+            else _selectedUnsold.Remove(row.ItemId);
+            row.SetSelectedSilently(select);
         }
         OnDeleteSelectionChanged();
     }
+
+    /// <summary>Nút "Chọn tất cả (N)": chọn mọi dòng TICK ĐƯỢC đang hiện trên lưới (kết quả lọc ở chế độ "không bán được"; SP đang hoạt động chưa mất ở chế độ thủ công).</summary>
+    [RelayCommand(CanExecute = nameof(CanSelectAll))]
+    private void SelectAllUnsold() => SetFilteredSelection(true);
 
     /// <summary>Nút "Bỏ chọn".</summary>
     [RelayCommand(CanExecute = nameof(CanClearSelection))]

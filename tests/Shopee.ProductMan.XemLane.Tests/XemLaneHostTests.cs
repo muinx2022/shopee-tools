@@ -448,4 +448,135 @@ public class XemLaneHostTests
         Assert.Equal(KieuKetCuc.KhongCoTaiKhoan, kc!.Kieu);
         Assert.Empty(rig.TaiKhoanDuocThan);
     }
+
+    // ═════════════ Dừng: Brave fork (handle đã exit) vẫn giải phóng đúng hồ sơ xem ═════════════
+
+    [StaFact]
+    public async Task LuotTuHet_KhongGiaiPhongHoSo_DongListShopKhiHandleDaExit_VanGiaiPhongDungHoSoXem()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        var cs = await rig.MoXemAsync(id);
+
+        // Lượt tự chạy hết: cửa sổ ở lại, không quét giết hồ sơ.
+        Assert.True(cs.Song);
+        Assert.True(rig.Host.CuaSoHoSoXemDangMo);
+        Assert.Equal(0, rig.SoLanDongTrinhDuyetSach);
+        Assert.Empty(rig.HoSoGiaiPhong);
+
+        cs.TienTrinh.Kill(entireProcessTree: true);
+        cs.TienTrinh.WaitForExit(5_000);
+        Assert.True(cs.TienTrinh.HasExited);
+
+        rig.Host.DongListShop();
+
+        // Phiên đã thả: không DongTrinhDuyetSach, nhưng vẫn giải phóng đúng hồ sơ xem đã nhớ.
+        Assert.Equal(0, rig.SoLanDongTrinhDuyetSach);
+        var hoSo = Assert.Single(rig.HoSoGiaiPhong);
+        Assert.Equal(BrowserProfilePaths.ForAccountXem(rig.Svc.BaseDir, id, BrowserLocator.LoaiHoSo), hoSo);
+        AssertKhongGietHoSoCheckDon(hoSo);
+    }
+
+    [StaFact]
+    public async Task Dung_GiuaThan_HandleDaExit_FinallyHuyVanGoiDongTrinhDuyetCuaPhien()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        var cs = rig.TaoCuaSo();
+        var vao = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nha = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Host.ThanMoListShop = async (phien, _, ct) =>
+        {
+            phien.Process = cs.TienTrinh;
+            rig.TokenLucMo = ct;
+            vao.TrySetResult();
+            await nha.Task;   // không buộc vào token: Cu chạy xong (quên đường hồ sơ) rồi than mới vào finally huỷ
+            ct.ThrowIfCancellationRequested();
+            return new OrdersBridgeSliceResult([], null, null, false, null);
+        };
+
+        var luot = rig.Host.MoListShopChoTaiKhoanAsync(id, null);
+        await vao.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cs.TienTrinh.Kill(entireProcessTree: true);
+        cs.TienTrinh.WaitForExit(5_000);
+        Assert.True(cs.TienTrinh.HasExited);
+        Assert.Empty(rig.HoSoGiaiPhong);
+
+        var hoSo = BrowserProfilePaths.ForAccountXem(rig.Svc.BaseDir, id, BrowserLocator.LoaiHoSo);
+        try
+        {
+            rig.Host.DongListShop();
+            // Cu đã quét một lần khi phiên còn, sau khi token huỷ. Handle đã exit nên Kill-only không thêm lần nào.
+            Assert.Equal(1, rig.SoLanDongTrinhDuyetSach);
+            Assert.True(rig.TokenDaHuyLucDongTrinh);
+            Assert.Equal(hoSo, Assert.Single(rig.HoSoDongTrinh));
+            Assert.Empty(rig.HoSoGiaiPhong);
+        }
+        finally { nha.TrySetResult(); }
+        await luot.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Finally huỷ của than gọi seam lần nữa — không chỉ DongCuaSoHoSoXemCu — dù handle đã exit.
+        Assert.Equal(2, rig.SoLanDongTrinhDuyetSach);
+        Assert.Equal(new[] { hoSo, hoSo }, rig.HoSoDongTrinh);
+        Assert.Empty(rig.HoSoGiaiPhong);
+        AssertKhongGietHoSoCheckDon(hoSo);
+    }
+
+    [Fact]
+    public void GiaiPhongHoSoXem_ChiFreeProfileKhongDauGiet_KhongMatchShopeeOrders()
+    {
+        var d = new DirectoryInfo(AppContext.BaseDirectory);
+        while (d is not null && !File.Exists(Path.Combine(d.FullName, "ShopeeTools.sln"))) { d = d.Parent; }
+        var session = File.ReadAllText(Path.Combine(d!.FullName, "app", "Orders", "XuLyDonShopee.Core", "Services", "OrdersBridgeSession.cs"));
+        var host = File.ReadAllText(Path.Combine(d.FullName, "app", "ProductMan", "Shopee.ProductMan.XemLane", "XemLaneHost.cs"));
+
+        var giai = CatHam(session, "public static void GiaiPhongHoSoXem");
+        Assert.Contains("FreeProfile(userDataDir, alsoMatchBridgeExtension: false, log)", giai);
+        Assert.DoesNotContain("LanCauNoi", giai);
+        Assert.DoesNotContain("DauGiet", giai);
+        Assert.DoesNotContain("shopee-orders", giai);
+
+        var dong = CatHam(session, "public void DongTrinhDuyetSach");
+        Assert.Contains("GiaiPhongHoSoXem(_userDataDir, _log)", dong);
+        Assert.DoesNotContain("FreeProfile(", dong);
+
+        var cu = CatHam(host, "private void DongCuaSoHoSoXemCu");
+        Assert.Contains("DongTrinhDuyetSach()", cu);
+        Assert.Contains("GiaiPhongHoSoXem(", cu);
+        Assert.DoesNotContain("FreeProfile(", cu);
+        Assert.DoesNotContain("DauGiet", cu);
+        Assert.DoesNotContain("shopee-orders", cu);
+
+        var hoSo = BrowserProfilePaths.ForAccountXem(@"D:\du-lieu", 12, "brave");
+        var loc = BrowserProfileGuard.BuildProcessFilter(hoSo, alsoMatchBridgeExtension: false);
+        Assert.DoesNotContain("shopee-orders", loc, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(LanCauNoi.Xem.DauGiet, loc, StringComparison.OrdinalIgnoreCase);
+        var locLan = BrowserProfileGuard.BuildProcessFilter(hoSo, LanCauNoi.Xem.DauGiet);
+        Assert.Contains(LanCauNoi.Xem.DauGiet, locLan, StringComparison.Ordinal);
+    }
+
+    /// <summary>Bộ lọc kill theo hồ sơ (cờ false) không được chứa dấu check đơn hay dấu giết cả máy của làn Xem.</summary>
+    private static void AssertKhongGietHoSoCheckDon(string hoSoXem)
+    {
+        Assert.DoesNotContain("shopee-orders", hoSoXem, StringComparison.OrdinalIgnoreCase);
+        var loc = BrowserProfileGuard.BuildProcessFilter(hoSoXem, alsoMatchBridgeExtension: false);
+        Assert.DoesNotContain("shopee-orders", loc, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(LanCauNoi.Xem.DauGiet, loc, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Cắt thân hàm từ chữ ký tới doc/chữ ký của hàm kế — không ăn xmldoc của hàm sau (nơi có thể nhắc FreeProfile / shopee-orders).</summary>
+    private static string CatHam(string nguon, string chuKy)
+    {
+        var i = nguon.IndexOf(chuKy, StringComparison.Ordinal);
+        Assert.True(i >= 0, chuKy);
+        var moc = new[]
+        {
+            nguon.IndexOf("\n    ///", i + chuKy.Length, StringComparison.Ordinal),
+            nguon.IndexOf("\n    public ", i + chuKy.Length, StringComparison.Ordinal),
+            nguon.IndexOf("\n    private ", i + chuKy.Length, StringComparison.Ordinal),
+            nguon.IndexOf("\n    internal ", i + chuKy.Length, StringComparison.Ordinal),
+        };
+        var het = moc.Where(x => x > i).DefaultIfEmpty(nguon.Length).Min();
+        return nguon[i..het];
+    }
 }

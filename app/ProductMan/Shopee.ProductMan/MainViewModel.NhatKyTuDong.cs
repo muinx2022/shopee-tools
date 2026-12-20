@@ -39,7 +39,12 @@ public sealed partial class MainViewModel
         var lo = new List<string>();
         while (_hangLogTuDong.TryDequeue(out var d)) lo.Add(d);
         Interlocked.Exchange(ref _daHenXaLogTuDong, 0);
-        if (lo.Count > 0) Log(lo);
+        if (lo.Count > 0)
+        {
+            // Giữ tối đa MaxLogLines dòng cuối trước khi Redact + dựng LogText để tránh đốt CPU nếu luồng nền đẩy dồn hàng nghìn dòng.
+            if (lo.Count > MaxLogLines) lo.RemoveRange(0, lo.Count - MaxLogLines);
+            Log(lo);
+        }
         // Dòng đến giữa lúc xả (sau khi hết hàng, trước khi hạ cờ): hẹn lượt xả tiếp.
         if (!_hangLogTuDong.IsEmpty && Interlocked.Exchange(ref _daHenXaLogTuDong, 1) == 0)
         {

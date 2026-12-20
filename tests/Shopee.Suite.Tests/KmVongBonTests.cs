@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Data.Sqlite;
 using Shopee.Core.Coordination;
+using Shopee.Marketing;
 using Shopee.Suite.Infrastructure;
 using XuLyDonShopee.App.Services;
 using XuLyDonShopee.App.ViewModels;
@@ -407,12 +408,17 @@ public class KmVongBonTests : IDisposable
     /// một nút lạ mọc thêm, mà nút trên form này là nút MỞ TRÌNH DUYỆT và tạo chương trình THẬT.</para>
     /// </summary>
     [StaFact]
-    public void FormKm_CoDungBonNut()
+    public void FormKm_CoDungCacNutChinh()
     {
+        var nutHien = CacNutTrenForm()
+            .Where(x => x.Nut.Visibility == Visibility.Visible)
+            .Select(x => x.Nhan)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToArray();
         Assert.Equal(
-            new[] { "Chạy chương trình", "Chạy Combo", "Đóng" }
+            new[] { "Chạy Combo", "Chạy Flash Sale", "Chạy chương trình", "Máy này nhận chủ trì", "Đóng" }
                 .OrderBy(x => x, StringComparer.Ordinal),
-            NhanCacNutTrenForm().OrderBy(x => x, StringComparer.Ordinal));
+            nutHien);
     }
 
     /// <summary>
@@ -432,8 +438,8 @@ public class KmVongBonTests : IDisposable
         // Tab Flash Sale — từ 28/08/2026 tab này KHÔNG còn là chỗ giữ chỗ ("khung 10-12h") mà đã có công tắc
         // thật. Neo vào CÁI GIÁ mà người dùng phải biết trước khi bật. Từ 01/09/2026 cái giá ĐỔI: hết cửa sổ
         // 21-24h cắt vòng ("20:00 tới 24:00" cũ), thay bằng nhiều gói nhỏ cả ngày — mỗi gói chiếm một khe nghỉ.
-        Assert.Contains(chu, c => c.Contains("chiếm trọn một khe nghỉ")); // tab Flash Sale
-        Assert.True(chu.Count >= 31, $"chỉ gom được {chu.Count} dòng chữ — vòng rà đang bỏ sót tab nào đó");
+        Assert.Contains(chu, c => c.Contains("22:15")); // tab Flash Sale
+        Assert.True(chu.Count >= 28, $"chỉ gom được {chu.Count} dòng chữ — vòng rà đang bỏ sót tab nào đó");
     }
 
     /// <summary>
@@ -463,7 +469,7 @@ public class KmVongBonTests : IDisposable
         // Dòng mô tả khoảng: HAI dòng, mỗi tab một dòng, và mỗi dòng phải nêu cả độ dài lẫn luật "cùng giờ".
         var moTaKhoang = chu.Where(c => c.Contains("180 ngày") && c.Contains("cùng giờ này ở hai đầu")).ToList();
         Assert.Equal(2, moTaKhoang.Count);
-        Assert.Contains(moTaKhoang, c => c.Contains("HÔM NAY"));   // tab Combo: luôn bắt đầu hôm nay
+        Assert.Contains(moTaKhoang, c => c.Contains("NGÀY MAI (D+1)"));   // bắt đầu từ ngày mai (D+1)
 
         // Và KHÔNG ô nhập nào còn buộc vào hai trường giờ kết thúc — chúng đã biến mất khỏi cây trực quan chứ
         // không phải chỉ bị ẩn đi (ẩn thì `Text` vẫn hai chiều và người dùng vẫn sửa được bằng phím Tab).
@@ -515,8 +521,8 @@ public class KmVongBonTests : IDisposable
         Assert.Contains(cacCau, c => c.Contains("CẤU HÌNH KHÔNG DÙNG ĐƯỢC"));
         Assert.Contains(cacCau, c => c.Contains("CÙNG mốc sửa"));
         Assert.Contains(cacCau, c => c.Contains("CHẠY THẬT"));            // tooltip "Chạy chương trình"
-        Assert.True(cacCau.Count >= 29, $"chỉ rà được {cacCau.Count} câu — thiếu chỗ nào đó");
-        Assert.True(cacCau.Sum(c => CumTrongNgoacKep(c).Count()) >= 5, "không có cụm trong ngoặc kép nào để rà");
+        Assert.True(cacCau.Count >= 22, $"chỉ rà được {cacCau.Count} câu — thiếu chỗ nào đó");
+        Assert.True(cacCau.Sum(c => CumTrongNgoacKep(c).Count()) >= 2, "không có cụm trong ngoặc kép nào để rà");
 
         foreach (var cau in cacCau)
         {
@@ -661,34 +667,40 @@ public class KmVongBonTests : IDisposable
             ThamSoComboMau, soShop: 3, login: LoginA, comboBat: false, soNgay: 3,
             bayGio: new DateTime(2026, 8, 22, 3, 0, 0)));
 
-        // Dòng nhật ký của vòng CHECK ĐƠN khi nó nhường khung cho KM — pha B sẽ sửa đúng câu này.
-        yield return (nameof(XuLyDonShopee.Core.Services.KmLichTuDong.CauHoanVong),
-            XuLyDonShopee.Core.Services.KmLichTuDong.CauHoanVong(
-                new DateTime(2026, 8, 22, 3, 0, 0), new DateTime(2026, 8, 22, 6, 0, 0)));
+        yield return (nameof(KmDialogViewModel.CauBatDauChayFlash), KmDialogViewModel.CauBatDauChayFlash(
+            new XuLyDonShopee.Core.Services.ThamSoFlashSale(new DateTime(2026, 8, 23), 10, 5),
+            soShop: 3, login: LoginA, flashBat: true));
+
+        yield return (nameof(AccountsViewModel.CauCuaSoListShopDangGiu),
+            AccountsViewModel.CauCuaSoListShopDangGiu("đổi kiểu đăng nhập"));
+        yield return (nameof(AccountsViewModel.CauMarketingDangGiu),
+            AccountsViewModel.CauMarketingDangGiu("đổi kiểu đăng nhập"));
+        yield return (nameof(AccountsViewModel.CauTuChoiDoiKieuDangNhap),
+            AccountsViewModel.CauTuChoiDoiKieuDangNhap(
+                XuLyDonShopee.Core.Models.KieuDangNhap.Subaccount,
+                XuLyDonShopee.Core.Models.KieuDangNhap.VaoThang, true, false)!);
+        yield return (nameof(AccountsViewModel.CauTuChoiDoiTenDangNhap),
+            AccountsViewModel.CauTuChoiDoiTenDangNhap(true, false)!);
+        yield return (nameof(AccountsViewModel.CauTuChoiQuenShop),
+            AccountsViewModel.CauTuChoiQuenShop(true, false, false)!);
+        yield return (nameof(XuLyDonShopee.App.Services.AccountSession.CauTrangThaiVongVaoThang),
+            XuLyDonShopee.App.Services.AccountSession.CauTrangThaiVongVaoThang("Shop A", "đang xử lý"));
 
         yield return ("(MoTaChuTri)", new KmDialogViewModel(id, LoginA, 3, cu, MayMot).MoTaChuTri);
 
-        // (vòng 6, Z4) Vùng pha B sắp mổ: câu "tài khoản đang chạy ở máy khác" (B1 sẽ thêm vế "đã nhả khoá")
-        // và hai câu tổng kết lượt KM người dùng đọc mỗi đêm.
+        // (vòng 6, Z4) Câu "tài khoản đang chạy ở máy khác" và hai câu tổng kết lượt KM.
         yield return (nameof(XuLyDonShopee.App.Services.AccountSession.CauBiTuChoiKhoa),
             XuLyDonShopee.App.Services.AccountSession.CauBiTuChoiKhoa("PC-KHO-2"));
         yield return (nameof(XuLyDonShopee.App.Services.AccountSession.CauBiTuChoiKhoa),
             XuLyDonShopee.App.Services.AccountSession.CauBiTuChoiKhoa(null));
 
-        // Cả ba kết cục của câu tổng kết (xong · hết khung · captcha) — mỗi kết cục là một nhánh chữ khác nhau.
         foreach (var kq in CacKetQuaKmMau())
         {
-            yield return (nameof(AccountsViewModel.CauTongKetKm), AccountsViewModel.CauTongKetKm(kq, true));
-            yield return (nameof(AccountsViewModel.CauTongKetKm), AccountsViewModel.CauTongKetKm(kq, false));
-            // Vòng COMBO (25/08/2026) dùng CHUNG thân câu, chỉ đổi tên việc ở đầu — nhưng vẫn phải qua lưới rà
-            // chuỗi: đây là dòng người dùng đọc mỗi sáng sau đêm chạy combo.
-            yield return (nameof(AccountsViewModel.CauTongKetCombo), AccountsViewModel.CauTongKetCombo(kq, true));
-            yield return (nameof(AccountsViewModel.CauTongKetCombo), AccountsViewModel.CauTongKetCombo(kq, false));
-            yield return (nameof(AccountsViewModel.CauTrangThaiKm), AccountsViewModel.CauTrangThaiKm(kq));
+            yield return (nameof(MarketingHost.CauTongKetKm), MarketingHost.CauTongKetKm(kq, XuLyDonShopee.Core.Services.LoaiChuongTrinh.ChuongTrinhShop));
+            yield return (nameof(MarketingHost.CauTongKetKm), MarketingHost.CauTongKetKm(kq, XuLyDonShopee.Core.Services.LoaiChuongTrinh.Combo));
+            yield return (nameof(MarketingHost.CauTrangThaiKm), MarketingHost.CauTrangThaiKm(kq, XuLyDonShopee.Core.Services.LoaiChuongTrinh.ChuongTrinhShop));
         }
 
-        // Hai dòng của nhịp lịch tự động: "không phải chủ trì" và "cấu hình không dùng được" — lấy qua ĐÚNG
-        // đường sinh ra chúng (chúng là private), tức test cũng khoá luôn việc chúng còn được ghi ra hay không.
         foreach (var dong in DongNhipLichKm(svc, id))
         {
             yield return ("(nhịp lịch KM)", dong);
@@ -712,14 +724,15 @@ public class KmVongBonTests : IDisposable
             shops, false, null, SoShopChuaChay: 10, TranThuDaCham: 2);
     }
 
-    /// <summary>Chạy nhịp lịch KM ở hai cảnh sinh ra hai dòng nhật ký hướng dẫn, trả về đúng các dòng đó.</summary>
+    /// <summary>Chạy nhịp lịch KM với cấu hình lỗi giờ, trả về các dòng nhật ký hướng dẫn.</summary>
     private static IEnumerable<string> DongNhipLichKm(AppServices svc, long id)
     {
         var trongKhung = new DateTime(2026, 8, 22, 2, 5, 0);
         svc.KmConfig.Save(svc.KmConfig.Get(id) with { OwnerMachine = MayMot, GioBatDau = "2h00" });
-        new AccountsViewModel(svc).NhipLichKmAsync(trongKhung).GetAwaiter().GetResult();
+        using var host = new MarketingHost(new MarketingServices(svc), batLichTuDong: false);
+        host.NhipLichKmAsync(trongKhung).GetAwaiter().GetResult();
 
-        return svc.Log.Snapshot(LoginA).Select(e => e.Message).Where(m => m.Contains("Lịch KM tự động")).ToList();
+        return host.LogStore.Snapshot(LoginA).Where(m => m.Contains("Lịch KM tự động")).ToList();
     }
 
     /// <summary>Nhãn của MỌI nút trên <c>KmDialog</c> THẬT (sau một lượt layout thật).</summary>

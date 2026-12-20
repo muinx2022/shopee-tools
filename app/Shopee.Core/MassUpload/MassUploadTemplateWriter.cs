@@ -3,8 +3,8 @@ using System.IO.Compression;
 
 namespace Shopee.Core.MassUpload;
 
-/// <summary>Một SP trong file đã ghi: các số dòng Excel (từ 7) của nó.</summary>
-public sealed record MassUploadFileEntry(long ItemId, IReadOnlyList<int> Rows);
+/// <summary>Một SP trong file đã ghi: các số dòng Excel (từ 7) của nó, kèm mã SKU sản phẩm (nếu có).</summary>
+public sealed record MassUploadFileEntry(long ItemId, IReadOnlyList<int> Rows, string? ParentSku = null);
 
 /// <summary>Một file đã ghi.</summary>
 public sealed record MassUploadFile(string Path, IReadOnlyList<MassUploadFileEntry> Items, long SizeBytes);
@@ -154,7 +154,7 @@ public static class MassUploadTemplateWriter
                 AppendRow(data, rowNo, columns, row);
                 rowNumbers.Add(rowNo++);
             }
-            entries.Add(new MassUploadFileEntry(p.ItemId, rowNumbers));
+            entries.Add(new MassUploadFileEntry(p.ItemId, rowNumbers, ProductKey(p)));
         }
 
         try
@@ -200,8 +200,9 @@ public static class MassUploadTemplateWriter
     private static void Validate(TemplateSchema schema, IReadOnlyList<MassUploadProduct> products, MassUploadLimits lim)
     {
         var required = schema.Columns.Where(c => c.Required).Select(c => c.Code).ToList();
-        // ItemId là khoá gom dòng (cột E) và khoá đối soát kết quả → trùng trong một lượt là lỗi của bên gọi.
-        var duplicate = products.GroupBy(p => p.ItemId).FirstOrDefault(g => g.Count() > 1);
+        // Khoá gom dòng (cột SKU sản phẩm / et_title_variation_integration_no) phải duy nhất trong một lượt ghi để Shopee không
+        // gộp nhầm hai SP vào nhau. Cùng ItemId nhưng khác ParentSku (các dòng trùng link đã có SKU riêng) được phép ghi chung.
+        var duplicate = products.GroupBy(ProductKey, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
             throw new InvalidOperationException($"SP {duplicate.Key} xuất hiện {duplicate.Count()} lần trong cùng một lượt ghi");
         foreach (var p in products)
@@ -225,6 +226,11 @@ public static class MassUploadTemplateWriter
             }
         }
     }
+
+    private static string ProductKey(MassUploadProduct p) =>
+        !string.IsNullOrWhiteSpace(p.ParentSku)
+            ? p.ParentSku.Trim()
+            : p.ItemId.ToString(CultureInfo.InvariantCulture);
 
     private static void AppendRow(StringBuilder sb, int rowNo, List<TemplateColumn> columns,
         IReadOnlyDictionary<string, MassUploadCell> row)

@@ -311,7 +311,9 @@ public sealed class SellerAccountStoreTests : IDisposable
     [Fact]
     public void Defaults_MacDinhHopLe_DoiSangMassUploadDefaults()
     {
-        Assert.Empty(new SellerDefaults().Validate());
+        var def = new SellerDefaults();
+        Assert.Equal(3369, def.StockPerVariation);
+        Assert.Empty(def.Validate());
         var m = new SellerDefaults { StockPerVariation = 7, WeightGrams = 250, LengthCm = 30, WidthCm = 20, HeightCm = 10 }
             .ToMassUploadDefaults("sizechart:abc:d:\\1.jpeg");
         Assert.Equal(new MassUploadDefaults(7, 250, 30, 20, 10, "sizechart:abc:d:\\1.jpeg"), m);

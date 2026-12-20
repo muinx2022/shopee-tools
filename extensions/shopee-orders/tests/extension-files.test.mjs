@@ -36,9 +36,13 @@ test("manifest: MV3, service worker module trỏ file có thật, content script
   assert.ok(fs.existsSync(path.join(GOC, m.background.service_worker)));
   const hosts = ["https://banhang.shopee.vn/*", "https://subaccount.shopee.com/*", "https://accounts.shopee.vn/*"];
   assert.deepEqual([...m.host_permissions].sort(), [...hosts].sort());
-  assert.equal(m.content_scripts.length, 1);
+  assert.equal(m.content_scripts.length, 2);
   assert.deepEqual([...m.content_scripts[0].matches].sort(), [...hosts].sort());
   for (const f of m.content_scripts[0].js) assert.ok(fs.existsSync(path.join(GOC, f)), f);
+  assert.deepEqual(m.content_scripts[1].js, ["bat-tai-xlsx.js"]);
+  assert.equal(m.content_scripts[1].world, "MAIN");
+  assert.equal(m.content_scripts[1].run_at, "document_start");
+  assert.equal(m.content_scripts[1].all_frames, true);
 });
 
 test("manifest: có quyền `cookies` (kiểu vào thẳng đọc SPC_CDS bằng chrome.cookies — cookie HttpOnly không đọc được qua document.cookie) và vẫn đủ quyền cũ", () => {

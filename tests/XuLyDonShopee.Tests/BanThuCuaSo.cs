@@ -130,22 +130,7 @@ internal sealed class BanThuCuaSo : IDisposable
     private readonly object _khoa = new();
     private readonly List<long> _daChayLai = new();
     private readonly List<CuaSoGia> _cuaSo = new();
-    private readonly List<Task> _luotHoan = new();
     private TaskCompletionSource<bool> _coChayLai = NewTcs();
-
-    /// <summary>CỔNG của mọi lượt hoãn: lượt "ngủ" ở đây tới khi test <c>MoCong()</c> (hoặc token huỷ).</summary>
-    public TaskCompletionSource<bool> Cong { get; } = NewTcs();
-
-    /// <summary>Báo lượt hoãn đã VÀO vòng nhường (cầu nối bận).</summary>
-    public TaskCompletionSource<bool> VaoNhuong { get; } = NewTcs();
-
-    private readonly SemaphoreSlim _nhip = new(0);
-    public volatile bool CauNoiBan;
-
-    /// <summary>Số lần <c>DangChayFlashHoacCauNoi</c> được hỏi — test dựng "bận đúng ở khối nguyên tử" đếm theo đây.</summary>
-    public int SoLanHoiCauNoi;
-
-    public Func<int, bool>? CauNoiTheoLanHoi { get; set; }
 
     private static TaskCompletionSource<bool> NewTcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -165,19 +150,6 @@ internal sealed class BanThuCuaSo : IDisposable
         {
             lock (_khoa) { _daChayLai.Add(id); }
             _coChayLai.TrySetResult(true);
-        };
-        // Đồng hồ ĐÓNG BĂNG: mốc 22:00 luôn ở tương lai; không test nào phụ thuộc giờ thật.
-        Vm.DongHoHoanChayLai = () => new DateTime(2026, 12, 1, 21, 10, 0);
-        Vm.ChoTruocKhiChayLaiCheckDon = (_, ct) => Task.WhenAny(Cong.Task, Task.Delay(Timeout.Infinite, ct));
-        Vm.ChoNhipNhuongFlash = async ct =>
-        {
-            VaoNhuong.TrySetResult(true);
-            await _nhip.WaitAsync(ct);
-        };
-        Vm.DangChayFlashHoacCauNoi = () =>
-        {
-            var lan = Interlocked.Increment(ref SoLanHoiCauNoi);
-            return CauNoiTheoLanHoi is { } f ? f(lan) : CauNoiBan;
         };
     }
 
@@ -261,33 +233,6 @@ internal sealed class BanThuCuaSo : IDisposable
         return (T)f!.GetValue(Vm)!;
     }
 
-    // ═════════════ lượt hoãn ═════════════
-
-    /// <summary>Lên lịch một lượt hoãn cho <paramref name="id"/> tới <paramref name="moc"/> — đúng chuỗi "gói Flash xong sớm rồi TRẢ hồ sơ" (<c>TraHoSoChoTest</c>).</summary>
-    public Task HenGio(long id, DateTime? moc = null)
-    {
-        Vm.DatMocChayLaiSauFlashChoTest(moc ?? new DateTime(2026, 12, 1, 22, 0, 0));
-        Vm.TraHoSoChoTest(id);
-        var luot = Vm.LuotHoanGanNhat ?? throw new InvalidOperationException("không có lượt hoãn nào được xếp");
-        lock (_khoa) { _luotHoan.Add(luot); }
-        return luot;
-    }
-
-    /// <summary>Mở cổng: mọi lượt hoãn đang ngủ được đi tiếp.</summary>
-    public void MoCong() => Cong.TrySetResult(true);
-
-    /// <summary>Cho vòng nhường qua MỘT nhịp.</summary>
-    public void QuaMotNhip() => _nhip.Release();
-
-    public async Task ChoMoiLuotHoanAsync()
-    {
-        Task[] ds;
-        lock (_khoa) { ds = _luotHoan.ToArray(); }
-        await Task.WhenAll(ds).WaitAsync(TimeSpan.FromSeconds(20));
-    }
-
-    public async Task ChoVaoNhuongAsync() => await VaoNhuong.Task.WaitAsync(TimeSpan.FromSeconds(20));
-
     // ═════════════ ghi nhận ═════════════
 
     public long[] DaChayLai { get { lock (_khoa) { return _daChayLai.ToArray(); } } }
@@ -305,7 +250,7 @@ internal sealed class BanThuCuaSo : IDisposable
 
     public void XoaGhiNhan()
     {
-        lock (_khoa) { _daChayLai.Clear(); _luotHoan.Clear(); }
+        lock (_khoa) { _daChayLai.Clear(); }
         _coChayLai = NewTcs();
     }
 
@@ -315,7 +260,6 @@ internal sealed class BanThuCuaSo : IDisposable
     public void Dispose()
     {
         // Đóng cửa sổ khi DB còn sống: tiến trình chết SAU khi DB đã xoá thì Exited chạy TraHoSo trên DB không còn ⇒ ném trên thread pool ⇒ sập testhost.
-        try { Vm.HuyLuotHoanChayLaiCheckDon("dọn test"); } catch { }
         try { DongCuaSo(); } catch { }
         try { Vm.DongCuaSoXemCommand.Execute(null); } catch { }   // cửa sổ XEM (hồ sơ riêng) nếu test để lại
         lock (_khoa) { foreach (var c in _cuaSo) { c.Dispose(); } }

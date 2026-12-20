@@ -22,7 +22,7 @@ public class LatCatDongGiuaChungTests
 {
     private static TimeSpan Han => TimeSpan.FromSeconds(30);
 
-    public enum Moc { ChoPhienDung, DangXinKhoa, KhoaVuaDuoc, DangPhongBrave, ThanDangChay, TrongFinally }
+    public enum Moc { ChoPhienDung, DangXinKhoa, KhoaVuaDuoc, DangPhongBrave, ThanDangChay }
     public enum Duong { NutDong, Dung, DungDaChon, DungTatCa, HubStopAll }
     public enum CheHub { Nhanh, Cham, Nem }
 
@@ -129,11 +129,6 @@ public class LatCatDongGiuaChungTests
         var cong = new CongThan();
         if (moc == Moc.DangXinKhoa) { hub.GateXin = HubGia.Tcs(); }
         if (moc == Moc.KhoaVuaDuoc) { hub.GateSauCap = HubGia.Tcs(); }
-        if (moc == Moc.TrongFinally)
-        {
-            k.Services.XinKhungKm = (_, _) => Task.FromResult(new KmKhungResult(true, null));
-            k.Services.TraKhungKm = async _ => { k.TatSuKienThoat(); cong.DenFinally.TrySetResult(); await cong.GateFinally.Task; };
-        }
 
         hub.Ghi("luot-bat-dau");
         hub.DaVaoLuot = true;
@@ -150,7 +145,7 @@ public class LatCatDongGiuaChungTests
                 return AccountsViewModel.KetLuanLatCat.Chung("xong");
             }
             finally { hub.Ghi("than-"); }
-        }, accountIdChiDinh: a, xinKhungXuyenMay: moc == Moc.TrongFinally);
+        }, accountIdChiDinh: a);
 
         // ── tới đúng THỜI ĐIỂM rồi mới bấm
         switch (moc)
@@ -160,7 +155,6 @@ public class LatCatDongGiuaChungTests
             case Moc.KhoaVuaDuoc: await hub.DenSauCap.Task.WaitAsync(Han); break;
             case Moc.DangPhongBrave: await cong.DenPhong.Task.WaitAsync(Han); break;
             case Moc.ThanDangChay: await cong.DenThan.Task.WaitAsync(Han); break;
-            case Moc.TrongFinally: await cong.DenFinally.Task.WaitAsync(Han); break;
         }
 
         // ── bấm

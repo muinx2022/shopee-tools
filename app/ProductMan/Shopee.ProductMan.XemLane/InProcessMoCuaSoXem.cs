@@ -53,8 +53,23 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default)
         => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.OpenListShopAsync(accountId, ct);
 
-    public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default)
-        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoAsync(accountId, job, onProgress, ct);
+    public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null)
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoAsync(accountId, job, onProgress, ct, soTienTrinh, soSpMoiTienTrinh);
+
+    public Task<AutoRunResult> RunAutoVideoAsync(long accountId, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null, IReadOnlyCollection<string>? chiChayKhoaShop = null)
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoVideoAsync(accountId, onProgress, ct, soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShop);
+
+    public (IReadOnlyCollection<string> DaXong, IReadOnlyDictionary<string, string> BiTuChoi) DocVongGanVideo(long accountId)
+        => _auto is null ? (Array.Empty<string>(), new Dictionary<string, string>()) : _auto.DocVongGanVideo(accountId);
+
+    public int XoaVongGanVideo(long accountId) => _auto?.XoaVongGanVideo(accountId) ?? 0;
+
+    public void GhiNhoTienTrinh(int soTienTrinh, int? soSpMoiTienTrinh) => _auto?.GhiNhoTienTrinh(soTienTrinh, soSpMoiTienTrinh);
+
+    public (int SoTienTrinh, int? SoSpMoiTienTrinh) DocNhoTienTrinh() => _auto?.DocNhoTienTrinh() ?? (1, null);
+
+    public Task<AutoRunResult> RunAutoUploadAsync(AutoUploadPlan plan, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1)
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoUploadAsync(plan, onProgress, ct, soTienTrinh);
 
     public AutoDeleteLiveAck RequestAutoDeleteLive(IReadOnlyList<AutoDeleteLiveTarget> targets, bool userInitiated, bool dongCuaSoDangMo = false)
         => _auto?.RequestAutoDeleteLive(targets, userInitiated, dongCuaSoDangMo) ?? AutoDeleteLiveAck.Unsupported;
@@ -62,6 +77,16 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     public bool CuaSoListShopCuaNguoiDung => _auto?.CuaSoListShopCuaNguoiDung ?? false;
 
     public bool DangXoaSpTuDong => _auto?.DangXoaSpTuDong ?? false;
+
+    public bool DangChayTuDong => _auto?.DangChayTuDong ?? false;
+
+    public int XoaVongTuDong(long accountId) => _auto?.XoaVongTuDong(accountId) ?? 0;
+
+    public event Action? TuDongDoi
+    {
+        add { if (_auto is not null) _auto.TuDongDoi += value; }
+        remove { if (_auto is not null) _auto.TuDongDoi -= value; }
+    }
 
     public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged
     {
@@ -73,6 +98,12 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     {
         add { if (_auto is not null) _auto.NhatKyTuDong += value; }
         remove { if (_auto is not null) _auto.NhatKyTuDong -= value; }
+    }
+
+    public event Action<TienDoVongTuDong>? TienDoVongDoi
+    {
+        add { if (_auto is not null) _auto.TienDoVongDoi += value; }
+        remove { if (_auto is not null) _auto.TienDoVongDoi -= value; }
     }
 
     public void CloseListShop() => _auto?.CloseListShop();
@@ -89,10 +120,12 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     internal static (MoShopYeuCau? YeuCau, string? Loi) AnhXaYeuCau(MoShopRequest r)
     {
         if (r.Op != MoShopRequest.QueryOp && r.Op != MoShopRequest.OpenOp) return (null, "op phải là \"query\" hoặc \"open\"");
-        if (r.SellerShopId <= 0) return (null, "sellerShopId bắt buộc và phải là số nguyên > 0");
         static string? Trim(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+        var user = Trim(r.OrdersUsername);
+        var hasPmDirect = r.PmAccountId is > 0 && user is not null;
+        if (r.SellerShopId <= 0 && !hasPmDirect) return (null, "sellerShopId bắt buộc và phải là số nguyên > 0");
         var yDinh = string.Equals(r.Intent, MoShopRequest.IntentDeleteProducts, StringComparison.Ordinal) ? MoShopYeuCau.YDinhXoaSp : null;
-        return (new MoShopYeuCau(r.Op, r.SellerShopId, Trim(r.OrdersUsername), Trim(r.OrdersName), yDinh), null);
+        return (new MoShopYeuCau(r.Op, Math.Max(0, r.SellerShopId), user, Trim(r.OrdersName), yDinh, r.PmAccountId is > 0 ? r.PmAccountId : null), null);
     }
 
     /// <summary>PURE — ánh xạ kết quả (cùng luật của <c>MoShopWire.ParseLine</c>: <c>pendingRun</c> chỉ nhận "HH:mm").</summary>

@@ -111,11 +111,11 @@ public sealed class XemLaneServicesTests : IDisposable
     }
 
     [Fact]
-    public void Shell_DungXemLaneHost_GanGuardChoCheckDon_VaDongKhiThoatApp()
+    public void Shell_DungXemLaneHost_GanGuardChoPmAccounts_VaDongKhiThoatApp()
     {
         var shell = Doc("app", "Shopee.App", "ViewModels", "ShellViewModel.cs");
-        Assert.Contains("new XemLaneHost(new XemLaneServices(", shell);
-        Assert.Contains("ordersServices.CuaSoXemGuard = XemLane;", shell);
+        Assert.Contains("new XemLaneHost(new PmXemLaneServices(", shell);
+        Assert.Contains("PmAccounts.Guard = XemLane;", shell);
         Assert.Contains("DongCuaSoXemKhiThoat", shell);
 
         var app = Doc("app", "Shopee.App", "App.xaml.cs");

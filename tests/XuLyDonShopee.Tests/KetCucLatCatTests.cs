@@ -243,7 +243,7 @@ public class KetCucLatCatTests
         await rig.Vm.ChayLatCatAsync("Việc thử", "bd", "đang", ThanXong, baoKetCuc: _ =>
         {
             nhaLucBao = rig.SoLanNhaKhoa;
-            khongDangChay = !rig.Vm.DangChayFlashHoacCauNoi();
+            khongDangChay = rig.Vm.TenLatCatDangChay is null;
             khongCuaSo = !rig.Vm.CoTheDongCuaSo;
             tenViec = rig.Vm.TenLatCatDangChay;
         });

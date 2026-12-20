@@ -47,10 +47,12 @@ public sealed class MainViewModelExportTests : IDisposable
             ListBatchesError is { } e ? Task.FromException<IReadOnlyList<ExportBatchInfo>>(new InvalidOperationException(e))
                 : Task.FromResult<IReadOnlyList<ExportBatchInfo>>(Batches.ToList());
 
+        public Func<string, Task<BatchClearResult>>? OnClear { get; set; }
+
         public Task<BatchClearResult> ClearBatchAsync(string batchId, CancellationToken ct = default)
         {
             Cleared.Add(batchId);
-            return Task.FromResult(new BatchClearResult(3, 1, 1, 0));
+            return OnClear?.Invoke(batchId) ?? Task.FromResult(new BatchClearResult(3, 1, 1, 0));
         }
 
         public Task<IReadOnlyList<string>> ListSheetsAsync(string workbookPath, CancellationToken ct = default) =>
@@ -118,19 +120,50 @@ public sealed class MainViewModelExportTests : IDisposable
         public UnblockPreview? Unblock;
         public List<(string BatchId, long? ShopId, IReadOnlyList<string> Keys)> UnblockCalls { get; } = [];
 
+        /// <summary>Khác null → lần xem trước chờ task này. Không tự huỷ theo token: test khoá chỗ kiểm sau khi await trả về. Mặc định null (không chờ).</summary>
+        public Task? PreviewGate;
+        public TaskCompletionSource? PreviewStarted;
+
         public Task<UnblockPreview> PreviewUnblockBatchAsync(string batchId, long? shopeeShopId, IReadOnlyList<string> shopKeys, CancellationToken ct = default)
         {
             UnblockCalls.Add((batchId, shopeeShopId, shopKeys));
+            if (PreviewGate is { } gate) return PreviewAfterGate(gate, shopeeShopId);
             return Task.FromResult(Unblock ?? new UnblockPreview(0, 0, 0, 0, null, false, null, shopeeShopId, null));
+        }
+
+        private async Task<UnblockPreview> PreviewAfterGate(Task gate, long? shopeeShopId)
+        {
+            PreviewStarted?.TrySetResult();
+            await gate.ConfigureAwait(false);
+            return Unblock ?? new UnblockPreview(0, 0, 0, 0, null, false, null, shopeeShopId, null);
         }
 
         public Task<int> CountBatchExportedSkusAsync(string batchId, CancellationToken ct = default) =>
             Task.FromResult(LedgerByBatch.TryGetValue(batchId, out var n) ? n : 0);
 
+        /// <summary>Khác null → lần gỡ sổ đầu chờ task này. Mặc định null (không chờ).</summary>
+        public Task? DeleteGate;
+        public TaskCompletionSource? DeleteStarted;
+        private int _deleteGateUsed;
+
         public Task<int> DeleteBatchExportedSkusAsync(string batchId, CancellationToken ct = default)
         {
+            if (DeleteGate is { } gate && Interlocked.Increment(ref _deleteGateUsed) == 1)
+                return DeleteAfterGate(batchId, gate);
+            return Task.FromResult(DeleteLedgerNow(batchId));
+        }
+
+        private async Task<int> DeleteAfterGate(string batchId, Task gate)
+        {
+            DeleteStarted?.TrySetResult();
+            await gate.ConfigureAwait(false);
+            return DeleteLedgerNow(batchId);
+        }
+
+        private int DeleteLedgerNow(string batchId)
+        {
             LedgerDeleted.Add(batchId);
-            return Task.FromResult(LedgerByBatch.Remove(batchId, out var n) ? n : 0);
+            return LedgerByBatch.Remove(batchId, out var n) ? n : 0;
         }
 
         public Dictionary<string, IReadOnlyList<string>> BatchFiles { get; } = [];
@@ -1616,5 +1649,86 @@ a_1.xlsx"]) with
         }
         Volatile.Write(ref stop, true);
         Assert.Null(await worker);
+    }
+
+    [Fact]
+    public async Task AllowDuplicateLinks_MacDinhBat_GiuNguyenSauXuatVaDoiShop_TruyenVaoRequest()
+    {
+        WriteConfig();
+        var seen = new List<bool>();
+        var export = new FakeExport
+        {
+            OnExport = (req, _, _) =>
+            {
+                seen.Add(req.AllowDuplicateLinks);
+                return Task.FromResult(Result(req.BatchId, [Path.Combine(req.OutputDirectory, "a_1.xlsx")]));
+            },
+        };
+        var vm = NewVm(export, new FakePrompts());
+        vm.Settings.ExportDirectory = @"D:\ra";
+
+        Assert.True(vm.AllowDuplicateLinks);
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.True(vm.AllowDuplicateLinks);   // không tự tắt sau lượt xuất
+
+        vm.AllowDuplicateLinks = false;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.False(vm.AllowDuplicateLinks);
+        Assert.Equal([true, false], seen);
+    }
+
+    [Fact]
+    public async Task XoaTatCaAnhTam_BoLuotDaXoa_GoiMoiLuotChuaXoa_VaTaiLaiDanhSach()
+    {
+        WriteConfig();
+        var export = new FakeExport();
+        export.Batches.AddRange([
+            new("lot-1", "k1", "Shop 1", DateTimeOffset.Now, ExportBatchState.Done, 10, 1, @"D:\ra", null, null, 25),
+            new("lot-2", "k1", "Shop 1", DateTimeOffset.Now, ExportBatchState.Done, 5, 1, @"D:\ra", null, DateTimeOffset.Now, 10), // đã xoá
+            new("lot-3", "k2", "Shop 2", DateTimeOffset.Now, ExportBatchState.Cancelled, 0, 0, @"D:\ra", null, null, 100),
+        ]);
+        export.OnClear = id =>
+        {
+            var idx = export.Batches.FindIndex(b => b.BatchId == id);
+            if (idx >= 0) export.Batches[idx] = export.Batches[idx] with { ClearedAt = DateTimeOffset.Now };
+            return Task.FromResult(new BatchClearResult(id == "lot-1" ? 20 : 100, 0, 1, 0));
+        };
+        var prompts = new FakePrompts { ConfirmResult = true };
+        var vm = NewVm(export, prompts);
+        await vm.RefreshBatchesAsync();
+
+        Assert.True(vm.ClearAllBatchesCommand.CanExecute(null));
+        await vm.ClearAllBatchesCommand.ExecuteAsync(null);
+
+        Assert.Equal(["lot-1", "lot-3"], export.Cleared);
+        Assert.Contains("2/2 lượt", vm.BatchStatus);
+        Assert.Contains("120 ảnh", vm.BatchStatus);
+        Assert.False(vm.ClearAllBatchesCommand.CanExecute(null));   // mọi lượt đã xoá → nút tắt
+    }
+
+    [Fact]
+    public void GhiLogTuDong_DonNhieuNghinDong_GomMotLuotVaCatDungMaxLogLines()
+    {
+        WriteConfig();
+        var uiQueue = new Queue<Action>();
+        var vm = new MainViewModel(
+            new SellerAccountStore(FilePath, log: _ => { }),
+            ui: a => uiQueue.Enqueue(a),
+            confirm: _ => true,
+            export: new FakeExport(),
+            exportPrompts: new FakePrompts());
+        while (uiQueue.Count > 0) uiQueue.Dequeue()();
+        var changes = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MainViewModel.LogText)) changes++; };
+
+        for (var i = 1; i <= MainViewModel.MaxLogLines + 500; i++)
+            vm.GhiLogTuDong($"dòng {i}");
+
+        Assert.Single(uiQueue);   // chỉ xếp 1 lượt xả duy nhất lên UI
+        while (uiQueue.Count > 0) uiQueue.Dequeue()();
+        Assert.Equal(1, changes); // chỉ cập nhật LogText đúng 1 lần
+        var lines = vm.LogText.Split(Environment.NewLine);
+        Assert.Equal(MainViewModel.MaxLogLines, lines.Length);
+        Assert.EndsWith($"dòng {MainViewModel.MaxLogLines + 500}", lines[^1]);
     }
 }

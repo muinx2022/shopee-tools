@@ -165,6 +165,46 @@ public static class SourceImageEndpoints
             return Results.Json(new SourceImageLinksResponse(items, missing));
         });
 
+        // ── POST links-batch: gom nhiều nhóm (shopKey, ids) trong một lần gọi (dùng khi 1 shop có nhiều dòng trùng link cần
+        //    MD5 riêng theo SKU). Đọc metadata kho ảnh gốc một lần cho mỗi id duy nhất, ký token bằng cùng SourceImageLinkSigner. ──
+        api.MapPost(HubRoutes.SourceImagesLinksBatch, (SourceImageLinksBatchRequest? r, SourceImageStore store, PublicMediaStore media,
+            SourceImageLinkSigner signer) =>
+        {
+            if (!media.HasPublicBaseUrl)
+                return Results.Json(new { error = "public-base-url-missing" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            if (r?.Groups is null)
+                return Results.BadRequest(new { error = "groups-required" });
+            if (r.Groups.Count > SourceImageLimits.MaxBatchGroups)
+                return Results.BadRequest(new { error = "too-many-groups", max = SourceImageLimits.MaxBatchGroups });
+            var totalIds = 0;
+            foreach (var g in r.Groups)
+            {
+                if (g is null || string.IsNullOrEmpty(g.ShopKey) || g.ShopKey.Length > SourceImageLimits.MaxShopKeyLength)
+                    return Results.BadRequest(new { error = "shop-key", max = SourceImageLimits.MaxShopKeyLength });
+                if (CheckIds(g.Ids) is { } bad) return bad;
+                totalIds += g.Ids!.Count;
+                if (totalIds > SourceImageLimits.MaxBatchTotalIds)
+                    return Results.BadRequest(new { error = "too-many-ids", max = SourceImageLimits.MaxBatchTotalIds });
+            }
+            var usableCache = new Dictionary<string, SourceImageStore.ImageInfo?>(StringComparer.Ordinal);
+            var groups = new List<SourceImageLinksBatchGroup>(r.Groups.Count);
+            foreach (var g in r.Groups)
+            {
+                var shop = g.ShopKey!;
+                var items = new List<SourceImageLink>();
+                var missing = new List<string>();
+                foreach (var id in g.Ids!.Distinct(StringComparer.Ordinal))
+                {
+                    if (!usableCache.TryGetValue(id, out var p)) usableCache[id] = p = store.Usable(id);
+                    if (p is null) { missing.Add(id); continue; }
+                    items.Add(new SourceImageLink(id,
+                        $"{media.PublicBaseUrl}{HubRoutes.PublicSourceImage}/{signer.Sign(shop, id, p.Fingerprint)}.{p.Ext}"));
+                }
+                groups.Add(new SourceImageLinksBatchGroup(shop, items, missing));
+            }
+            return Results.Json(new SourceImageLinksBatchResponse(groups));
+        });
+
         // ── GET stats: ổ đĩa + kho gốc + kho ảnh tạm. Kho gốc đếm theo bộ đếm trong bộ nhớ, kho tạm nhớ 30 giây. ──
         api.MapGet(HubRoutes.SourceImagesStats, async (SourceImageStore store, PublicMediaStore media, CancellationToken ct) =>
         {

@@ -231,4 +231,101 @@ public sealed class MainViewModelXoaNhieuTests : IDisposable
 
         Assert.Contains("đã xoá 100/150, còn 50", vm.DeleteStatusText);
     }
+
+    [Fact]
+    public void CheckAll_ChonVaBoChonTatCaDongTrongLuoi_KeCaNhieuTrang()
+    {
+        var (vm, _, _) = Setup(null, null, soSp: 120);
+        vm.ShopeePageSize = 50;
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        Assert.Equal(false, vm.CheckAll);
+        Assert.True(vm.CanCheckAll);
+
+        vm.CheckAll = true;                                                                // chọn tất cả 120 SP (3 trang)
+        Assert.Equal(true, vm.CheckAll);
+        Assert.Equal(120, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.True(r.IsSelected));
+        Assert.Contains(nameof(vm.CheckAll), changed);
+
+        vm.NextPageCommand.Execute(null);                                                  // sang trang 2: vẫn chọn hết
+        Assert.Equal(true, vm.CheckAll);
+        Assert.All(vm.ShopeeProducts, r => Assert.True(r.IsSelected));
+
+        vm.ShopeeProducts[0].IsSelected = false;                                           // bỏ tick 1 dòng → trạng thái một phần (null)
+        Assert.Null(vm.CheckAll);
+        Assert.Equal(119, vm.SelectedCount);
+
+        vm.CheckAll = null;                                                                // gán null (một phần) → chọn lại tất cả
+        Assert.Equal(true, vm.CheckAll);
+        Assert.Equal(120, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.True(r.IsSelected));
+
+        vm.CheckAll = false;                                                               // bỏ chọn tất cả
+        Assert.Equal(false, vm.CheckAll);
+        Assert.Equal(0, vm.SelectedCount);
+        Assert.All(vm.ShopeeProducts, r => Assert.False(r.IsSelected));
+    }
+
+    [Fact]
+    public void CheckAll_BoChonTrongBoLoc_GiuNguyenSpDaChonDangAn()
+    {
+        var (vm, _, _) = Setup(null, null, soSp: 30);
+
+        vm.ShopeeSkuFilter = "SKU1";                                                       // 11 SP
+        vm.CheckAll = true;
+        Assert.Equal(true, vm.CheckAll);
+        Assert.Equal(11, vm.SelectedCount);
+
+        vm.ShopeeSkuFilter = "SKU2";                                                       // 11 SP khác, chưa chọn dòng nào trong lưới này
+        Assert.Equal(false, vm.CheckAll);
+        Assert.Equal(11, vm.SelectedCount);
+
+        vm.CheckAll = true;                                                                // chọn thêm 11 SP SKU2
+        Assert.Equal(true, vm.CheckAll);
+        Assert.Equal(22, vm.SelectedCount);
+
+        vm.CheckAll = false;                                                               // bỏ chọn chỉ lưới SKU2, giữ nguyên 11 SP SKU1 đang ẩn
+        Assert.Equal(false, vm.CheckAll);
+        Assert.Equal(11, vm.SelectedCount);
+        Assert.Equal("Đã chọn 11 SP (11 đang ẩn do bộ lọc)", vm.SelectedCountText);
+
+        vm.ShopeeSkuFilter = "";                                                           // 30 SP: 11 đã chọn → một phần (null)
+        Assert.Null(vm.CheckAll);
+    }
+
+    [Fact]
+    public void CheckAll_ChiTinhDongTickDuoc_KhoaKhiKhongCoDongTickDuoc()
+    {
+        var store = new SellerAccountStore(Path.Combine(_dir, "mix.json"), Path.Combine(_dir, "mix-p"));
+        Assert.True(store.Save(new SellerAccountsData { Accounts = [new SellerAccount { Id = "a1", Label = "Shop Mix", ShopeeShopId = 7 }] }, browserChecks: false).Saved);
+        var hub = new FakeHub();
+        hub.Shops.Add(new SellerShopInfo(7, "Shop Mix", null, Now, ["live", "draft"], new() { ["live"] = 2, ["draft"] = 2 }, 1, 0, null));
+        hub.Products[7] =
+        [
+            P(1), P(2),
+            new(3, "Nháp 1", "D1", "draft", 100000, 100000, 5, null, null, Now, null),
+            new(4, "Nháp 2", "D2", "draft", 100000, 100000, 5, null, null, Now, null),
+            new(5, "Đã mất", "G1", "live", 100000, 100000, 5, null, null, Now, Now),
+        ];
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, now: () => Now, delay: (_, _) => Task.CompletedTask);
+        vm.IsSyncScreen = true;
+        vm.SelectedSyncRow = vm.SyncRows.Single(r => r.Account?.Label == "Shop Mix");
+        vm.IsShopeeTabAll = true;                                                          // 2 live (tick được) + 2 draft (không tick được)
+
+        Assert.Equal(4, vm.ShopeeProducts.Count);
+        Assert.Equal(false, vm.CheckAll);
+        vm.CheckAll = true;                                                                // chỉ chọn 2 dòng live, CheckAll phải lên true (không kẹt ở null)
+        Assert.Equal(true, vm.CheckAll);
+        Assert.Equal(2, vm.SelectedCount);
+        Assert.Equal([1L, 2L], vm.ShopeeProducts.Where(r => r.IsSelected).Select(r => r.ItemId));
+
+        vm.IsShopeeTabDraft = true;                                                        // không có dòng nào tick được → khoá
+        Assert.Equal(false, vm.CheckAll);
+        Assert.False(vm.CanCheckAll);
+        vm.CheckAll = true;
+        Assert.Equal(false, vm.CheckAll);
+        Assert.Equal(2, vm.SelectedCount);                                                 // 2 SP live ở tab khác vẫn giữ nguyên, không thêm SP nháp
+    }
 }

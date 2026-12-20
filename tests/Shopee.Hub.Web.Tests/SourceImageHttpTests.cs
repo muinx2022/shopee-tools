@@ -445,6 +445,64 @@ public sealed class SourceImageHttpTests
         Assert.Equal("public-base-url-missing", await ErrorOf(r2));
     }
 
+    [Fact]
+    public async Task LinksBatch_NhieuBienTheSkuCungShop_TraUrlVaMd5KhacNhau_VaValidateLoi()
+    {
+        using var app = new SourceHubApp();
+        var c = app.KhachCoToken();
+        var pub = app.CreateClient();
+        await PutOk(c, IdA, SourceImageMd5ParityTests.Fixture("tiny.jpg"));
+
+        var k1 = "shop-a";
+        var k2 = SourceImageLimits.VariantShopKey(k1, "12345XA");
+        var k3 = SourceImageLimits.VariantShopKey(k1, "12345XB");
+
+        var res = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch, new SourceImageLinksBatchRequest([
+            new SourceImageLinksRequest(k1, [IdA, IdB]),
+            new SourceImageLinksRequest(k2, [IdA]),
+            new SourceImageLinksRequest(k3, [IdA]),
+        ]));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = (await res.Content.ReadFromJsonAsync<SourceImageLinksBatchResponse>())!;
+        Assert.Equal([k1, k2, k3], body.Groups.Select(g => g.ShopKey));
+        Assert.Equal([IdB], body.Groups[0].Missing);
+        Assert.Empty(body.Groups[1].Missing);
+        Assert.Empty(body.Groups[2].Missing);
+
+        var urls = body.Groups.Select(g => Assert.Single(g.Items).Url).ToList();
+        Assert.Equal(3, urls.Distinct(StringComparer.Ordinal).Count());
+
+        var md5s = new List<string>();
+        foreach (var u in urls)
+        {
+            var path = new Uri(u).AbsolutePath;
+            var got = await pub.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, got.StatusCode);
+            var bytes = await got.Content.ReadAsByteArrayAsync();
+            md5s.Add(Shopee.Hub.Web.Services.ImageMd5Changer.Md5Hex(bytes));
+        }
+        Assert.Equal(3, md5s.Distinct(StringComparer.Ordinal).Count());
+
+        // Validate 400 / 503
+        var noGroups = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch, new SourceImageLinksBatchRequest(null));
+        Assert.Equal((HttpStatusCode.BadRequest, "groups-required"), (noGroups.StatusCode, await ErrorOf(noGroups)));
+        var badShop = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch, new SourceImageLinksBatchRequest([new("", [IdA])]));
+        Assert.Equal((HttpStatusCode.BadRequest, "shop-key"), (badShop.StatusCode, await ErrorOf(badShop)));
+        var badId = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch, new SourceImageLinksBatchRequest([new("s", ["../bad"])]));
+        Assert.Equal((HttpStatusCode.BadRequest, "bad-id"), (badId.StatusCode, await ErrorOf(badId)));
+        var tooManyGroups = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch,
+            new SourceImageLinksBatchRequest([.. Enumerable.Range(0, SourceImageLimits.MaxBatchGroups + 1).Select(i => new SourceImageLinksRequest($"s-{i}", [IdA]))]));
+        Assert.Equal((HttpStatusCode.BadRequest, "too-many-groups"), (tooManyGroups.StatusCode, await ErrorOf(tooManyGroups)));
+        var tooManyIds = await c.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch,
+            new SourceImageLinksBatchRequest([.. Enumerable.Range(0, 11).Select(i => new SourceImageLinksRequest($"s-{i}", [.. Enumerable.Repeat(IdA, 200)]))]));
+        Assert.Equal((HttpStatusCode.BadRequest, "too-many-ids"), (tooManyIds.StatusCode, await ErrorOf(tooManyIds)));
+
+        using var app2 = new SourceHubApp(baseUrl: null);
+        var r503 = await app2.KhachCoToken().PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch,
+            new SourceImageLinksBatchRequest([new("s", [IdA])]));
+        Assert.Equal((HttpStatusCode.ServiceUnavailable, "public-base-url-missing"), (r503.StatusCode, await ErrorOf(r503)));
+    }
+
     // ── link công khai /api/v/… ──
 
     [Fact]

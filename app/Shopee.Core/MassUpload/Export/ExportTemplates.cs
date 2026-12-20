@@ -24,8 +24,8 @@ public sealed record ExportTemplate(string Path, TemplateSchema Schema)
 public static class ExportTemplates
 {
     /// <summary>Đọc các file mẫu. File không đọc được / không phải mẫu Đăng Hàng Loạt → lỗi kèm tên file. Hai bản nâng cao cùng
-    /// ngành, hơn một bản basic, hay các mẫu thuộc nhiều shop (ô D2 khác nhau) → lỗi: không đoán SP vào mẫu nào / shop nào.</summary>
-    public static (List<ExportTemplate> Templates, List<string> Errors) Load(IEnumerable<string> paths)
+    /// ngành, hơn một bản basic, hay các mẫu thuộc nhiều shop (ô D2 khác nhau, trừ khi <paramref name="allowMixedShops"/> = true) → lỗi: không đoán SP vào mẫu nào / shop nào.</summary>
+    public static (List<ExportTemplate> Templates, List<string> Errors) Load(IEnumerable<string> paths, bool allowMixedShops = false)
     {
         var templates = new List<ExportTemplate>();
         var errors = new List<string>();
@@ -41,12 +41,12 @@ public static class ExportTemplates
                 errors.Add($"File mẫu {name} không đọc được: {ex.Message}");
             }
         }
-        errors.AddRange(Check(templates));
+        errors.AddRange(Check(templates, allowMixedShops));
         return (templates, errors);
     }
 
     /// <summary>Lỗi của bộ mẫu (xem <see cref="Load"/>).</summary>
-    public static IReadOnlyList<string> Check(IReadOnlyList<ExportTemplate> templates)
+    public static IReadOnlyList<string> Check(IReadOnlyList<ExportTemplate> templates, bool allowMixedShops = false)
     {
         var errors = new List<string>();
         foreach (var g in templates.Where(t => t.Schema.Kind == TemplateKind.Advanced).GroupBy(t => t.Schema.TopCategoryId))
@@ -55,9 +55,12 @@ public static class ExportTemplates
         var basics = templates.Where(t => t.Schema.Kind == TemplateKind.Basic).ToList();
         if (basics.Count > 1)
             errors.Add($"Có {basics.Count} file mẫu basic: {string.Join(", ", basics.Select(t => System.IO.Path.GetFileName(t.Path)))} — giữ một file.");
-        var shops = templates.Select(t => t.Schema.ShopId).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        if (shops.Count > 1)
-            errors.Add($"Các file mẫu thuộc {shops.Count} shop khác nhau (shop_id {string.Join(", ", shops)}) — mỗi lượt chỉ dùng mẫu của một shop.");
+        if (!allowMixedShops)
+        {
+            var shops = templates.Select(t => t.Schema.ShopId).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+            if (shops.Count > 1)
+                errors.Add($"Các file mẫu thuộc {shops.Count} shop khác nhau (shop_id {string.Join(", ", shops)}) — mỗi lượt chỉ dùng mẫu của một shop.");
+        }
         return errors;
     }
 

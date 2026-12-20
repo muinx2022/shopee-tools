@@ -95,7 +95,7 @@ const buttonHtml = (html, cls) => {
 
 // Mọi class mà content.js / các test cũ truy vấn (querySelector) hoặc phụ thuộc — PHẢI còn, mỗi class đúng một phần tử.
 const OLD_SELECTORS = [
-  "sync", "note", "del", "panel", "sum", "typed", "go", "cancel", "stop",
+  "sync", "note", "del", "panel", "sum", "go", "cancel", "stop",
   "pub", "ppanel", "psum", "pgo", "pcopy", "pcancel", "pstop",
   "lblock", "lreq", "lreqtxt", "lview", "lwarn", "lunc", "lunctxt", "lreconf", "lpanel", "lsum", "lgo", "lcancel", "lstop",
   "vbtn", "vpanel", "vsum", "vgo", "vcopy", "vcancel", "vstop", "verr", "vunv",
@@ -120,7 +120,8 @@ test("xoá SP theo yêu cầu app: nút yêu cầu tên 'Xoá các SP đã chọ
   const go = buttonHtml(html, "lgo");
   assert.ok(go.includes("danger") && go.includes("Xác nhận"), "nút Xác nhận màu đỏ (danger)");
   assert.ok(buttonHtml(html, "lcancel").includes("Huỷ"));
-  assert.ok(html.includes('class="typed"'), "ô gõ số của xoá BẢN NHÁP vẫn còn (xoá SP theo yêu cầu app: chỉ gõ khi thiếu confirmedCount)");
+  assert.ok(!html.includes('class="typed"'), "xoá bản nháp không còn ô gõ số — xác nhận bằng nút, như Hiển thị");
+  assert.ok(buttonHtml(html, "go").includes("Xác nhận"));
 });
 
 test("hàng nút: Đồng bộ → Hiển thị bản nháp → Gắn video → vạch → Xoá; hàng nút ở ĐỈNH (trên mọi panel / ô thông báo / nút Dừng / Chép)", async () => {
@@ -191,9 +192,9 @@ test("nút ×: ẩn thông báo hiện tại; render mang chữ MỚI thì hiệ
   const t = load({ drafts: [] });
   await settle();
   assert.equal(t.el(".notebox").hidden, true, "chưa có thông báo → ẩn");
-  await t.call({ type: "SELLER_DELETE_PREPARE" });                                  // không có bản nháp → thông báo 'không có bản nháp nào để xoá'
+  await t.call({ type: "SELLER_DELETE_PREPARE" });                                  // hiện chữ xác nhận (không đọc list)
   const first = t.el(".note").textContent;
-  assert.match(first, /không có bản nháp nào để xoá/);
+  assert.match(first, /«Xóa»/);
   assert.equal(t.el(".notebox").hidden, false);
   t.el(".noteclose").click();
   assert.equal(t.el(".notebox").hidden, true);

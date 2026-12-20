@@ -118,52 +118,6 @@ public static partial class OrdersModuleHost
             }
         };
 
-        // ── BẮT TAY "nhường khung" XUYÊN MÁY cho lượt KM (xem HubDatabase.KmKhung.cs phía hub) ──
-        // Khoá tài khoản một mình KHÔNG đủ: phiên check đơn giữ khoá suốt cả kỳ nghỉ giữa hai vòng, nên máy chạy
-        // KM lúc 2h sáng không bao giờ xin được. Phải có ai bảo máy kia DỪNG — và người đó là hub, không phải
-        // client (client tuỳ ý ra lệnh cho client khác là một quyền rộng, khó thu lại).
-        // Cả hai hook đều DEGRADE THÀNH "chạy như một máy" khi mất hub / hub cũ chưa có route: mất mạng không
-        // được làm chết lượt KM, y luật của AcquireAccountLease ngay trên.
-        services.XinKhungKm = async (login, ct) =>
-        {
-            if (string.IsNullOrWhiteSpace(login)) { return new KmKhungResult(true, null); }
-            try
-            {
-                if (CoordinationRuntime.Client is not { } client) { return new KmKhungResult(true, null); }
-                var res = await client.XinKhungKmAsync(
-                    new KmKhungRequest(login.Trim(), LeaseMachineId), ct).ConfigureAwait(false);
-                // Hub trả body lạ ⇒ coi như trống, đi tiếp: chặn ở đây là mất lượt KM vì một lỗi phân giải JSON.
-                return res is null ? new KmKhungResult(true, null) : new KmKhungResult(res.Trong, res.DangDung);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;   // huỷ CHỦ ĐỘNG (người dùng đóng cửa sổ) → cho xuyên
-            }
-            catch (Exception ex)
-            {
-                Trace.WriteLine("[OrdersModuleHost] Xin khung KM trên hub lỗi: " + ex.Message);
-                return new KmKhungResult(true, null);
-            }
-        };
-
-        services.TraKhungKm = async login =>
-        {
-            if (string.IsNullOrWhiteSpace(login)) { return; }
-            try
-            {
-                if (CoordinationRuntime.Client is { } client)
-                {
-                    await client.TraKhungKmAsync(new KmKhungRequest(login.Trim(), LeaseMachineId)).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                // Trả khung hỏng KHÔNG được ném ngược vào đường dọn dẹp của lượt KM. Lưới cuối là lượt quét quá
-                // hạn phía hub (mặc định 90') — máy kia vẫn được bật lại, chỉ muộn hơn.
-                Trace.WriteLine("[OrdersModuleHost] Trả khung KM trên hub lỗi: " + ex.Message);
-            }
-        };
-
         services.ReleaseAccountLease = async login =>
         {
             if (string.IsNullOrWhiteSpace(login))

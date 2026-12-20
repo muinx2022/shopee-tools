@@ -93,7 +93,7 @@ const status = () => bg({ type: "SELLER_VIDEO_GET" });
 
 // ── Seller Centre giả ──
 const makeWorld = ({ saveCode = 0, lastSaveFails = false } = {}) => {
-  const w = { shopId: 7, live: new Map(), drafts: new Map(), clicks: [], saves: [], assigned: [], nextId: 46_000_000_000, saveCode };
+  const w = { shopId: 7, live: new Map(), drafts: new Map(), clicks: [], saves: [], assigned: [], nextId: 46_000_000_000, saveCode, draftReads: 0, infoDraftCalls: 0 };
   w.addLive = (id, sku, videos = 0) => w.live.set(id, { id, sku, videos });
   w.addDraft = (id, sku, flag = 31) => w.drafts.set(id, { id, sku, flag });
   w.seller = async (url) => {
@@ -101,12 +101,21 @@ const makeWorld = ({ saveCode = 0, lastSaveFails = false } = {}) => {
     const ok = (data) => ({ code: 0, message: "succ", data });
     if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: w.shopId, name: "shop7" });
     if (u.pathname.endsWith("/search_product_list")) return ok({ products: [...w.live.values()].map((p) => ({ id: p.id, name: `SP ${p.id}`, parent_sku: p.sku })), page_info: { cursor: "", total: w.live.size } });
+    if (u.pathname.endsWith("/search_need_optimized_product_list")) {
+      const rows = [...w.live.values()].map((p) => ({
+        id: p.id, name: `SP ${p.id}`, parent_sku: p.sku,
+        content_quality: { task_list: [{ id: 25, name: "video_include", finished: (p.videos ?? 0) > 0 }] },
+      }));
+      return ok({ products: rows, page_info: { cursor: "", total: rows.length } });
+    }
     if (u.pathname.endsWith("/get_draft_product_list")) {
+      w.draftReads++;
       const rows = [...w.drafts.values()].map((d) => ({ id: d.id, name: `Nháp ${d.id}`, parent_sku: d.sku, validation_flag: d.flag }));
       return u.searchParams.get("page_number") === "1" ? ok({ products: rows, page_info: { total: rows.length } }) : ok({ products: [], page_info: { total: rows.length } });
     }
     if (u.pathname === "/api/v3/product/get_product_info") {
       const id = Number(u.searchParams.get("product_id"));
+      if (u.searchParams.get("is_draft") === "true") w.infoDraftCalls++;
       const p = u.searchParams.get("is_draft") === "true" ? w.drafts.get(id) : w.live.get(id);
       if (!p) return { code: 1, message: "not found" };
       return ok({ product_info: { parent_sku: p.sku, video_list: Array.from({ length: p.videos ?? 0 }, (_, i) => ({ vid: `v${i}` })) } });
@@ -270,26 +279,29 @@ const resetAll = async () => {
 const finished = () => until(async () => (await status()).active === false, "lượt gắn video kết thúc");
 const SAVE_LABELS = (world) => world.clicks.filter((c) => c.label !== "Lưu & Ẩn").map((c) => `${c.route}:${c.label}`);
 
-test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP (1 đang bán, 1 bản nháp) qua nhiều lần chuyển trang → hết lượt về danh sách + đồng bộ Hub + báo cáo + nhả khoá; đúng nút theo loại SP, đúng token / cổng, đúng thứ tự tab", async () => {
+test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP đang bán qua nhiều lần chuyển trang → hết lượt về danh sách + đồng bộ Hub + báo cáo + nhả khoá; đúng nút Cập nhật, đúng token / cổng, đúng thứ tự tab; bản nháp không đọc", async () => {
   await resetAll();
   const world = makeWorld();
   world.addLive(1001, "B1");
-  world.addDraft(2002, "B2");
+  world.addLive(1002, "B2");
   world.addLive(1003, "B3", 1);                                                      // đã có video → kế hoạch bỏ qua
   world.addLive(1004, "");                                                           // không SKU
-  world.addDraft(2005, "B5", 15);                                                    // chưa đủ 5 bit (thiếu vận chuyển)
+  world.addDraft(2002, "B2-nhap");                                                   // bản nháp không vào kế hoạch
+  world.addDraft(2005, "B5", 15);
   startBrowser(world);
   const list = loadPage(world, 1, LIST);
   await sleepReal(20);
 
   const prep = await list.call({ type: "SELLER_VIDEO_PREPARE" });
   assert.equal(prep.ok, true, prep.error);
-  assert.equal(prep.summary.text.split("\n")[0], "Sẽ gắn video cho 2 SP (1 đang bán, 1 bản nháp — bản nháp sẽ được HIỂN THỊ (đăng)) của shop7 (shop_id 7); bỏ qua 3.");
+  assert.equal(world.draftReads, 0);
+  assert.equal(world.infoDraftCalls, 0);
+  assert.equal(prep.summary.text.split("\n")[0], "Sẽ gắn video cho 2 SP đang bán của shop7 (shop_id 7); bỏ qua 2.");
   assert.deepEqual(net.planCalls.map((c) => [c.port, c.token, c.body.shopId, c.body.items.map((i) => [i.productId, i.sku, i.kind])]), [
-    ["18123", "tok-hub", 7, [[1001, "B1", "live"], [1003, "B3", "live"], [2002, "B2", "draft"]]],                  // chỉ ứng viên hợp lệ, cổng + token đúng
+    ["18123", "tok-hub", 7, [[1001, "B1", "live"], [1002, "B2", "live"], [1003, "B3", "live"]]],                  // chỉ ứng viên SP đang bán, cổng + token đúng
   ]);
   const lines = await list.call({ type: "SELLER_VIDEO_LABELS", which: "skipped" });
-  assert.deepEqual(lines.lines.sort(), ["B3\tđã có video", "B5\tchưa đủ điều kiện hiển thị", "SP 1004\tkhông có SKU"].sort());
+  assert.deepEqual(lines.lines.sort(), ["B3\tđã có video", "SP 1004\tkhông có SKU"].sort());
   assert.equal((await list.call({ type: "SELLER_VIDEO_CONFIRM", planId: "p0-sai" })).ok, false);       // planId không khớp kế hoạch hiện tại → từ chối
   const go = await list.call({ type: "SELLER_VIDEO_CONFIRM", planId: prep.summary.planId });
   assert.equal(go.ok, true, go.error);
@@ -300,32 +312,27 @@ test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP (1 đang bán, 1 bả
   await until(() => net.hubCalls.length >= 1, "đồng bộ Hub cuối lượt");
   await sleepReal(30);
 
-  // đã làm thật: SP đang bán có video; bản nháp đã được hiển thị thành SP mới có video
   assert.equal(world.live.get(1001).videos, 1);
-  assert.equal(world.drafts.size, 2 - 1);                                             // còn bản nháp B5 (chưa đủ 5 bit) — B2 đã đăng
-  const published = [...world.live.values()].find((p) => p.sku === "B2");
-  assert.deepEqual([published.videos, world.live.get(1003).videos], [1, 1]);
-  // thứ tự tab: trang SP 1, trang sửa SP 2 (bản nháp), rồi danh sách
-  assert.deepEqual(navs.map((n) => n[1]), [`${ORIGIN}/portal/product/1001`, `${ORIGIN}/portal/product/unpublished/2002`, LIST]);
-  // đúng nút: SP đang bán "Cập nhật", bản nháp "Hiển thị" — không động tới nút kia / "Lưu & Ẩn"
-  assert.deepEqual(SAVE_LABELS(world), ["/portal/product/1001:Cập nhật", "/portal/product/unpublished/2002:Hiển thị"]);
+  assert.equal(world.live.get(1002).videos, 1);
+  assert.equal(world.live.get(1003).videos, 1);
+  assert.equal(world.drafts.size, 2);                                                // bản nháp không bị gắn / không bị đăng
+  assert.deepEqual(navs.map((n) => n[1]), [`${ORIGIN}/portal/product/1001`, `${ORIGIN}/portal/product/1002`, LIST]);
+  assert.deepEqual(SAVE_LABELS(world), ["/portal/product/1001:Cập nhật", "/portal/product/1002:Cập nhật"]);
   assert.equal(world.clicks.some((c) => c.label === "Lưu & Ẩn"), false);
-  // file: gán đúng tên SKU.mp4 / video/mp4, change bubbles, đủ 1,5 MB ghép từ 2 mẩu; app bị gọi đúng cổng + token + shopId + itemId gốc
   assert.deepEqual(world.assigned.map((a) => [a.route, a.file, a.type, a.change, a.bubbles, a.len]), [
-    ["/portal/product/1001", "B1.mp4", "video/mp4", "change", true, BYTES.length], ["/portal/product/unpublished/2002", "B2.mp4", "video/mp4", "change", true, BYTES.length]]);
-  assert.deepEqual(net.fileCalls.map((c) => [c.port, c.token, c.shopId, c.itemId]), [["18123", "tok-hub", "7", "901001"], ["18123", "tok-hub", "7", "902002"]]);
-  // log path response lưu vào console của trang
+    ["/portal/product/1001", "B1.mp4", "video/mp4", "change", true, BYTES.length], ["/portal/product/1002", "B2.mp4", "video/mp4", "change", true, BYTES.length]]);
+  assert.deepEqual(net.fileCalls.map((c) => [c.port, c.token, c.shopId, c.itemId]), [["18123", "tok-hub", "7", "901001"], ["18123", "tok-hub", "7", "901002"]]);
   const logs = pages.flatMap((p) => p.logs).filter((l) => l.includes("gắn video lưu"));
   assert.equal(logs.length, 2);
   assert.match(logs[0], /^\[seller-sync\] gắn video lưu: POST \/api\/v3\/product\/update_product_info HTTP 200 code 0 product_id 1001$/);
-  assert.match(logs[1], /POST \/api\/v3\/product\/publish_product HTTP 200 code 0 product_id 46000000001/);
+  assert.match(logs[1], /^\[seller-sync\] gắn video lưu: POST \/api\/v3\/product\/update_product_info HTTP 200 code 0 product_id 1002$/);
   // Hub nhận ảnh chụp đồng bộ lúc cuối (qua background, token Hub)
   assert.equal(net.hubCalls.length >= 1, true);
   assert.deepEqual([net.hubCalls[0].path, net.hubCalls[0].token], ["/api/seller-shops/7/sync", "tok-hub"]);
   // báo cáo từ background, còn sau khi chuyển trang; khoá đã nhả
   const st = await status();
   assert.equal(st.active, false);
-  assert.match(st.report.text.split("\n")[0], /^✓ Đã gắn 2, lỗi 0, bỏ qua 3$/);
+  assert.match(st.report.text.split("\n")[0], /^✓ Đã gắn 2, lỗi 0, bỏ qua 2$/);
   assert.match(st.report.text, /Đã đồng bộ shop7/);
   const acq = await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 2);
   assert.equal(acq.ok, true);
@@ -585,16 +592,18 @@ test("cầu nối chưa nạp (tab chưa F5): bước báo lỗi 'Cầu nối tr
   await toBackground({ type: "SELLER_VIDEO_STOP" }, SELLER_SENDER(1, LIST));
 });
 
-test("SKU trùng nhiều SP (đang bán + bản nháp): cả hai bị bỏ qua, không gắn cái nào, không gọi app cho chúng, báo cáo ghi lý do", async () => {
+test("SKU trùng nhiều SP đang bán: cả hai bị bỏ qua, không gắn cái nào, không gọi app cho chúng, báo cáo ghi lý do; bản nháp cùng SKU không tham gia", async () => {
   await resetAll();
   const world = makeWorld();
   world.addLive(1001, "DUP");
+  world.addLive(1002, "DUP");
   world.addDraft(2002, "DUP");
   world.addLive(1003, "B3");
   startBrowser(world);
   const list = loadPage(world, 1, LIST);
   await sleepReal(20);
   const prep = await list.call({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(world.draftReads, 0);
   assert.equal(prep.summary.count, 1);
   assert.deepEqual(net.planCalls.at(-1).body.items.map((i) => i.sku), ["B3"]);
   const lines = await list.call({ type: "SELLER_VIDEO_LABELS", which: "skipped" });
@@ -602,7 +611,7 @@ test("SKU trùng nhiều SP (đang bán + bản nháp): cả hai bị bỏ qua, 
   await list.call({ type: "SELLER_VIDEO_CONFIRM", planId: prep.summary.planId });
   await finished();
   await sleepReal(30);
-  assert.deepEqual([world.live.get(1001).videos, world.drafts.has(2002), world.live.get(1003).videos], [0, true, 1]);
+  assert.deepEqual([world.live.get(1001).videos, world.live.get(1002).videos, world.drafts.has(2002), world.live.get(1003).videos], [0, 0, true, 1]);
   assert.deepEqual(world.assigned.map((a) => a.file), ["B3.mp4"]);
 });
 
@@ -682,11 +691,11 @@ test("integration: bản nháp bấm 'Hiển thị' mà KHÔNG có response nào
   for (let i = 1; i <= 4; i++) world.addDraft(2000 + i, `D${i}`);
   world.noResponse = true;                                                          // nút 'Hiển thị' của trang không phát request nào mà bridge nghe được
   startBrowser(world);
-  const list = loadPage(world, 1, LIST);
+  loadPage(world, 1, LIST);
   await sleepReal(20);
-  const prep = await list.call({ type: "SELLER_VIDEO_PREPARE" });
-  assert.equal(prep.summary.count, 4);
-  await list.call({ type: "SELLER_VIDEO_CONFIRM", planId: prep.summary.planId });
+  // Lập kế hoạch không còn đưa bản nháp; bước gắn thật vẫn nhận việc draft nếu kế hoạch được giao sẵn.
+  const plan = { shopId: 7, shopName: "shop7", items: [1, 2, 3, 4].map((i) => ({ productId: 2000 + i, sku: `D${i}`, kind: "draft", name: "n", itemIdGoc: 902000 + i, bytes: BYTES.length })), skipped: [] };
+  assert.equal((await bg({ type: "SELLER_VIDEO_START", plan })).ok, true);
   await finished();
   await sleepReal(30);
   const st = await status();

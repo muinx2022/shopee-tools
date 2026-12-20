@@ -404,7 +404,7 @@ public sealed class ExportSourceEditsTests : IDisposable
         var s = ExportSourceReader.FromRange(Range(
             (2, "https://shopee.vn/a-i.1.100", "B1", "Tên của dòng đầu SP một", "300.000", "150.000"),
             (3, "https://shopee.vn/b-i.1.200", "B2", null, "250k", null),
-            (4, "https://shopee.vn/product/1/100", "B1", "Tên của dòng sau (bị bỏ)", "999.000", "1.000")), "SKU", AllCols, hasHeaderRow: true);
+            (4, "https://shopee.vn/product/1/100", "B1", "Tên của dòng sau (bị bỏ)", "999.000", "1.000")), "SKU", AllCols, hasHeaderRow: true, allowDuplicateLinks: false);
 
         Assert.Equal([2, 3], s.Items.Select(i => i.ExcelRow));
         Assert.Equal(1, s.DuplicateRows);
@@ -485,7 +485,7 @@ public sealed class ExportSourceEditsTests : IDisposable
             ws.Cell(9, 4).Value = "B00700";
         });
 
-        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None);
+        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None, allowDuplicateLinks: false);
 
         Assert.Equal([2, 3, 4, 6, 7, 8, 9], s.Items.Select(i => i.ExcelRow));
         Assert.Equal(1, s.DuplicateRows);
@@ -525,7 +525,7 @@ public sealed class ExportSourceEditsTests : IDisposable
             ws.Cell(7, 6).Value = "Tên sửa ở dòng bảy của sheet";
         });
 
-        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None);
+        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None, allowDuplicateLinks: false);
 
         Assert.Equal([(3, 111_000L, "Tên sửa ở dòng ba của sheet"), (7, 222_000L, "Tên sửa ở dòng bảy của sheet")],
             s.Items.Select(i => (i.ExcelRow, i.Edit!.Price!.Sell, i.Edit.Name!)));
@@ -541,7 +541,7 @@ public sealed class ExportSourceEditsTests : IDisposable
             ws.Cell(2, 3).Value = "Tên gốc";
         }, withEditCols: false);
 
-        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None);
+        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None, allowDuplicateLinks: false);
 
         Assert.Equal(new ExportEditSheet(true, false, false, false, false), s.Edit);
         var edit = Assert.Single(s.Items).Edit!;

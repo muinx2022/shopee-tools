@@ -25,7 +25,7 @@ public sealed partial class MainViewModel
     /// Không ném.</summary>
     public async Task TickDongBoNenAsync()
     {
-        if (!_autoThemShopCheckDon || _tickBusy || _refreshing > 0 || LoadFailed) return;
+        if (!_enableBackgroundSync || _tickBusy || _refreshing > 0 || LoadFailed) return;
         _tickBusy = true;
         try
         {
@@ -45,7 +45,7 @@ public sealed partial class MainViewModel
     /// </summary>
     internal async Task TuGhepShopBanAsync()
     {
-        if (!_autoThemShopCheckDon || LoadFailed || !_docShopsHubOk || _ordersShopsLoadFailed || OrdersShops.Count == 0 || HubShops.Count == 0 || IsSavingOrdersShop) return;
+        if (!_enableBackgroundSync || LoadFailed || !_docShopsHubOk || _ordersShopsLoadFailed || OrdersShops.Count == 0 || HubShops.Count == 0 || IsSavingOrdersShop) return;
         try
         {
             var daTuGhep = _uiState.LoadAutoLinkedSellerShopIds();
@@ -86,7 +86,7 @@ public sealed partial class MainViewModel
     /// Không ném.</summary>
     private void GanShopTheoGhepHub(IReadOnlyList<SellerShopInfo> sellerShops)
     {
-        if (!_autoThemShopCheckDon || LoadFailed || OrdersShops.Count == 0) return;
+        if (!_enableBackgroundSync || LoadFailed || OrdersShops.Count == 0) return;
         try
         {
             var ordersShops = OrdersShops.Select(o => o.Shop).ToList();

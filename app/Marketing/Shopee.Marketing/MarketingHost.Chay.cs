@@ -1,0 +1,439 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using XuLyDonShopee.Core.Data;
+using XuLyDonShopee.Core.Models;
+using XuLyDonShopee.Core.Services;
+
+namespace Shopee.Marketing;
+
+/// <summary>
+/// Phần thực thi KM của Shop, Combo Khuyến Mãi, Flash Sale và Dò DOM chẩn đoán trên <see cref="MarketingHost"/>.
+/// </summary>
+public sealed partial class MarketingHost
+{
+    public const string TenViecKm = "KM của Shop";
+    public const string TenViecCombo = "Combo Khuyến Mãi";
+    public const string TenViecFlash = "Flash Sale";
+
+    /// <summary>CHỖ NỐI TEST: mở form KM modal (production là <see cref="MarketingDialogService.ShowKm"/>).</summary>
+    internal Func<KmDialogViewModel, bool> MoHopThoaiKm { get; set; } = MarketingDialogService.ShowKm;
+
+    /// <summary>CHỖ NỐI TEST: thân chạy KM trên phiên cầu nối.</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, ThamSoKm, DateTime?, IReadOnlySet<string>?, CancellationToken, Task<KetQuaKm>> ThanChayKm { get; set; }
+        = (phien, login, thamSo, hanChot, boQuaShop, ct)
+            => phien.ChayKmMoiShopAsync(login, thamSo, hanChot, ct, phaiNhuongSauShop: null, boQuaShop: boQuaShop);
+
+    /// <summary>CHỖ NỐI TEST: thân chạy Combo trên phiên cầu nối.</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, ThamSoCombo, DateTime?, IReadOnlySet<string>?, CancellationToken, Task<KetQuaKm>> ThanChayCombo { get; set; }
+        = (phien, login, thamSo, hanChot, boQuaShop, ct)
+            => phien.ChayComboMoiShopAsync(login, thamSo, hanChot, ct, phaiNhuongSauShop: null, boQuaShop: boQuaShop);
+
+    /// <summary>CHỖ NỐI TEST: thân chạy Flash Sale trên phiên cầu nối.</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, ThamSoFlashSale, DateTime?, IReadOnlySet<string>?, CancellationToken, Task<KetQuaKm>> ThanChayFlash { get; set; }
+        = (phien, login, thamSo, hanChot, boQuaShop, ct)
+            => phien.ChayFlashSaleMoiShopAsync(login, thamSo, hanChot, boQuaShop, ct, phaiNhuongSauShop: null);
+
+    /// <summary>CHỖ NỐI TEST: thân Dò DOM KM.</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, int, CancellationToken, Task<KetQuaDoDomKm>> ThanDoDomKm { get; set; }
+        = (phien, login, viTri, ct) => phien.DoDomKmAsync(login, ct, viTri);
+
+    /// <summary>CHỖ NỐI TEST: thân Dò DOM Flash Sale.</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, int, CancellationToken, Task<KetQuaDoDomFlash>> ThanDoDomFlash { get; set; }
+        = (phien, login, viTri, ct) => phien.DoDomFlashSaleAsync(login, ct, viTri);
+
+    /// <summary>Gói Combo lượt bấm tay vừa gửi đi (chỉ để test đo bằng tham chiếu).</summary>
+    internal ThamSoCombo? GoiComboBamTayVuaGui { get; private set; }
+
+    /// <summary>Gói Flash lượt bấm tay vừa gửi đi (chỉ để test đo bằng tham chiếu).</summary>
+    internal ThamSoFlashSale? GoiFlashBamTayVuaGui { get; private set; }
+
+    private int _viTriShopKm;
+    private int _viTriShopFlash;
+
+    /// <summary>Dựng ViewModel form "KM của Shop" cho tài khoản chỉ định.</summary>
+    public KmDialogViewModel DungFormKm(long accountId, string email, int soShop)
+    {
+        var cauHinh = _svc.KmConfig.Get(accountId);
+        var mayNay = _svc.MayNay() ?? "";
+        return new KmDialogViewModel(accountId, email, soShop, cauHinh, mayNay, _svc.TraTenMay);
+    }
+
+    /// <summary>
+    /// Mở form "KM của Shop" cho tài khoản <paramref name="accountId"/> → lưu cấu hình nếu hợp lệ → nếu người dùng
+    /// bấm chạy (KM / Combo / Flash Sale / Dò DOM) thì thực thi ngay trên làn Marketing.
+    /// </summary>
+    public async Task<KetCucMarketing?> MoFormKmAsync(long accountId)
+    {
+        var acc = _svc.GetAccount(accountId);
+        if (acc is null)
+        {
+            const string cau = "Tài khoản không còn trong danh sách.";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.KhongCoTaiKhoan, cau);
+        }
+        var email = acc.Email;
+
+        if (VaoThangBanHang.CauChanTinhNang(acc.KieuDangNhap, "KM / Combo / Flash Sale") is { } cauChan)
+        {
+            GhiLog(email, cauChan);
+            DatTrangThai(cauChan);
+            return new KetCucMarketing(KieuKetCucMarketing.BiChanTinhNang, cauChan);
+        }
+
+        var soShop = _svc.Results.GetShops(accountId).Count;
+        var vm = DungFormKm(accountId, email, soShop);
+        var mayNay = vm.MayNay;
+        var daBamChay = MoHopThoaiKm(vm);
+
+        if (vm.CauHinhHopLe)
+        {
+            var tuoi = _svc.KmConfig.Get(accountId);
+            var luuBan = KmDialogViewModel.BanLuuSauForm(
+                tuoi, vm.BanNap, vm.LayCauHinh(), mayNay, GioHienTai(), vm.DaBamNhanChuTri);
+            if (luuBan is not null)
+            {
+                _svc.KmConfig.Save(luuBan);
+                _svc.OnKmConfigChanged();
+                try { KmConfigChanged?.Invoke(accountId); } catch { /* bỏ qua */ }
+            }
+
+            if (KmDialogViewModel.CauCanhBaoSauForm(vm.BanNap, tuoi, luuBan is not null) is string canhBao)
+            {
+                GhiLog(email, canhBao);
+            }
+        }
+
+        if (!daBamChay)
+        {
+            return null;
+        }
+
+        if (vm.YeuCauDoDom is LoaiDoDomMarketing loaiDo)
+        {
+            return loaiDo == LoaiDoDomMarketing.Km
+                ? await DoDomKmAsync(accountId)
+                : await DoDomFlashAsync(accountId);
+        }
+
+        if (vm.TongKet is null || vm.VongYeuCauChay is not LoaiChuongTrinh vong)
+        {
+            return null;
+        }
+
+        GhiLog(email, vm.TongKet);
+        DatTrangThai(vm.TongKet);
+
+        if (vong == LoaiChuongTrinh.Combo)
+        {
+            if (vm.ThamSoComboDaKiem is not ThamSoCombo thamSoCombo)
+            {
+                const string err = "Combo Khuyến Mãi: KHÔNG chạy — thông số của lượt vừa kiểm không còn. Mở lại form rồi bấm lại.";
+                GhiLog(email, err);
+                return new KetCucMarketing(KieuKetCucMarketing.Loi, err);
+            }
+            GoiComboBamTayVuaGui = thamSoCombo;
+            return await ChayComboAsync(accountId, email, thamSoCombo, hanChot: null);
+        }
+
+        if (vong == LoaiChuongTrinh.FlashSale)
+        {
+            if (vm.ThamSoFlashDaKiem is not ThamSoFlashSale thamSoFlash)
+            {
+                const string err = "Flash Sale: KHÔNG chạy — thông số của lượt vừa kiểm không còn. Mở lại form rồi bấm lại.";
+                GhiLog(email, err);
+                return new KetCucMarketing(KieuKetCucMarketing.Loi, err);
+            }
+            GoiFlashBamTayVuaGui = thamSoFlash;
+            var hanFlash = KmLichTuDong.HanChotLuotTuDong(GioHienTai(), LoaiChuongTrinh.FlashSale);
+            return await ChayFlashSaleAsync(accountId, email, thamSoFlash, hanFlash, boQuaShop: null);
+        }
+
+        return await ChayKmAsync(accountId, email, vm.DungThamSoKm(), hanChot: null);
+    }
+
+    internal Task<KetCucMarketing> ChayKmAsync(long accountId, string email, ThamSoKm thamSo, DateTime? hanChot = null)
+    {
+        var boQuaShop = _tienDo.LayTapXongKmCombo(accountId, LoaiChuongTrinh.ChuongTrinhShop);
+        return MoTrenHoSoMarketingAsync(
+            accountId,
+            tenViec: TenViecKm,
+            cauBatDau: $"KM của Shop (làn Marketing): mở Brave riêng → SSO → lặp qua MỌI shop, mỗi shop tạo chương trình \"{thamSo.Ten}\" "
+                + $"({thamSo.NgayBatDau:dd-MM-yyyy} {thamSo.Gio} → {thamSo.NgayKetThuc:dd-MM-yyyy} {thamSo.Gio}, "
+                + $"giảm {thamSo.PhanTram}%), nghỉ 3-5 phút giữa hai shop"
+                + (boQuaShop.Count > 0 ? $" (bỏ qua {boQuaShop.Count} shop đã xong từ lượt dở trước)" : "")
+                + ". Độc lập hoàn toàn với Check đơn.",
+            trangThaiBatDau: "Đang chạy KM của Shop trên làn Marketing...",
+            than: async (phien, login, ct) =>
+            {
+                var kq = await ThanChayKm(phien, login, thamSo, hanChot, boQuaShop, ct);
+                return ChotLuotKm(accountId, kq, GioHienTai());
+            },
+            dongCuaSoKhiXong: true);
+    }
+
+    internal Task<KetCucMarketing> ChayComboAsync(long accountId, string email, ThamSoCombo thamSo, DateTime? hanChot = null)
+    {
+        var boQuaShop = _tienDo.LayTapXongKmCombo(accountId, LoaiChuongTrinh.Combo);
+        return MoTrenHoSoMarketingAsync(
+            accountId,
+            tenViec: TenViecCombo,
+            cauBatDau: "Combo Khuyến Mãi (làn Marketing): mở Brave riêng → SSO → lặp qua MỌI shop, mỗi shop tạo combo "
+                + thamSo.MoTa() + ", nghỉ 3-5 phút giữa hai shop"
+                + (boQuaShop.Count > 0 ? $" (bỏ qua {boQuaShop.Count} shop đã xong từ lượt dở trước)" : "")
+                + ". Độc lập hoàn toàn với Check đơn.",
+            trangThaiBatDau: "Đang chạy Combo Khuyến Mãi trên làn Marketing...",
+            than: async (phien, login, ct) =>
+            {
+                var kq = await ThanChayCombo(phien, login, thamSo, hanChot, boQuaShop, ct);
+                return ChotLuotCombo(accountId, kq, GioHienTai());
+            },
+            dongCuaSoKhiXong: true);
+    }
+
+    internal Task<KetCucMarketing> ChayFlashSaleAsync(
+        long accountId, string email, ThamSoFlashSale thamSo, DateTime? hanChot = null,
+        IReadOnlySet<string>? boQuaShop = null)
+    {
+        var ngayDich = DateOnly.FromDateTime(thamSo.NgayDich);
+        return MoTrenHoSoMarketingAsync(
+            accountId,
+            tenViec: TenViecFlash,
+            cauBatDau: "Flash Sale Của Shop (làn Marketing): mở Brave riêng → SSO → lặp qua MỌI shop, mỗi shop nhặt hết khung giờ "
+                + "chưa dùng của " + thamSo.MoTa() + ", nghỉ 3-5 phút giữa hai shop"
+                + (hanChot is DateTime h ? $", không bắt đầu shop mới sau {h:HH:mm}" : "")
+                + (boQuaShop is { Count: > 0 } ? $" (bỏ qua {boQuaShop.Count} shop đã xong hôm nay)" : "")
+                + ". Độc lập hoàn toàn với Check đơn.",
+            trangThaiBatDau: "Đang chạy Flash Sale Của Shop trên làn Marketing...",
+            than: async (phien, login, ct) =>
+            {
+                var kq = await ThanChayFlash(phien, login, thamSo, hanChot, boQuaShop, ct);
+                return ChotLuotFlash(accountId, email, thamSo.NgayDich, kq, GioHienTai());
+            },
+            khiDocShopList: shops => _tienDo.GhiSoShopThayFlash(accountId, ngayDich, shops.Count),
+            dongCuaSoKhiXong: true);
+    }
+
+    internal Task<KetCucMarketing> DoDomKmAsync(long accountId)
+    {
+        var viTri = _viTriShopKm++;
+        return MoTrenHoSoMarketingAsync(
+            accountId,
+            tenViec: "Dò DOM KM",
+            cauBatDau: $"Dò DOM KM (chẩn đoán, shop vị trí #{viTri + 1}): mở Brave làn Marketing → dò từng bước.",
+            trangThaiBatDau: "Đang dò DOM KM...",
+            than: async (phien, login, ct) =>
+            {
+                var kq = await ThanDoDomKm(phien, login, viTri, ct);
+                var tep = kq.DumpJson is not null ? GhiFileDump(kq.DumpJson, $"km-dom-{GioHienTai():yyyyMMdd-HHmmss}.json") : null;
+                var msg = kq.Error is not null
+                    ? $"Dò DOM KM lỗi: {kq.Error}"
+                    : $"Dò DOM KM xong (shop {kq.ShopId ?? "?"})" + (tep is not null ? $" — lưu tại {tep}" : ".");
+                return KetLuanMarketing.Chung(msg);
+            },
+            dongCuaSoKhiXong: false);
+    }
+
+    internal Task<KetCucMarketing> DoDomFlashAsync(long accountId)
+    {
+        var viTri = _viTriShopFlash++;
+        return MoTrenHoSoMarketingAsync(
+            accountId,
+            tenViec: "Dò DOM Flash Sale",
+            cauBatDau: $"Dò DOM Flash Sale (chẩn đoán CHỈ ĐỌC, shop vị trí #{viTri + 1}): mở Brave làn Marketing → dò cấu trúc.",
+            trangThaiBatDau: "Đang dò DOM Flash Sale...",
+            than: async (phien, login, ct) =>
+            {
+                var kq = await ThanDoDomFlash(phien, login, viTri, ct);
+                var tep = kq.DumpJson is not null ? GhiFileDump(kq.DumpJson, $"flash-dom-{GioHienTai():yyyyMMdd-HHmmss}.json") : null;
+                var msg = kq.Error is not null
+                    ? $"Dò DOM Flash lỗi: {kq.Error}"
+                    : $"Dò DOM Flash xong (shop {kq.ShopId ?? "?"})" + (tep is not null ? $" — lưu tại {tep}" : ".");
+                return KetLuanMarketing.Chung(msg);
+            },
+            dongCuaSoKhiXong: false);
+    }
+
+    private string? GhiFileDump(string json, string tenFile)
+    {
+        var dir = _svc.ThuMucNhatKy;
+        if (string.IsNullOrWhiteSpace(dir)) { return null; }
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, tenFile);
+            File.WriteAllText(path, json);
+            return path;
+        }
+        catch { return null; }
+    }
+
+    // ═════════ Chốt lượt & tiến độ ═════════
+
+    private static string KhoaTienDo(KetQuaKmMotShop s) => (s.ShopLogin ?? string.Empty).Trim();
+    private static bool ShopDaXongKmCombo(KetQuaKmMotShop s) => s.DaTao || s.BoQua is not null;
+    private static bool ShopDaXongFlash(KetQuaKmMotShop s) => s.DaTao || (s.BoQua is not null && !s.NgayMaiKhongDo);
+
+    internal IReadOnlyCollection<string> ShopKmComboDaXong(long accountId, LoaiChuongTrinh loai)
+        => _tienDo.LayTapXongKmCombo(accountId, loai);
+
+    internal IReadOnlyCollection<string> ShopFlashDaXong(long accountId, DateTime ngayDich)
+        => _tienDo.LayTapXongFlash(accountId, DateOnly.FromDateTime(ngayDich));
+
+    internal void GhiSoShopThayFlash(long accountId, DateTime ngayDich, int soShop)
+        => _tienDo.GhiSoShopThayFlash(accountId, DateOnly.FromDateTime(ngayDich), soShop);
+
+    internal KetLuanMarketing ChotLuotKm(long accountId, KetQuaKm kq, DateTime luc)
+    {
+        var xongMoi = kq.Shops.Where(ShopDaXongKmCombo).Select(KhoaTienDo).Where(k => k.Length > 0);
+        _tienDo.GhiThemXongKmCombo(accountId, LoaiChuongTrinh.ChuongTrinhShop, xongMoi);
+
+        if (KmLichTuDong.NenGhiMoc(kq))
+        {
+            var cu = _svc.KmConfig.Get(accountId);
+            _svc.KmConfig.Save(cu with { LanChayCuoi = luc });
+            _svc.OnKmConfigChanged();
+            _tienDo.XoaKmCombo(accountId, LoaiChuongTrinh.ChuongTrinhShop);
+            try { KmConfigChanged?.Invoke(accountId); } catch { /* bỏ qua */ }
+        }
+        return new KetLuanMarketing(
+            CauTongKetKm(kq, LoaiChuongTrinh.ChuongTrinhShop),
+            CauTrangThaiKm(kq, LoaiChuongTrinh.ChuongTrinhShop));
+    }
+
+    internal KetLuanMarketing ChotLuotCombo(long accountId, KetQuaKm kq, DateTime luc)
+    {
+        var xongMoi = kq.Shops.Where(ShopDaXongKmCombo).Select(KhoaTienDo).Where(k => k.Length > 0);
+        _tienDo.GhiThemXongKmCombo(accountId, LoaiChuongTrinh.Combo, xongMoi);
+
+        if (KmLichTuDong.NenGhiMoc(kq))
+        {
+            var cu = _svc.KmConfig.Get(accountId);
+            _svc.KmConfig.Save(cu with { ComboLanChayCuoi = luc });
+            _svc.OnKmConfigChanged();
+            _tienDo.XoaKmCombo(accountId, LoaiChuongTrinh.Combo);
+            try { KmConfigChanged?.Invoke(accountId); } catch { /* bỏ qua */ }
+        }
+        return new KetLuanMarketing(
+            CauTongKetKm(kq, LoaiChuongTrinh.Combo),
+            CauTrangThaiKm(kq, LoaiChuongTrinh.Combo));
+    }
+
+    internal KetLuanMarketing ChotLuotFlash(long accountId, string email, DateTime ngayDichDt, KetQuaKm kq, DateTime luc)
+    {
+        var ngayDich = DateOnly.FromDateTime(ngayDichDt);
+        var xongMoi = kq.Shops.Where(ShopDaXongFlash).Select(KhoaTienDo).Where(k => k.Length > 0);
+        _tienDo.GhiThemXongFlash(accountId, ngayDich, xongMoi);
+
+        var xong = _tienDo.LayTapXongFlash(accountId, ngayDich);
+        var tungThay = _tienDo.LaySoShopTungThayFlash(accountId, ngayDich);
+        var daTron = kq.Loi is null && !kq.Captcha && kq.SoShopChuaChay == 0
+            && kq.Shops.All(ShopDaXongFlash)
+            && tungThay > 0 && xong.Count >= tungThay;
+        if (daTron)
+        {
+            var cu = _svc.KmConfig.Get(accountId);
+            _svc.KmConfig.Save(cu with { FlashLanChayCuoi = luc });
+            _svc.OnKmConfigChanged();
+            try { KmConfigChanged?.Invoke(accountId); } catch { /* bỏ qua */ }
+            GhiLog(email,
+                $"Flash Sale: ngày đích {ngayDich:dd-MM-yyyy} đã ĐỦ MỌI SHOP ({xong.Count}/{tungThay} shop) — "
+                + "ghi mốc ngày, thôi mở lượt mới cho tới sang ngày.");
+        }
+
+        if (kq.NgayMaiKhongDo)
+        {
+            GhiLog(email,
+                $"Flash Sale: MỌI shop của lượt này đều báo ngày đích {ngayDich:dd-MM-yyyy} KHÔNG còn đỏ và không "
+                + "shop nào tạo được gì — có thể các shop đó đã kín khung hoặc Shopee chưa mở / đã đóng đăng ký. "
+                + "Lượt sau vẫn thử lại theo giãn cách 30 phút. ĐÂY KHÔNG PHẢI LỖI.");
+        }
+
+        return new KetLuanMarketing(
+            CauTongKetKm(kq, LoaiChuongTrinh.FlashSale),
+            CauTrangThaiKm(kq, LoaiChuongTrinh.FlashSale));
+    }
+
+    // ═════════ Builder tham số & câu tổng kết thuần ═════════
+
+    internal static ThamSoKm DungThamSoKm(KmConfig cf, DateTime bayGio)
+    {
+        var ngayBd = KmLichTuDong.NgayBatDau(bayGio);
+        return new ThamSoKm(
+            KmDialogViewModel.SinhTenMacDinh(ngayBd, cf.GioBatDau),
+            ngayBd,
+            KmLichTuDong.NgayKetThucTuNgayBatDau(ngayBd),
+            cf.GioBatDau,
+            cf.PhanTram);
+    }
+
+    internal static ThamSoCombo DungThamSoCombo(KmConfig cf, DateTime bayGio)
+    {
+        var ngayBd = KmLichTuDong.NgayBatDau(bayGio);
+        return new ThamSoCombo(
+            KmDialogViewModel.SinhTenComboMacDinh(ngayBd, cf.ComboGioBatDau),
+            ngayBd,
+            KmLichTuDong.NgayKetThucTuNgayBatDau(ngayBd),
+            cf.ComboGioBatDau,
+            cf.ComboLoai, cf.ComboMuaSl, cf.ComboGiam, cf.ComboGioiHan);
+    }
+
+    internal static string TenViecVong(LoaiChuongTrinh loai)
+        => loai == LoaiChuongTrinh.ChuongTrinhShop ? TenViecKm : KmLichTuDong.TenLoai(loai);
+
+    internal static string CauTongKetKm(KetQuaKm kq, LoaiChuongTrinh loai = LoaiChuongTrinh.ChuongTrinhShop)
+    {
+        var tenViec = TenViecVong(loai);
+        var dau = $"{tenViec} xong: tạo {kq.SoTao}/{kq.TongShop} shop";
+        if (kq.SoBoQua > 0) { dau += $", bỏ qua {kq.SoBoQua} shop không có sản phẩm"; }
+        if (kq.SoHong > 0) { dau += $", HỎNG {kq.SoHong} shop"; }
+        dau += ".";
+
+        if (kq.Captcha) { dau += " DỪNG GIỮA CHỪNG vì rơi captcha/verify."; }
+        else if (kq.HetKhung)
+        {
+            var mocDung = kq.HanChotDaCham is DateTime hc
+                ? hc.ToString("HH:mm", CultureInfo.InvariantCulture)
+                : $"{KmLichTuDong.Khung(loai).Dong}:00";
+            dau += $" DỪNG vì chạm hạn ({mocDung}) — còn {kq.SoShopChuaChay} shop chưa chạy.";
+        }
+        else if (kq.TranThuDaCham > 0)
+        {
+            dau += $" DỪNG vì đang ở CHẾ ĐỘ THỬ (trần {kq.TranThuDaCham} shop mỗi lượt) — còn {kq.SoShopChuaChay} shop chưa chạy.";
+        }
+        else if (kq.MocBatDauDaTroiQua is DateTime mocBd)
+        {
+            dau += $" DỪNG vì MỐC BẮT ĐẦU ({mocBd:HH:mm}) đã TRÔI QUA GIỮA VÒNG — còn {kq.SoShopChuaChay} shop chưa chạy.";
+        }
+        else if (kq.Loi is not null) { dau += " Dừng giữa chừng: " + kq.Loi; }
+        else if (kq.NgayMaiKhongDo)
+        {
+            dau += " Mọi shop đã chạy đều báo NGÀY ĐÍCH không còn đỏ và không tạo được gì — đã kín khung hoặc Shopee chưa mở / đã đóng đăng ký.";
+        }
+
+        var hong = kq.Shops.Where(s => s.Loi is not null).Select(s => s.ShopName).ToList();
+        if (hong.Count > 0) { dau += " Shop hỏng: " + string.Join(", ", hong) + "."; }
+        dau += " Cửa sổ Marketing đã đóng.";
+        return dau;
+    }
+
+    internal static string CauTrangThaiKm(KetQuaKm kq, LoaiChuongTrinh loai = LoaiChuongTrinh.ChuongTrinhShop)
+    {
+        var ten = TenViecVong(loai);
+        return kq.Captcha ? $"{ten}: dừng vì captcha."
+             : kq.HetKhung ? $"{ten}: chạm hạn"
+                             + (kq.HanChotDaCham is DateTime hc ? $" ({hc:HH:mm})" : "")
+                             + $" — tạo {kq.SoTao}/{kq.TongShop} shop, còn {kq.SoShopChuaChay} shop chưa chạy."
+             : kq.TranThuDaCham > 0 ? $"{ten}: CHẾ ĐỘ THỬ (trần {kq.TranThuDaCham} shop) — tạo {kq.SoTao}/{kq.TongShop} shop."
+             : kq.MocBatDauDaTroiQua is DateTime mocBd
+                             ? $"{ten}: mốc bắt đầu ({mocBd:HH:mm}) đã trôi qua — tạo {kq.SoTao}/{kq.TongShop} shop."
+             : kq.Loi is not null ? $"{ten}: " + kq.Loi
+             : kq.NgayMaiKhongDo ? $"{ten}: ngày đích không còn đỏ — không tạo gì."
+             : $"{ten} xong: tạo {kq.SoTao}/{kq.TongShop} shop.";
+    }
+}

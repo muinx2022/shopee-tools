@@ -12,8 +12,11 @@ namespace Shopee.Upload;
 /// <summary>Tuỳ chọn dựng <see cref="ProductManModule"/>. Mặc định = chạy thật trong Suite; test ghi đè từng phần.</summary>
 public sealed class ProductManModuleOptions
 {
-    /// <summary>Cửa sổ Xem của check đơn (Mở shop + mở trang SP). null = không có (nút Mở shop báo "check đơn chưa chạy", link SP mở trình duyệt mặc định).</summary>
+    /// <summary>Cửa sổ Xem của Product Man (Mở shop + mở trang SP + Tự động). null = không có (nút Mở shop báo chưa sẵn sàng, link SP mở trình duyệt mặc định).</summary>
     public IMoCuaSoXem? MoCuaSoXem { get; init; }
+
+    /// <summary>Kho quản lý tài khoản &amp; danh sách shop theo tài khoản RIÊNG của Product Man. null = <see cref="DisabledPmAccountService"/>.</summary>
+    public IPmAccountService? PmAccounts { get; init; }
 
     /// <summary>Tên mutex dữ liệu. Mặc định <see cref="UploadSingleInstance.DefaultMutexName"/> = cùng mutex exe ShopeeUpload.exe cũ trên cùng kho dữ liệu.</summary>
     public Func<string>? MutexName { get; init; }
@@ -44,6 +47,9 @@ public sealed class ProductManModuleOptions
 
     /// <summary>Cửa sổ chủ cho hộp thoại (mặc định cửa sổ chính của app).</summary>
     public Func<Window?>? Owner { get; init; }
+
+    /// <summary>Hỏi xác nhận dừng lượt tự động (Upload nhiều shop / Gắn video / Tự động) khi thoát hoặc cập nhật tay. null = <see cref="MessageBox"/> mặc định.</summary>
+    public Func<Window?, string, bool>? AskStopAuto { get; init; }
 }
 
 /// <summary>
@@ -136,9 +142,17 @@ public sealed class ProductManModule
         Init();
     }
 
+    private void LogFromBackground(string msg)
+    {
+        if (string.IsNullOrWhiteSpace(msg)) return;
+        if (Tab.Main is { } main) { main.GhiLogTuDong(msg); return; }
+        try { _dispatcher.BeginInvoke(DispatcherPriority.Background, () => Tab.Main?.GhiLogTuDong(msg)); }
+        catch { /* đang thoát */ }
+    }
+
     private void StartCore()
     {
-        Action<string> log = msg => { try { _dispatcher.BeginInvoke(() => Tab.Main?.Log(msg)); } catch { /* đang thoát */ } };
+        Action<string> log = LogFromBackground;
         var store = new SellerAccountStore(log: log);
         IExportService export;
         if (_o.ExportFactory is { } factory) export = factory(log);
@@ -155,7 +169,9 @@ public sealed class ProductManModule
             shopeeShops: new ShopeeShopsService(_o.Hub, xem, log),
             uiState: new UploadUiState(UploadUiState.DefaultPath()),
             moShop: xem ?? (IMoShopClient)DisabledMoShopClient.Instance,
-            autoThemShopCheckDon: true,
+            autoThemShopCheckDon: false,
+            enableBackgroundSync: true,
+            pmAccounts: _o.PmAccounts,
             typedConfirm: (question, count) => TypedCountDialog.Ask(question, count, Owner()),
             mergeConfirm: (question, moi, conLai) => MergeDeleteDialog.Ask(question, moi, conLai, Owner()));
         Tab.Main = vm;
@@ -203,7 +219,7 @@ public sealed class ProductManModule
         try
         {
             var (port, warning) = VideoServerSettings.Load(_o.VideoServerSettingsPath ?? ProductManPaths.VideoServerFile);
-            Action<string> log = msg => { try { _dispatcher.BeginInvoke(() => Tab.Main?.Log(msg)); } catch { /* đang thoát */ } };
+            Action<string> log = LogFromBackground;
             if (warning is not null) log(warning);
             var hub = _o.Hub ?? (() => CoordinationRuntime.Client);
             var token = _o.ApiToken ?? (() => CoordinationRuntime.HarvestHubAccess()?.ApiToken);
@@ -267,20 +283,32 @@ public sealed class ProductManModule
 
     // ───────────────────────── thoát ─────────────────────────
 
-    /// <summary>Gọi lúc đóng cửa sổ chính Suite: có thay đổi chưa lưu thì hỏi như exe cũ. false = huỷ đóng.</summary>
-    public bool ConfirmClose(Window? owner = null)
+    /// <summary>Gọi lúc đóng cửa sổ chính Suite: đang chạy lượt tự động thì hỏi dừng + thoát; có thay đổi chưa lưu thì hỏi lưu. false = huỷ đóng.</summary>
+    public bool ConfirmClose(Window? owner = null) => ConfirmCloseCore(owner, laCapNhat: false);
+
+    private bool ConfirmCloseCore(Window? owner, bool laCapNhat)
     {
         if (Tab.Main is not { } vm) return true;
         var parent = owner ?? Owner();
+        if (vm.UploadNhieuShopDangChay || vm.GanVideoDangChay || vm.HostDangChayTuDong)
+        {
+            var hanhDong = laCapNhat ? "cập nhật" : "thoát";
+            var cau = $"Product Man đang chạy tự động (Upload nhiều shop / Gắn video / Tự động) — dừng lượt đang chạy và {hanhDong}?";
+            var dongY = _o.AskStopAuto is { } ask
+                ? ask(parent, cau)
+                : MessageBox.Show(parent ?? Application.Current?.MainWindow, cau, "Shopee Product Man",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!dongY) return false;
+        }
         return ExitGuard.MayClose(vm.IsDirty,
             ask: () =>
             {
-                var answer = MessageBox.Show(parent ?? Application.Current.MainWindow, "Product Man: có thay đổi chưa lưu. Lưu trước khi thoát?", "Shopee Product Man",
+                var answer = MessageBox.Show(parent ?? Application.Current?.MainWindow, "Product Man: có thay đổi chưa lưu. Lưu trước khi thoát?", "Shopee Product Man",
                     MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
                 return answer switch { MessageBoxResult.Yes => ExitAnswer.Yes, MessageBoxResult.No => ExitAnswer.No, _ => ExitAnswer.Cancel };
             },
             trySave: vm.TrySave,
-            saveFailed: () => MessageBox.Show(parent ?? Application.Current.MainWindow, "Product Man: chưa lưu được — còn lỗi (xem khung đỏ ở tab Product Man). Sửa rồi thoát lại.",
+            saveFailed: () => MessageBox.Show(parent ?? Application.Current?.MainWindow, "Product Man: chưa lưu được — còn lỗi (xem khung đỏ ở tab Product Man). Sửa rồi thoát lại.",
                 "Shopee Product Man", MessageBoxButton.OK, MessageBoxImage.Warning));
     }
 
@@ -291,12 +319,13 @@ public sealed class ProductManModule
         {
             if (Tab.Main is not { } vm) return null;
             if (vm.IsExporting) return "Product Man đang xuất Excel";
+            if (vm.UploadNhieuShopDangChay || vm.GanVideoDangChay || vm.HostDangChayTuDong) return MainViewModel.CauHoanCapNhatTuDong;
             if (vm.HasUserEdits) return "Product Man còn thay đổi chưa lưu";   // KHÔNG dùng IsDirty: tự gắn shop theo tên cũng làm IsDirty = true (không phải việc của người dùng)
             return null;
         }
     }
 
-    /// <summary>Người dùng chủ động bấm "Cập nhật &amp; khởi động lại": đang xuất thì hỏi có huỷ lượt xuất không, rồi hỏi lưu như lúc đóng (<see cref="ConfirmClose"/>). false = huỷ cập nhật.</summary>
+    /// <summary>Người dùng chủ động bấm "Cập nhật &amp; khởi động lại": đang xuất hoặc đang chạy tự động thì hỏi xác nhận trước, rồi hỏi lưu như lúc đóng (<see cref="ConfirmClose"/>). false = huỷ cập nhật.</summary>
     public bool ConfirmUpdate(Window? owner = null)
     {
         if (Tab.Main is { IsExporting: true })
@@ -305,7 +334,7 @@ public sealed class ProductManModule
                 "Product Man đang xuất Excel — cập nhật sẽ HUỶ lượt xuất này. Vẫn cập nhật?", "Shopee Product Man", MessageBoxButton.YesNo, MessageBoxImage.Warning);
             if (r != MessageBoxResult.Yes) return false;
         }
-        return ConfirmClose(owner);
+        return ConfirmCloseCore(owner, laCapNhat: true);
     }
 
     /// <summary>Thoát: dừng nhịp nền + máy chủ video, HUỶ việc đang chạy của VM (đợi tối đa <paramref name="wait"/>, UI vẫn được bơm nên lượt xuất đang chạy dọn xong chứ không kẹt),

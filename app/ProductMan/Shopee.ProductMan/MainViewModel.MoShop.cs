@@ -1,6 +1,7 @@
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Shopee.Upload.Forms;
 using Shopee.Upload.Services;
 
 namespace Shopee.Upload;
@@ -22,6 +23,7 @@ public sealed partial class MainViewModel
     /// <summary>Đang hỏi / nhờ app check đơn mở shop (nút "Mở shop" khoá).</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(OpenShopCommand))]
+    [NotifyCanExecuteChangedFor(nameof(OpenExportShopCommand))]
     [NotifyCanExecuteChangedFor(nameof(OpenShopForDeleteCommand))]
     private bool _isOpeningShop;
 
@@ -34,40 +36,83 @@ public sealed partial class MainViewModel
     /// <summary>Kết quả lượt gần nhất là thất bại / cần cảnh giác (đỏ).</summary>
     [ObservableProperty] private bool _openShopResultIsProblem;
 
-    /// <summary>"Lối vào" của shop đang chọn theo lần <c>query</c> gần nhất: "Trực tiếp" / "Qua tài khoản phụ …"; rỗng nếu chưa hỏi (hoặc lần hỏi là của shop khác).</summary>
-    public string OpenShopEntryText
+    /// <summary>"Lối vào" của shop đang chọn ở tab Đồng bộ theo lần <c>query</c> gần nhất: "Trực tiếp" / "Qua tài khoản phụ …"; rỗng nếu chưa hỏi (hoặc lần hỏi là của shop khác).</summary>
+    public string OpenShopEntryText => FormatOpenShopEntryFor(SelectedSyncRow?.ShopId);
+
+    /// <summary>"Lối vào" của shop đang chọn ở tab Xuất Excel theo lần <c>query</c> gần nhất.</summary>
+    public string ExportOpenShopEntryText => FormatOpenShopEntryFor(Selected is { } a ? LinkedShopId(a) : null);
+
+    private string FormatOpenShopEntryFor(long? shopId)
     {
-        get
+        if (_lastMoShopQuery is not { } q || shopId != q.ShopId) return "";
+        return q.Result.Entry switch
         {
-            if (_lastMoShopQuery is not { } q || SelectedSyncRow?.ShopId != q.ShopId) return "";
-            return q.Result.Entry switch
-            {
-                MoShopResult.EntryDirect => "Lối vào: trực tiếp" + (Acct(q.Result) is { Length: > 0 } a ? $" (tài khoản {a})" : ""),
-                MoShopResult.EntrySubAccount => "Lối vào: qua tài khoản phụ" + (Acct(q.Result) is { Length: > 0 } b ? $" {b}" : ""),
-                _ => "",
-            };
-        }
+            MoShopResult.EntryDirect => "Lối vào: trực tiếp" + (Acct(q.Result) is { Length: > 0 } a ? $" (tài khoản {a})" : ""),
+            MoShopResult.EntrySubAccount => "Lối vào: qua tài khoản phụ" + (Acct(q.Result) is { Length: > 0 } b ? $" {b}" : ""),
+            _ => "",
+        };
     }
 
     private static string Acct(MoShopResult r) => r.Account?.Trim() ?? "";
 
-    private bool CanOpenShop() => !IsOpeningShop && SelectedSyncRow?.ShopId is > 0;
+    private readonly record struct OpenShopTarget(
+        long ShopId,
+        long? PmAccountId,
+        string Title,
+        AccountForm? Account,
+        HubShopRow? Hub,
+        Func<long?> CurrentShopId);
 
-    /// <summary>Nút "Mở shop" ở đầu chi tiết. Xem mô tả lớp.</summary>
+    private static bool HasDirectPmAccount(AccountForm? a) =>
+        a is { PmAccountId: > 0 }
+        && (!string.IsNullOrWhiteSpace(a.PmShopLogin) || !string.IsNullOrWhiteSpace(a.Label));
+
+    private static bool HasDirectPmAccount(ShopListRow row) => HasDirectPmAccount(row.Account);
+
+    private bool CanOpenShop() => !IsOpeningShop && SelectedSyncRow is { } r && (r.ShopId is > 0 || HasDirectPmAccount(r));
+
+    private bool CanOpenExportShop() => !IsOpeningShop && Selected is { } a && (LinkedShopId(a) is > 0 || HasDirectPmAccount(a));
+
+    private OpenShopTarget TargetOf(ShopListRow row) =>
+        new(row.ShopId ?? 0,
+            row.Account?.PmAccountId is > 0 ? row.Account.PmAccountId : null,
+            row.Title,
+            row.Account,
+            HubOfRow(row),
+            () => row.ShopId);
+
+    private OpenShopTarget TargetOf(AccountForm account) =>
+        new(LinkedShopId(account) ?? 0,
+            account.PmAccountId is > 0 ? account.PmAccountId : null,
+            account.DisplayName,
+            account,
+            HubOfAccount(account),
+            () => LinkedShopId(account));
+
+    /// <summary>Nút "Mở shop" ở đầu chi tiết tab Đồng bộ Shopee. Xem mô tả lớp.</summary>
     [RelayCommand(CanExecute = nameof(CanOpenShop))]
-    internal Task OpenShopAsync() => OpenShopCoreAsync(null);
+    internal Task OpenShopAsync() => CanOpenShop() && SelectedSyncRow is { } r ? OpenShopCoreAsync(TargetOf(r), null) : Task.CompletedTask;
+
+    /// <summary>Nút "Mở shop" ở tab Xuất Excel: cùng logic với nút "Mở shop" ở tab Đồng bộ Shopee nhưng luôn nhắm đúng shop đang chọn (<see cref="Selected"/>).</summary>
+    [RelayCommand(CanExecute = nameof(CanOpenExportShop))]
+    internal Task OpenExportShopAsync() => CanOpenExportShop() && Selected is { } a ? OpenShopCoreAsync(TargetOf(a), null) : Task.CompletedTask;
 
     /// <summary>Nút "Mở shop để xoá" (khối xoá SP, shop check đơn KHÔNG chạy): như "Mở shop" nhưng kèm ý định <see cref="MoShopRequest.IntentDeleteProducts"/> — check đơn mở shop rồi chuyển sang danh sách SP đang bán
     /// kèm cờ để extension seller-sync tự kiểm + chuẩn bị xoá (user vẫn tự bấm xoá trong extension). Chỉ cho shop đang xem ở khối xoá.</summary>
     [RelayCommand(CanExecute = nameof(CanOpenShopForDelete))]
-    internal Task OpenShopForDeleteAsync() => CanOpenShopForDelete() ? OpenShopCoreAsync(MoShopRequest.IntentDeleteProducts) : Task.CompletedTask;
+    internal Task OpenShopForDeleteAsync() => CanOpenShopForDelete() && SelectedSyncRow is { } r
+        ? OpenShopCoreAsync(TargetOf(r), MoShopRequest.IntentDeleteProducts)
+        : Task.CompletedTask;
 
-    private async Task OpenShopCoreAsync(string? intent)
+    private async Task OpenShopCoreAsync(OpenShopTarget target, string? intent)
     {
-        if (!CanOpenShop() || SelectedSyncRow is not { } row || row.ShopId is not { } id) return;
-        var label = $"{row.Title} (shop_id {id.ToString(CultureInfo.InvariantCulture)})";
-        var (username, ordersName, link) = OrdersPairOf(row);
-        if (link == OrdersLink.Unresolved)
+        if (IsOpeningShop) return;
+        var id = target.ShopId;
+        var pmAccountId = target.PmAccountId;
+        if (id <= 0 && !HasDirectPmAccount(target.Account)) return;
+        var label = id > 0 ? $"{target.Title} (shop_id {id.ToString(CultureInfo.InvariantCulture)})" : target.Title;
+        var (username, ordersName, link) = OrdersPairOf(target.Account, target.Hub);
+        if (pmAccountId is null && link == OrdersLink.Unresolved)
         {
             // Dòng đã ghép shop check đơn nhưng danh sách shop check đơn chưa tải / tải lỗi → không biết username / tên: hỏi app check đơn lúc này dễ cho kết quả sai. Không chạm pipe.
             // (Danh sách ĐÃ tải mà id ghép không còn trong đó thì khác: gửi null — xem OrdersLink.Gone.)
@@ -82,39 +127,44 @@ public sealed partial class MainViewModel
         IsOpeningShop = true;
         OpenShopResultText = "";
         OpenShopResultIsProblem = false;
-        OpenShopProgressText = $"{label}: đang hỏi app check đơn…";
+        OpenShopProgressText = pmAccountId is not null
+            ? $"{label}: đang chuẩn bị mở shop…"
+            : $"{label}: đang hỏi app check đơn…";
         try
         {
-            var q = await _moShop.QueryAsync(MoShopRequest.Query(id, username, ordersName), ct);
-            _lastMoShopQuery = (id, q);
+            var q = await _moShop.QueryAsync(MoShopRequest.Query(id, username, ordersName, pmAccountId), ct);
+            if (id > 0) _lastMoShopQuery = (id, q);
             OnPropertyChanged(nameof(OpenShopEntryText));
+            OnPropertyChanged(nameof(ExportOpenShopEntryText));
             if (!(q.Ok && q.Code == MoShopCodes.Ok))
             {
-                ShowOpenShopResult(label, q, link == OrdersLink.Gone);
+                ShowOpenShopResult(label, q, pmAccountId is null && link == OrdersLink.Gone);
                 return;
             }
             // Chỉ gửi `open` cho ĐÚNG shop đã hỏi (id, username, tên chụp lúc bấm — đổi dòng không đổi chúng). Nhưng nếu shop_id của CHÍNH dòng này đã bị sửa
             // trong lúc query treo hoặc hộp xác nhận mở thì câu trả lời của `query` không còn đúng với dòng nữa → không mở.
-            if (row.ShopId != id)
+            if (id > 0 && target.CurrentShopId() != id)
             {
                 ShopIdChangedWhileOpening(label);
                 return;
             }
-            if ((q.StopsCheck || q.ClosesWindow) && !_confirm(OpenShopConfirmText(label, q)))
+            if ((q.StopsCheck || q.ClosesWindow) && !_confirm(OpenShopConfirmText(label, q, isPmAccount: pmAccountId is not null)))
             {
                 OpenShopResultText = $"{label}: đã huỷ — chưa mở shop.";
                 return;
             }
-            if (row.ShopId != id)
+            if (id > 0 && target.CurrentShopId() != id)
             {
                 ShopIdChangedWhileOpening(label);
                 return;
             }
 
-            OpenShopProgressText = $"{label}: đang nhờ app check đơn mở shop…";
-            var r = await _moShop.OpenAsync(MoShopRequest.Open(id, username, ordersName, intent),
+            OpenShopProgressText = pmAccountId is not null
+                ? $"{label}: đang mở shop bằng tài khoản Product Man…"
+                : $"{label}: đang nhờ app check đơn mở shop…";
+            var r = await _moShop.OpenAsync(MoShopRequest.Open(id, username, ordersName, intent, pmAccountId),
                 msg => _ui(() => { if (!finished) OpenShopProgressText = $"{label}: {msg}"; }), ct);
-            ShowOpenShopResult(label, r, link == OrdersLink.Gone);
+            ShowOpenShopResult(label, r, pmAccountId is null && link == OrdersLink.Gone);
         }
         catch (OperationCanceledException)
         {
@@ -167,18 +217,30 @@ public sealed partial class MainViewModel
         Unresolved,
     }
 
-    private (string? Username, string? Name, OrdersLink Link) OrdersPairOf(ShopListRow row)
+    private (string? Username, string? Name, OrdersLink Link) OrdersPairOf(AccountForm? acc, HubShopRow? hub)
     {
-        if (HubOfRow(row)?.OrdersShopId is not { } oid) return (null, null, OrdersLink.None);
+        // Shop đã gắn với tài khoản Product Man: ưu tiên PmShopLogin của chính Product Man để "Mở shop" tìm thẳng trong pm-accounts.db
+        // mà không phụ thuộc ghép shop bên check đơn.
+        if (acc is { PmAccountId: not null })
+        {
+            var pmLogin = Blank(acc.PmShopLogin) ?? Blank(acc.ShopeeLogin) ?? Blank(acc.Label);
+            if (pmLogin is not null)
+                return (pmLogin, Blank(acc.Label) ?? pmLogin, OrdersLink.Found);
+        }
+        if (hub?.OrdersShopId is not { } oid) return (null, null, OrdersLink.None);
         if (OrdersShops.FirstOrDefault(o => o.Id == oid)?.Shop is not { } s)
             return (null, null, _ordersShopsLoadedOnce && !_ordersShopsLoadFailed ? OrdersLink.Gone : OrdersLink.Unresolved);
         return (Blank(s.Username), Blank(s.Name), OrdersLink.Found);
         static string? Blank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
     }
 
-    internal static string OpenShopConfirmText(string label, MoShopResult q)
+    internal static string OpenShopConfirmText(string label, MoShopResult q, bool isPmAccount = false)
     {
-        var lines = new List<string> { $"Nhờ app Shopee Check Đơn mở shop {label}?", "" };
+        var lines = new List<string>
+        {
+            isPmAccount ? $"Mở shop {label} bằng tài khoản Product Man?" : $"Nhờ app Shopee Check Đơn mở shop {label}?",
+            ""
+        };
         // Chỉ có lượt hẹn (server mới: có `pendingRun` mà `running` = false): check đơn KHÔNG đang chạy nên không bị dừng — nói giờ hẹn thay cho câu "sẽ DỪNG".
         // Server cũ (không có hai trường) hoặc đang có phiên thật (running = true / thiếu): giữ câu cũ.
         var onlyPending = q.Running == false && q.PendingRun is not null;
@@ -187,7 +249,7 @@ public sealed partial class MainViewModel
             lines.Add($"• Check đơn đang hẹn chạy lại lúc {q.PendingRun}. Nếu tới lúc đó cửa sổ còn mở thì chờ bạn đóng; đóng sớm hơn thì vẫn chạy lúc {q.PendingRun}.");
         if (q.ClosesWindow) lines.Add("• Cửa sổ Brave đang mở (từ lần mở trước) sẽ bị ĐÓNG.");
         // Message của `query` (vd lượt hẹn chạy lại check đơn lúc mấy giờ): đã làm sạch dòng mới, tối đa 400 ký tự.
-        if (CleanServerMessage(q.Message) is { Length: > 0 } note) lines.Add("• App check đơn nói: " + note);
+        if (!isPmAccount && CleanServerMessage(q.Message) is { Length: > 0 } note) lines.Add("• App check đơn nói: " + note);
         if (q.Entry == MoShopResult.EntrySubAccount) lines.Add("• Vào qua tài khoản phụ" + (Acct(q) is { Length: > 0 } a ? $" {a}" : "") + ".");
         else if (q.Entry == MoShopResult.EntryDirect) lines.Add("• Vào trực tiếp" + (Acct(q) is { Length: > 0 } b ? $" (tài khoản {b})" : "") + ".");
         return string.Join("\n", lines);

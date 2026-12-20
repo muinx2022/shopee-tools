@@ -108,11 +108,17 @@ public static partial class OrdersModuleHost
             if (swept > 0)
                 Trace.WriteLine($"[OrdersModuleHost] StartupSweep: đã dọn {swept} trình duyệt mồ côi (profiles đơn hàng / persistent-data).");
 
-            // Bản chép extension tạm của cửa sổ xem (làn Xem) có thể chứa app-config.json kèm token Hub: app chết cứng / thoát khi cửa sổ
-            // xem còn mở thì không ai dọn nữa. Quét lúc khởi động, SAU StartupSweep (không còn Brave xem mồ côi nào giữ chúng). Nền + nuốt lỗi.
+            // Bản chép extension tạm của làn Xem và làn Marketing: quét lúc khởi động SAU StartupSweep. Nền + nuốt lỗi.
             _ = Task.Run(() =>
             {
                 try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Xem); }
+                catch { /* best-effort */ }
+                for (var slot = 1; slot <= 8; slot++)
+                {
+                    try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.XemWorker(slot)); }
+                    catch { /* best-effort */ }
+                }
+                try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Marketing); }
                 catch { /* best-effort */ }
             });
         }

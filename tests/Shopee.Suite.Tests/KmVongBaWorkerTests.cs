@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Shopee.Core.Coordination;
+using Shopee.Marketing;
 using Shopee.Suite.Infrastructure;
 using XuLyDonShopee.App.Services;
 using XuLyDonShopee.App.ViewModels;
@@ -114,13 +115,6 @@ CREATE TABLE km_config (
         // Máy HAI: chưa ai mở form ở đây, hub trả về đúng hồ sơ máy một vừa đẩy.
         var (hai, idHai) = DungMay(dungDbCu: false);
         hai.MayNay = () => MayHai;
-        var soLanXinKhoa = 0;
-        hai.AcquireAccountLease = (login, ct) =>
-        {
-            soLanXinKhoa++;
-            return Task.FromResult(new OrdersLeaseResult(false, "MAY-GIU"));
-        };
-        hai.ReleaseAccountLease = login => Task.CompletedTask;
 
         OrdersModuleHost.ApHoSoKmVeMay(hai, [tuHub], BayGio, new());
 
@@ -128,10 +122,15 @@ CREATE TABLE km_config (
         Assert.True(cf.TuDong);                       // lịch ĐÃ đồng bộ sang máy hai…
         Assert.Equal(MayMot, cf.OwnerMachine);        // …và mỗi client chạy độc lập không bị chặn bởi OwnerMachine
 
-        await new AccountsViewModel(hai).NhipLichKmAsync(TrongKhung);
+        var daChay = 0;
+        using var host = new MarketingHost(new MarketingServices(hai), batLichTuDong: false)
+        {
+            ChayVongTuDongChoTest = (_, _) => { daChay++; return Task.CompletedTask; },
+        };
+        await host.NhipLichKmAsync(TrongKhung);
 
         Assert.Equal(TrongKhung, hai.KmConfig.Get(idHai).LanThuTuDong);
-        Assert.Equal(1, soLanXinKhoa);
+        Assert.Equal(1, daChay);
     }
 
     /// <summary>Vế ĐỐI CHỨNG — chính MÁY MỘT (máy chủ trì sau backfill) vẫn chạy lượt tự động. Thiếu vế này thì
@@ -142,18 +141,16 @@ CREATE TABLE km_config (
         var (mot, id) = DungMay(dungDbCu: true);
         mot.MayNay = () => MayMot;
         mot.KmConfig.BackfillOwnerMachineOnce(MayMot);
-        var soLanXinKhoa = 0;
-        mot.AcquireAccountLease = (login, ct) =>
-        {
-            soLanXinKhoa++;
-            return Task.FromResult(new OrdersLeaseResult(false, "MAY-GIU"));
-        };
-        mot.ReleaseAccountLease = login => Task.CompletedTask;
 
-        await new AccountsViewModel(mot).NhipLichKmAsync(TrongKhung);
+        var daChay = 0;
+        using var host = new MarketingHost(new MarketingServices(mot), batLichTuDong: false)
+        {
+            ChayVongTuDongChoTest = (_, _) => { daChay++; return Task.CompletedTask; },
+        };
+        await host.NhipLichKmAsync(TrongKhung);
 
         Assert.Equal(TrongKhung, mot.KmConfig.Get(id).LanThuTuDong);
-        Assert.Equal(1, soLanXinKhoa);
+        Assert.Equal(1, daChay);
     }
 
     /// <summary>

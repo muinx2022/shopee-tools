@@ -564,7 +564,7 @@ public static partial class OrdersModuleHost
     /// khi kiểm — vì đó là giá trị sẽ được ghi.
     /// </summary>
     internal static bool ThamSoFlashTuHubHopLe(KmProfileItem hoSo, KmConfig cu)
-        => XuLyDonShopee.App.ViewModels.KmDialogViewModel.KiemTraFormFlash(
+        => Shopee.Marketing.KmDialogViewModel.KiemTraFormFlash(
                hoSo.FlashPhanTramGiam ?? cu.FlashPhanTramGiam,
                hoSo.FlashSoLuongThamGia ?? cu.FlashSoLuongThamGia) is null;
 

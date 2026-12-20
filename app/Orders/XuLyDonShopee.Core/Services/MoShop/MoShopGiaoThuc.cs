@@ -55,7 +55,7 @@ public static class MoShopLoiVao
 /// Yêu cầu từ Product Man: <c>{"v":1,"op":"query"|"open","sellerShopId":123,"ordersUsername":"sub.a"|null,"ordersName":"Shop A"|null}</c>.
 /// <c>OrdersUsername/OrdersName</c> lấy từ shop check đơn đã ghép trên Hub (không ghép thì null).
 /// </summary>
-public sealed record MoShopYeuCau(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName, string? YDinh = null)
+public sealed record MoShopYeuCau(string Op, long SellerShopId, string? OrdersUsername, string? OrdersName, string? YDinh = null, long? PmAccountId = null)
 {
     public const string OpQuery = "query";
     public const string OpOpen = "open";

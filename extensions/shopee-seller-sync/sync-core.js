@@ -26,6 +26,9 @@
     deleteLive: "/api/v3/product/delete_product/",
     // GĐ11b: ĐỌC thông tin một SP (parent_sku + video_list) — để biết SP đã có video chưa và SKU trên trang đúng kế hoạch.
     getProductInfo: "/api/v3/product/get_product_info",
+    // Lập kế hoạch gắn video: danh sách SP "Cần cải thiện" (trang portal/product/list/live/need_optimized). Mỗi SP có content_quality.task_list[];
+    // mục id 25 name "video_include": finished false = chưa có video, true = đã có. SP đang bán vắng mặt = đã có video.
+    needOptimized: "/api/v3/opt/mpsku/list/v2/search_need_optimized_product_list",
     // ĐỌC hạn mức đăng bán của shop: data.current_published (đang dùng suất) + data.publish_limit (giới hạn; chỉ tin khi số ≥ 50).
     productCountLimit: "/api/v3/opt/mpsku/list/get_product_count_limit",
   });
@@ -56,6 +59,7 @@
     draftDelayMinMs: 2000,    // nghỉ giữa hai TRANG bản nháp: danh sách Shopee siết nhất (shop 266 nháp bị 429 ở trang 4 khi nghỉ 0,3–0,8 giây) — chậm hơn live / vi phạm / chờ duyệt
     draftDelayMaxMs: 4000,
     syncRateLimitWaitsMs: Object.freeze([30_000, 60_000, 120_000]),   // ĐỒNG BỘ: một lần ĐỌC danh sách gặp HTTP 429 thì chờ chừng này rồi đọc lại CÙNG URL (tối đa 3 lần), hết lượt mới ném RATE_LIMIT_MSG; chỉ phía đọc của đồng bộ (xoá / hiển thị / gắn video không dùng)
+    shopInfoSettleWaitsMs: Object.freeze([1_500, 3_000, 4_500]),      // Mở tab shop từ Subaccount (/portal/shop → Chi tiết): SPA có thể trả HTTP 403 ở shop_info trong vài giây đầu khi chưa hoàn tất bắt tay cnsc_shop_id / đổi SPC_CDS
     maxText: 500,             // khớp SellerShopLimits.MaxTextLength của Hub
     maxSku: 200,              // khớp SellerShopLimits.MaxSkuLength
     maxVariationsJson: 64 * 1024,
@@ -200,6 +204,41 @@
     const shopId = toId(data.shop_id);
     if (shopId === null) throw new SyncError("shop_info: thiếu shop_id");
     return { shopId, name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : null };
+  };
+
+  /**
+   * Đọc shop_info có chờ ổn định khi tab shop vừa mở từ Subaccount (/portal/shop → Chi tiết): trong vài giây đầu SPA chưa hoàn tất bắt tay
+   * cnsc_shop_id / xoay SPC_CDS nên shop_info có thể trả HTTP 403 tạm thời. Gặp 403 ⇒ chờ LIMITS.shopInfoSettleWaitsMs[k], đọc lại SPC_CDS mới
+   * (qua deps.getCds nếu có) rồi gọi lại shop_info; hết lượt vẫn 403 ⇒ ném nguyên lỗi gốc (giữ apiPath).
+   */
+  const readShopInfoSettled = async (deps, cancelErr = null) => {
+    let curCds = deps.cds;
+    const waits = deps.rateLimitRetry === false ? [] : LIMITS.shopInfoSettleWaitsMs;
+    for (let k = 0; ; k++) {
+      try {
+        if (typeof curCds !== "string" || !curCds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
+        const shop = await readShopInfo(deps.fetchJson, curCds);
+        return { shop, cds: curCds };
+      } catch (e) {
+        const is403 = e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG);
+        if (!is403 || k >= waits.length || typeof deps.sleep !== "function") throw e;
+        const waitMs = waits[k];
+        const text = `Tab shop đang hoàn tất chuyển quyền (shop_info 403) — chờ ${(waitMs / 1000).toFixed(1)} giây rồi đọc lại (lần ${k + 1}/${waits.length})…`;
+        deps.log?.(text);
+        try { deps.progress?.({ text }); } catch (_) { /* tiến độ là phụ */ }
+        for (let left = waitMs; left > 0; left -= 500) {
+          if (deps.cancelled?.()) throw cancelErr ?? new SyncError("đã huỷ trong lúc chờ tab shop ổn định");
+          await deps.sleep(Math.min(500, left));
+        }
+        if (deps.cancelled?.()) throw cancelErr ?? new SyncError("đã huỷ trong lúc chờ tab shop ổn định");
+        if (typeof deps.getCds === "function") {
+          try {
+            const fresh = await deps.getCds();
+            if (typeof fresh === "string" && fresh) curCds = fresh;
+          } catch (_) { /* giữ curCds hiện tại */ }
+        }
+      }
+    }
   };
 
   const pause = async (sleep, random) =>
@@ -697,17 +736,19 @@
   /** Một lần đọc đủ cả lượt (xem runSync). Ném SyncError / ShortReadError / lỗi mạng. */
   const attempt = async (deps) => {
     const { cds, log } = deps;
-    const shop = await readShopInfo(deps.fetchJson, cds);
+    const settled = await readShopInfoSettled(deps);
+    const curDeps = settled.cds !== cds ? { ...deps, cds: settled.cds } : deps;
+    const shop = settled.shop;
     log?.(`shop_info: shop_id ${shop.shopId}, tên ${shop.name ?? "(không có)"}`);
-    const live = await collectLive(deps);
+    const live = await collectLive(curDeps);
     log?.(`live_all: ${live.products.length} dòng, total ${live.total ?? "?"}; khoá: ${keysOf(live.products).join(", ") || "(không có SP)"}`);
-    const drafts = await collectDrafts(deps);
+    const drafts = await collectDrafts(curDeps);
     log?.(`bản nháp: ${drafts.products.length} dòng, total ${drafts.total ?? "?"}; khoá: ${keysOf(drafts.products).join(", ") || "(không có SP)"}`);
     checkReadableIds([...live.products, ...drafts.products]);
     checkComplete("live_all", live);
     checkComplete("bản nháp", drafts);
     // Danh sách tuỳ chọn (Vi phạm / Chờ duyệt): lỗi thì bỏ, không phá lượt (xem readExtraLists).
-    const extra = deps.extraLists === false ? { results: [], complete: [], deboostedComplete: false } : await readExtraLists(deps);
+    const extra = curDeps.extraLists === false ? { results: [], complete: [], deboostedComplete: false } : await readExtraLists(curDeps);
     // Ưu tiên khi trùng id: tạm khoá / đã xoá (violation) > chờ duyệt. "Hạn chế hiển thị" (deboosted) là CỜ trên SP đang bán (vẫn bán được): không đổi status live, chỉ gắn violationType = deboosted
     // (+ lý do / hạn) lên bản live; SP chỉ có ở danh sách deboosted mà không ở live → dự phòng gửi status violation / deboosted. Mọi trùng id khác: TRỘN lên bản live / nháp (mergeOver), không thay cả bản ghi.
     const rank = { [STATUS.violation]: 0, [STATUS.reviewing]: 1 };
@@ -766,7 +807,7 @@
         "không chốt lượt (khoá SP: " + keysOf([...live.products, ...drafts.products]).join(", ") + ")");
     }
     // Đổi shop giữa chừng (đăng nhập shop khác ở tab khác): ảnh chụp lẫn hai shop → huỷ.
-    const end = await readShopInfo(deps.fetchJson, cds);
+    const end = await readShopInfo(curDeps.fetchJson, curDeps.cds);
     if (end.shopId !== shop.shopId) {
       throw new SyncError(`shop đã đổi giữa lượt (đầu ${shop.shopId}, cuối ${end.shopId}) — huỷ, không chốt`);
     }
@@ -1038,14 +1079,35 @@
     return { shop, items, unreadable, rows: drafts.products.length, liveIds, liveItems };
   };
 
-  /** draftsAttempt + thử lại cả lượt MỘT lần khi đọc thiếu (trang xáo) — cùng cơ chế với đồng bộ. */
+  /** draftsAttempt + thử lại cả lượt MỘT lần khi đọc thiếu (trang xáo) — cùng cơ chế với đồng bộ.
+   * Phát tiến độ kèm số trang để chữ đổi thật khi shop nhiều trang (hạn im lặng 15 phút phía app). */
   const readDrafts = async (deps, withLive = false) => {
+    const fetchGoc = deps.fetchJson;
+    let trangLive = 0;
+    const baoTrang = (text) => { try { deps.progress?.({ text }); } catch (_) { /* tiến độ là phụ */ } };
+    const depsDoc = {
+      ...deps,
+      fetchJson: async (url, ...rest) => {
+        try {
+          const path = new URL(url, ORIGIN).pathname;
+          if (path === API.draft) {
+            const n = /[?&]page_number=(\d+)/.exec(String(url))?.[1] || "1";
+            baoTrang(`Đang đọc bản nháp trang ${n}…`);
+          } else if (path === API.live) {
+            trangLive += 1;
+            baoTrang(`Đang đọc SP đang bán trang ${trangLive}…`);
+          }
+        } catch (_) { /* tiến độ là phụ */ }
+        return fetchGoc(url, ...rest);
+      },
+    };
     try {
-      return await draftsAttempt(deps, withLive);
+      return await draftsAttempt(depsDoc, withLive);
     } catch (e) {
       if (!(e instanceof ShortReadError)) throw e;
       deps.log?.(`${e.message} — thử lại cả lượt một lần`);
-      return draftsAttempt(deps, withLive);
+      trangLive = 0;
+      return draftsAttempt(depsDoc, withLive);
     }
   };
 
@@ -1398,6 +1460,7 @@
     modalClose: ".eds-modal__close",
     notice: ".eds-message, .eds-toast, .eds-notification",
     pagerNext: ".eds-pagination.product-list-pagination .eds-pager__button-next",
+    pagerPrev: ".eds-pagination.product-list-pagination .eds-pager__button-prev",
   });
   /** Tham số của lượt hiển thị bằng giao diện (đơn vị mili giây). */
   const PUBLISH_UI = Object.freeze({
@@ -1507,7 +1570,9 @@
       return all(".eds-modal__box, .eds-modal__container, .eds-modal__content, button", m).some(hasArea);
     };
     const classes = (el) => String(el?.className ?? "").split(/\s+/).filter(Boolean);
-    const isDisabled = (el) => el.disabled === true || classes(el).includes("disabled") || (typeof el.getAttribute === "function" && (el.getAttribute("disabled") !== null && el.getAttribute("disabled") !== undefined)) ||
+    /** Mờ khi disabled, token class "disabled" / "eds-button--disabled" / "eds-checkbox--disabled", attribute disabled, hoặc aria-disabled. Khớp từng token, không includes cả chuỗi className. */
+    const isDisabled = (el) => el.disabled === true || classes(el).includes("disabled") || classes(el).includes("eds-button--disabled") || classes(el).includes("eds-checkbox--disabled") ||
+      (typeof el.getAttribute === "function" && (el.getAttribute("disabled") !== null && el.getAttribute("disabled") !== undefined)) ||
       (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true");
     /** Lý do Shopee ghi ở popover quanh nút (nút mờ): chữ của .eds-popover__content trong cùng .eds-popover, hoặc null. */
     const reasonOf = (btn) => {
@@ -1519,12 +1584,14 @@
     };
     const actionOf = (btn) => ({ el: btn, enabled: !isDisabled(btn), reason: reasonOf(btn) });
     const publishBtn = (btns) => btns.find((b) => normText(b.textContent) === DRAFT_UI.publishText && classes(b).includes(DRAFT_UI.primaryClass) && visible(b)) ?? null;
+    /** Nút Xóa của thanh dưới: ĐÚNG chữ "Xóa" (không "Xoá" / "Ẩn" / "Hiển thị"), đang hiện. Không đòi class primary — nút thật là eds-button--normal. */
+    const deleteBtn = (btns) => btns.find((b) => normText(b.textContent) === "Xóa" && visible(b)) ?? null;
     const ui = {
       /** Bảng đang tải? */
       loading: () => all(DRAFT_UI.loading).some(visible),
       /** Bảng báo trống ("Không có dữ liệu")? */
       empty: () => all(DRAFT_UI.empty).some(visible),
-      /** Các dòng đang hiện: { id, row, input, label, checked, sku, action: { el, enabled, reason } | null }. */
+      /** Các dòng đang hiện: { id, row, input, label, checked, boxDisabled, sku, action: { el, enabled, reason } | null }. boxDisabled: ô tick (input hoặc label) đang khóa; không có input → false. */
       rows: () => all(DRAFT_UI.row).filter(visible).map((row) => {
         const input = one(DRAFT_UI.rowBox, row);
         let id = input ? toId(input.name ?? (typeof input.getAttribute === "function" ? input.getAttribute("name") : null)) : null;
@@ -1534,9 +1601,11 @@
           id = m ? toId(m[1]) : null;
         }
         const btn = all(DRAFT_UI.rowAction, row).find((b) => normText(b.textContent) === DRAFT_UI.publishText) ?? null;
+        const delAct = all(DRAFT_UI.rowAction, row).find((b) => normText(b.textContent) === "Xóa") ?? null;
         let label = input;
         try { label = (typeof input?.closest === "function" ? input.closest("label") : null) ?? input; } catch (_) { label = input; }
-        return { id, row, input, label, checked: input?.checked === true, sku: normText(one(".product-sku", row)?.textContent) || null, action: btn ? actionOf(btn) : null };
+        const boxDisabled = Boolean(input) && (isDisabled(input) || (Boolean(label) && isDisabled(label)));
+        return { id, row, input, label, checked: input?.checked === true, boxDisabled, sku: normText(one(".product-sku", row)?.textContent) || null, action: btn ? actionOf(btn) : null, deleteAction: delAct ? actionOf(delAct) : null };
       }),
       /** Số dòng + tổng "N Sản Phẩm" nếu đọc được (total null nếu không thấy). */
       draftCount: () => {
@@ -1575,6 +1644,21 @@
         f.button.el.click();
         return true;
       },
+      /** Thanh dưới cho lượt xoá: button = nút chữ đúng "Xóa" (không primary) trong .fix-operation. */
+      footerDelete: () => {
+        const f = one(DRAFT_UI.footer);
+        const shown = Boolean(f) && visible(f);
+        const sel = parseInt(normText(one(DRAFT_UI.selectedCount)?.textContent), 10);
+        const btn = shown ? deleteBtn(all(DRAFT_UI.footerButtons)) : null;
+        return { shown, selected: Number.isFinite(sel) ? sel : null, button: btn ? actionOf(btn) : null };
+      },
+      /** Bấm nút Xóa của thanh dưới: CHỈ khi tìm được đúng chữ "Xóa" đang hiện và nó không mờ. Không bấm Ẩn / Hiển thị. */
+      clickFooterDelete: () => {
+        const f = ui.footerDelete();
+        if (!f.button || !f.button.enabled) return false;
+        f.button.el.click();
+        return true;
+      },
       /** Hộp thoại đang hiện (cái cuối): { el, text, buttons: [{ el, text, primary, disabled }], close } hoặc null. */
       modal: () => {
         const m = all(DRAFT_UI.modal).filter(modalOpen).pop();
@@ -1588,9 +1672,44 @@
       clickModalButton: (b) => { if (!b?.el) return false; b.el.click(); return true; },
       /** Chữ thông báo nhanh (toast) đang hiện, hoặc null. */
       notice: () => all(DRAFT_UI.notice).filter(hasArea).map((el) => normText(el.textContent)).find(Boolean) ?? null,
+      /** Câu «exceeds shop listing limit» trên chữ ĐANG HIỆN. Chỉ xét phần tử khi chính nó và mọi tổ tiên đều hasArea (không có parentElement thì chỉ chính nó). Chữ đang hiện = text node của chính nó + chữ đang hiện của con cũng hasArea; con không hasArea thì bỏ. Không có childNodes (thanh giả một nút) → textContent của chính nó. Nhiều phần tử khớp → chữ ngắn nhất, cắt 300. Không thấy → null. */
+      shopListingLimit: () => {
+        const re = /exceeds shop listing limit/i;
+        const shownChain = (el) => {
+          for (let cur = el; cur; cur = cur.parentElement ?? null) {
+            if (!hasArea(cur)) return false;
+          }
+          return true;
+        };
+        const shownRaw = (el) => {
+          const nodes = el.childNodes;
+          if (nodes == null) return String(el.textContent ?? "");
+          let raw = "";
+          for (const node of nodes) {
+            if (node.nodeType === 3) raw += String(node.textContent ?? "");
+            else if (node.nodeType === 1 && hasArea(node)) raw += shownRaw(node);
+          }
+          return raw;
+        };
+        let best = null;
+        for (const el of all("*")) {
+          if (!shownChain(el)) continue;
+          const t = normText(shownRaw(el));
+          if (!re.test(t)) continue;
+          if (best === null || t.length < best.length) best = t;
+        }
+        return best === null ? null : best.slice(0, 300);
+      },
       /** Bấm "trang sau" (SPA, không tải lại) nếu còn và không mờ. */
       nextPage: () => {
         const el = one(DRAFT_UI.pagerNext);
+        if (!el || !visible(el) || isDisabled(el)) return false;
+        el.click();
+        return true;
+      },
+      /** Bấm "trang trước" nếu còn và không mờ. Cùng luật enabled với nextPage. Chỉ vòng xoá gọi khi bảng đang hiện trống. */
+      prevPage: () => {
+        const el = one(DRAFT_UI.pagerPrev);
         if (!el || !visible(el) || isDisabled(el)) return false;
         el.click();
         return true;
@@ -1637,12 +1756,12 @@
     return deps.ui.empty() ? "empty" : null;
   }, timeoutMs);
 
-  /** Ghi trạng thái (cập nhật updatedAt + lưu) và log một dòng (giữ PUBLISH_UI.logTail dòng cuối). */
+  /** Ghi trạng thái (cập nhật updatedAt + lưu) và log một dòng (giữ PUBLISH_UI.logTail dòng cuối). `label` chỉ để phân biệt dòng log (hiển thị / xoá). */
   const touchRun = (deps, run) => { run.updatedAt = deps.now(); deps.save?.(run); };
-  const sayRun = (deps, run, text) => {
+  const sayRun = (deps, run, text, label = "hiển thị bản nháp (giao diện)") => {
     run.log.push(`${new Date(deps.now()).toISOString().slice(11, 19)} ${text}`);
     if (run.log.length > PUBLISH_UI.logTail) run.log.splice(0, run.log.length - PUBLISH_UI.logTail);
-    deps.log?.(`hiển thị bản nháp (giao diện): ${text}`);
+    deps.log?.(`${label}: ${text}`);
     deps.progress?.(text);
     touchRun(deps, run);
   };
@@ -1701,6 +1820,7 @@
 
   /**
    * MỘT vòng: (1) kiểm tiến triển của lần bấm trước (run.lastIds so với các dòng đang hiện) (2) nghỉ 5–10 giây (3) tick + bấm Hiển thị (4) xử lý hộp thoại (5) chờ danh sách làm mới.
+   * Thấy câu «exceeds shop listing limit» trên phần tử đang hiện thì dừng ngay (sau bước 1, ngay sau cú bấm, và trong lúc chờ làm mới) — không tick / không bấm vòng sau.
    * Trả { end: null } (còn vòng sau) hoặc { end: { ok, reason, stopped } }. Mọi thay đổi trạng thái đi qua `run` và được lưu bằng deps.save (sống qua tải lại trang).
    * deps: ui (makeDraftListUi), sleep, now, random, aborted(), save(run), log, progress.
    */
@@ -1716,6 +1836,16 @@
       return { end: { ok: true, reason: "đã dừng theo yêu cầu", stopped: true } };
     };
     const halted = () => deps.aborted?.() === true || run.stopRequested === true;
+    /** Thanh vượt hạn niêm yết đang hiện. lastIds còn (bước 1 vòng sau chưa cộng) thì cộng id đã rời list, không cộng id vẫn còn, rồi xóa lastIds. lastIds rỗng thì không cộng lại. ok = removed > 0. */
+    const finishListingLimit = (text) => {
+      run.lastNote = text;
+      if (run.lastIds.length > 0) {
+        const present = new Set(ui.rows().map((r) => r.id));
+        run.removed += run.lastIds.filter((id) => !present.has(id)).length;
+        run.lastIds = [];
+      }
+      return finish(run.removed > 0, `Shopee không cho hiển thị: ${text}`);
+    };
     if (halted()) return stopped();
     if (run.round >= PUBLISH_UI.maxRounds) return finish(false, `đã đạt trần ${PUBLISH_UI.maxRounds} vòng — dừng`);
     const ready = await waitListReady(deps, PUBLISH_UI.readyTimeoutMs);
@@ -1742,6 +1872,8 @@
       }
     }
     if (ready === "empty" || ui.rows().length === 0) return finish(true, "đã hết bản nháp");
+    const limitBefore = ui.shopListingLimit();
+    if (limitBefore) return finishListingLimit(limitBefore);
 
     // (2) nghỉ giữa các vòng (chỉ khi đã bấm ít nhất một lần)
     if (run.clicks > 0) {
@@ -1755,6 +1887,8 @@
       if (again === null) return finish(false, `danh sách bản nháp không tải xong sau ${PUBLISH_UI.readyTimeoutMs / 1000} giây`);
       if (again === "empty") return finish(true, "đã hết bản nháp");
     }
+    const limitAfterRest = ui.shopListingLimit();
+    if (limitAfterRest) return finishListingLimit(limitAfterRest);
 
     // (3) tick + bấm Hiển thị (đổi trang nếu trang này không có SP nào hiển thị được)
     let seenReason = null;
@@ -1770,7 +1904,7 @@
     const untick = async (id) => {
       const r = rowOf(id);
       if (r?.checked) ui.clickRow(r);
-      await pollUntil(deps, () => rowOf(id)?.checked !== true, PUBLISH_UI.selectTimeoutMs);
+      return Boolean(await pollUntil(deps, () => rowOf(id)?.checked !== true, PUBLISH_UI.selectTimeoutMs));
     };
     const tickAll = async (ids) => {
       for (const id of ids) { const r = rowOf(id); if (r && !r.checked) ui.clickRow(r); }
@@ -1785,26 +1919,79 @@
     };
     /** Số suất còn trống theo cách đếm của ta (đọc lúc bắt đầu − số SP đã rời bản nháp từ đó), hoặc null nếu không biết. */
     const quotaCap = () => (run.quota && typeof run.quota.left === "number" ? run.quota.left - Math.max(0, run.removed - (run.quotaBase ?? 0)) : null);
-    /** Nút còn mờ (đọc trạng thái cũ / số thật nhỏ hơn số đoán) → bỏ tick lần lượt từ DƯỚI LÊN tới khi sáng. Trả null (xong, picked còn ≥ 1) hoặc { end }. */
+    const blocked = () => finish(run.removed > 0, `Shopee không cho hiển thị${seenReason ? `: ${seenReason}` : ' (nút "Hiển thị" vẫn mờ)'}`);
+    /** Nút còn mờ (đọc trạng thái cũ / số thật nhỏ hơn số đoán) → bỏ tick lần lượt từ DƯỚI LÊN tới khi sáng. Ô khóa không bỏ được mà nút vẫn mờ → dừng, không bấm Hiển thị. Trả null (xong, picked còn ≥ 1) hoặc { end }. */
     const backOff = async (picked) => {
       let on = await footerSettledOn();
       while (!on && picked.length > 0) {
         if (halted()) return stopped();
         const why = ui.footer().button?.reason;
         if (why) { seenReason = why; run.lastNote = why; }
-        await untick(picked.pop());
+        const id = picked[picked.length - 1];
+        const before = rowOf(id);
+        if (before?.checked === true && before.boxDisabled === true) return blocked();
+        picked.pop();
+        const cleared = await untick(id);
+        if (!cleared && rowOf(id)?.boxDisabled === true && !footerOn()) return blocked();
         if (picked.length > 0) on = await footerSettledOn();
       }
-      if (picked.length === 0) return finish(run.removed > 0, `Shopee không cho hiển thị${seenReason ? `: ${seenReason}` : ' (nút "Hiển thị" vẫn mờ)'}`);
+      if (picked.length === 0) return blocked();
       return null;
     };
-    /** Tick N dòng đầu có nút riêng sáng (không kiểm từng dòng) rồi chờ / lùi cho tới khi nút thanh dưới sáng. Trả { picked } hoặc { end }. */
-    const pickByLimit = async (n, can, label) => {
-      const picked = can.slice(0, n);
-      if (!(await tickAll(picked))) return finish(false, "không tick được các dòng theo giới hạn");
-      sayRun(deps, run, `Chọn ${picked.length} dòng ${label}.`);
+    /** Cùng luật vòng chọn dần: ô khóa sẵn thì dừng, giữ dòng trên; dòng vừa làm nút mờ hoặc khóa ô thì bỏ tick đúng dòng đó. Trả { picked } hoặc { end }. */
+    const walkPublishable = async (ids) => {
+      const picked = [];
+      for (const id of ids) {
+        if (halted()) return stopped();
+        const r0 = rowOf(id);
+        if (!r0 || r0.action?.enabled !== true) continue;
+        if (r0.boxDisabled) break;
+        if (!r0.checked) ui.clickRow(r0);
+        const became = await pollUntil(deps, () => rowOf(id)?.checked === true, PUBLISH_UI.selectTimeoutMs);
+        if (!became) {
+          if (rowOf(id)?.boxDisabled === true) break;
+          return finish(false, "không tick được dòng để chọn dần");
+        }
+        picked.push(id);
+        await deps.sleep(PUBLISH_UI.walkSettleMs);
+        const btnOn = await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs);
+        if (btnOn && rowOf(id)?.boxDisabled !== true) continue;
+        const why = ui.footer().button?.reason ?? seenReason;
+        if (why) { seenReason = why; run.lastNote = why; }
+        picked.pop();
+        const cleared = await untick(id);
+        if (!cleared && rowOf(id)?.boxDisabled === true && !footerOn()) return blocked();
+        break;
+      }
+      if (picked.length === 0) return blocked();
       const bo = await backOff(picked);
-      return bo ?? { picked };
+      if (bo) return bo;
+      return { picked };
+    };
+    /** Tick N dòng đầu có nút riêng sáng (không kiểm từng dòng) rồi chờ / lùi cho tới khi nút thanh dưới sáng. Tick không đủ vì ô khóa: giữ phần đang làm nút bấm được, không thì bỏ tick rồi chọn dần. Trả { picked } hoặc { end }. */
+    const pickByLimit = async (n, can, label) => {
+      const want = can.slice(0, n);
+      if (!(await tickAll(want))) {
+        const lockedLeft = want.some((id) => {
+          const r = rowOf(id);
+          return Boolean(r) && r.checked !== true && r.boxDisabled === true;
+        });
+        if (!lockedLeft) return finish(false, "không tick được các dòng theo giới hạn");
+        const on = await footerSettledOn();
+        const kept = ui.rows().filter((r) => r.checked && r.id !== null).map((r) => r.id);
+        if (on && kept.length >= 1) {
+          sayRun(deps, run, `Chọn ${kept.length} dòng ${label}.`);
+          return { picked: kept };
+        }
+        if (!(await setAllChecked(deps, false))) return finish(false, 'không bỏ tick được "Chọn tất cả"');
+        const walked = await walkPublishable(can);
+        if (walked.end) return walked;
+        sayRun(deps, run, `Chọn ${walked.picked.length} dòng ${label}.`);
+        return { picked: walked.picked };
+      }
+      sayRun(deps, run, `Chọn ${want.length} dòng ${label}.`);
+      const bo = await backOff(want);
+      return bo ?? { picked: want };
     };
     for (;;) {
       if (halted()) return stopped();
@@ -1821,16 +2008,26 @@
           break;
         }
       }
-      if (!(await setAllChecked(deps, true))) return finish(false, 'không tick được "Chọn tất cả" trên trang Bản nháp');
+      const allOn = await setAllChecked(deps, true);
       await pollUntil(deps, () => ui.footer().button, PUBLISH_UI.selectTimeoutMs);
       let f = ui.footer();
-      if (!f.button) return finish(false, 'không thấy nút "Hiển thị" ở thanh dưới sau khi tick "Chọn tất cả"');
-      if (!f.button.enabled) {
-        // Nút mờ (vd quá số tối đa còn được hiển thị / có SP chưa đủ điều kiện): bỏ tick hết rồi CHỌN DẦN từng dòng (từ trên xuống), CHỈ dòng có nút "Hiển thị" riêng không mờ;
-        // sau mỗi lần tick xem nút thanh dưới: còn sáng → giữ; vừa mờ → bỏ tick dòng đó và dừng (đã chạm số còn được hiển thị).
-        seenReason = f.button.reason ?? seenReason;
-        if (f.button.reason) run.lastNote = f.button.reason;
-        sayRun(deps, run, `Nút Hiển thị bị mờ${f.button.reason ? ` (${f.button.reason})` : ""} — chọn dần từng SP hiển thị được.`);
+      const rsNow = ui.rows();
+      const uncheckedLocked = rsNow.some((r) => r.checked !== true && r.boxDisabled === true);
+      const someCheckedBtnOff = rsNow.some((r) => r.checked === true) && Boolean(f.button) && f.button.enabled !== true;
+      const walkBecauseSelectFailed = !allOn && (uncheckedLocked || someCheckedBtnOff);
+      if (!allOn && !walkBecauseSelectFailed) return finish(false, 'không tick được "Chọn tất cả" trên trang Bản nháp');
+      if (allOn && !f.button) return finish(false, 'không thấy nút "Hiển thị" ở thanh dưới sau khi tick "Chọn tất cả"');
+      const buttonOff = Boolean(f.button) && f.button.enabled !== true;
+      if (buttonOff || walkBecauseSelectFailed) {
+        // Nút mờ (kể cả chỉ class eds-button--disabled) hoặc "Chọn tất cả" không tick hết vì ô khóa: bỏ tick hết rồi CHỌN DẦN từ trên xuống, CHỈ dòng có nút "Hiển thị" riêng không mờ.
+        // Ô tick đã khóa trước khi bấm → dừng, giữ các dòng trên. Vừa tick mà nút thanh dưới mờ hoặc chính ô đó khóa → bỏ tick đúng dòng đó rồi dừng.
+        if (f.button && f.button.enabled !== true) {
+          seenReason = f.button.reason ?? seenReason;
+          if (f.button.reason) run.lastNote = f.button.reason;
+          sayRun(deps, run, `Nút Hiển thị bị mờ${f.button.reason ? ` (${f.button.reason})` : ""} — chọn dần từng SP hiển thị được.`);
+        } else {
+          sayRun(deps, run, `Không tick hết được "Chọn tất cả" vì có ô tick bị khóa — chọn dần từng SP hiển thị được.`);
+        }
         if (!(await setAllChecked(deps, false))) return finish(false, 'không bỏ tick được "Chọn tất cả"');
         const can = ui.rows().filter((r) => r.action?.enabled === true && r.id !== null).map((r) => r.id);
         if (can.length === 0) {
@@ -1863,18 +2060,25 @@
             if (halted()) return stopped();
             const r0 = rowOf(id);
             if (!r0 || r0.action?.enabled !== true) continue;      // dòng đã đổi / nút riêng đã mờ — không bao giờ tick dòng mờ
+            if (r0.boxDisabled) break;                             // ô đã khóa sẵn — giữ các dòng trên, không bỏ dòng hợp lệ cuối
             if (!r0.checked) ui.clickRow(r0);
-            if (!(await pollUntil(deps, () => rowOf(id)?.checked === true, PUBLISH_UI.selectTimeoutMs))) return finish(false, "không tick được dòng để chọn dần");
+            const became = await pollUntil(deps, () => rowOf(id)?.checked === true, PUBLISH_UI.selectTimeoutMs);
+            if (!became) {
+              if (rowOf(id)?.boxDisabled === true) break;          // vừa khóa nên không tick được — giữ các dòng trước, không hủy cả lượt
+              return finish(false, "không tick được dòng để chọn dần");
+            }
             picked.push(id);
             await deps.sleep(PUBLISH_UI.walkSettleMs);            // 100 dòng/trang: Vue cập nhật chậm — cho nút thanh dưới kịp theo số dòng đã tick
-            if (await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs)) continue;
+            const btnOn = await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs);
+            if (btnOn && rowOf(id)?.boxDisabled !== true) continue;
             const why = ui.footer().button?.reason ?? seenReason;
             if (why) { seenReason = why; run.lastNote = why; }
             picked.pop();
-            await untick(id);
+            const cleared = await untick(id);
+            if (!cleared && rowOf(id)?.boxDisabled === true && !footerOn()) return blocked();
             break;
           }
-          if (picked.length === 0) return finish(run.removed > 0, `Shopee không cho hiển thị${seenReason ? `: ${seenReason}` : ' (nút "Hiển thị" vẫn mờ)'}`);
+          if (picked.length === 0) return blocked();
           const bo = await backOff(picked);
           if (bo) return bo;
         }
@@ -1894,6 +2098,8 @@
     run.clicks++;
     sayRun(deps, run, `Vòng ${run.round}: bấm Hiển thị cho ${ids.length} SP.`);   // đã lưu lastIds TRƯỚC khi bấm: trang tải lại thì bản chạy tiếp vẫn biết cần kiểm gì
     if (!ui.clickFooterPublish()) return finish(false, 'không bấm được nút "Hiển thị" ở thanh dưới');
+    const limitClicked = ui.shopListingLimit();
+    if (limitClicked) return finishListingLimit(limitClicked);
 
     // (4) hộp thoại
     const m = await handleModals(deps, run);
@@ -1901,10 +2107,31 @@
     const toast = ui.notice();
     if (toast) { run.lastNote = toast.length > 300 ? toast.slice(0, 300) : toast; sayRun(deps, run, `Thông báo: ${run.lastNote}`); }
 
-    // (5) chờ làm mới (nếu trang tải lại hẳn thì mã này chết ở đây; lượt chạy tiếp từ sessionStorage)
-    const refreshed = await waitRefreshed(deps, sigBefore, PUBLISH_UI.refreshTimeoutMs);
+    // (5) chờ làm mới của riêng vòng hiển thị. Cùng dấu «đã làm mới» với waitRefreshed (đang tải rồi xong, dấu vân tay đổi, hoặc bảng trống) nhưng mỗi vòng poll thấy câu vượt hạn thì dừng ngay — không sửa waitRefreshed vì vòng xoá dùng chung.
+    const waitPublishRefreshed = async (sig0, timeoutMs) => {
+      let sawLoading = false;
+      const t0 = deps.now();
+      for (;;) {
+        if (deps.aborted?.()) return { ok: false, limit: null };
+        const limit = ui.shopListingLimit();
+        if (limit) return { ok: false, limit };
+        if (ui.loading()) sawLoading = true;
+        else {
+          const sig = ui.signature();
+          const ready = sig === "" ? ui.empty() === true : (sig !== sig0 || sawLoading);
+          if (ready) {
+            await deps.sleep(PUBLISH_UI.settleMs);
+            return { ok: true, limit: null };
+          }
+        }
+        if (deps.now() - t0 >= timeoutMs) return { ok: false, limit: null };
+        await deps.sleep(PUBLISH_UI.pollMs);
+      }
+    };
+    const waited = await waitPublishRefreshed(sigBefore, PUBLISH_UI.refreshTimeoutMs);
+    if (waited.limit) return finishListingLimit(waited.limit);
     if (halted()) return stopped();
-    if (!refreshed) sayRun(deps, run, `Chưa thấy danh sách làm mới sau ${PUBLISH_UI.refreshTimeoutMs / 1000} giây — tính là vòng không tiến triển nếu SP còn nguyên.`);
+    if (!waited.ok) sayRun(deps, run, `Chưa thấy danh sách làm mới sau ${PUBLISH_UI.refreshTimeoutMs / 1000} giây — tính là vòng không tiến triển nếu SP còn nguyên.`);
     return { end: null };
   };
 
@@ -1932,7 +2159,301 @@
     return lines.join("\n");
   };
 
-  /** Phiên ghi (xoá bản nháp / xoá SP đang bán) giữ TRẠNG THÁI ở nơi gọi (content script — không nằm trong popup, đóng / mở popup không mất): đang chạy không, tiến độ gần
+  // ══ Xoá bản nháp — LÁI GIAO DIỆN, tách khỏi vòng Hiển thị. Không gọi pickModalButton (hộp có chữ xoá vẫn là nguy hiểm với lượt Hiển thị). Không bấm Ẩn / Hiển thị. ══
+  const DELETE_RUN_KEY = "seller-sync-ui-delete-run";
+  const DELETE_SAY = "xoá bản nháp (giao diện)";
+  const DELETE_RESULT_BTN = /^(đóng|ok|đã hiểu|xong)$/i;
+  /** Trạng thái một lượt xoá bằng giao diện (sessionStorage của tab, khoá riêng, sống qua tải lại trang). Không có hạn mức đăng bán. */
+  const newDeleteRun = (now, shopId = null) => ({
+    v: 1, active: true, startedAt: now, updatedAt: now, round: 0, clicks: 0, removed: 0, lastIds: [], noProgress: 0, stopRequested: false,
+    navigating: false, shopId, before: null, countBefore: null, lastNote: null, clicked: {}, log: [],
+  });
+  const parseDeleteRun = (raw, now) => {
+    if (typeof raw !== "string" || !raw) return null;
+    let v;
+    try { v = JSON.parse(raw); } catch (_) { return null; }
+    if (!isObj(v) || v.v !== 1 || v.active !== true) return null;
+    const num = (x) => typeof x === "number" && Number.isFinite(x);
+    if (!num(v.startedAt) || !num(v.updatedAt) || !num(v.round) || !num(v.clicks) || !Array.isArray(v.lastIds) || !Array.isArray(v.log)) return null;
+    if (now - v.updatedAt > PUBLISH_UI.maxAgeMs || v.updatedAt - now > 60_000) return null;
+    return {
+      ...v, removed: num(v.removed) ? v.removed : 0, noProgress: num(v.noProgress) ? v.noProgress : 0, stopRequested: v.stopRequested === true, navigating: v.navigating === true,
+      lastIds: v.lastIds.filter((id) => toId(id) !== null), clicked: isObj(v.clicked) ? v.clicked : {}, before: isObj(v.before) ? v.before : null,
+      countBefore: num(v.countBefore) ? v.countBefore : v.countBefore === 0 ? 0 : null,
+      lastNote: typeof v.lastNote === "string" ? v.lastNote : null, shopId: v.shopId ?? null, log: v.log.filter((l) => typeof l === "string"),
+    };
+  };
+  /**
+   * Nút trong hộp thoại SAU KHI bấm Xóa. Không gọi pickModalButton.
+   * Ưu tiên chữ đúng "Xóa", không có thì chữ đúng "Xác nhận" (đang hiện, không disabled). Hộp kết quả (Đóng / OK / Đã hiểu / Xong) → nút đó để đóng.
+   * Không bấm Huỷ / Hủy / Cancel / Ẩn / Hiển thị. Thiếu cả Xóa lẫn Xác nhận và không phải hộp kết quả → { stop:true } (người gọi không bấm nút nào).
+   */
+  const pickDeleteModalButton = (m) => {
+    const live = (m?.buttons ?? []).filter((b) => b && b.disabled !== true);
+    const exact = (t) => live.find((b) => b.text === t) ?? null;
+    const xoa = exact("Xóa");
+    if (xoa) return { stop: false, btn: xoa };
+    const xn = exact("Xác nhận");
+    if (xn) return { stop: false, btn: xn };
+    const close = live.find((b) => DELETE_RESULT_BTN.test(b.text));
+    if (close) return { stop: false, btn: close };
+    return { stop: true, btn: null };
+  };
+  const sayDelete = (deps, run, text) => sayRun(deps, run, text, DELETE_SAY);
+  /** Hộp thoại sau nút Xóa: bấm Xóa hoặc Xác nhận, đóng hộp kết quả, tối đa PUBLISH_UI.maxModals hộp. { stop:true } = không có nút được phép — chưa bấm nút nào của hộp đó. */
+  const handleDeleteModals = async (deps, run) => {
+    let waitMs = PUBLISH_UI.modalWaitMs;
+    let lastText = null;
+    for (let handled = 0; handled < PUBLISH_UI.maxModals; handled++) {
+      const m = await pollUntil(deps, () => deps.ui.modal(), waitMs);
+      if (!m) return { stop: false };
+      if (m.text === lastText) { sayDelete(deps, run, "Hộp thoại vẫn còn sau khi bấm — bỏ qua."); return { stop: false }; }
+      lastText = m.text;
+      run.lastNote = m.text.length > 300 ? m.text.slice(0, 300) : m.text;
+      sayDelete(deps, run, `Hộp thoại: ${run.lastNote}`);
+      const pick = pickDeleteModalButton(m);
+      if (pick.stop || !pick.btn) { sayDelete(deps, run, "Hộp thoại không có nút Xóa hoặc Xác nhận — dừng, không bấm."); return { stop: true }; }
+      sayDelete(deps, run, `Bấm "${pick.btn.text}" trong hộp thoại.`);
+      deps.ui.clickModalButton(pick.btn);
+      await deps.sleep(PUBLISH_UI.settleMs);
+      waitMs = PUBLISH_UI.modalNextMs;
+    }
+    return { stop: false };
+  };
+
+  /**
+   * MỘT vòng xoá: kiểm id lần trước đã rời list chưa → nghỉ 5–10 giây từ vòng thứ hai → chọn list (không lọc nút Hiển thị, không hạn mức) → lưu lastIds → bấm nút Xóa → hộp thoại riêng → chờ danh sách làm mới.
+   * Trả { end: null } hoặc { end: { ok, reason, stopped } }.
+   */
+  const deleteUiStep = async (deps, run) => {
+    const { ui } = deps;
+    const say = (text) => sayDelete(deps, run, text);
+    /**
+     * Số id của lần bấm trước đã rời list. Còn ít nhất một id trên trang đang hiện → chỉ id vắng tính đã rời.
+     * Không id nào còn: chỉ cộng khi tổng «N Sản Phẩm» giảm so với countBefore (lưu ngay trước cú bấm), không quá mức giảm và không quá số id vừa bấm.
+     * Không đọc được tổng, hoặc tổng không giảm → 0 (vòng không tiến triển). Xoá lastIds / countBefore.
+     */
+    const leftCount = () => {
+      const asked = run.lastIds;
+      if (asked.length === 0) return 0;
+      const present = new Set(ui.rows().map((r) => r.id));
+      const still = asked.filter((id) => present.has(id));
+      const gone = asked.filter((id) => !present.has(id));
+      const before = typeof run.countBefore === "number" ? run.countBefore : null;
+      run.lastIds = [];
+      run.countBefore = null;
+      if (still.length > 0) return gone.length;
+      const nowTotal = ui.draftCount().total;
+      if (before === null || typeof nowTotal !== "number" || nowTotal >= before) return 0;
+      return Math.min(before - nowTotal, asked.length);
+    };
+    const stopped = () => {
+      if (run.lastIds.length > 0 && !ui.loading() && (ui.rows().length > 0 || ui.empty())) {
+        const n = leftCount();
+        if (n > 0) run.removed += n;
+      }
+      return { end: { ok: true, reason: "đã dừng theo yêu cầu", stopped: true } };
+    };
+    const halted = () => deps.aborted?.() === true || run.stopRequested === true;
+    if (halted()) return stopped();
+    if (run.round >= PUBLISH_UI.maxRounds) return finish(false, `đã đạt trần ${PUBLISH_UI.maxRounds} vòng — dừng`);
+    const ready = await waitListReady(deps, PUBLISH_UI.readyTimeoutMs);
+    if (halted()) return stopped();
+    if (ready === null) return finish(false, `danh sách bản nháp không tải xong sau ${PUBLISH_UI.readyTimeoutMs / 1000} giây`);
+    if (run.before === null) { run.before = ui.draftCount(); touchRun(deps, run); }
+
+    if (run.lastIds.length > 0) {
+      const asked = run.lastIds.length;
+      const n = leftCount();
+      if (n > 0) {
+        run.noProgress = 0;
+        run.removed += n;
+        say(`${n}/${asked} SP vừa chọn đã rời danh sách bản nháp.`);
+      } else {
+        run.noProgress++;
+        say(`Không SP nào rời danh sách sau lần bấm (lần ${run.noProgress}/${PUBLISH_UI.noProgressStop}).`);
+        if (run.noProgress >= PUBLISH_UI.noProgressStop) {
+          return finish(false, `${run.noProgress} vòng liền không SP nào rời danh sách bản nháp` + (run.lastNote ? ` — Shopee báo: ${run.lastNote}` : ""));
+        }
+      }
+    }
+    /** Trang đang hiện trống chưa phải hết shop. Tổng > 0 thì không ok; có nút trang trước thì bấm một lần để vòng sau xử lý. Tổng 0 → hết. Không đọc được tổng → hết chỉ khi không bấm được trang trước. */
+    const onEmptyPage = async () => {
+      const total = ui.draftCount().total;
+      const known = typeof total === "number";
+      if (known && total <= 0) return finish(true, "đã hết bản nháp");
+      const sig0 = ui.signature();
+      if (!ui.prevPage()) {
+        if (!known) return finish(true, "đã hết bản nháp");
+        return finish(false, `trang đang hiện trống nhưng còn ${total} sản phẩm trong bản nháp`);
+      }
+      say(known ? `Trang đang hiện trống nhưng còn ${total} sản phẩm — bấm trang trước.` : "Trang đang hiện trống, không đọc được tổng — bấm trang trước.");
+      const moved = await pollUntil(deps, () => {
+        if (ui.loading()) return null;
+        return ui.signature() !== sig0 ? true : null;
+      }, PUBLISH_UI.pageTimeoutMs);
+      if (moved) await deps.sleep(PUBLISH_UI.settleMs);
+      if (halted()) return stopped();
+      if (!moved) {
+        return finish(false, known
+          ? `bấm trang trước mà danh sách không đổi — còn ${total} sản phẩm trong bản nháp`
+          : "bấm trang trước mà danh sách không đổi — không kết luận được đã hết bản nháp");
+      }
+      const rdy = await waitListReady(deps, PUBLISH_UI.readyTimeoutMs);
+      if (halted()) return stopped();
+      if (rdy === null) return finish(false, `danh sách bản nháp không tải xong sau ${PUBLISH_UI.readyTimeoutMs / 1000} giây`);
+      return { end: null };
+    };
+    if (ready === "empty" || ui.rows().length === 0) return onEmptyPage();
+
+    if (run.clicks > 0) {
+      const lo = LIMITS.publishDelayMinMs;
+      const wait = lo + Math.floor((deps.random ?? Math.random)() * (LIMITS.publishDelayMaxMs - lo + 1));
+      say(`Nghỉ ${Math.round(wait / 1000)} giây trước vòng sau…`);
+      await sleepAbortable(deps, wait);
+      if (halted()) return stopped();
+      const again = await waitListReady(deps, PUBLISH_UI.readyTimeoutMs);
+      if (halted()) return stopped();
+      if (again === null) return finish(false, `danh sách bản nháp không tải xong sau ${PUBLISH_UI.readyTimeoutMs / 1000} giây`);
+      if (again === "empty") return onEmptyPage();
+    }
+
+    let seenReason = null;
+    const rowOf = (id) => ui.rows().find((r) => r.id === id) ?? null;
+    const footerOn = () => ui.footerDelete().button?.enabled === true;
+    const footerSettledOn = async () => {
+      await deps.sleep(PUBLISH_UI.walkSettleMs);
+      if (!(await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs))) return false;
+      await deps.sleep(PUBLISH_UI.confirmMs);
+      return footerOn();
+    };
+    const untick = async (id) => {
+      const r = rowOf(id);
+      if (r?.checked) ui.clickRow(r);
+      return Boolean(await pollUntil(deps, () => rowOf(id)?.checked !== true, PUBLISH_UI.selectTimeoutMs));
+    };
+    /** Dòng có nút hành động riêng chữ "Xóa" đang mờ thì không tick. Không có nút đó, hoặc nút Hiển thị của dòng đang mờ, vẫn tick được. Dòng "sản phẩm có rủi ro" không loại. */
+    const rowDeletable = (r) => r.id !== null && !(r.deleteAction && r.deleteAction.enabled !== true);
+    const backOff = async (picked) => {
+      let on = await footerSettledOn();
+      while (!on && picked.length > 0) {
+        if (halted()) return stopped();
+        const why = ui.footerDelete().button?.reason;
+        if (why) { seenReason = why; run.lastNote = why; }
+        if (!(await untick(picked.pop()))) return finish(false, 'không bỏ tick được dòng vừa làm nút "Xóa" mờ');
+        if (picked.length > 0) on = await footerSettledOn();
+      }
+      if (picked.length === 0) return finish(false, `Shopee không cho xoá${seenReason ? `: ${seenReason}` : ' (nút "Xóa" vẫn mờ)'}`);
+      return null;
+    };
+    for (;;) {
+      if (halted()) return stopped();
+      if (!(await setAllChecked(deps, true))) return finish(false, 'không tick được "Chọn tất cả" trên trang Bản nháp');
+      for (const r of ui.rows()) {
+        if (halted()) return stopped();
+        if (r.checked && r.deleteAction && r.deleteAction.enabled !== true) {
+          if (!(await untick(r.id))) return finish(false, 'không bỏ tick được dòng có nút "Xóa" đang mờ');
+        }
+      }
+      await pollUntil(deps, () => ui.footerDelete().button, PUBLISH_UI.selectTimeoutMs);
+      const f = ui.footerDelete();
+      if (!f.button && ui.rows().some((r) => r.checked)) return finish(false, 'không thấy nút "Xóa" ở thanh dưới sau khi tick "Chọn tất cả"');
+      if (!f.button || !f.button.enabled) {
+        seenReason = f.button?.reason ?? seenReason;
+        if (f.button?.reason) run.lastNote = f.button.reason;
+        say(`Nút Xóa ${f.button ? "bị mờ" : "chưa hiện"}${f.button?.reason ? ` (${f.button.reason})` : ""} — chọn dần từng SP.`);
+        if (!(await setAllChecked(deps, false))) return finish(false, 'không bỏ tick được "Chọn tất cả"');
+        const can = ui.rows().filter(rowDeletable).map((r) => r.id);
+        if (can.length === 0) {
+          const rowReason = ui.rows().map((r) => r.deleteAction?.reason).find(Boolean) ?? null;
+          seenReason = seenReason ?? rowReason;
+          const sig0 = ui.signature();
+          if (ui.nextPage()) {
+            say("Trang này không có SP nào xoá được — sang trang sau.");
+            const moved = await waitRefreshed(deps, sig0, PUBLISH_UI.pageTimeoutMs);
+            if (halted()) return stopped();
+            if (!moved) return finish(false, "bấm trang sau mà danh sách không đổi");
+            const rdy = await waitListReady(deps, PUBLISH_UI.readyTimeoutMs);
+            if (rdy === null) return finish(false, `danh sách bản nháp không tải xong sau ${PUBLISH_UI.readyTimeoutMs / 1000} giây`);
+            continue;
+          }
+          return finish(false, `Shopee không cho xoá${seenReason ? `: ${seenReason}` : ' (nút "Xóa" vẫn mờ)'}`);
+        }
+        const picked = [];
+        for (const id of can) {
+          if (halted()) return stopped();
+          const r0 = rowOf(id);
+          if (!r0 || (r0.deleteAction && r0.deleteAction.enabled !== true)) continue;
+          if (!r0.checked) ui.clickRow(r0);
+          if (!(await pollUntil(deps, () => rowOf(id)?.checked === true, PUBLISH_UI.selectTimeoutMs))) return finish(false, "không tick được dòng để chọn dần");
+          picked.push(id);
+          await deps.sleep(PUBLISH_UI.walkSettleMs);
+          if (await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs)) continue;
+          const why = ui.footerDelete().button?.reason ?? seenReason;
+          if (why) { seenReason = why; run.lastNote = why; }
+          picked.pop();
+          if (!(await untick(id))) return finish(false, 'không bỏ tick được dòng vừa làm nút "Xóa" mờ');
+          if (picked.length > 0 && !(await pollUntil(deps, footerOn, PUBLISH_UI.buttonTimeoutMs))) {
+            const bo = await backOff(picked);
+            if (bo) return bo;
+          }
+        }
+        if (picked.length === 0) return finish(false, `Shopee không cho xoá${seenReason ? `: ${seenReason}` : ' (nút "Xóa" vẫn mờ)'}`);
+        const bo = await backOff(picked);
+        if (bo) return bo;
+        say(`Chọn dần: giữ ${picked.length}/${can.length} dòng.`);
+      }
+      break;
+    }
+    const ids = ui.rows().filter((r) => r.checked && r.id !== null).map((r) => r.id);
+    if (ids.length === 0) return finish(false, "không có dòng nào được tick");
+    if (ids.every((id) => (run.clicked[id] ?? 0) >= PUBLISH_UI.repeatLimit)) {
+      return finish(false, `${ids.length} SP đã bị bấm Xóa ${PUBLISH_UI.repeatLimit} lần mà vẫn còn ở bản nháp` + (run.lastNote ? ` — Shopee báo: ${run.lastNote}` : ""));
+    }
+    if (ui.rows().some((r) => r.checked && r.deleteAction && r.deleteAction.enabled !== true)) {
+      return finish(false, 'còn dòng đang tick mà nút "Xóa" riêng đang mờ — không bấm');
+    }
+    for (const id of ids) run.clicked[id] = (run.clicked[id] ?? 0) + 1;
+    const sigBefore = ui.signature();
+    run.countBefore = ui.draftCount().total;
+    run.lastIds = ids;
+    run.round++;
+    run.clicks++;
+    say(`Vòng ${run.round}: bấm Xóa cho ${ids.length} SP.`);
+    if (!ui.clickFooterDelete()) return finish(false, 'không bấm được nút "Xóa" ở thanh dưới');
+
+    const m = await handleDeleteModals(deps, run);
+    if (m.stop) return finish(false, 'hộp thoại không có nút "Xóa" hoặc "Xác nhận" — dừng, không bấm' + (run.lastNote ? ` (${run.lastNote})` : ""));
+    const toast = ui.notice();
+    if (toast) { run.lastNote = toast.length > 300 ? toast.slice(0, 300) : toast; say(`Thông báo: ${run.lastNote}`); }
+
+    const refreshed = await waitRefreshed(deps, sigBefore, PUBLISH_UI.refreshTimeoutMs);
+    if (halted()) return stopped();
+    if (!refreshed) say(`Chưa thấy danh sách làm mới sau ${PUBLISH_UI.refreshTimeoutMs / 1000} giây — tính là vòng không tiến triển nếu SP còn nguyên.`);
+    return { end: null };
+  };
+
+  const runDeleteUi = async (deps, run) => {
+    for (;;) {
+      const r = await deleteUiStep(deps, run);
+      if (r.end) return r.end;
+    }
+  };
+
+  const buildDeleteUiSummary = (run, end, after, now = Date.now()) => {
+    const b = run.before;
+    const num = (c) => (c && c.total !== null && c.total !== undefined ? String(c.total) : c && typeof c.rows === "number" ? `${c.rows} dòng ở trang đầu` : "?");
+    const secs = Math.max(0, Math.round((now - run.startedAt) / 1000));
+    const lines = [
+      `${end.stopped ? "Đã dừng" : end.ok ? "✓ Xong" : "✗ Dừng"}: ${end.reason}.`,
+      `${run.round} vòng, ${run.clicks} lần bấm Xóa, ${run.removed} SP đã rời bản nháp · ${secs} giây.`,
+      `Bản nháp: ${num(b)} → ${num(after)}.`,
+    ];
+    if (!end.ok && run.lastNote && !end.reason.includes(run.lastNote)) lines.push(`Shopee báo: ${run.lastNote}`);
+    return lines.join("\n");
+  };
+
+  /** Phiên ghi (xoá bản nháp API còn để test gọi thẳng / xoá SP đang bán) giữ TRẠNG THÁI ở nơi gọi (content script — không nằm trong popup, đóng / mở popup không mất): đang chạy không, tiến độ gần
    * nhất, và stop() — chỉ có tác dụng khi đang có lượt chạy (không thì không làm gì, trả false). Một phiên chỉ chạy một lượt một lúc.
    * begin() tạo cờ dừng NGAY (đồng bộ, trước mọi await của người gọi) → bấm Huỷ / Dừng ngay sau Xác nhận vẫn dừng được; handle.run() chạy lượt,
    * handle.release() nhả phiên nếu không chạy. `flow(deps, ...args)` = deleteDrafts / deleteLive; `labels` = câu báo riêng của từng việc. */
@@ -2631,8 +3152,56 @@
   const videoSkuKey = (sku) => String(sku ?? "").trim().toUpperCase();
 
   /**
-   * Chia SP đọc được (r = kết quả readDrafts(deps, true) có liveItems) thành ứng viên hỏi app và nhóm bỏ qua.
-   * Đang bán: không SKU → bỏ qua. Bản nháp: trùng id SP đang bán → bỏ qua; validation_flag chưa đủ 5 bit (link "Hiển thị" mờ) → bỏ qua; không SKU → bỏ qua (cùng luật GĐ13).
+   * Đọc shop_info + HẾT SP đang bán (không đọc bản nháp). Gắn video chỉ xử lý SP đang bán.
+   * Phát tiến độ theo trang live; đọc thiếu thì thử lại cả lượt một lần như readDrafts.
+   */
+  const readLiveForVideo = async (deps) => {
+    const fetchGoc = deps.fetchJson;
+    let trangLive = 0;
+    const baoTrang = (text) => { try { deps.progress?.({ text }); } catch (_) { /* tiến độ là phụ */ } };
+    const depsDoc = {
+      ...deps,
+      fetchJson: async (url, ...rest) => {
+        try {
+          if (new URL(url, ORIGIN).pathname === API.live) {
+            trangLive += 1;
+            baoTrang(`Đang đọc SP đang bán trang ${trangLive}…`);
+          }
+        } catch (_) { /* tiến độ là phụ */ }
+        return fetchGoc(url, ...rest);
+      },
+    };
+    const once = async () => {
+      const settled = await readShopInfoSettled(depsDoc, depsDoc._cancelToken ?? null);
+      const curDeps = settled.cds !== depsDoc.cds ? { ...depsDoc, cds: settled.cds } : depsDoc;
+      const shop = settled.shop;
+      const live = await collectLive(curDeps);
+      checkReadableIds(live.products);
+      checkComplete("live_all", live);
+      const liveItems = [];
+      const seenLive = new Set();
+      for (const raw of live.products) {
+        const id = rawId(raw);
+        if (id === null || seenLive.has(id)) continue;
+        seenLive.add(id);
+        const sku = typeof raw.parent_sku === "string" ? raw.parent_sku.trim() : (typeof raw.sku === "string" ? raw.sku.trim() : "");
+        liveItems.push({ id, name: text(raw.name ?? raw.item_name) ?? "", sku: sku || null });
+      }
+      return { shop, liveItems, cds: settled.cds };
+    };
+    try {
+      return await once();
+    } catch (e) {
+      if (!(e instanceof ShortReadError)) throw e;
+      deps.log?.(`${e.message} — thử lại cả lượt một lần`);
+      trangLive = 0;
+      return once();
+    }
+  };
+
+  /**
+   * Chia SP đang bán thành ứng viên hỏi app và nhóm bỏ qua. Bản nháp không gắn video nên không vào đây.
+   * Đang bán: không SKU → bỏ qua. SKU trùng nhiều SP đang bán → bỏ qua tất cả các SP đó.
    */
   const planVideoCandidates = (r) => {
     const candidates = [];
@@ -2642,17 +3211,9 @@
       if (!i.sku) skip("live", i, "không có SKU");
       else candidates.push({ id: i.id, sku: i.sku, name: i.name, kind: "live" });
     }
-    for (const i of r.items) {
-      if (r.liveIds.has(i.id)) skip("draft", i, "trùng id SP đang bán");
-      else if (!publishableFlag(i.flag)) skip("draft", i, "chưa đủ điều kiện hiển thị");
-      else if (!i.sku) skip("draft", i, "không có SKU");
-      else candidates.push({ id: i.id, sku: i.sku, name: i.name, kind: "draft" });
-    }
-    // Nhiều SP của shop có CÙNG SKU: app ghép video theo SKU nên không biết video của SP nào → bỏ qua TẤT CẢ ứng viên mang SKU đó, không gắn cái nào. Đếm trên MỌI SP của shop — SP đang bán và MỌI bản nháp,
-    // kể cả bản nháp đã bị loại ở trên (chưa đủ 5 bit, trùng id SP đang bán): nó vẫn là SP có thật mang SKU đó. So SKU sau trim, không phân biệt hoa thường (app: VideoService.cs dùng ToUpperInvariant).
+    // Nhiều SP đang bán có CÙNG SKU: app ghép video theo SKU nên không biết video của SP nào → bỏ qua TẤT CẢ. So SKU sau trim, không phân biệt hoa thường.
     const perSku = new Map();
-    // Đếm theo số ID KHÁC NHAU, không theo số dòng: bản nháp trùng id với SP đang bán là CÙNG MỘT SP (không phải hai SP trùng SKU).
-    for (const i of [...(r.liveItems ?? []), ...r.items]) {
+    for (const i of r.liveItems ?? []) {
       const k = videoSkuKey(i.sku);
       if (k) { if (!perSku.has(k)) perSku.set(k, new Set()); perSku.get(k).add(i.id); }
     }
@@ -2685,6 +3246,66 @@
     return { ready, skipped };
   };
 
+  const VIDEO_INCLUDE_TASK_ID = 25;
+  const VIDEO_INCLUDE_TASK_NAME = "video_include";
+  /** HTTP 403 của fetchJson (message "HTTP 403" / FORBIDDEN_MSG) — không rơi về đường cũ. */
+  const isForbiddenRead = (e) => e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG);
+
+  /**
+   * Gợi ý video từ một dòng need_optimized: "missing" (task 25 finished false), "has" (finished true), "unknown" (thiếu content_quality / không có task 25 / kiểu lạ).
+   * Không đoán khi unknown — chỗ gọi rơi về get_product_info cho riêng SP đó.
+   */
+  const needOptimizedVideoHint = (raw) => {
+    if (!isObj(raw) || !isObj(raw.content_quality) || !Array.isArray(raw.content_quality.task_list)) return "unknown";
+    const task = raw.content_quality.task_list.find((t) => isObj(t) && (t.id === VIDEO_INCLUDE_TASK_ID || t.id === "25" || t.name === VIDEO_INCLUDE_TASK_NAME));
+    if (!task) return "unknown";
+    if (task.finished === false) return "missing";
+    if (task.finished === true) return "has";
+    return "unknown";
+  };
+
+  /**
+   * Đọc HẾT search_need_optimized_product_list, phân trang cursor như collectLive (trang lặp / trang rỗng còn cursor = lỗi).
+   * URL: cdsQuery + page_size=48, trang sau thêm &cursor=. Trả { products, total }.
+   */
+  const collectNeedOptimized = async ({ fetchJson, cds, sleep, random = Math.random, log, progress, cancelled, maxPages = LIMITS.maxPages }) => {
+    const size = 48;
+    const base = `${ORIGIN}${API.needOptimized}?${cdsQuery(cds)}&page_size=${size}`;
+    const bao = (page) => { try { progress?.({ text: `Đang đọc danh sách cần cải thiện trang ${page}…` }); } catch (_) { /* tiến độ là phụ */ } };
+    const huy = () => { if (cancelled?.()) { const e = new Error("đã huỷ trong lúc đọc"); e.cancelled = true; throw e; } };
+    huy();
+    bao(1);
+    const firstData = checkOk(await fetchJson(base), "need_optimized trang 1");
+    log?.(`need_optimized trang 1 page_info: ${pageInfoText(firstData)}`);
+    const all = [...productsOf(firstData, "need_optimized trang 1")];
+    const total = totalOf(firstData);
+    let cursor = isObj(firstData.page_info) ? firstData.page_info.cursor : "";
+    if (all.length === 0 && ((total ?? 0) > 0 || (typeof cursor === "string" && cursor !== ""))) {
+      throw new SyncError(`need_optimized trang 1: không có SP nào dù total=${total ?? "?"}, cursor=${JSON.stringify(cursor ?? "")} — dừng`);
+    }
+    const seen = new Set();
+    let page = 1;
+    while (typeof cursor === "string" && cursor !== "") {
+      if (seen.has(cursor)) throw new SyncError(`need_optimized: con trỏ trang lặp lại (${cursor}) — dừng`);
+      seen.add(cursor);
+      if (++page > maxPages) throw new SyncError(`need_optimized: quá ${maxPages} trang — dừng`);
+      huy();
+      await pause(sleep, random);
+      huy();
+      bao(page);
+      const what = `need_optimized trang ${page}`;
+      const data = checkOk(await fetchJson(`${base}&cursor=${encodeURIComponent(cursor)}`), what);
+      const products = productsOf(data, what);
+      all.push(...products);
+      const next = isObj(data.page_info) ? data.page_info.cursor : "";
+      if (products.length === 0 && typeof next === "string" && next !== "") {
+        throw new SyncError(`${what}: trang rỗng mà vẫn còn cursor — dừng`);
+      }
+      cursor = products.length === 0 ? "" : next;
+    }
+    return { products: all, total };
+  };
+
   /** get_product_info → { sku (parent_sku đã trim, "" nếu thiếu), videoCount }. Thiếu product_info / video_list (không biết đã có video chưa) → ném: không đoán, KHÔNG gắn. */
   const readProductInfo = async (fetchJson, cds, productId, isDraft) => {
     const url = `${ORIGIN}${API.getProductInfo}?product_id=${encodeURIComponent(productId)}&is_draft=${isDraft ? "true" : "false"}&${cdsQuery(cds)}`;
@@ -2698,15 +3319,15 @@
   const videoLabel = (i) => i.sku || i.name || `(id ${i.productId})`;
 
   /**
-   * Bước 1 của gắn video: shop_info + đọc HẾT SP đang bán và bản nháp (cùng hàm đọc / chốt "đọc đủ" như GĐ13) → chia ứng viên → hỏi app (deps.videoPlan(shopId, items) →
-   * { ok:true, items } | { ok:false, reason }; theo cụm VIDEO.planBatch) → với dòng "ready" gọi get_product_info (nghỉ 1–2 giây giữa các lần; tối đa VIDEO.maxPlanItems SP chưa có video mỗi lần, phần còn lại → plan.remaining; SP đã biết có video (deps.videoKnown) bỏ qua không gọi Shopee; 429 → chờ + thử lại): video_list không rỗng → bỏ qua "đã có video".
+   * Bước 1 của gắn video: shop_info + đọc HẾT SP đang bán (KHÔNG đọc bản nháp) → chia ứng viên → hỏi app (deps.videoPlan(shopId, items) →
+   * { ok:true, items } | { ok:false, reason }; theo cụm VIDEO.planBatch) → đọc need_optimized (task 25 / vắng mặt) để biết đã có video chưa, KHÔNG gọi get_product_info khi đọc được; thiếu task 25 thì get_product_info riêng SP đó; đọc need_optimized lỗi thường thì get_product_info cả shop (nghỉ 1–2 giây giữa các lần; tối đa VIDEO.maxPlanItems SP chưa có video mỗi lần, phần còn lại → plan.remaining; SP đã biết có video (deps.videoKnown) bỏ qua không gọi Shopee; 429 → chờ + thử lại): video_list không rỗng → bỏ qua "đã có video".
    * deps.progress({ text }), deps.cancelled() (bấm Huỷ trong lúc đọc → { ok:false, cancelled:true }). Chưa làm gì trên Shopee. App không trả lời → { ok:false, error }.
    * Trả { ok:true, empty, plan: { planId, shopId, shopName, items (sẽ gắn), skipped, liveCount, draftCount, skipReasons } } | { ok:false, error }.
    */
   const prepareAttachVideo = async (deps) => {
     const cancelled = () => Boolean(deps.cancelled?.());
     const CANCEL = new Error("đã huỷ trong lúc đọc");                      // dấu hiệu nội bộ: huỷ giữa lúc chờ 429
-    // Mọi lần ĐỌC của bước lập kế hoạch (trang danh sách, shop_info, get_product_info): gặp HTTP 429 thì chờ 30 / 60 / 120 / 180 giây rồi thử lại CÙNG URL; hết lượt mới ném lỗi 429.
+    // Mọi lần ĐỌC của bước lập kế hoạch (trang danh sách, need_optimized, shop_info, get_product_info): gặp HTTP 429 thì chờ 30 / 60 / 120 / 180 giây rồi thử lại CÙNG URL; hết lượt mới ném lỗi 429.
     const rawFetch = deps.fetchJson;
     const fetchWithBackoff = async (url, ...rest) => {
       const waits = VIDEO.rateLimitWaitsMs;
@@ -2728,10 +3349,11 @@
       if (typeof deps.cds !== "string" || !deps.cds) throw new SyncError("không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại");
       if (typeof deps.videoPlan !== "function") throw new SyncError("thiếu đường gọi app Shopee Upload — không gắn video");
       deps = { ...deps, fetchJson: fetchWithBackoff };
-      deps.progress?.({ text: "Đang đọc toàn bộ SP đang bán và bản nháp (mọi trang)…" });
-      const r = await readDrafts(deps, true);
+      deps.progress?.({ text: "Đang đọc toàn bộ SP đang bán (mọi trang)…" });
+      const r = await readLiveForVideo({ ...deps, _cancelToken: CANCEL });
+      if (typeof r.cds === "string" && r.cds && r.cds !== deps.cds) deps = { ...deps, cds: r.cds };
       const { candidates, skipped } = planVideoCandidates(r);
-      deps.log?.(`gắn video: đọc ${r.liveItems.length} SP đang bán, ${r.items.length} bản nháp; ứng viên ${candidates.length}, bỏ qua ${skipped.length} (shop_id ${r.shop.shopId})`);
+      deps.log?.(`gắn video: đọc ${r.liveItems.length} SP đang bán; ứng viên ${candidates.length}, bỏ qua ${skipped.length} (shop_id ${r.shop.shopId})`);
       const ready = [];
       for (let i = 0; i < candidates.length; i += VIDEO.planBatch) {
         if (cancelled()) return { ok: false, cancelled: true, error: "đã huỷ trong lúc đọc" };
@@ -2755,6 +3377,27 @@
         }
         ready.splice(0, ready.length, ...keep);
       }
+      // Lượt nhiều tiến trình: chỉ lập kế hoạch các SP được giao (kind:productId). SP ngoài danh sách không vào items / remaining.
+      const includeIds = Array.isArray(deps.includeIds) && deps.includeIds.length > 0 ? new Set(deps.includeIds.map(String)) : null;
+      if (includeIds) {
+        const keep = [];
+        for (const c of ready) {
+          if (includeIds.has(`${c.kind}:${c.productId}`)) keep.push(c);
+        }
+        ready.splice(0, ready.length, ...keep);
+        const daCo = new Set([
+          ...ready.map((c) => `${c.kind}:${c.productId}`),
+          ...skipped.map((s) => `${s.kind === "draft" ? "draft" : "live"}:${s.productId}`),
+        ]);
+        for (const id of includeIds) {
+          if (daCo.has(id)) continue;
+          const cat = String(id).indexOf(":");
+          const kind = cat > 0 && String(id).slice(0, cat) === "draft" ? "draft" : "live";
+          const productId = cat > 0 ? String(id).slice(cat + 1) : String(id);
+          skipped.push({ productId, sku: null, name: "", kind, reason: kind === "draft" ? "bản nháp không gắn video" : "SP không còn trong danh sách shop" });
+          daCo.add(id);
+        }
+      }
       const items = [];
       // SP đã biết có video (nhớ theo shop): bỏ qua KHÔNG gọi Shopee. Thiếu deps.videoKnown / lỗi đọc → coi như chưa biết gì.
       let known = new Set();
@@ -2762,31 +3405,79 @@
       const foundWithVideo = [];
       let remaining = 0;
       let called = 0;
+      const skipHasVideo = (c) => {
+        foundWithVideo.push(c.productId);
+        skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" });
+      };
+      // Vắng mặt trong need_optimized: bỏ qua «đã có video» nhưng KHÔNG nhớ vào videoKnown (SP mới có thể chưa được Shopee chấm chất lượng).
+      let absentAsHasVideo = 0;
+      const skipAbsentHasVideo = (c) => {
+        absentAsHasVideo++;
+        skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" });
+      };
+      // SP đang bán: đọc need_optimized một lần. null = chưa đọc / không có SP đang bán ready; Map = đọc được; false = lỗi thường → cả shop đi get_product_info.
+      let needMap = null;
+      if (ready.some((c) => c.kind === "live" && !known.has(c.productId))) {
+        try {
+          const listed = await collectNeedOptimized(deps);
+          checkReadableIds(listed.products);
+          checkComplete("need_optimized", listed);
+          needMap = new Map();
+          for (const raw of listed.products) {
+            const id = rawId(raw);
+            if (id === null || needMap.has(id)) continue;
+            needMap.set(id, needOptimizedVideoHint(raw));
+          }
+          const vang = (r.liveItems ?? []).filter((i) => !needMap.has(i.id)).length;
+          deps.log?.(`gắn video: ${vang} SP đang bán đã có video do vắng mặt trong danh sách cần cải thiện`);
+        } catch (e) {
+          if (e === CANCEL || e?.cancelled || cancelled()) throw CANCEL;
+          if (e?.message === RATE_LIMIT_MSG) throw e;
+          if (isForbiddenRead(e)) throw e;
+          deps.log?.(`gắn video: đọc danh sách cần cải thiện lỗi (${describeErr(e)}) — kiểm video từng SP đang bán như cũ`);
+          needMap = false;
+        }
+      }
+      /** Gợi ý need_optimized cho SP đang bán: "missing" | "has" | "unknown" | "absent" | null (chưa có map / fallback cả shop). */
+      const liveHint = (c) => {
+        if (c.kind !== "live" || needMap === null || needMap === false) return null;
+        if (!needMap.has(c.productId)) return "absent";
+        return needMap.get(c.productId);
+      };
       try {
         for (let i = 0; i < ready.length; i++) {
           if (cancelled()) return { ok: false, cancelled: true, error: "đã huỷ trong lúc đọc" };
           const c = ready[i];
           if (known.has(c.productId)) { skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" }); continue; }
-          if (items.length >= VIDEO.maxPlanItems) {            // đủ một đợt: phần chưa kiểm KHÔNG vào skipped, chỉ đếm để báo "còn N SP"
+          const hint = liveHint(c);
+          if (hint === "has") { skipHasVideo(c); continue; }
+          if (hint === "absent") { skipAbsentHasVideo(c); continue; }
+          const tranDot = deps.listAll === true ? Number.POSITIVE_INFINITY : VIDEO.maxPlanItems;
+          if (items.length >= tranDot) {            // đủ một đợt: phần chưa kiểm KHÔNG vào skipped, chỉ đếm để báo "còn N SP"
             for (let j = i; j < ready.length; j++) {
-              if (known.has(ready[j].productId)) skipped.push({ productId: ready[j].productId, sku: ready[j].sku, name: ready[j].name, kind: ready[j].kind, reason: "đã có video" });
+              const x = ready[j];
+              if (known.has(x.productId)) { skipped.push({ productId: x.productId, sku: x.sku, name: x.name, kind: x.kind, reason: "đã có video" }); continue; }
+              const h = liveHint(x);
+              if (h === "has") skipHasVideo(x);
+              else if (h === "absent") skipAbsentHasVideo(x);
               else remaining++;
             }
             break;
           }
+          deps.progress?.({ text: `Đang kiểm SP đã có video chưa: ${i + 1}/${ready.length}…` });
+          if (hint === "missing") { items.push(c); continue; }   // chưa có video theo need_optimized: không gọi get_product_info ở bước lập kế hoạch
           if (called > 0) await deps.sleep(VIDEO.infoPauseMinMs + Math.floor((deps.random ?? Math.random)() * (VIDEO.infoPauseMaxMs - VIDEO.infoPauseMinMs + 1)));
           called++;
-          deps.progress?.({ text: `Đang kiểm SP đã có video chưa: ${i + 1}/${ready.length}…` });
           let info;
           try {
-            info = await readProductInfo(deps.fetchJson, deps.cds, c.productId, c.kind === "draft");
+            info = await readProductInfo(deps.fetchJson, deps.cds, c.productId, false);
           } catch (e) {
             if (e === CANCEL) throw e;
             if (e?.message === RATE_LIMIT_MSG) throw new SyncError(`${describeErr(e)} — dừng, chưa kiểm xong`);
             skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: `không đọc được thông tin SP (${trunc(e?.message || e, 120)})` });
             continue;
           }
-          if (info.videoCount > 0) { foundWithVideo.push(c.productId); skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" }); continue; }
+          if (info.videoCount > 0) { skipHasVideo(c); continue; }
           items.push(c);
         }
       } finally {
@@ -2794,13 +3485,14 @@
       }
       const end = await readShopInfo(deps.fetchJson, deps.cds);
       if (end.shopId !== r.shop.shopId) throw new SyncError(`shop đã đổi giữa lượt (đầu ${r.shop.shopId}, cuối ${end.shopId}) — huỷ`);
-      deps.log?.(`gắn video: sẽ gắn ${items.length} SP (${items.filter((i) => i.kind === "live").length} đang bán, ${items.filter((i) => i.kind === "draft").length} bản nháp), bỏ qua ${skipped.length}`);
+      if (absentAsHasVideo > 0) deps.log?.(`gắn video: ${absentAsHasVideo} SP đang bán bỏ qua vì vắng mặt trong danh sách cần cải thiện (không nhớ vào videoKnown)`);
+      deps.log?.(`gắn video: sẽ gắn ${items.length} SP đang bán, bỏ qua ${skipped.length}`);
       return {
         ok: true,
         empty: items.length === 0,
         plan: {
           planId: newPlanId(), shopId: r.shop.shopId, shopName: r.shop.name, items, skipped,
-          liveCount: items.filter((i) => i.kind === "live").length, draftCount: items.filter((i) => i.kind === "draft").length, skipReasons: groupReasons(skipped), remaining,
+          liveCount: items.length, draftCount: 0, skipReasons: groupReasons(skipped), remaining,
         },
       };
     } catch (e) {
@@ -2818,7 +3510,7 @@
     const lines = [
       s.count === 0
         ? `Không có SP nào đủ điều kiện để gắn video của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount}.`
-        : `Sẽ gắn video cho ${s.count} SP (${s.liveCount} đang bán, ${s.draftCount} bản nháp${s.draftCount > 0 ? " — bản nháp sẽ được HIỂN THỊ (đăng)" : ""}) của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount}.`,
+        : `Sẽ gắn video cho ${s.count} SP đang bán của ${s.shopName ?? ""} (shop_id ${s.shopId}); bỏ qua ${s.skippedCount}.`,
       ...(s.skipReasons.length > 0 ? [`Bỏ qua theo lý do: ${s.skipReasons.map((g) => `${g.reason} ×${g.count}`).join("; ")}`] : []),
       ...(s.remaining > 0 ? [`Còn ${s.remaining} SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp.`] : []),
       ...(s.count > 0 ? ["Bấm Xác nhận để gắn video."] : []),
@@ -3260,7 +3952,7 @@
     const failedList = res.filter((r) => r.status === "failed");
     const unverifiedList = res.filter((r) => r.status === "unverified");   // bản nháp đã bấm Hiển thị, chưa xác minh được video — KHÔNG phải lỗi
     const skippedRun = res.filter((r) => r.status === "skipped");
-    const skippedList = [...(run.skippedPlan ?? []), ...skippedRun.map((r) => ({ productId: null, sku: r.sku, name: "", kind: r.kind, reason: r.reason }))];
+    const skippedList = [...(run.skippedPlan ?? []), ...skippedRun.map((r) => ({ productId: r.productId ?? null, sku: r.sku, name: "", kind: r.kind, reason: r.reason }))];
     const notDone = Math.max(0, (run.jobs?.length ?? 0) - res.length);
     const reason = run.interrupted ?? run.stopReason ?? null;
     // Lượt tự chạy nhiều đợt (run.batchCount > 1): số liệu là TỔNG các đợt, đầu dòng ghi rõ "Đợt 1–k".
@@ -3279,20 +3971,26 @@
       ...(unverifiedList.length > 0 ? [`Chưa xác minh ${unverifiedList.length} SP (đã bấm Hiển thị, chưa kiểm được video — kiểm lại trên Seller Centre; nút "Chép chưa xác minh" lấy đủ danh sách):`, ...shownUnv, ...(unverifiedList.length > shownUnv.length ? [`… và ${unverifiedList.length - shownUnv.length} SP khác`] : [])] : []),
       ...(run.syncText ? [run.syncText] : []),
     ].join("\n");
-    return { at, attached, failed: failedList.length, unverified: unverifiedList.length, skipped: skippedList.length, notDone, text, errors, skippedList, errorLines, unverifiedLines, skippedLines: videoSkipLines(skippedList) };
+    const idSp = (r) => ({ kind: r.kind === "draft" ? "draft" : "live", productId: r.productId ?? null, reason: r.reason ?? null });
+    const attachedItems = res.filter((r) => r.status === "attached").map(idSp);
+    const failedItems = failedList.map(idSp);
+    const skippedItems = skippedList.map(idSp);
+    const unverifiedItems = unverifiedList.map(idSp);
+    return { at, attached, failed: failedList.length, unverified: unverifiedList.length, skipped: skippedList.length, notDone, text, errors, skippedList, errorLines, unverifiedLines, skippedLines: videoSkipLines(skippedList), attachedItems, failedItems, skippedItems, unverifiedItems };
   };
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {
     value: Object.freeze({
-      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, VIOLATION_DETAIL_SEP, locateRows, readShopInfo, collectLive, collectDrafts, withSyncRateLimitRetry, runSync, syncAndPush, keysOf,
+      ORIGIN, API, STATUS, EXTRA_LISTS, LIMITS, SyncError, normalizeProduct, collectExtra, readExtraLists, violationReasonOf, violationKindOf, violationDeadlineOf, VIOLATION_DETAIL_SEP, locateRows, readShopInfo, readShopInfoSettled, collectLive, collectDrafts, withSyncRateLimitRetry, runSync, syncAndPush, keysOf,
       idList, draftId, apiPathOf, tagApiPath, describeErr, makePostJson, makeBridgePostJson, makeBridgePing, BRIDGE_TAG, BRIDGE_MISSING_MSG, RATE_LIMIT_MSG, FORBIDDEN_MSG, buildDeleteBatches, buildIdBatches, confirmMatches, deleteOutcome, prepareDeleteDrafts, deleteDrafts,
       makeStopControl, createDeleteSession, publishableFlag,
       DRAFT_UI, PUBLISH_UI, PUBLISH_RUN_KEY, DRAFT_LIST_URL, isDraftListUrl, newPublishRun, parsePublishRun, makeDraftListUi, readPublishQuota, publishQuotaText, pickModalButton, publishUiStep, runPublishUi, buildPublishUiSummary,
+      DELETE_RUN_KEY, newDeleteRun, parseDeleteRun, pickDeleteModalButton, deleteUiStep, runDeleteUi, buildDeleteUiSummary,
       parseDeletePending, parseConfirmedCount, oneClickCheck, DELETE_MODES, checkDeleteLiveRequest, prepareDeleteLive, buildFinalizeEmptyReport, deleteLive, deleteLiveOutcome, buildDeleteLiveReport, buildLockNote, parseLockRefusal, lockReason, SHOPEE_LOCK_CODE, assertDeleteLiveBody, createDeleteLiveSession,
       shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
       VIDEO_DUP_SKU_REASON, VIDEO_UNVERIFIED_REASON, verifyAfterSave, VIDEO, VIDEO_UI, VIDEO_SAVE_LABEL, VIDEO_LIST_URL, VIDEO_WATCH_PREFIX, VIDEO_WATCH_SKIP, VIDEO_LIVE_SAVE_SUFFIX, isSaveEventFor, videoSkuKey, normText, videoEditPath, videoEditUrl, videoUrlMatches, isVideoListUrl, isVideoJob, planVideoCandidates, matchVideoPlan,
-      readProductInfo, makeVideoKnown, prepareAttachVideo, summarizeVideoPlan, videoSkipLines, videoLabel, waitUntil, isOkSaveEvent, verifyVideoSaved, attachVideoStep, makeVideoUi, parseBridgeEvent, makeBridgeEventLog,
+      readProductInfo, collectNeedOptimized, needOptimizedVideoHint, readLiveForVideo, makeVideoKnown, prepareAttachVideo, summarizeVideoPlan, videoSkipLines, videoLabel, waitUntil, isOkSaveEvent, verifyVideoSaved, attachVideoStep, makeVideoUi, parseBridgeEvent, makeBridgeEventLog,
       bytesToBase64, base64ToBytes, chunkCount, assembleChunks, downloadVideoBytes, buildVideoReport,
     }),
   });

@@ -74,9 +74,6 @@ public class ShopCheckProgressTests
         Assert.False(a.IsChecking); // hết quay
         Assert.True(a.DaKiemTra);
         Assert.True(a.ShowTick);
-        Assert.False(a.ShowTickKm);
-        Assert.False(a.ShowTickCombo);
-        Assert.False(a.ShowTickFlash);
 
         var b = Row(vm, LoginB);
         Assert.False(b.ShowTick); // B chưa tới → để trống
@@ -286,35 +283,5 @@ public class ShopCheckProgressTests
         };
 
         Assert.Equal(mongDoi, row.ShowTick);
-    }
-
-    /// <summary>Tick KM / Combo / Flash: có dòng DB (kể cả 0 sp) thì hiện; <c>null</c> hoặc đang chạy đúng loại thì không.
-    /// Loại đang chạy không ẩn tick của hai cột kia.</summary>
-    [Fact]
-    public void ShowTickChuongTrinh_TheoSoVaDangChay()
-    {
-        var row = new ShopPrepareRow("Alina Store1", LoginA, 0);
-        Assert.False(row.ShowTickKm);
-        Assert.False(row.ShowTickCombo);
-        Assert.False(row.ShowTickFlash);
-
-        row.KmSoSanPham = 0;
-        Assert.True(row.ShowTickKm);
-        row.LoaiDangChay = LoaiChuongTrinh.ChuongTrinhShop;
-        Assert.False(row.ShowTickKm);
-        row.LoaiDangChay = LoaiChuongTrinh.Combo;
-        Assert.True(row.ShowTickKm);
-
-        row.LoaiDangChay = null;
-        row.FlashSoSanPham = 0;
-        Assert.True(row.ShowTickFlash);
-        row.LoaiDangChay = LoaiChuongTrinh.FlashSale;
-        Assert.False(row.ShowTickFlash);
-        row.LoaiDangChay = null;
-        row.FlashSoSanPham = 12;
-        Assert.True(row.ShowTickFlash);
-
-        row.ComboSoSanPham = 3;
-        Assert.True(row.ShowTickCombo);
     }
 }

@@ -408,6 +408,85 @@ public sealed class ProductManModuleTests
         finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
     }
 
+    [Fact]
+    public void UpdateBlockReason_UploadNhieuShopHoacHostDangChay_RaCauHoan()
+    {
+        var xem = new FakeXem(opens: true);
+        var module = new ProductManModule(new ProductManModuleOptions
+        {
+            MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+            MoCuaSoXem = xem,
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+        });
+        try
+        {
+            module.Init();
+            Assert.Null(module.UpdateBlockReason);
+
+            xem.Dang = true;
+            Assert.Equal(MainViewModel.CauHoanCapNhatTuDong, module.UpdateBlockReason);
+
+            xem.Dang = false;
+            Assert.Null(module.UpdateBlockReason);
+
+            var field = typeof(MainViewModel).GetField("_uploadNhieuShopDangChay", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            field!.SetValue(module.Tab.Main, true);
+            Assert.True(module.Tab.Main!.UploadNhieuShopDangChay);
+            Assert.Equal(MainViewModel.CauHoanCapNhatTuDong, module.UpdateBlockReason);
+
+            field.SetValue(module.Tab.Main, false);
+            Assert.Null(module.UpdateBlockReason);
+        }
+        finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+    }
+
+    [Fact]
+    public void ConfirmClose_VaConfirmUpdate_DangChayGanVideoHoacUploadNhieuShop_HoiXacNhanMotLan()
+    {
+        var xem = new FakeXem(opens: true);
+        var cauDaHoi = new List<string>();
+        var traLoi = false;
+        var module = new ProductManModule(new ProductManModuleOptions
+        {
+            MutexName = UniqueMutex, Hub = () => null, StartVideoServer = false, StartBackgroundSync = false,
+            ExportFactory = _ => new MainViewModelExportTests.FakeExport(),
+            MoCuaSoXem = xem,
+            AskStopAuto = (_, cau) => { cauDaHoi.Add(cau); return traLoi; },
+            OldHubConfigPath = Path.Combine(Path.GetTempPath(), "khong-co-" + Guid.NewGuid().ToString("N") + ".json"),
+            CurrentHubConfig = () => new HubClientConfig { Enabled = false },
+        });
+        try
+        {
+            module.Init();
+            Assert.True(module.ConfirmClose());
+            Assert.True(module.ConfirmUpdate());
+            Assert.Empty(cauDaHoi);
+
+            var ganField = typeof(MainViewModel).GetField("_ganVideoDangChay", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            ganField.SetValue(module.Tab.Main, true);
+
+            traLoi = false;
+            Assert.False(module.ConfirmClose());
+            Assert.Contains("thoát", Assert.Single(cauDaHoi));
+
+            cauDaHoi.Clear();
+            Assert.False(module.ConfirmUpdate());
+            Assert.Contains("cập nhật", Assert.Single(cauDaHoi));
+
+            cauDaHoi.Clear();
+            traLoi = true;
+            Assert.True(module.ConfirmUpdate());
+            Assert.Single(cauDaHoi);   // chỉ hỏi MỘT lần, không hỏi đúp ở ConfirmClose bên trong
+
+            ganField.SetValue(module.Tab.Main, false);
+            Assert.True(module.ConfirmClose());
+        }
+        finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+    }
+
     // ─────────────── thoát khi đang xuất ───────────────
 
     private static void RunSta(Action body)
@@ -526,10 +605,12 @@ public sealed class ProductManModuleTests
         public IReadOnlyList<AutoAccount> ListAccounts() => [];
         public long? DefaultAccountId => null;
         public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null) => throw new NotSupportedException();
         public void CloseListShop() { }
         public bool CoCuaSoListShop => false;
         public event Action? CuaSoListShopDoi { add { } remove { } }
+        public bool Dang { get; set; }
+        public bool DangChayTuDong => Dang;
 
         public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default)
         {

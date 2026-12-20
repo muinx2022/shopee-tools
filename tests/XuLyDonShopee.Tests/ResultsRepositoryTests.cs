@@ -256,4 +256,85 @@ public class ResultsRepositoryTests
         Assert.Null(counts["b.store"].TongSp);
         Assert.Null(counts["b.store"].GioiHanSp);
     }
+
+    [Fact]
+    public void DongBoShops_XoaShopKhongCon_XoaDungShopCu_GiuNguyenDuLieuShopConLaiVaTaiKhoanKhac()
+    {
+        using var temp = new TempDatabase();
+        var repo = new ResultsRepository(temp.Open());
+
+        // Tài khoản 1 có 3 shop, tài khoản 2 có 1 shop cùng tên để chắc chắn không xoá nhầm tài khoản khác.
+        repo.UpsertShops(1, new[]
+        {
+            new ShopListItem("1", "Shop A", "a.store"),
+            new ShopListItem("2", "Shop B", "b.store"),
+            new ShopListItem("3", "Shop C", "c.store"),
+        });
+        repo.UpsertShops(2, new[] { new ShopListItem("1", "Shop A", "a.store") });
+
+        // Gắn metadata cho shop B (sẽ còn lại) để chắc chắn đồng bộ không làm mất mốc trả hàng / số SP.
+        repo.SetReturnCount(1, "b.store", 7);
+        repo.SetTraHangConSot(1, "b.store", true, "tran");
+        repo.SaveProductCount(1, "b.store", 250, 1000);
+
+        // Lượt mới: tài khoản 1 chỉ còn B và shop mới D (A, C đã gỡ khỏi tài khoản).
+        var daXoa = repo.DongBoShops(1, new[]
+        {
+            new ShopListItem("2", "Shop B Mới", "b.store"),
+            new ShopListItem("4", "Shop D", "d.store"),
+        }, xoaShopKhongCon: true);
+
+        Assert.Equal(new[] { "a.store", "c.store" }, daXoa.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "b.store", "d.store" }, repo.GetShops(1).Select(s => s.ShopLogin));
+        Assert.Equal("Shop B Mới", repo.GetShops(1)[0].ShopName);
+
+        // Metadata của shop B còn nguyên vẹn.
+        Assert.Equal(7, repo.GetReturnCount(1, "b.store"));
+        Assert.True(repo.GetTraHangConSot(1, "b.store"));
+        Assert.Equal((250, 1000), repo.GetProductCounts(1)["b.store"]);
+
+        // Tài khoản 2 không bị đụng.
+        Assert.Equal(new[] { "a.store" }, repo.GetShops(2).Select(s => s.ShopLogin));
+    }
+
+    [Fact]
+    public void DongBoShops_DanhSachRongHoacKhongHopLe_KhongXoaShopDaLuu()
+    {
+        using var temp = new TempDatabase();
+        var repo = new ResultsRepository(temp.Open());
+
+        repo.UpsertShops(1, new[]
+        {
+            new ShopListItem("1", "Shop A", "a.store"),
+            new ShopListItem("2", "Shop B", "b.store"),
+        });
+
+        Assert.Empty(repo.DongBoShops(1, Array.Empty<ShopListItem>(), xoaShopKhongCon: true));
+        Assert.Empty(repo.DongBoShops(1, new[] { new ShopListItem("0", "", "") }, xoaShopKhongCon: true));
+        Assert.Equal(new[] { "a.store", "b.store" }, repo.GetShops(1).Select(s => s.ShopLogin));
+    }
+
+    [Fact]
+    public void UpsertShopsTheoKieu_SubaccountXoaShopCu_VaoThangKhongXoa()
+    {
+        using var temp = new TempDatabase();
+        var repo = new ResultsRepository(temp.Open());
+
+        repo.UpsertShops(1, new[]
+        {
+            new ShopListItem("1", "Shop 1", "s1"),
+            new ShopListItem("2", "Shop 2", "s2"),
+        });
+        var xoaSub = repo.UpsertShopsTheoKieu(1, new[] { new ShopListItem("2", "Shop 2", "s2") },
+            XuLyDonShopee.Core.Models.KieuDangNhap.Subaccount, xoaShopKhongCon: true);
+        Assert.Equal(new[] { "s1" }, xoaSub);
+        Assert.Equal(new[] { "s2" }, repo.GetShops(1).Select(s => s.ShopLogin));
+
+        // Kiểu VaoThang: không bao giờ tự xoá dòng (giữ nguyên bất biến shop_id của tài khoản vào thẳng).
+        repo.UpsertShops(2, new[] { new ShopListItem("111", "Shop Cũ", "vt.cu") }, ghiShopId: true);
+        var xoaVt = repo.UpsertShopsTheoKieu(2, new[] { new ShopListItem("111", "Shop Mới", "vt.moi") },
+            XuLyDonShopee.Core.Models.KieuDangNhap.VaoThang, xoaShopKhongCon: true);
+        Assert.Empty(xoaVt);
+        Assert.Equal(2, repo.GetShops(2).Count);
+    }
 }

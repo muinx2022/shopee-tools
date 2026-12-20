@@ -254,20 +254,22 @@ public sealed class UploadStore
         }, ct), ct);
     }
 
-    /// <summary>Đưa mọi ảnh <c>failed</c> của shop về <c>pending</c> (xoá số lần thử, lý do) — nút "Làm lại ảnh lỗi". Trả số
-    /// ảnh đã đưa về.</summary>
+    /// <summary>Đưa mọi ảnh <c>failed</c> của shop (gồm cả biến thể <c>shopKey#…</c> của dòng trùng link) về <c>pending</c>
+    /// (xoá số lần thử, lý do) — nút "Làm lại ảnh lỗi". Trả số ảnh đã đưa về.</summary>
     public Task<int> RetryFailedAsync(string shopKey, CancellationToken ct = default)
     {
         RequireKey(shopKey, nameof(shopKey));
+        var prefix = shopKey + SourceImageLimits.VariantSeparator;
         return Task.Run(() => WithWriteRetry(con =>
         {
             using var cmd = con.CreateCommand();
             cmd.CommandText = """
                 UPDATE image_prep SET state = 'pending', attempts = 0, next_attempt_at = 0, last_error = NULL,
                     hub_path = NULL, url = NULL, expires_at = NULL, updated_at = $now
-                WHERE shop_key = $shop AND state = 'failed';
+                WHERE (shop_key = $shop OR substr(shop_key, 1, length($prefix)) = $prefix) AND state = 'failed';
                 """;
             cmd.Parameters.AddWithValue("$shop", shopKey);
+            cmd.Parameters.AddWithValue("$prefix", prefix);
             cmd.Parameters.AddWithValue("$now", NowMs());
             return cmd.ExecuteNonQuery();
         }, ct), ct);
@@ -697,15 +699,21 @@ public sealed class UploadStore
 
     /// <summary>Mốc hết hạn SỚM NHẤT trên Hub của các ảnh <c>verified</c> trong <paramref name="keys"/> (của shop); null = không có
     /// ảnh nào. Dùng làm hạn thật của lượt.</summary>
-    public Task<DateTimeOffset?> GetEarliestExpiryAsync(string shopKey, IEnumerable<string> keys, CancellationToken ct = default)
+    public Task<DateTimeOffset?> GetEarliestExpiryAsync(string shopKey, IEnumerable<string> keys, CancellationToken ct = default) =>
+        GetEarliestExpiryAsync(keys.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => (shopKey, k)), ct);
+
+    /// <summary>Mốc hết hạn SỚM NHẤT trên Hub của các cặp <c>(shopKey, sourceKey)</c> <c>verified</c> (hỗ trợ cả biến thể
+    /// <c>shopKey#…</c> của dòng trùng link trong cùng lượt); null = không có ảnh nào.</summary>
+    public Task<DateTimeOffset?> GetEarliestExpiryAsync(IEnumerable<(string ShopKey, string SourceKey)> keys, CancellationToken ct = default)
     {
-        var list = keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.Ordinal).ToList();
+        var list = keys.Where(k => !string.IsNullOrWhiteSpace(k.ShopKey) && !string.IsNullOrWhiteSpace(k.SourceKey))
+            .Distinct().ToList();
         return Task.Run(() =>
         {
             EnsureInitialized();
             using var con = Open();
             long? min = null;
-            foreach (var key in list)
+            foreach (var (shopKey, key) in list)
             {
                 using var cmd = con.CreateCommand();
                 cmd.CommandText = """
@@ -739,8 +747,23 @@ public sealed class UploadStore
         ArgumentNullException.ThrowIfNull(hub);
         var (doomed, removed, shared, sizeCharts) = await Task.Run(() => UnrefBatch(batchId, NowMs(), ct), ct).ConfigureAwait(false);
         var deleted = 0;
-        foreach (var d in doomed)
-            if (await FinishDeleteAsync(d, hub, ct).ConfigureAwait(false)) deleted++;
+        if (doomed.Count > 0)
+        {
+            // Xoá song song có giới hạn (tối đa 8 luồng HTTP; ghi SQLite đã tuần tự qua _writeGate) và KHÔNG log từng ảnh
+            // thành công (lượt lớn vài nghìn ảnh sẽ tràn log / treo UI — cuối lượt đã có dòng tổng kết). Ảnh hụt vẫn log riêng.
+            using var gate = new SemaphoreSlim(8, 8);
+            var tasks = doomed.Select(async d =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (await FinishDeleteAsync(d, hub, ct, logSuccess: false).ConfigureAwait(false))
+                        Interlocked.Increment(ref deleted);
+                }
+                finally { gate.Release(); }
+            });
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
         var failed = doomed.Count - deleted;
         if (failed == 0)
             await Task.Run(() => WithWriteRetry(con =>
@@ -830,7 +853,7 @@ public sealed class UploadStore
         using var rd = cmd.ExecuteReader();
         if (!rd.Read()) throw new InvalidOperationException($"Chưa tạo lượt {batchId}");
         if (!rd.IsDBNull(1)) throw new InvalidOperationException($"Lượt {batchId} đã xoá ảnh tạm — không thêm ảnh được");
-        if (!string.Equals(rd.GetString(0), shopKey, StringComparison.Ordinal))
+        if (!SourceImageLimits.IsShopKeyOrVariant(rd.GetString(0), shopKey))
             throw new InvalidOperationException($"Lượt {batchId} thuộc shop khác");
     }
 
@@ -1061,13 +1084,14 @@ public sealed class UploadStore
 
     /// <summary>Xoá một ảnh <c>deleting</c> trên Hub rồi chốt dòng (xem <see cref="ReleaseItemAsync"/>). Trả true nếu đã xoá
     /// xong trên Hub (404 tính là xong). Huỷ <paramref name="ct"/> → ném, dòng giữ <c>deleting</c>.</summary>
-    internal async Task<bool> FinishDeleteAsync(ImageDeleteEntry d, HubClient hub, CancellationToken ct)
+    internal async Task<bool> FinishDeleteAsync(ImageDeleteEntry d, HubClient hub, CancellationToken ct, bool logSuccess = true)
     {
         // Không có path (dữ liệu hỏng) = không có gì để xoá trên Hub → coi như xong.
         var ok = string.IsNullOrEmpty(d.HubPath) || await hub.DeletePublicMediaAsync(d.HubPath, ct).ConfigureAwait(false);
-        _log?.Invoke(ok
-            ? $"[ảnh] shop {d.ShopKey}: đã xoá ảnh {d.SourceKey} trên Hub ({d.HubPath ?? "không có path"})"
-            : $"[ảnh] shop {d.ShopKey}: xoá ảnh {d.SourceKey} trên Hub hụt — worker dọn lại sau");
+        if (!ok || logSuccess)
+            _log?.Invoke(ok
+                ? $"[ảnh] shop {d.ShopKey}: đã xoá ảnh {d.SourceKey} trên Hub ({d.HubPath ?? "không có path"})"
+                : $"[ảnh] shop {d.ShopKey}: xoá ảnh {d.SourceKey} trên Hub hụt — worker dọn lại sau");
         await Task.Run(() => WithWriteRetry(con =>
         {
             using var cmd = con.CreateCommand();

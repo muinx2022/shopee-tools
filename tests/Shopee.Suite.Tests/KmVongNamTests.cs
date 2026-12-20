@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
 using Shopee.Core.Coordination;
+using Shopee.Marketing;
 using Shopee.Suite.Infrastructure;
 using XuLyDonShopee.App.Services;
 using XuLyDonShopee.App.ViewModels;

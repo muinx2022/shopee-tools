@@ -236,7 +236,8 @@ public partial class AccountsViewModel
                     existing.KieuDangNhap, EditKieuDangNhap,
                     phienDangChay: _services.Sessions.IsRunning(existing.Id),
                     dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id),
-                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id));
+                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id),
+                    chiMarketingGiu: ChiMarketingDangGiu(existing.Id));
                 if (tuChoi is not null)
                 {
                     ErrorMessage = tuChoi;
@@ -264,7 +265,8 @@ public partial class AccountsViewModel
                 // có thể mất mã trả hàng. Chưa ghi gì xuống DB ở thời điểm này.
                 var tuChoiTen = CauTuChoiDoiTenDangNhap(
                     phienDangChay: _services.Sessions.IsRunning(existing.Id), dangGiuHoSo: TaiKhoanDangGiuHoSo(existing.Id),
-                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id));
+                    chiCuaSoListShopGiu: ChiCuaSoListShopDangGiu(existing.Id),
+                    chiMarketingGiu: ChiMarketingDangGiu(existing.Id));
                 if (tuChoiTen is not null)
                 {
                     ErrorMessage = tuChoiTen;
@@ -334,29 +336,42 @@ public partial class AccountsViewModel
     /// đang chạy — và nếu dọn hỏng thì kiểu mới đã lưu mà cookie cũ còn nguyên, đúng cái việc dọn sinh ra để tránh.</para>
     /// </summary>
     internal static string? CauTuChoiDoiKieuDangNhap(
-        KieuDangNhap cu, KieuDangNhap moi, bool phienDangChay, bool dangGiuHoSo, bool chiCuaSoListShopGiu = false)
+        KieuDangNhap cu, KieuDangNhap moi, bool phienDangChay, bool dangGiuHoSo,
+        bool chiCuaSoListShopGiu = false, bool chiMarketingGiu = false)
         => cu != moi && (phienDangChay || dangGiuHoSo)
-            ? (!phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi kiểu đăng nhập") : "Dừng phiên của tài khoản này trước khi đổi kiểu đăng nhập.")
+            ? (!phienDangChay && chiMarketingGiu ? CauMarketingDangGiu("đổi kiểu đăng nhập")
+                : !phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi kiểu đăng nhập")
+                : "Dừng phiên của tài khoản này trước khi đổi kiểu đăng nhập.")
             : null;
 
     /// <summary>PURE — câu từ chối khi người giữ hồ sơ DUY NHẤT là cửa sổ list shop (làn Xem) của Product Man: nút "Đóng cửa sổ" / Dừng của check đơn KHÔNG đóng được nó (chốt 2026-12-10), phải đóng bên Product Man.</summary>
     internal static string CauCuaSoListShopDangGiu(string viecDinhLam)
         => $"Cửa sổ list shop của tài khoản này đang mở bên Product Man — bấm 'Đóng list shop' ở ribbon Product Man rồi thử lại ({viecDinhLam}).";
 
+    /// <summary>PURE — câu từ chối khi tài khoản đang mở trình duyệt bên tab Marketing (hồ sơ riêng <c>profiles/marketing/</c>): phải dừng/đóng bên tab Marketing trước khi đổi hồ sơ.</summary>
+    internal static string CauMarketingDangGiu(string viecDinhLam)
+        => $"Tài khoản này đang chạy bên tab Marketing — bấm 'Dừng' hoặc 'Đóng cửa sổ' ở ribbon Marketing rồi thử lại ({viecDinhLam}).";
+
     /// <summary>PURE — từ chối đổi TÊN ĐĂNG NHẬP (= nhãn shop) của tài khoản vào thẳng khi phiên hoặc lát cắt/cửa sổ của nó đang giữ
     /// hồ sơ (cùng điều kiện với <see cref="CauTuChoiDoiKieuDangNhap"/>). <c>null</c> = cho đổi.</summary>
-    internal static string? CauTuChoiDoiTenDangNhap(bool phienDangChay, bool dangGiuHoSo, bool chiCuaSoListShopGiu = false)
+    internal static string? CauTuChoiDoiTenDangNhap(
+        bool phienDangChay, bool dangGiuHoSo, bool chiCuaSoListShopGiu = false, bool chiMarketingGiu = false)
         => phienDangChay || dangGiuHoSo
-            ? (!phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi tên đăng nhập") : "Dừng phiên của tài khoản này trước khi đổi tên đăng nhập.")
+            ? (!phienDangChay && chiMarketingGiu ? CauMarketingDangGiu("đổi tên đăng nhập")
+                : !phienDangChay && chiCuaSoListShopGiu ? CauCuaSoListShopDangGiu("đổi tên đăng nhập")
+                : "Dừng phiên của tài khoản này trước khi đổi tên đăng nhập.")
             : null;
 
     /// <summary>PURE — từ chối "Quên shop đã lưu". Câu NÓI ĐÚNG việc phải làm: phiên đang chạy thì dừng phiên; cửa sổ "Mở list
     /// shop" còn để lại thì ĐÓNG cửa sổ; lát cắt đang chạy thì đợi xong. <c>null</c> = cho quên.</summary>
-    internal static string? CauTuChoiQuenShop(bool phienDangChay, bool latCatDangChay, bool cuaSoXemDangMo, bool cuaSoListShopDangMo = false)
+    internal static string? CauTuChoiQuenShop(
+        bool phienDangChay, bool latCatDangChay, bool cuaSoXemDangMo,
+        bool cuaSoListShopDangMo = false, bool marketingDangMo = false)
         => phienDangChay ? "Dừng phiên của tài khoản này trước khi quên shop đã lưu."
             : cuaSoXemDangMo && !latCatDangChay ? "Đóng cửa sổ lát cắt của tài khoản này (nút 'Đóng cửa sổ') trước khi quên shop đã lưu."
             : latCatDangChay ? "Lát cắt (Chạy thử) của tài khoản này đang chạy — đợi xong hoặc bấm 'Đóng cửa sổ' rồi quên shop đã lưu."
             : cuaSoListShopDangMo ? CauCuaSoListShopDangGiu("quên shop đã lưu")
+            : marketingDangMo ? CauMarketingDangGiu("quên shop đã lưu")
             : null;
 
     /// <summary>Tài khoản đang chọn ở màn Tài khoản (shell đưa cho Product Man làm mặc định của ô chọn tài khoản ở nhóm "Tự động"); null = chưa chọn / đang thêm mới.</summary>
@@ -369,13 +384,21 @@ public partial class AccountsViewModel
         catch { return false; }
     }
 
+    /// <summary>Làn Marketing của <paramref name="accountId"/> đang giữ hồ sơ Brave? Hỏi qua <see cref="AppServices.MarketingGuard"/> (chưa gắn ⇒ không).</summary>
+    private bool MarketingDangGiu(long accountId)
+    {
+        try { return _services.MarketingGuard?.ThuocTaiKhoan(accountId) == true; }
+        catch { return false; }
+    }
+
     /// <summary>Lý do từ chối "Quên shop đã lưu" ngay lúc này (đọc trạng thái THẬT mỗi lần gọi) — <c>null</c> = được.</summary>
     private string? TuChoiQuenShopLucNay(long accountId)
         => CauTuChoiQuenShop(
             _services.Sessions.IsRunning(accountId),
             LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId),
             CuaSoXemDangMo && _pocAccountId == accountId,
-            CuaSoListShopDangGiu(accountId));
+            CuaSoListShopDangGiu(accountId),
+            MarketingDangGiu(accountId));
 
     /// <summary>Người giữ hồ sơ của <paramref name="accountId"/> CHỈ là cửa sổ list shop của Product Man (không phiên / lát cắt / cửa sổ lát cắt chính)? Khi đó nút của check đơn không đóng được nó.</summary>
     private bool ChiCuaSoListShopDangGiu(long accountId)
@@ -383,12 +406,20 @@ public partial class AccountsViewModel
            && !LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
            && !(CuaSoXemDangMo && _pocAccountId == accountId);
 
-    /// <summary>Lát cắt cầu nối, cửa sổ lát cắt để lại (hồ sơ chính) hoặc cửa sổ xem "Mở list shop" / "Mở shop" (hồ sơ xem) của
+    /// <summary>Người giữ hồ sơ của <paramref name="accountId"/> CHỈ là làn Marketing (không phiên / lát cắt / cửa sổ lát cắt chính / Product Man)?</summary>
+    private bool ChiMarketingDangGiu(long accountId)
+        => MarketingDangGiu(accountId)
+           && !LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
+           && !(CuaSoXemDangMo && _pocAccountId == accountId)
+           && !CuaSoListShopDangGiu(accountId);
+
+    /// <summary>Lát cắt cầu nối, cửa sổ lát cắt để lại (hồ sơ chính), cửa sổ xem (Product Man) hoặc làn Marketing của
     /// <paramref name="accountId"/> đang giữ hồ sơ Brave.</summary>
     private bool TaiKhoanDangGiuHoSo(long accountId)
         => LatCatDangChayThuocTaiKhoan(_bridgeRunning, TaiKhoanLatCatDangChay, accountId)
            || (CuaSoXemDangMo && _pocAccountId == accountId)
-           || CuaSoListShopDangGiu(accountId);
+           || CuaSoListShopDangGiu(accountId)
+           || MarketingDangGiu(accountId);
 
     /// <summary>
     /// Dọn (xoá + tạo lại rỗng) hồ sơ Brave của <paramref name="acc"/> TRƯỚC khi lưu việc đổi kiểu đăng nhập — cookie của
@@ -399,11 +430,12 @@ public partial class AccountsViewModel
     {
         var baseDir = System.IO.Path.GetDirectoryName(_services.Database.Path) ?? ".";
         var email = acc.Email;
-        // Cookie kiểu cũ nằm ở CẢ HAI hồ sơ (chính + hồ sơ xem của cửa sổ "Mở list shop"/"Mở shop"): dọn cả hai, một bên hỏng ⇒ không lưu.
+        // Cookie kiểu cũ nằm ở CẢ BA hồ sơ (chính + hồ sơ xem Product Man + hồ sơ Marketing): dọn cả ba, một bên hỏng ⇒ không lưu.
         var dirChinh = BrowserProfilePaths.ForAccount(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
         var dirXem = BrowserProfilePaths.ForAccountXem(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
+        var dirMkt = BrowserProfilePaths.ForAccountMarketing(baseDir, acc.Id, BrowserLocator.LoaiHoSo);
         string? dirHong = null;
-        foreach (var d in new[] { dirChinh, dirXem })
+        foreach (var d in new[] { dirChinh, dirXem, dirMkt })
         {
             bool dOk;
             try { dOk = DonHoSoTrinhDuyet(d, m => _services.Log.Append(email, m)); }

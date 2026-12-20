@@ -18,6 +18,7 @@
         <KeyBinding Modifiers="Control" Key="D2" Command="{Binding SelectTabAtCommand}" CommandParameter="1" />
         <KeyBinding Modifiers="Control" Key="D3" Command="{Binding SelectTabAtCommand}" CommandParameter="2" />
         <KeyBinding Modifiers="Control" Key="D4" Command="{Binding SelectTabAtCommand}" CommandParameter="3" />
+        <KeyBinding Modifiers="Control" Key="D5" Command="{Binding SelectTabAtCommand}" CommandParameter="4" />
     </Window.InputBindings>
 
     <Grid>
@@ -111,7 +112,8 @@
                              "Dừng" ở ribbon và "Dừng" ở form là MỘT icon. -->
                         <DataTemplate DataType="{x:Type vm:RibbonActionItem}">
                             <Button Style="{StaticResource ribbon}" Margin="2,0"
-                                    Command="{Binding Command}" ToolTip="{Binding ToolTip}">
+                                    Command="{Binding Command}" ToolTip="{Binding ToolTip}"
+                                    Visibility="{Binding IsVisible, Converter={StaticResource BoolToVis}}">
                                 <StackPanel VerticalAlignment="Center">
                                     <c:PathIcon Style="{StaticResource ribbonIcon}" Data="{Binding Icon}"
                                                 Margin="0,0,0,6" />

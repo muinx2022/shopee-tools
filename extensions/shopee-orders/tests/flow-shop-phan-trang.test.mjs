@@ -240,6 +240,7 @@ test("T1 — doReadShopList: quét đủ 3 trang theo đúng thứ tự, bỏ tr
   const goi = b.lay();
   const pd = goi.find((m) => m.action === "pageData" && m.kind === "shopList");
   assert.ok(pd, "phải gửi pageData shopList");
+  assert.equal(pd.complete, true, "quét đủ mọi trang phải báo complete: true");
   const list = JSON.parse(pd.data);
   assert.deepEqual(list.map((s) => s.rowKey), ["101", "102", "201", "301"]);
   assert.deepEqual(ctx.shopPageMap, { "101": 1, "102": 1, "201": 2, "301": 3 });
@@ -267,6 +268,7 @@ test("T3 — doReadShopList bảng 1 trang (Next đã disabled): KHÔNG bấm ch
   } finally { p.tra(); }
 
   const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.equal(pd.complete, true);
   assert.deepEqual(JSON.parse(pd.data).map((s) => s.rowKey), ["101", "102"]);
   assert.deepEqual(p.model.clickLog, []);
   assert.deepEqual(st.daAttach, []);
@@ -430,7 +432,50 @@ test("T13 — pager chỉ có Prev/Next (không có nút số trang): vẫn qué
   } finally { p.tra(); }
 
   const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.equal(pd.complete, true);
   assert.deepEqual(JSON.parse(pd.data).map((s) => s.rowKey), ["101", "102", "201", "202", "301"]);
   assert.equal(p.model.cur, 1, "không có nút số '1' vẫn phải về được trang 1 bằng Prev");
   assert.ok(p.model.clickLog.includes("prev"), "phải dùng nút Prev làm đường lui");
+});
+
+test("T14 — doReadShopList lật sang trang 2 trượt hẳn → vẫn gửi shop trang 1 nhưng complete: false (để C# KHÔNG xoá shop trang sau)", async () => {
+  await datLai();
+  const p = dungPickerPhanTrang(BA_TRANG, { truotDau: 99 });
+  try {
+    await shop.doReadShopList();
+  } finally { p.tra(); }
+
+  const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.ok(pd, "phải gửi pageData shopList");
+  assert.equal(pd.complete, false, "lật trang trượt phải báo complete: false");
+  assert.deepEqual(JSON.parse(pd.data).map((s) => s.rowKey), ["101", "102"]);
+});
+
+test("T15 — doReadShopList picker đang ở trang 2 nhưng không về được trang 1 → complete: false (thiếu trang 1)", async () => {
+  await datLai();
+  const p = dungPickerPhanTrang(BA_TRANG, { startPage: 2, truotDau: 99 });
+  try {
+    await shop.doReadShopList();
+  } finally { p.tra(); }
+
+  const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.ok(pd, "phải gửi pageData shopList");
+  assert.equal(pd.complete, false, "không về được trang 1 phải báo complete: false");
+});
+
+test("T16 — doReadShopList gặp trang lặp dấu (rowSig trùng) → complete: false", async () => {
+  await datLai();
+  const pagesTrung = [
+    [{ rowKey: "101", name: "Shop A1", login: "a1" }],
+    [{ rowKey: "201", name: "Shop B1", login: "b1" }],
+    [{ rowKey: "101", name: "Shop A1", login: "a1" }], // trùng dấu trang 1
+  ];
+  const p = dungPickerPhanTrang(pagesTrung);
+  try {
+    await shop.doReadShopList();
+  } finally { p.tra(); }
+
+  const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.ok(pd);
+  assert.equal(pd.complete, false, "trùng dấu trang phải báo complete: false");
 });

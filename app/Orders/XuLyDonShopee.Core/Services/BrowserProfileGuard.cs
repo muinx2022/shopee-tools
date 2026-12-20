@@ -227,6 +227,37 @@ internal static class BrowserProfileGuard
     /// Chromium ở Windows dựa vào <b>cửa sổ ẩn + mutex khóa theo đường dẫn hồ sơ</b>, ba file kia là cơ chế POSIX.
     /// Thứ THẬT SỰ chống handoff ở Windows là bước KILL phía trên — bỏ kill mà chỉ xóa file là vô dụng.</para>
     /// KHÔNG xóa <c>Cookies</c> nên GIỮ đăng nhập. Best-effort.</summary>
+    /// <summary>
+    /// Tắt hộp "Save As" của hồ sơ (Preferences <c>download.prompt_for_download</c> = false) trước khi Brave khởi động.
+    /// Gọi khi không còn tiến trình nào giữ hồ sơ. Lỗi đọc/ghi thì bỏ qua — không chặn mở cửa sổ.
+    /// </summary>
+    internal static void TatHoiSaveTaiXuong(string userDataDir)
+    {
+        if (string.IsNullOrWhiteSpace(userDataDir)) return;
+        try
+        {
+            var dir = System.IO.Path.Combine(userDataDir, "Default");
+            System.IO.Directory.CreateDirectory(dir);
+            var path = System.IO.Path.Combine(dir, "Preferences");
+            System.Text.Json.Nodes.JsonNode root;
+            if (System.IO.File.Exists(path))
+            {
+                var text = System.IO.File.ReadAllText(path);
+                root = System.Text.Json.Nodes.JsonNode.Parse(text) ?? new System.Text.Json.Nodes.JsonObject();
+            }
+            else
+            {
+                root = new System.Text.Json.Nodes.JsonObject();
+            }
+            if (root is not System.Text.Json.Nodes.JsonObject obj) return;
+            var dl = obj["download"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+            obj["download"] = dl;
+            dl["prompt_for_download"] = false;
+            System.IO.File.WriteAllText(path, obj.ToJsonString());
+        }
+        catch { /* hồ sơ hỏng / đang khóa: lần mở sau vẫn chạy */ }
+    }
+
     internal static void ClearProfileSessionAndLocks(string userDataDir)
     {
         if (string.IsNullOrWhiteSpace(userDataDir))

@@ -49,7 +49,13 @@ public sealed partial class MainViewModel
     {
         var hang = HubShops.FirstOrDefault(h => h.ShopId == sellerShopId);
         string? username = null, ordersName = null;
-        if (hang?.OrdersShopId is { } oid && OrdersShops.FirstOrDefault(o => o.Id == oid)?.Shop is { } s)
+        if (Accounts.FirstOrDefault(a => a.PmAccountId is not null && LinkedShopId(a) == sellerShopId) is { } pmForm)
+        {
+            username = !string.IsNullOrWhiteSpace(pmForm.PmShopLogin) ? pmForm.PmShopLogin.Trim()
+                : !string.IsNullOrWhiteSpace(pmForm.Label) ? pmForm.Label.Trim() : null;
+            ordersName = string.IsNullOrWhiteSpace(pmForm.Label) ? username : pmForm.Label.Trim();
+        }
+        if (username is null && hang?.OrdersShopId is { } oid && OrdersShops.FirstOrDefault(o => o.Id == oid)?.Shop is { } s)
         {
             username = string.IsNullOrWhiteSpace(s.Username) ? null : s.Username.Trim();
             ordersName = string.IsNullOrWhiteSpace(s.Name) ? null : s.Name.Trim();

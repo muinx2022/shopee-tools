@@ -71,28 +71,19 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         // nền của phiên → marshal về UI thread (RunOnUi) trước khi đụng ResultRows.
         _services.ShopCheckChanged += OnShopCheckChanged;
 
-        // Vòng KM/Combo vào/ra một shop → ba cột "KM | Combo | Flash Sale" hiện chữ "đang chạy…" rồi thay bằng
-        // số sản phẩm. Cũng từ thread nền của phiên → marshal về UI thread (RunOnUi).
-        _services.ShopProgramChanged += OnShopProgramChanged;
-
         // Số lượng và hạn mức sản phẩm của shop đọc được ở cuối flow check shop → cập nhật hiển thị (RunOnUi).
         _services.ProductCountChanged += OnProductCountChanged;
 
         // Banner lỗi địa chỉ vừa ghi/đóng → nạp lại list trên tab Shops (thread nền → RunOnUi).
         _services.AddressAlertsChanged += OnAddressAlertsChanged;
 
-        // CỬA VÀO DUY NHẤT của lệnh người dùng bấm trên Hub (▶ Chạy / ▶ KM / ▶ Combo / ▶ Flash / ✖ Dừng tất
-        // cả). Rót ở đây chứ không để shell gọi thẳng service: luật ƯU TIÊN FLASH và luật nhường chỗ chỉ sống
-        // trong VM này — xem `AppServices.LenhTuHub` và `XuLyLenhTuHub`. Gỡ ở Dispose.
+        // CỬA VÀO DUY NHẤT của lệnh người dùng bấm trên Hub (▶ Chạy / ✖ Dừng). Gỡ ở Dispose.
         // Giữ CHÍNH delegate đã rót trong một trường: Dispose phải so được "hook đang treo có phải của mình
-        // không" bằng tham chiếu (nhóm phương thức so sánh trực tiếp thì không compile, và mỗi lượt chuyển đổi
-        // lại sinh một delegate mới).
+        // không" bằng tham chiếu.
         _hookLenhHub = ThiHanhLenhTuHub;
         _services.LenhTuHub = _hookLenhHub;
 
-        // GƯƠNG lên hub phải biết máy đang giữ lát cắt KM/Combo/Flash/Mở-list-shop cho tài khoản nào: lúc đó
-        // mọi phiên check đơn đã bị dừng để mượn hồ sơ, nên trạng thái phiên là RỖNG và hub tưởng máy rảnh.
-        // Rót/gỡ y khuôn `_hookLenhHub` ở trên — xem `AppServices.LatCatDangChayCua`.
+        // GƯƠNG lên hub biết máy đang giữ lát cắt (vd Chạy thử) cho tài khoản nào. Rót/gỡ y khuôn `_hookLenhHub`.
         _hookLatCat = LatCatDangChayCua;
         _services.LatCatDangChayCua = _hookLatCat;
 
@@ -122,10 +113,7 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
     {
         try { _timerSangNgay.Dispose(); } catch { /* bỏ qua khi thoát */ }
         try { _timerSyncPickupAlerts.Dispose(); } catch { /* bỏ qua khi thoát */ }
-        // Lượt HOÃN chạy lại check đơn có thể đang ngủ tới 55 phút — thoát app mà không huỷ thì nó tỉnh dậy
-        // trong một VM đã chết và gọi `Sessions.Start` (phản biện 29/08/2026, NẶNG).
-        try { HuyLuotHoanChayLaiCheckDon("thoát app"); } catch { /* bỏ qua khi thoát */ }
-        // Cửa sổ list shop (làn Xem) thuộc Product Man: host của nó tự đóng khi app thoát (Shopee.App) — VM này không đụng.
+        // Cửa sổ list shop (làn Xem) thuộc Product Man; làn Marketing thuộc tab Marketing — VM này không đụng.
         // Hook lệnh Hub trỏ vào VM này — không gỡ thì luồng poll còn gọi vào một VM đã chết (và giữ nó lại).
         // Chỉ gỡ khi đúng là hook CỦA MÌNH: hai VM chồng nhau (test dựng nhiều bàn) thì bản mới đang giữ chỗ.
         try { if (ReferenceEquals(_services.LenhTuHub, _hookLenhHub)) { _services.LenhTuHub = null; } }
@@ -138,7 +126,6 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
         try { _services.PrepareCountChanged -= OnPrepareCountChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.ShopListChanged -= OnShopListChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.ShopCheckChanged -= OnShopCheckChanged; } catch { /* bỏ qua khi thoát */ }
-        try { _services.ShopProgramChanged -= OnShopProgramChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.ProductCountChanged -= OnProductCountChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.AccountsChanged -= OnAccountsChanged; } catch { /* bỏ qua khi thoát */ }
         try { _services.Sessions.Changed -= OnSessionsChanged; } catch { /* bỏ qua khi thoát */ }
@@ -581,23 +568,21 @@ public partial class AccountsViewModel : ViewModelBase, IDisposable
     /// <summary>
     /// Tự động kích hoạt Check Đơn sau khi khởi động app: chờ 5 giây để UI ổn định,
     /// nếu chưa có phiên nào chạy thì tự bật phiên cho các tài khoản hợp lệ.
+    /// Độc lập hoàn toàn với KM/Combo/Flash (đã tách sang tab Marketing).
     /// </summary>
     public async Task KhoiChayTuDongCheckDonSauKhoiDongAsync(TimeSpan? delay = null, DateTime? bayGioChoTest = null)
     {
         try
         {
+            _ = bayGioChoTest;
             await Task.Delay(delay ?? TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             if (_services.Sessions.Active.Count > 0) return;
-            if (_bridgeRunning || _dangChayKmTuDong || _dangChayComboTuDong || _dangChayFlashTuDong || CuaSoXemDangMo)
+            if (_bridgeRunning || CuaSoXemDangMo)
                 return;
 
-            var bayGio = bayGioChoTest ?? DateTime.Now; // `bayGioChoTest`: chỗ nối đồng hồ cho test (production để null)
-            var mayNay = _services.MayNay?.Invoke();
             foreach (var acc in _services.Accounts.GetAll())
             {
-                if (_dsTkNguoiDungDungTay.Contains(acc.Id) || DangHoanChayLai(acc.Id))
-                    continue;
-                if (KmLichTuDong.NenNhuongKhungTheoKieu(acc.KieuDangNhap, _services.KmConfig.Get(acc.Id), mayNay, bayGio, bayGio))
+                if (_dsTkNguoiDungDungTay.Contains(acc.Id))
                     continue;
                 ChayLaiPhienCheckDon(acc.Id);
             }

@@ -7,7 +7,7 @@ using Shopee.Upload.Services;
 
 namespace Shopee.Upload.Tests;
 
-/// <summary>Ô "Bỏ SP / phân loại hết hàng" trên màn xuất: mặc định BẬT, giá trị trên form đi vào <see cref="MassUploadExportRequest"/>,
+/// <summary>Ô "Bỏ SP / phân loại hết hàng" trên màn xuất: mặc định TẮT, giá trị trên form đi vào <see cref="MassUploadExportRequest"/>,
 /// và KHÔNG tự đổi sau lượt xuất hay khi đổi shop (khác ô "Xuất cả SP đã có trên Shopee").</summary>
 public sealed class MainViewModelDropOutOfStockTests : IDisposable
 {
@@ -99,10 +99,10 @@ public sealed class MainViewModelDropOutOfStockTests : IDisposable
             export, new FakePrompts(), showBrowserFeatures: false);
 
     [Fact]
-    public void MacDinh_BoSpHetHang_Bat()
+    public void MacDinh_BoSpHetHang_Tat()
     {
         WriteConfig();
-        Assert.True(NewVm(new FakeExport()).DropOutOfStock);
+        Assert.False(NewVm(new FakeExport()).DropOutOfStock);
     }
 
     [Fact]
@@ -112,18 +112,18 @@ public sealed class MainViewModelDropOutOfStockTests : IDisposable
         var export = new FakeExport();
         var vm = NewVm(export);
 
-        await vm.ExportCommand.ExecuteAsync(null);           // mặc định bật
-        Assert.True(vm.DropOutOfStock);
-
-        vm.DropOutOfStock = false;
-        await vm.ExportCommand.ExecuteAsync(null);
-        Assert.False(vm.DropOutOfStock);                      // không tự bật lại
+        await vm.ExportCommand.ExecuteAsync(null);           // mặc định tắt
+        Assert.False(vm.DropOutOfStock);
 
         vm.DropOutOfStock = true;
         await vm.ExportCommand.ExecuteAsync(null);
-        Assert.True(vm.DropOutOfStock);
+        Assert.True(vm.DropOutOfStock);                       // không tự tắt lại
 
-        Assert.Equal([true, false, true], export.Requests.Select(r => r.DropOutOfStock));
+        vm.DropOutOfStock = false;
+        await vm.ExportCommand.ExecuteAsync(null);
+        Assert.False(vm.DropOutOfStock);
+
+        Assert.Equal([false, true, false], export.Requests.Select(r => r.DropOutOfStock));
     }
 
     [Theory]

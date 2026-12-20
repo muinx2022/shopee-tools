@@ -30,7 +30,7 @@
     #dlPanel, #delPanel { margin-top: 8px; }
     #dlSummary, #dlReq, #dlWarn, #delSummary { white-space: pre-line; margin-bottom: 6px; }
     #dlWarn { color: #991b1b; font-weight: 600; } #dlReq { color: #675f5a; } #dlReq:empty { display: none; }
-    #dlTyped, #delTyped { width: 110px; padding: 6px; margin-right: 6px; }
+    #dlTyped { width: 110px; padding: 6px; margin-right: 6px; }
     /* 3. Bản nháp (xanh = đăng) */
     .pub-zone { margin-top: 14px; padding: 10px; border: 1px solid #86efac; background: #f0fdf4; border-radius: 8px; }
     .pz-title { font-weight: 700; color: #166534; margin-bottom: 6px; }
@@ -38,7 +38,7 @@
     #pubGo { width: auto; } #pubStopBtn { margin-top: 8px; }
     #pubBtn:disabled, #pubGo:disabled, #pubStopBtn:disabled { opacity: .6; cursor: default; }
     #pubPanel { margin-top: 8px; } #pubSummary { white-space: pre-line; margin-bottom: 6px; }
-    /* 3b. Video (chàm = gắn video lên SP; bản nháp được đăng luôn) */
+    /* 3b. Video (chàm = gắn video lên SP đang bán) */
     .vid-zone { margin-top: 14px; padding: 10px; border: 1px solid #a5b4fc; background: #eef2ff; border-radius: 8px; }
     .vz-title { font-weight: 700; color: #3730a3; margin-bottom: 6px; }
     #vidBtn, #vidGo, #vidStopBtn { background: #4338ca; color: #fff; width: 100%; }
@@ -117,8 +117,7 @@
       <button id="delBtn" type="button">Xoá bản nháp</button>
       <div id="delPanel" hidden>
         <div id="delSummary"></div>
-        <input id="delTyped" type="text" inputmode="numeric" autocomplete="off" placeholder="gõ số lượng">
-        <button id="delGo" type="button">Xoá</button>
+        <button id="delGo" type="button">Xác nhận</button>
         <button id="delCancel" type="button" class="grey">Huỷ</button>
       </div>
       <button id="stopBtn" type="button" hidden>Dừng xoá</button>

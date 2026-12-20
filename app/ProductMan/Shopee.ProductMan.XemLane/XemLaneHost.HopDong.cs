@@ -34,26 +34,68 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
     public async Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (DangChayTuDong)
+        if (!ThuGiuChoTuDong())
         {
-            const string cauBan = "Đang chạy một việc tự động — đợi xong hoặc bấm Dừng.";
+            var cauBan = CauMotLuotDangChay();
             Log(null, "[Tự động Product Man] Mở list shop: " + cauBan);
             return new AutoRunResult(false, cauBan);
         }
-        var (daMo, cau) = await MoListShopChoTuDongAsync(accountId);   // kết cục THẬT của khung xem (DangBan / huỷ / lỗi ⇒ chưa mở)
-        if (!daMo) { Log(EmailCua(accountId), "[Tự động Product Man] Mở list shop: " + cau); }   // từ chối / lỗi vào log Product Man một lần (ribbon không báo lại)
-        return new AutoRunResult(daMo, cau);
+        try
+        {
+            var (daMo, cau) = await MoListShopChoTuDongAsync(accountId);   // kết cục THẬT của khung xem (DangBan / huỷ / lỗi ⇒ chưa mở)
+            if (!daMo) { Log(EmailCua(accountId), "[Tự động Product Man] Mở list shop: " + cau); }   // từ chối / lỗi vào log Product Man một lần (ribbon không báo lại)
+            return new AutoRunResult(daMo, cau);
+        }
+        finally { NhaGiuChoTuDong(); }
     }
 
-    public async Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default)
+    public async Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null)
     {
         ct.ThrowIfCancellationRequested();
-        var (daChay, cau) = await ChayTuDongAsync(accountId, ViecCuaModule(job), ct, onProgress);   // tiến độ THẬT từng shop; câu tổng kết trả qua AutoRunResult
+        var (daChay, cau) = await ChayTuDongAsync(accountId, ViecCuaModule(job), ct, onProgress, soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShopVideo: null);   // tiến độ THẬT từng shop; câu tổng kết trả qua AutoRunResult
+        if (!daChay) { try { onProgress?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
+        return new AutoRunResult(daChay, cau);
+    }
+
+    public async Task<AutoRunResult> RunAutoVideoAsync(
+        long accountId,
+        Action<string>? onProgress,
+        CancellationToken ct = default,
+        int soTienTrinh = 1,
+        int? soSpMoiTienTrinh = null,
+        IReadOnlyCollection<string>? chiChayKhoaShop = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var (daChay, cau) = await ChayTuDongAsync(accountId, ViecQuanLySp.Video, ct, onProgress, soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShop);
+        if (!daChay) { try { onProgress?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
+        return new AutoRunResult(daChay, cau);
+    }
+
+    public (IReadOnlyCollection<string> DaXong, IReadOnlyDictionary<string, string> BiTuChoi) DocVongGanVideo(long accountId)
+    {
+        var vong = KhoVong.Doc(accountId, ViecQuanLySp.Video);
+        if (vong is null) return (Array.Empty<string>(), new Dictionary<string, string>());
+        return (vong.DaXong.ToArray(), new Dictionary<string, string>(vong.BiTuChoi, StringComparer.Ordinal));
+    }
+
+    public int XoaVongGanVideo(long accountId) => XoaVongTuDong(accountId, ViecQuanLySp.Video);
+
+    public void GhiNhoTienTrinh(int soTienTrinh, int? soSpMoiTienTrinh) => NhoTienTrinh.Ghi(_svc.ThuMucTrangThai, soTienTrinh, soSpMoiTienTrinh);
+
+    public (int SoTienTrinh, int? SoSpMoiTienTrinh) DocNhoTienTrinh() => NhoTienTrinh.Doc(_svc.ThuMucTrangThai);
+
+    public async Task<AutoRunResult> RunAutoUploadAsync(AutoUploadPlan plan, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1)
+    {
+        ct.ThrowIfCancellationRequested();
+        var (daChay, cau) = await ChayTuDongUploadAsync(plan, ct, onProgress, soTienTrinh);
         if (!daChay) { try { onProgress?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
         return new AutoRunResult(daChay, cau);
     }
 
     public void CloseListShop() => DongListShop();
+
+    /// <summary>Hợp đồng Product Man chỉ truyền tài khoản (không có <see cref="ViecQuanLySp"/> ở Shopee.ProductMan): xoá mọi vòng dở.</summary>
+    int IAutoProductMan.XoaVongTuDong(long accountId) => XoaVongTuDong(accountId);
 
     public bool CoCuaSoListShop => NganXemDangDung;
 
@@ -63,6 +105,7 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
     internal static ViecQuanLySp ViecCuaModule(AutoJob job) => job switch
     {
         AutoJob.Sync => ViecQuanLySp.DongBo,
+        AutoJob.UploadProducts => ViecQuanLySp.UploadSp,
         AutoJob.Video => ViecQuanLySp.Video,
         AutoJob.DeleteDrafts => ViecQuanLySp.XoaNhap,
         _ => throw new ArgumentOutOfRangeException(nameof(job), job, null),

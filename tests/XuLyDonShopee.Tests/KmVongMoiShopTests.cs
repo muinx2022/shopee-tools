@@ -183,106 +183,14 @@ public class KmVongMoiShopTests
     }
 
     [Fact]
-    public void TongKet_DemDungBaLoai()
+    public void KetQuaKm_DemDungBaLoai()
     {
         var kq = Lot(tao: 7, boQua: 3, hong: 2);
 
         Assert.Equal(7, kq.SoTao);
         Assert.Equal(3, kq.SoBoQua);
         Assert.Equal(2, kq.SoHong);
-
-        var cau = AccountsViewModel.CauTongKetKm(kq, coPhienChayLai: true);
-        Assert.Contains("tạo 7/12 shop", cau);
-        Assert.Contains("bỏ qua 3", cau);
-        Assert.Contains("HỎNG 2", cau);
-    }
-
-    [Fact]
-    public void TongKet_NeuDichDanhShopHong()
-    {
-        var cau = AccountsViewModel.CauTongKetKm(Lot(tao: 1, boQua: 0, hong: 2), coPhienChayLai: true);
-
-        // "HỎNG 2 shop" mà không nói shop nào thì người đọc vẫn phải lần lại toàn bộ nhật ký.
-        Assert.Contains("Hong0", cau);
-        Assert.Contains("Hong1", cau);
-    }
-
-    [Fact]
-    public void TongKet_LuotSachThiKHONG_nhac_hong_hay_bo_qua()
-    {
-        var cau = AccountsViewModel.CauTongKetKm(Lot(tao: 12, boQua: 0, hong: 0), coPhienChayLai: true);
-
-        Assert.Contains("tạo 12/12 shop", cau);
-        Assert.DoesNotContain("HỎNG", cau);
-        Assert.DoesNotContain("bỏ qua", cau);
-    }
-
-    [Fact]
-    public void TongKet_Captcha_PhaiNoiDUNG_GIUA_CHUNG()
-    {
-        // Dừng giữa chừng mà câu tổng kết đọc như đã chạy xong là kiểu nói dối nguy hiểm nhất ở đây: người dùng
-        // tin 12 shop đã có chương trình, trong khi mới 3.
-        var cau = AccountsViewModel.CauTongKetKm(Lot(tao: 3, boQua: 0, hong: 0, captcha: true), coPhienChayLai: true);
-
-        Assert.Contains("DỪNG GIỮA CHỪNG", cau);
-        Assert.Contains("captcha", cau);
-    }
-
-    [Fact]
-    public void TongKet_LoiGiuaChung_PhaiNoiRoLyDo()
-    {
-        var cau = AccountsViewModel.CauTongKetKm(
-            Lot(tao: 2, boQua: 0, hong: 0, loi: "Không về được trang chọn shop sau shop X"), coPhienChayLai: true);
-
-        Assert.Contains("Dừng giữa chừng", cau);
-        Assert.Contains("Không về được trang chọn shop", cau);
-    }
-
-    [Fact]
-    public void TongKet_CoPhienDaDung_ThiNoiDaChayLaiCheckDon()
-    {
-        // Người dùng yêu cầu "sau khi kết thúc chương trình km thì chạy lại flow check đơn". Câu tổng kết là chỗ
-        // DUY NHẤT họ đọc để biết điều đó đã xảy ra.
-        Assert.Contains("check đơn chạy lại", AccountsViewModel.CauTongKetKm(Lot(1, 0, 0), coPhienChayLai: true));
-        Assert.Contains("check đơn chạy lại", AccountsViewModel.CauTongKetKm(Lot(0, 0, 1), coPhienChayLai: true));
-    }
-
-    /// <summary>
-    /// <b>KHÔNG có phiên nào bị tạm dừng ⇒ câu tổng kết KHÔNG được hứa "check đơn chạy lại".</b>
-    /// <para>Ca thật: lượt tự động 2h sáng của một tài khoản không bật check đơn. Không có phiên nào để bật lại,
-    /// mà dòng log vẫn khẳng định có — sáng hôm sau người đọc đi tìm một phiên không tồn tại rồi kết luận nhầm
-    /// là app hỏng. Câu chữ phải theo DỮ KIỆN.</para>
-    /// </summary>
-    [Fact]
-    public void TongKet_KHONG_co_phien_nao_ThiKHONG_hua_chay_lai()
-    {
-        var cau = AccountsViewModel.CauTongKetKm(Lot(1, 0, 0), coPhienChayLai: false);
-
-        Assert.DoesNotContain("check đơn chạy lại", cau);
-        Assert.Contains("Cửa sổ đã đóng", cau);
-        Assert.Contains("không có phiên check đơn nào", cau);
-    }
-
-    /// <summary>
-    /// <b>Hết khung tự động 06:00 KHÔNG phải lỗi</b> — câu tổng kết phải gọi đúng tên và nói còn bao nhiêu shop.
-    /// <para>Gộp vào nhánh <c>Loi</c> ("Dừng giữa chừng: …") thì người đọc sáng hôm sau đi tìm một sự cố không
-    /// hề xảy ra; im lặng bỏ qua thì họ tưởng 12 shop đã chạy xong trong khi mới 4.</para>
-    /// </summary>
-    [Fact]
-    public void TongKet_HetKhung_NoiRoConBaoNhieuShop_VaKHONG_goi_la_loi()
-    {
-        var ds = new List<KetQuaKmMotShop> { new("t0", "Tao0", true, 10, null, null) };
-        var kq = new KetQuaKm(ds, Captcha: false, Loi: null, HetKhung: true, SoShopChuaChay: 11);
-
-        var cau = AccountsViewModel.CauTongKetKm(kq, coPhienChayLai: true);
-        Assert.Contains("hết khung tự động", cau);
-        Assert.Contains("11 shop", cau);
-        Assert.Contains("tạo 1/12 shop", cau); // mẫu số = tổng shop của lượt, xem KetQuaKm.TongShop
-        Assert.DoesNotContain("Dừng giữa chừng", cau);
-
-        var trangThai = AccountsViewModel.CauTrangThaiKm(kq);
-        Assert.Contains("hết khung tự động", trangThai);
-        Assert.Contains("11 shop", trangThai);
+        Assert.Equal(12, kq.TongShop);
     }
 
     // ── Hạn chặng ─────────────────────────────────────────────────────────────────────────────────────
@@ -350,16 +258,8 @@ public class KmVongMoiShopTests
         var lot = new KetQuaKm(new List<KetQuaKmMotShop> { kq }, false, null);
         Assert.Equal(1, lot.SoHong);
         Assert.Equal(0, lot.SoBoQua);
-        Assert.DoesNotContain("bỏ qua", AccountsViewModel.CauTongKetKm(lot, coPhienChayLai: true));
     }
 
-    /// <summary>
-    /// <b>Gói "0. Tham số" (tham số lượt KM hỏng) cũng phải là HỎNG, KHÔNG phải BỎ QUA — và nêu đích danh trường.</b>
-    /// <para>Từ đợt 3, extension kiểm trọn gói tham số TRƯỚC KHI đụng trang: sai <c>phanTram</c> thì dừng ngay ở
-    /// cửa thay vì lật 105 trang modal (~12 phút) rồi mới đỏ ở bước 8, và bỏ lại một form điền dở trên shop
-    /// thật. Test này khoá phía TIÊU THỤ: dạng gói mới phải ra <c>Loi</c> có tên trường, để dòng nhật ký nói
-    /// được phải sửa gì trong form.</para>
-    /// </summary>
     [Fact]
     public void DocKetQua_ThamSoHong_LaHONG_VaNeuDichDanhTruong()
     {
@@ -377,30 +277,13 @@ public class KmVongMoiShopTests
         Assert.Equal(0, lot.SoBoQua);
     }
 
-    /// <summary>
-    /// <b>Hết khung ở shop ĐẦU: mẫu số của "tạo N/M shop" là TỔNG shop của lượt, không phải số shop đã chạy.</b>
-    /// <para>Bản đợt 2 dùng <c>Shops.Count</c> ⇒ câu ra "tạo 0/0 shop … còn 12 shop chưa chạy": mẫu số tự mâu
-    /// thuẫn với vế sau của chính nó, và "0/0" đọc như một lượt không có shop nào để chạy.</para>
-    /// </summary>
     [Fact]
-    public void TongKet_HetKhungNgayShopDau_MauSo_LaTONG_shop_cua_luot()
+    public void TongShop_HetKhungNgayShopDau_BangSoShopChuaChay()
     {
         var kq = new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), Captcha: false, Loi: null,
             HetKhung: true, SoShopChuaChay: 12);
 
         Assert.Equal(12, kq.TongShop);
-        Assert.Contains("tạo 0/12 shop", AccountsViewModel.CauTongKetKm(kq, coPhienChayLai: true));
-        Assert.Contains("tạo 0/12 shop", AccountsViewModel.CauTrangThaiKm(kq));
-
-        // Lượt chạy TRỌN thì mẫu số không đổi so với trước (SoShopChuaChay = 0) — vế chặn "sửa quá tay".
-        Assert.Contains("tạo 5/5 shop", AccountsViewModel.CauTongKetKm(Lot(5, 0, 0), coPhienChayLai: true));
-    }
-
-    [Fact]
-    public void CauTrangThai_NganGon_VaUuTienCaptchaRoiToiLoi()
-    {
-        Assert.Contains("captcha", AccountsViewModel.CauTrangThaiKm(Lot(1, 0, 0, captcha: true)));
-        Assert.Contains("mất mạng", AccountsViewModel.CauTrangThaiKm(Lot(1, 0, 0, loi: "mất mạng")));
-        Assert.Contains("tạo 5/5", AccountsViewModel.CauTrangThaiKm(Lot(5, 0, 0)));
+        Assert.Equal(5, Lot(5, 0, 0).TongShop);
     }
 }

@@ -355,11 +355,14 @@ public class QuanLySpViewModelTests
         var form = await rig.MoFormAsync(id);
         Assert.False(form.DangChay);
         Assert.False(rig.Vm.DangChayTuDong);
+        var doi = 0;
+        rig.Vm.TuDongDoi += () => Interlocked.Increment(ref doi);
 
         var chay = rig.Vm.ChayTuDongAsync(id, ViecQuanLySp.DongBo);
         await vaoThan.Task;
         Assert.True(form.DangChay);
         Assert.True(rig.Vm.DangChayTuDong);
+        Assert.Equal(1, doi);
 
         // Chuẩn bị lại khi đang chạy (cùng tài khoản): giữ NGUYÊN lượt đang chạy, không dựng lượt mới.
         Assert.Null(rig.ChuanBiDangChon());
@@ -370,12 +373,14 @@ public class QuanLySpViewModelTests
         Assert.False(thuHai.DaChay);
         Assert.Contains("một lượt một lúc", thuHai.Cau);
         Assert.Equal([ViecQuanLySp.DongBo], rig.Viec);
+        Assert.Equal(1, doi);                                          // từ chối không đổi cờ ⇒ không phát thêm
 
         thaThan.SetResult();
         var xong = await chay;
         Assert.True(xong.DaChay);
         Assert.False(form.DangChay);
         Assert.False(rig.Vm.DangChayTuDong);
+        Assert.Equal(2, doi);
     }
 
     [Fact]

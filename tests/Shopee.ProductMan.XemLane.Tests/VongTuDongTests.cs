@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Shopee.ProductMan.XemLane;
+using Shopee.Upload.Services;
 using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
 
@@ -108,9 +109,10 @@ public class VongTuDongTests
     }
 
     [Fact]
-    public void CoVong_BaViecCoNut_XoaSpDangBanKhong()
+    public void CoVong_BonViecCoNut_XoaSpDangBanKhong()
     {
         Assert.True(VongTuDong.CoVong(ViecQuanLySp.DongBo));
+        Assert.True(VongTuDong.CoVong(ViecQuanLySp.UploadSp));
         Assert.True(VongTuDong.CoVong(ViecQuanLySp.Video));
         Assert.True(VongTuDong.CoVong(ViecQuanLySp.XoaNhap));
         Assert.False(VongTuDong.CoVong(ViecQuanLySp.XoaSpDangBan));
@@ -1209,5 +1211,95 @@ public class VongTuDongTests
 
         Assert.Contains("vòng còn dở 1 shop — lần chạy sau chạy tiếp. Shopee từ chối 5 shop trong vòng này (429/403): Shop 1; Shop 2; Shop 3; … (+2) — sẽ chạy lại ở vòng sau.", rig.LogGop());
         Assert.Equal(5, rig.MucTep()!.Value.GetProperty("BiTuChoi").EnumerateObject().Count());
+    }
+
+    // ═════════════ Reset vòng (plans/2026-12-20-reset-vong-tu-dong.md) ═════════════
+
+    [Fact]
+    public async Task XoaVongTuDong_XoaVongDangDo_LuotSauKhongBoQuaShopCu()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        rig.DungSau = 3;
+        await rig.Chay(id, ViecQuanLySp.DongBo);
+        Assert.Equal(new[] { "s1", "s2", "s3" }, rig.DocTep().Single().DaXong);
+
+        Assert.Equal(1, rig.Host.XoaVongTuDong(id));
+        Assert.Null(rig.Host.VongDangDo(id, ViecQuanLySp.DongBo));
+        Assert.Empty(rig.DocTep());
+        Assert.Contains("Đã reset 1 vòng tự động", rig.LogGop());
+
+        rig.DungSau = null;
+        await rig.Chay(id, ViecQuanLySp.DongBo);
+        Assert.Equal(new[] { "s1", "s2", "s3", "s4", "s5", "s6" }, rig.LanCuoi);   // không bỏ qua shop đã chạy trước khi reset
+    }
+
+    [Fact]
+    public void XoaVongTuDong_TaiKhoanKhongCoVong_Tra0()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        Assert.Equal(0, rig.Host.XoaVongTuDong(id));
+        Assert.DoesNotContain("Đã reset", rig.LogGop());
+        Assert.Empty(rig.DocTep());
+    }
+
+    [Fact]
+    public async Task XoaVongTuDong_DangChayLuot_TraAm1_GiuNguyenVong()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        rig.DungSau = 3;
+        await rig.Chay(id, ViecQuanLySp.DongBo);
+        Assert.Equal(new[] { "s1", "s2", "s3" }, rig.DocTep().Single().DaXong);
+
+        rig.DungSau = null;
+        rig.TreoO = "s4";
+        using var cts = new CancellationTokenSource();
+        var chay = rig.Host.ChayTuDongAsync(id, ViecQuanLySp.DongBo, cts.Token);
+        await rig.DaTreo.Task;
+        Assert.True(rig.Host.DangChayTuDong);
+
+        Assert.Equal(-1, rig.Host.XoaVongTuDong(id));
+        Assert.Equal(-1, ((IAutoProductMan)rig.Host).XoaVongTuDong(id));
+        Assert.Equal(new[] { "s1", "s2", "s3" }, rig.DocTep().Single().DaXong);
+        Assert.NotNull(rig.Host.VongDangDo(id, ViecQuanLySp.DongBo));
+
+        cts.Cancel();
+        await chay;
+    }
+
+    [Fact]
+    public async Task XoaVongTuDong_ChiMotViec_KhongXoaVongViecKhac()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        rig.DungSau = 2;
+        await rig.Chay(id, ViecQuanLySp.DongBo);
+        await rig.Chay(id, ViecQuanLySp.Video);
+        Assert.Equal(2, rig.DocTep().Count);
+
+        Assert.Equal(1, rig.Host.XoaVongTuDong(id, ViecQuanLySp.DongBo));
+        Assert.Null(rig.Host.VongDangDo(id, ViecQuanLySp.DongBo));
+        Assert.NotNull(rig.Host.VongDangDo(id, ViecQuanLySp.Video));
+        Assert.Equal("Video", Assert.Single(rig.DocTep()).Viec);
+
+        Assert.Equal(0, rig.Host.XoaVongTuDong(id, ViecQuanLySp.XoaSpDangBan));   // việc không có vòng
+        Assert.NotNull(rig.Host.VongDangDo(id, ViecQuanLySp.Video));
+    }
+
+    [Fact]
+    public async Task XoaVongTuDong_QuaHopDongIAutoProductMan_XoaMoiVongCuaTaiKhoan()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        rig.DungSau = 2;
+        await rig.Chay(id, ViecQuanLySp.DongBo);
+        await rig.Chay(id, ViecQuanLySp.XoaNhap);
+
+        IAutoProductMan auto = rig.Host;
+        Assert.Equal(2, auto.XoaVongTuDong(id));
+        Assert.Empty(rig.DocTep());
+        Assert.Equal(0, auto.XoaVongTuDong(id));
     }
 }

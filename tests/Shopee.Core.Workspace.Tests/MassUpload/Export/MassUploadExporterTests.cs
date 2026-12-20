@@ -771,14 +771,14 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
             wb.SaveAs(path);
         }
 
-        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 3, 7, CancellationToken.None);
+        var s = await ExportSourceReader.ReadAsync(path, "Shop A", 3, 7, CancellationToken.None, allowDuplicateLinks: false);
 
         Assert.Equal([(3, 200L), (6, 100L), (7, 300L)], s.Items.Select(i => (i.ExcelRow, i.ItemId)));
         Assert.Equal(["B00200", "B00100", "B00300"], s.Items.Select(i => i.Sku));
         Assert.Equal("Sku", s.SkuColumn);   // tiêu đề đã trim (Layout)
         Assert.Equal([5], s.NoItemId.Select(n => n.ExcelRow));
         Assert.Equal(0, s.DuplicateRows);
-        var all = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None);
+        var all = await ExportSourceReader.ReadAsync(path, "Shop A", 0, 0, CancellationToken.None, allowDuplicateLinks: false);
         Assert.Equal([100L, 200, 300, 400], all.Items.Select(i => i.ItemId));
         Assert.Equal(1, all.DuplicateRows);   // dòng 6 trùng SP dòng 2
         await Assert.ThrowsAsync<InvalidOperationException>(() => ExportSourceReader.ReadAsync(path, "Shop A", 7, 3, CancellationToken.None));
@@ -836,7 +836,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
             (3, "https://shopee.vn/b-i.1.200", "B00002"),
             (4, "https://shopee.vn/c-i.1.300", "B00001"),     // trùng SKU với SP 100
             (5, "https://shopee.vn/product/1/200", "B00009"), // cùng SP 200, SKU khác → giữ dòng 3
-            (6, "https://shopee.vn/d-i.1.400", "B00004")), "SKU");
+            (6, "https://shopee.vn/d-i.1.400", "B00004")), "SKU", allowDuplicateLinks: false);
 
         Assert.Equal([(200L, "B00002"), (400L, "B00004")], s.Items.Select(i => (i.ItemId, i.Sku)));
         Assert.Equal([2, 4], s.SkuConflicts!.Select(c => c.ExcelRow));
@@ -1352,7 +1352,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         // Sổ ghi shop_id Shopee (tài khoản nào cũng được).
         await _store.RecordExportedSkusAsync("tk-thu-ba", TplShop, "cu-2", [(" N0027 ", 2)], T0.AddDays(-1));
 
-        var r = await Run(Request(Advanced, Basic) with { ShopeeShopId = TplShop, ShopKeysOfShopeeShop = ["tk-khac"], ReplaceLedgerBatches = true });
+        var r = await Run(Request(Advanced, Basic) with { ShopeeShopId = TplShop, ShopKeysOfShopeeShop = ["tk-khac"], ReplaceLedgerBatches = true, AllowDuplicateLinks = false });
 
         Assert.Empty(r.Files);
         Assert.Equal([a, b, c], r.AlreadyOnShopee!.Select(n => n.ItemId).Order());
@@ -1735,7 +1735,7 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
         }
         _realSource = true;
 
-        var r = await Run(Request(Advanced) with { WorkbookPath = path, Sheet = "Shop Một", BatchId = "lot-2" });
+        var r = await Run(Request(Advanced) with { WorkbookPath = path, Sheet = "Shop Một", BatchId = "lot-2", AllowDuplicateLinks = false });
 
         var file = Assert.Single(r.Files);
         Assert.Equal(2, r.ExportedItems);
@@ -1749,5 +1749,274 @@ public sealed class MassUploadExporterTests : IAsyncLifetime
             Assert.Equal(Column(baseFile, code).Where(x => x.Sku == SkuOf(b)), Column(file, code).Where(x => x.Sku == SkuOf(b)));
         Assert.Equal(new ExportEditReport(2, 1, 1, 2, 1), r.EditReport);
         Assert.Empty(r.EditNotes!);
+    }
+
+    // ─────────────── mẫu dùng chung (IgnoreTemplateShopId) + nguồn đọc sẵn (PreloadedSource / ReadManyAsync) ───────────────
+
+    [Fact]
+    public async Task MauDungChung_KhongBaoLechD2_KhongLuuD2VaoSo_ChongTrungTheoShopDangGan()
+    {
+        var a = AddSource(Vong2Tang);
+        var asked = new List<long>();
+        var exporter = new MassUploadExporter(_store, _worker,
+            (ids, _) => Task.FromResult<IReadOnlyList<HarvestedItemData>>(ids.Where(_hubData.ContainsKey).Select(i => _hubData[i]).ToList()),
+            (_, _, _, _, _) => Task.FromResult(new ExportSource(_rows.ToList(), [], 0, _rows.Count)),
+            () => _clock.Now, _options,
+            shopeeExisting: (shopId, _, _) =>
+            {
+                asked.Add(shopId);
+                return Task.FromResult(new SellerShopBySkuResponse(true, T0, []));
+            });
+
+        // Mẫu Advanced có ô D2 = 214522044, nhưng shop đang gắn shop_id = 999999 → mẫu chung KHÔNG báo lệch D2 và hỏi Hub đúng 999999.
+        var req = Request(Advanced) with { ShopeeShopId = 999999, IgnoreTemplateShopId = true };
+        var r = await exporter.RunAsync(req, null, CancellationToken.None);
+
+        Assert.Equal(1, r.ExportedItems);
+        Assert.Equal([999999], asked);
+        Assert.DoesNotContain(r.Notices, n => n.Contains("ô D2", StringComparison.Ordinal));
+        Assert.Null(await _store.GetLastTemplateShopIdAsync(req.ShopKey));
+    }
+
+    [Fact]
+    public async Task MauDungChung_ShopChuaGanShopId_TuyetDoiKhongLayD2LamShopIdChongTrung()
+    {
+        AddSource(Vong2Tang);
+        var asked = new List<long>();
+        var exporter = new MassUploadExporter(_store, _worker,
+            (ids, _) => Task.FromResult<IReadOnlyList<HarvestedItemData>>(ids.Where(_hubData.ContainsKey).Select(i => _hubData[i]).ToList()),
+            (_, _, _, _, _) => Task.FromResult(new ExportSource(_rows.ToList(), [], 0, _rows.Count)),
+            () => _clock.Now, _options,
+            shopeeExisting: (shopId, _, _) =>
+            {
+                asked.Add(shopId);
+                return Task.FromResult(new SellerShopBySkuResponse(true, T0, []));
+            });
+
+        // Shop chưa gắn ShopeeShopId: với mẫu chung (IgnoreTemplateShopId=true), TUYỆT ĐỐI không được rơi về D2 (214522044) của mẫu!
+        var req = Request(Advanced) with { ShopeeShopId = null, IgnoreTemplateShopId = true };
+        var ex = await Assert.ThrowsAsync<ShopeeShopNotReadyException>(() => exporter.RunAsync(req, null, CancellationToken.None));
+
+        Assert.Equal(ShopeeShopNotReadyKind.NotLinked, ex.Kind);
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public async Task NguonDocSan_PreloadedSource_KhongGoiDocFileLai()
+    {
+        AddSource(Vong2Tang);
+        var readCalls = 0;
+        var exporter = new MassUploadExporter(_store, _worker,
+            (ids, _) => Task.FromResult<IReadOnlyList<HarvestedItemData>>(ids.Where(_hubData.ContainsKey).Select(i => _hubData[i]).ToList()),
+            (_, _, _, _, _) => { readCalls++; throw new InvalidOperationException("không được gọi đọc lại đĩa"); },
+            () => _clock.Now, _options);
+
+        var preloaded = new ExportSource(_rows.ToList(), [], 0, _rows.Count);
+        var r = await exporter.RunAsync(Request(Advanced) with { PreloadedSource = preloaded }, null, CancellationToken.None);
+
+        Assert.Equal(0, readCalls);
+        Assert.Equal(1, r.ExportedItems);
+        Assert.Single(r.Files);
+    }
+
+    [Fact]
+    public async Task ReadManyAsync_DocNhieuSheetTrongMotLanMo_SheetLoiKhongLamHongSheetKhac()
+    {
+        var path = Path.Combine(_dir, "nhieu-shop.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var s1 = wb.AddWorksheet("shop9x.store");
+            s1.Cell(1, 1).Value = "link sp";
+            s1.Cell(1, 2).Value = "SKU";
+            s1.Cell(2, 1).Value = "https://shopee.vn/sp-i.11.222";
+            s1.Cell(2, 2).Value = "B10001";
+
+            var s2 = wb.AddWorksheet("Delica Store");
+            s2.Cell(1, 1).Value = "link sp";
+            s2.Cell(1, 2).Value = "SKU";
+            s2.Cell(2, 1).Value = "https://shopee.vn/sp-i.33.444";
+            s2.Cell(2, 2).Value = "B10002";
+
+            var bad = wb.AddWorksheet("ThieuSku");
+            bad.Cell(1, 1).Value = "link sp";
+            bad.Cell(1, 2).Value = "Giá";
+            bad.Cell(2, 1).Value = "https://shopee.vn/sp-i.55.666";
+            bad.Cell(2, 2).Value = 100000;
+
+            wb.SaveAs(path);
+        }
+
+        var map = await ExportSourceReader.ReadManyAsync(path, ["shop9x.store", "Delica Store", "ThieuSku", "KhongTonTai"], 0, 0, CancellationToken.None);
+
+        Assert.Equal(4, map.Count);
+        Assert.Null(map["shop9x.store"].Error);
+        Assert.Equal(222, Assert.Single(map["shop9x.store"].Source!.Items).ItemId);
+        Assert.Null(map["Delica Store"].Error);
+        Assert.Equal(444, Assert.Single(map["Delica Store"].Source!.Items).ItemId);
+        Assert.NotNull(map["ThieuSku"].Error);
+        Assert.Null(map["ThieuSku"].Source);
+        Assert.NotNull(map["KhongTonTai"].Error);
+        Assert.Null(map["KhongTonTai"].Source);
+    }
+
+    // ─────────────── Xuất dòng trùng link (mặc định bật): tự gắn chữ cái SKU + MD5 ảnh riêng từng dòng ───────────────
+
+    [Fact]
+    public void DocNguon_TrungLinkTrungSku_TuGanChuCai_BoQuaSkuDaCo_VaQuaZLenAA()
+    {
+        Assert.Equal("A", ExportSourceReader.LetterSuffix(0));
+        Assert.Equal("Z", ExportSourceReader.LetterSuffix(25));
+        Assert.Equal("AA", ExportSourceReader.LetterSuffix(26));
+        Assert.Equal("AB", ExportSourceReader.LetterSuffix(27));
+
+        var s = ExportSourceReader.FromRange(Range(
+            (2, "https://shopee.vn/a-i.1.100", "12345X"),
+            (3, "https://shopee.vn/product/1/100", "12345X"),  // trùng SKU → 12345XA đã bị dòng 5 chiếm → nhảy sang 12345XB
+            (4, "https://shopee.vn/product/1/100", "12345X"),  // trùng SKU → 12345XC
+            (5, "https://shopee.vn/b-i.1.200", "12345XA"),     // giữ nguyên SKU gốc của dòng 5
+            (6, "https://shopee.vn/product/1/100", "99999Y")), "SKU"); // cùng link nhưng SKU đã khác → giữ nguyên
+
+        Assert.Equal(0, s.DuplicateRows);
+        Assert.Empty(s.SkuConflicts!);
+        Assert.Equal([(2, 100L, "12345X", 0), (3, 100L, "12345XB", 1), (4, 100L, "12345XC", 2), (5, 200L, "12345XA", 0), (6, 100L, "99999Y", 3)],
+            s.Items.Select(i => (i.ExcelRow, i.ItemId, i.Sku, i.DuplicateIndex)));
+        Assert.Equal(2, s.SkuWarnings!.Count);
+        Assert.Contains("12345XB", s.SkuWarnings![0].Text);
+        Assert.Contains("12345XC", s.SkuWarnings![1].Text);
+    }
+
+    [Fact]
+    public async Task XuatBaDongTrungLink_RaDuBaSp_KhacSku_KhacTenGia_VaKhacUrlAnhHub()
+    {
+        var a = AddSource(Vong2Tang);
+        var listingA = ShopeeListingReader.Read(HarvestTestData.Fixture(Vong2Tang));
+        var path = Path.Combine(_dir, "ba-dong-trung.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws = wb.AddWorksheet("Shop Một");
+            string[] headers = ["link sp", "giá gốc", "giá bán", "SKU", "Tên sp đã sửa", "Mô tả sản phẩm"];
+            for (var i = 0; i < headers.Length; i++) ws.Cell(1, i + 1).Value = headers[i];
+            var rows = new[]
+            {
+                (2, "12345X", "Vòng tay bạc dòng 1 đã sửa tên chuẩn đẹp", 200000, 300000),
+                (3, "12345X", "Vòng tay bạc dòng 2 đã sửa tên khác biệt", 200000, 350000),
+                (4, "12345X", "Vòng tay bạc dòng 3 đã sửa tên riêng biệt", 200000, 400000),
+            };
+            foreach (var (rNo, sku, title, orig, sell) in rows)
+            {
+                ws.Cell(rNo, 1).Value = $"https://shopee.vn/sp-i.{listingA.ShopId}.{a}";
+                ws.Cell(rNo, 2).Value = orig;
+                ws.Cell(rNo, 3).Value = sell;
+                ws.Cell(rNo, 4).Value = sku;
+                ws.Cell(rNo, 5).Value = title;
+                ws.Cell(rNo, 6).Value = new string('m', 120) + " dòng " + rNo;
+            }
+            wb.SaveAs(path);
+        }
+        _realSource = true;
+        var batchCalls = new List<IReadOnlyList<(string ShopKey, IReadOnlyList<string> Ids)>>();
+        var exporter = new MassUploadExporter(_store, _worker,
+            (ids, _) => Task.FromResult<IReadOnlyList<HarvestedItemData>>(ids.Where(_hubData.ContainsKey).Select(i => _hubData[i]).ToList()),
+            null, () => _clock.Now, _options,
+            hubLinks: (shop, ids, _) => Task.FromResult(new HubImageLinks(
+                ids.ToDictionary(id => id, id => HubBase + Uri.EscapeDataString(shop) + "-" + id + ".jpg"), [])),
+            hubLinksBatch: (groups, _) =>
+            {
+                batchCalls.Add(groups);
+                var map = groups.ToDictionary(
+                    g => g.ShopKey,
+                    g => new HubImageLinks(g.Ids.ToDictionary(id => id, id => HubBase + Uri.EscapeDataString(g.ShopKey) + "-" + id + ".jpg"), []),
+                    StringComparer.Ordinal);
+                return Task.FromResult<IReadOnlyDictionary<string, HubImageLinks>>(map);
+            });
+
+        var r = await exporter.RunAsync(Request(Advanced) with { WorkbookPath = path, Sheet = "Shop Một" }, null, CancellationToken.None);
+
+        var file = Assert.Single(r.Files);
+        Assert.Equal(3, r.ExportedItems);
+        Assert.Equal(0, r.DuplicateRows);
+        Assert.Equal(["12345X", "12345XA", "12345XB"], Skus(file));
+        // 3 tên đã sửa riêng theo từng dòng
+        var namesBySku = Column(file, MassUploadMapper.ColName).GroupBy(x => x.Sku).ToDictionary(g => g.Key, g => g.First().Value);
+        Assert.Contains("dòng 1", namesBySku["12345X"]);
+        Assert.Contains("dòng 2", namesBySku["12345XA"]);
+        Assert.Contains("dòng 3", namesBySku["12345XB"]);
+        // 3 URL ảnh bìa khác nhau nhờ 3 scopeKey khác nhau gửi qua links-batch trong 1 lần gọi
+        Assert.Single(batchCalls);
+        Assert.Equal(["seller-1", "seller-1#12345XA", "seller-1#12345XB"], batchCalls[0].Select(g => g.ShopKey));
+        var covers = Column(file, MassUploadMapper.ColCoverImage).GroupBy(x => x.Sku).Select(g => g.First().Value).ToList();
+        Assert.Equal(3, covers.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task XuatBaDongTrungLink_DuongCdnDuPhong_BaMd5KhacNhau_XoaLuotVaThuLaiAnhLoiDuCaBa()
+    {
+        var a = AddSource(Vong2Tang);
+        var listingA = ShopeeListingReader.Read(HarvestTestData.Fixture(Vong2Tang));
+        var coverId = listingA.Images[0];
+        _rows.Clear();
+        _rows.Add(new ExportSourceRow(2, $"https://shopee.vn/a-i.1.{a}", a, "12345X", DuplicateIndex: 0));
+        _rows.Add(new ExportSourceRow(3, $"https://shopee.vn/a-i.1.{a}", a, "12345XA", DuplicateIndex: 1));
+        _rows.Add(new ExportSourceRow(4, $"https://shopee.vn/a-i.1.{a}", a, "12345XB", DuplicateIndex: 2));
+
+        // Không có _hubLinks → mọi ảnh đi đường CDN cục bộ qua UploadStore + ImagePrepWorker
+        var r = await Run(Request(Advanced));
+
+        Assert.Equal(3, r.ExportedItems);
+        var md5_1 = _store.Inspect("seller-1", coverId)!.Value.Md5;
+        var md5_2 = _store.Inspect("seller-1#12345XA", coverId)!.Value.Md5;
+        var md5_3 = _store.Inspect("seller-1#12345XB", coverId)!.Value.Md5;
+        Assert.Equal(3, new[] { md5_1, md5_2, md5_3 }.Distinct(StringComparer.Ordinal).Count());
+
+        // Dừng worker trước khi kiểm tra RetryFailedAsync để tránh worker nền lập tức kéo ảnh từ pending sang hosted
+        await _worker.StopAsync();
+        _store.MarkFailed(new ImagePrepEntry("seller-1#12345XA", coverId, ImagePrepKind.Product, 0, UploadStore.StateVerified), "lỗi thử");
+        Assert.Equal("failed", _store.Inspect("seller-1#12345XA", coverId)!.Value.State);
+        Assert.Equal(1, await _store.RetryFailedAsync("seller-1"));
+        Assert.Equal("pending", _store.Inspect("seller-1#12345XA", coverId)!.Value.State);
+
+        // Xoá ảnh tạm của lượt phải dọn sạch cả ảnh gốc shopKey lẫn các biến thể shopKey#<SKU>
+        var cleared = await _store.ClearBatchAsync("lot-1", _hub);
+        Assert.True(cleared.Complete);
+        Assert.Null(_store.Inspect("seller-1", coverId));
+        Assert.Null(_store.Inspect("seller-1#12345XA", coverId));
+        Assert.Null(_store.Inspect("seller-1#12345XB", coverId));
+    }
+
+    [Fact]
+    public async Task XuatChiaDaiDong_DongTrungLinkVanGiuSkuVaMd5Khac_KhongBiSoSkuChanNham()
+    {
+        var a = AddSource(Vong2Tang);
+        var listingA = ShopeeListingReader.Read(HarvestTestData.Fixture(Vong2Tang));
+        var path = Path.Combine(_dir, "chia-dai-trung.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws = wb.AddWorksheet("Shop Một");
+            ws.Cell(1, 1).Value = "link sp";
+            ws.Cell(1, 2).Value = "SKU";
+            ws.Cell(2, 1).Value = $"https://shopee.vn/sp-i.{listingA.ShopId}.{a}";
+            ws.Cell(2, 2).Value = "12345X";
+            ws.Cell(3, 1).Value = $"https://shopee.vn/sp-i.{listingA.ShopId}.{a}";
+            ws.Cell(3, 2).Value = "12345X";
+            wb.SaveAs(path);
+        }
+        _realSource = true;
+        ShopeeHasAt(T0);
+        HubHas();
+
+        // Lượt 1: chỉ dòng 2 → xuất 12345X (scopeKey = seller-1)
+        var r1 = await Run(Request(Advanced) with { BatchId = "lot-1", WorkbookPath = path, Sheet = "Shop Một", FromRow = 2, ToRow = 2, ShopeeShopId = TplShop });
+        Assert.Equal(["12345X"], Skus(Assert.Single(r1.Files)));
+
+        // Lượt 2: chỉ dòng 3 → tự gắn 12345XA + DuplicateIndex=1 → KHÔNG bị sổ của 12345X chặn, và ra scopeKey khác
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        ShopeeHasAt(_clock.Now);
+        var r2 = await Run(Request(Advanced) with { BatchId = "lot-2", WorkbookPath = path, Sheet = "Shop Một", FromRow = 3, ToRow = 3, ShopeeShopId = TplShop });
+        Assert.Equal(["12345XA"], Skus(Assert.Single(r2.Files)));
+        Assert.Equal(["seller-1", "seller-1#12345XA"], _hubLinkCalls.Select(c => c.Shop));
+
+        // Xuất lại dòng 3 lần nữa → giờ 12345XA đã ở trong sổ nên BỊ CHẶN
+        await Assert.ThrowsAsync<LedgerBlockedException>(() =>
+            Run(Request(Advanced) with { BatchId = "lot-3", WorkbookPath = path, Sheet = "Shop Một", FromRow = 3, ToRow = 3, ShopeeShopId = TplShop }));
     }
 }

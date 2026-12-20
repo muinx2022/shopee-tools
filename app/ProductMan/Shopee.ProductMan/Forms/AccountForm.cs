@@ -27,6 +27,9 @@ public sealed partial class AccountForm : ObservableObject
         nameof(DisplayName), nameof(ProxySummary), nameof(OwnKiotKeyMask), nameof(IsSharedProxy), nameof(IsKiotOwnProxy),
         nameof(IsStaticProxy), nameof(IsOwnRegionRandom), nameof(ResolvedProfileDir), nameof(StaticProxyPreview),
         nameof(ShopeePasswordMask), nameof(VerifyEmailPasswordMask), nameof(GoiYXoa),
+        nameof(IsBulkSelected), nameof(IsExcelExported), nameof(BulkSheetText), nameof(IsBulkSheetMissing), nameof(MatchedBulkSheet),
+        nameof(PmAccountName), nameof(HasPmAccountsInApp), nameof(AccountGroupName),
+        nameof(HubAliasText), nameof(ShopIdDisplayText),
     ];
 
     public event Action? Edited;
@@ -90,9 +93,54 @@ public sealed partial class AccountForm : ObservableObject
     /// <summary>Shop do nút "Thêm" tạo tay (<see cref="SellerAccount.ThemTay"/>): app không tự xoá, chỉ gợi ý.</summary>
     [ObservableProperty] private bool _themTay;
 
+    /// <summary>Id tài khoản đăng nhập riêng của Product Man mà shop này thuộc về; null = chưa gán tài khoản.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AccountGroupName))]
+    private long? _pmAccountId;
+
+    /// <summary>Khoá shop (<c>shop_login</c>) trong bảng <c>account_shops</c> của tài khoản Product Man.</summary>
+    [ObservableProperty] private string _pmShopLogin = "";
+
+    /// <summary>Tên hiển thị của tài khoản Product Man mà shop này thuộc về (chỉ hiển thị — không lưu, không tính là sửa form).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AccountGroupName))]
+    private string _pmAccountName = "";
+
+    /// <summary>App có ít nhất một tài khoản Product Man hay không (chỉ hiển thị — đồng nhất tên nhóm với màn Đồng bộ Shopee).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AccountGroupName))]
+    private bool _hasPmAccountsInApp;
+
+    /// <summary>Tên shop trên Shopee/Hub khi khác tên đăng nhập (vd <c>(Baby.Sneakers)</c>); chỉ hiển thị — không lưu, không tính là sửa form.</summary>
+    [ObservableProperty] private string _hubAliasText = "";
+
+    /// <summary>shop_id hiển thị gọn ở danh sách Xuất Excel (giống Đồng bộ Shopee); chỉ hiển thị.</summary>
+    [ObservableProperty] private string _shopIdDisplayText = "";
+
+    /// <summary>Tên nhóm hiển thị trên danh sách shop (Xuất Excel — đồng nhất 100% với <c>ShopListRow.GroupName</c> ở Đồng bộ Shopee).</summary>
+    public string AccountGroupName =>
+        PmAccountId is > 0 && !string.IsNullOrWhiteSpace(PmAccountName)
+            ? $"Tài khoản: {PmAccountName.Trim()}"
+            : HasPmAccountsInApp ? "Chưa gán tài khoản" : "Shop trong danh sách";
+
     /// <summary>Gợi ý xoá hiện trên dòng shop (app tự đặt khi shop không có bên app check đơn nhưng không được tự xoá); rỗng = không gợi ý.
     /// Chỉ để hiện — không lưu, không tính là sửa form.</summary>
     [ObservableProperty] private string _goiYXoa = "";
+
+    /// <summary>Tick chọn shop cho lượt xuất (chỉ trong phiên — mặc định KHÔNG tick để tránh xuất nhầm toàn bộ shop).</summary>
+    [ObservableProperty] private bool _isBulkSelected;
+
+    /// <summary>Đánh dấu shop đã xuất file Excel (lưu cục bộ ở ui-state.json — không tính là sửa form).</summary>
+    [ObservableProperty] private bool _isExcelExported;
+
+    /// <summary>Trạng thái khớp sheet với file Excel gốc dùng chung (chỉ để hiện — không lưu, không tính là sửa form).</summary>
+    [ObservableProperty] private string _bulkSheetText = "";
+
+    /// <summary>true khi ở chế độ tự khớp sheet mà shop chưa tìm thấy sheet trùng tên trong file Excel gốc dùng chung.</summary>
+    [ObservableProperty] private bool _isBulkSheetMissing;
+
+    /// <summary>Tên sheet thực tế được khớp cho shop ở chế độ "Tự khớp sheet theo tên shop" (chỉ hiển thị — không tính là sửa form).</summary>
+    [ObservableProperty] private string _matchedBulkSheet = "";
 
     /// <summary>(GĐ8) File Excel nguồn (link SP, như app Harvest đọc).</summary>
     [ObservableProperty] private string _workbookPath = "";

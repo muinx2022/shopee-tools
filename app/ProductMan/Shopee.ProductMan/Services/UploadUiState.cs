@@ -11,6 +11,8 @@ public sealed class UploadUiState(string? path)
     private string? _screen;
     private readonly HashSet<long> _deletedOrdersShopIds = [];
     private readonly HashSet<long> _autoLinkedSellerShopIds = [];
+    private readonly HashSet<string> _exportedExcelShopIds = new(StringComparer.OrdinalIgnoreCase);
+    private string? _autoUploadCategory;
     private bool _loaded;
     private int? _pageSize;
 
@@ -37,6 +39,11 @@ public sealed class UploadUiState(string? path)
             if (doc.RootElement.TryGetProperty("autoLinkedSellerShopIds", out var al) && al.ValueKind == JsonValueKind.Array)
                 foreach (var e in al.EnumerateArray())
                     if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var sid)) _autoLinkedSellerShopIds.Add(sid);
+            if (doc.RootElement.TryGetProperty("exportedExcelShopIds", out var ex) && ex.ValueKind == JsonValueKind.Array)
+                foreach (var e in ex.EnumerateArray())
+                    if (e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } id) _exportedExcelShopIds.Add(id);
+            if (doc.RootElement.TryGetProperty("autoUploadCategory", out var cat) && cat.ValueKind == JsonValueKind.String)
+                _autoUploadCategory = cat.GetString();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* coi như trống */ }
     }
@@ -122,13 +129,75 @@ public sealed class UploadUiState(string? path)
         }
     }
 
+    /// <summary>Danh sách Id shop (<c>AccountForm.Id</c>) đã đánh dấu xuất file Excel.</summary>
+    public IReadOnlyCollection<string> LoadExportedExcelShopIds()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return [.. _exportedExcelShopIds];
+        }
+    }
+
+    public void SetExportedExcelShopId(string shopId, bool exported)
+    {
+        if (string.IsNullOrWhiteSpace(shopId)) return;
+        lock (_lock)
+        {
+            EnsureLoaded();
+            var changed = exported ? _exportedExcelShopIds.Add(shopId) : _exportedExcelShopIds.Remove(shopId);
+            if (changed) Write();
+        }
+    }
+
+    public void ClearExportedExcelShopIds()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (_exportedExcelShopIds.Count == 0) return;
+            _exportedExcelShopIds.Clear();
+            Write();
+        }
+    }
+
+    /// <summary>Danh mục cấp 1 gần nhất đã chọn trong form Auto Upload; null = chưa lưu.</summary>
+    public string? LoadAutoUploadCategory()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return _autoUploadCategory;
+        }
+    }
+
+    public void SaveAutoUploadCategory(string? category)
+    {
+        var next = string.IsNullOrWhiteSpace(category) ? null : category.Trim();
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (string.Equals(_autoUploadCategory, next, StringComparison.Ordinal)) return;
+            _autoUploadCategory = next;
+            Write();
+        }
+    }
+
     private void Write()
     {
         if (path is null) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(new { screen = _screen, pageSize = _pageSize, deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray(), autoLinkedSellerShopIds = _autoLinkedSellerShopIds.Order().ToArray() }));
+            File.WriteAllText(path, JsonSerializer.Serialize(new
+            {
+                screen = _screen,
+                pageSize = _pageSize,
+                deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray(),
+                autoLinkedSellerShopIds = _autoLinkedSellerShopIds.Order().ToArray(),
+                exportedExcelShopIds = _exportedExcelShopIds.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
+                autoUploadCategory = _autoUploadCategory,
+            }));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* không lưu được thì lần sau mở màn mặc định */ }
     }

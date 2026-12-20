@@ -35,7 +35,8 @@ public sealed record MassUploadProduct(
     IReadOnlyList<string> Warnings,
     IReadOnlyList<string> NeedsFixReasons,
     IReadOnlyList<MissingAttributeValue> MissingAttributeValues,
-    IReadOnlyList<string>? Notes = null) : MassUploadMapResult(ItemId)
+    IReadOnlyList<string>? Notes = null,
+    string? ParentSku = null) : MassUploadMapResult(ItemId)
 {
     public bool NeedsFix => NeedsFixReasons.Count > 0;
 }

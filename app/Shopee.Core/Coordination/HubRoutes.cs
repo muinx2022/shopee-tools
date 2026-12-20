@@ -80,6 +80,10 @@ public static partial class HubRoutes
     /// <see cref="PublicSourceImage"/> (đã ký) cho từng ảnh gốc theo shop. Không ghi gì. Client:
     /// <c>HubClient.GetSourceImageLinksAsync</c> (workspace).</summary>
     public const string SourceImagesLinks = "/api/source-images/links";
+    /// <summary>POST <see cref="SourceImageLinksBatchRequest"/> → <see cref="SourceImageLinksBatchResponse"/>: gom nhiều
+    /// nhóm <c>(shopKey, ids)</c> trong một lần gọi (dùng khi 1 shop có nhiều dòng trùng link / nhiều biến thể MD5 theo SKU).
+    /// Client: <c>HubClient.GetSourceImageLinksBatchAsync</c> (tự rơi về <see cref="SourceImagesLinks"/> nếu Hub cũ trả 404).</summary>
+    public const string SourceImagesLinksBatch = "/api/source-images/links-batch";
     /// <summary>GET → <see cref="SourceImageStatsResponse"/>: dung lượng ổ đĩa Hub, kho gốc, kho ảnh tạm. Client:
     /// <c>HubClient.GetSourceImageStatsAsync</c> (workspace).</summary>
     public const string SourceImagesStats = "/api/source-images/stats";

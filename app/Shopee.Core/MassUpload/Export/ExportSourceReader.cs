@@ -4,9 +4,10 @@ using Shopee.Core.Harvest;
 namespace Shopee.Core.MassUpload.Export;
 
 /// <summary>Một dòng nguồn có link SP tách được itemId. <see cref="ExcelRow"/> = số dòng Excel thật (như user thấy). <see cref="Sku"/> =
-/// SKU sản phẩm của dòng (cột "SKU" của file nguồn, dạng <c>B#####</c>) — GĐ10: khoá nối SP giữa file nguồn, file xuất (cột SKU sản phẩm)
-/// và SP trên shop Shopee (chống trùng theo (shop, SKU)). Cùng một SP thì SKU giống nhau ở mọi shop.</summary>
-public sealed record ExportSourceRow(int ExcelRow, string Link, long ItemId, string Sku, ExportRowEdit? Edit = null);
+/// SKU sản phẩm của dòng (cột "SKU" của file nguồn, dạng <c>B#####</c> hoặc 5 số + 1 chữ; nếu trùng sẽ tự gắn thêm chữ cái) — GĐ10: khoá nối SP giữa file nguồn, file xuất (cột SKU sản phẩm)
+/// và SP trên shop Shopee (chống trùng theo (shop, SKU)). <see cref="DuplicateIndex"/> = thứ tự xuất hiện của <see cref="ItemId"/>
+/// trong sheet (0 = dòng đầu, 1 = dòng trùng thứ nhất, 2 = dòng trùng thứ hai…) để đổi MD5 ảnh riêng cho từng dòng.</summary>
+public sealed record ExportSourceRow(int ExcelRow, string Link, long ItemId, string Sku, ExportRowEdit? Edit = null, int DuplicateIndex = 0);
 
 /// <summary>Một dòng nguồn có link mà không tách được itemId (link shop, link rút gọn chưa mở…), hoặc bị loại vì SKU.</summary>
 public sealed record ExportSourceLink(int ExcelRow, string Link);
@@ -23,6 +24,9 @@ public sealed record ExportSource(IReadOnlyList<ExportSourceRow> Items, IReadOnl
     int RowsInRange, IReadOnlyList<ExportSourceSkuNote>? MissingSku = null, IReadOnlyList<ExportSourceSkuNote>? SkuConflicts = null,
     IReadOnlyList<ExportSourceSkuNote>? SkuWarnings = null, string? SkuColumn = null, ExportEditSheet? Edit = null);
 
+/// <summary>Kết quả đọc một sheet trong <see cref="ExportSourceReader.ReadManyAsync"/>: thành công thì có <see cref="Source"/>, lỗi thì có <see cref="Error"/>.</summary>
+public sealed record ExportSourceReadResult(ExportSource? Source, string? Error);
+
 /// <summary>
 /// Đọc nguồn của lượt xuất (plan GĐ8 mục 2) theo ĐÚNG luật của app Harvest: <see cref="HarvestWorkbookReader"/> (cột link tự dò, tiêu đề
 /// tự nhận, chia sẻ đọc-ghi với Excel đang mở, chờ khoá của app Update) → <see cref="HarvestRowRange.Restrict"/> (dải "Từ dòng / Đến dòng"
@@ -37,8 +41,10 @@ public static class ExportSourceReader
 
     /// <param name="readEdits">false = bỏ qua các cột "dữ liệu đã sửa" (GĐ8d): không dò cột, không phát hiện cột trùng, <see cref="ExportSource.Edit"/> = null. Dành cho
     /// chỗ chỉ cần link + SKU (màn đồng bộ Shopee) — sheet trùng cột sửa không được làm hỏng đường đó. Luồng xuất để mặc định true.</param>
+    /// <param name="allowDuplicateLinks">true (mặc định) = giữ mọi dòng trùng link (cùng itemId); nếu trùng SKU thì tự gắn thêm 1 chữ cái
+    /// (A, B, …, Z, AA…), tính tất định trên toàn sheet trước khi cắt dải dòng. false = hành vi cũ (khử trùng theo itemId, giữ dòng đầu).</param>
     public static async Task<ExportSource> ReadAsync(string workbookPath, string sheet, int fromRow, int toRow, CancellationToken ct,
-        bool readEdits = true)
+        bool readEdits = true, bool allowDuplicateLinks = true)
     {
         if (string.IsNullOrWhiteSpace(workbookPath)) throw new InvalidOperationException("Chưa chọn file Excel nguồn.");
         if (!File.Exists(workbookPath)) throw new InvalidOperationException($"Không thấy file Excel nguồn: {workbookPath}");
@@ -47,30 +53,84 @@ public static class ExportSourceReader
             throw new InvalidOperationException($"Dải dòng sai: đến dòng {toRow} < từ dòng {fromRow}.");
         // Cùng một bản byte cho cả dải link lẫn tiêu đề cột (đọc chia sẻ + chờ khoá Update như ReadSheetAsync của Harvest).
         var bytes = await HarvestWorkbookReader.ReadAllSharedAsync(workbookPath, ct).ConfigureAwait(false);
-        var (range, skuKey, editCols, hasHeader) = await Task.Run(() =>
+        return await Task.Run(() =>
         {
             using var wb = new XLWorkbook(new MemoryStream(bytes, writable: false));
-            var name = sheet.Trim();
-            var r = HarvestWorkbookReader.ReadSheet(wb, name);
-            var ws = wb.TryGetWorksheet(name, out var w) ? w : throw new InvalidOperationException($"Không tìm thấy sheet \"{name}\".");
-            var layout = HarvestWorkbookReader.Layout(ws);
-            var hasHeader = layout.FirstDataRow > 1;
-            var key = FindSkuColumn(layout.Headers, hasHeader);
-            // Có dòng tiêu đề mà không có cột "SKU": KHÔNG đoán cột D (có thể là cột giá…) — dừng, báo các cột đang có.
-            if (key is null && hasHeader)
-                throw new InvalidOperationException(
-                    $"Sheet \"{name}\" có dòng tiêu đề nhưng không có cột \"SKU\" — các cột: " +
-                    string.Join(", ", layout.Headers.Skip(1).Select(h => $"\"{h}\"")) + ". Thêm cột tiêu đề \"SKU\" rồi xuất lại.");
-            if (!readEdits) return (r, key, (ExportEditColumns?)null, hasHeader);
+            return ReadWorksheet(wb, sheet.Trim(), fromRow, toRow, readEdits, allowDuplicateLinks);
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Đọc NHIỀU sheet từ CÙNG một file Excel (mở workbook MỘT lần duy nhất để tránh đọc lại file lớn cho từng shop).
+    /// Lỗi mở file / sai dải dòng → ném như <see cref="ReadAsync"/>; lỗi riêng từng sheet (không thấy sheet, thiếu cột SKU…) trả <see cref="ExportSourceReadResult.Error"/> cho đúng sheet đó.</summary>
+    public static async Task<IReadOnlyDictionary<string, ExportSourceReadResult>> ReadManyAsync(
+        string workbookPath, IEnumerable<string> sheets, int fromRow, int toRow, CancellationToken ct, bool readEdits = true,
+        bool allowDuplicateLinks = true)
+    {
+        if (string.IsNullOrWhiteSpace(workbookPath)) throw new InvalidOperationException("Chưa chọn file Excel nguồn.");
+        if (!File.Exists(workbookPath)) throw new InvalidOperationException($"Không thấy file Excel nguồn: {workbookPath}");
+        if (!HarvestRowRange.IsValid(HarvestRowRange.ClampFrom(fromRow, 1), HarvestRowRange.ClampTo(toRow)))
+            throw new InvalidOperationException($"Dải dòng sai: đến dòng {toRow} < từ dòng {fromRow}.");
+        var names = sheets.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var results = new Dictionary<string, ExportSourceReadResult>(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0) return results;
+        var bytes = await HarvestWorkbookReader.ReadAllSharedAsync(workbookPath, ct).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            using var wb = new XLWorkbook(new MemoryStream(bytes, writable: false));
+            foreach (var name in names)
+            {
+                ct.ThrowIfCancellationRequested();
+                try { results[name] = new ExportSourceReadResult(ReadWorksheet(wb, name, fromRow, toRow, readEdits, allowDuplicateLinks), null); }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    results[name] = new ExportSourceReadResult(null, ex.Message);
+                }
+            }
+            return (IReadOnlyDictionary<string, ExportSourceReadResult>)results;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static ExportSource ReadWorksheet(XLWorkbook wb, string name, int fromRow, int toRow, bool readEdits, bool allowDuplicateLinks)
+    {
+        var r = HarvestWorkbookReader.ReadSheet(wb, name);
+        var ws = wb.TryGetWorksheet(name, out var w) ? w : throw new InvalidOperationException($"Không tìm thấy sheet \"{name}\".");
+        var layout = HarvestWorkbookReader.Layout(ws);
+        var hasHeader = layout.FirstDataRow > 1;
+        var key = FindSkuColumn(layout.Headers, hasHeader);
+        // Có dòng tiêu đề mà không có cột "SKU": KHÔNG đoán cột D (có thể là cột giá…) — dừng, báo các cột đang có.
+        if (key is null && hasHeader)
+            throw new InvalidOperationException(
+                $"Sheet \"{name}\" có dòng tiêu đề nhưng không có cột \"SKU\" — các cột: " +
+                string.Join(", ", layout.Headers.Skip(1).Select(h => $"\"{h}\"")) + ". Thêm cột tiêu đề \"SKU\" rồi xuất lại.");
+        ExportEditColumns? edit = null;
+        if (readEdits)
+        {
             // Tiêu đề THÔ của dòng 1 (Layout đổi tiêu đề trùng thành chữ cột → sẽ che mất hai cột cùng khớp một loại).
             var raw = new string?[layout.Headers.Length];
             if (hasHeader)
                 for (var c = 1; c < raw.Length; c++) raw[c] = ws.Cell(1, c).GetString().Trim();
-            var edit = ExportEdits.Find(raw, hasHeader, name);
+            edit = ExportEdits.Find(raw, hasHeader, name);
             UseExcelNumbers(ws, layout.Headers, r, edit);
-            return (r, key, (ExportEditColumns?)edit, hasHeader);
-        }, ct).ConfigureAwait(false);
-        return FromRange(HarvestRowRange.Restrict(range, fromRow, toRow), skuKey, editCols, hasHeader);
+        }
+        var restricted = HarvestRowRange.Restrict(r, fromRow, toRow);
+        if (!allowDuplicateLinks || (restricted.DenseStart == r.DenseStart && restricted.DenseEnd == r.DenseEnd))
+            return FromRange(restricted, key, edit, hasHeader, allowDuplicateLinks);
+
+        // Khi giữ dòng trùng link + cắt dải dòng (vd xuất dòng 1..250 rồi 251..494): tính hậu tố SKU và DuplicateIndex trên
+        // TOÀN BỘ sheet trước rồi mới lọc theo dải dòng, để SKU và MD5 ảnh của dòng 300 luôn nhất quán bất kể xuất gộp hay chia dải.
+        var full = FromRange(r, key, edit, hasHeader, allowDuplicateLinks: true);
+        var allowedRows = new HashSet<int>((restricted.Links?.Items ?? []).Select(l => ExcelRowOf(restricted, l)));
+        return new ExportSource(
+            full.Items.Where(x => allowedRows.Contains(x.ExcelRow)).ToList(),
+            full.NoItemId.Where(x => allowedRows.Contains(x.ExcelRow)).ToList(),
+            0,
+            Math.Max(0, restricted.DenseEnd - restricted.DenseStart + 1),
+            full.MissingSku?.Where(x => allowedRows.Contains(x.ExcelRow)).ToList(),
+            full.SkuConflicts?.Where(x => allowedRows.Contains(x.ExcelRow)).ToList(),
+            full.SkuWarnings?.Where(x => allowedRows.Contains(x.ExcelRow)).ToList(),
+            full.SkuColumn,
+            full.Edit);
     }
 
     /// <summary>Ô giá là SỐ Excel (kể cả công thức ra số): thay chữ trong <c>Values</c> bằng số nguyên chuẩn, để chữ "1.500" (một nghìn năm
@@ -106,15 +166,66 @@ public static class ExportSourceReader
     }
 
     /// <summary>Dải đã thu gọn → nguồn (hàm thuần). <paramref name="skuKey"/> = khoá cột SKU (<see cref="FindSkuColumn"/>); null = mọi dòng
-    /// thiếu SKU. Luật SKU (GĐ10): thiếu SKU → không xuất; cùng itemId khác SKU → giữ dòng đầu + cảnh báo; cùng SKU mà khác itemId → không
-    /// xuất MỌI dòng của SKU đó (không đoán dòng nào đúng). GĐ8d: <paramref name="edit"/> khác null → mỗi SP giữ lại mang
-    /// <see cref="ExportSourceRow.Edit"/> của DÒNG ĐẦU của SP; <paramref name="hasHeaderRow"/> chỉ để báo thiếu cột.</summary>
-    public static ExportSource FromRange(HarvestWorkbookRange range, string? skuKey, ExportEditColumns? edit = null, bool hasHeaderRow = true)
+    /// thiếu SKU. Khi <paramref name="allowDuplicateLinks"/> = true (mặc định): giữ MỌI dòng trùng link (cùng itemId), gắn
+    /// <see cref="ExportSourceRow.DuplicateIndex"/> tăng dần (0, 1, 2…); nếu SKU bị trùng với dòng trước thì tự gắn thêm 1 chữ cái in hoa
+    /// (<c>A</c>..<c>Z</c>, <c>AA</c>…), bỏ qua mọi SKU đã có sẵn trong dải, và ghi chú vào <see cref="ExportSource.SkuWarnings"/>.
+    /// Khi <paramref name="allowDuplicateLinks"/> = false: giữ hành vi cũ (khử trùng theo itemId, giữ dòng đầu; cùng SKU khác SP → không xuất).</summary>
+    public static ExportSource FromRange(HarvestWorkbookRange range, string? skuKey, ExportEditColumns? edit = null,
+        bool hasHeaderRow = true, bool allowDuplicateLinks = true)
     {
         var kept = new List<ExportSourceRow>();
         var noId = new List<ExportSourceLink>();
         var missingSku = new List<ExportSourceSkuNote>();
         var warnings = new List<ExportSourceSkuNote>();
+        var rowsInRange = Math.Max(0, range.DenseEnd - range.DenseStart + 1);
+        var editSheet = edit is null
+            ? null
+            : new ExportEditSheet(hasHeaderRow, edit.Name is not null, edit.Description is not null, edit.Sell is not null,
+                edit.Original is not null);
+
+        if (allowDuplicateLinks)
+        {
+            var rawItems = range.Links?.Items ?? [];
+            // Đặt chỗ toàn bộ SKU thô đang có trong dải để hậu tố tự sinh không bao giờ đè lên SKU nguyên bản của dòng đứng sau.
+            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (skuKey is not null)
+                foreach (var l in rawItems)
+                    if (l.Values.TryGetValue(skuKey, out var rv) && !string.IsNullOrWhiteSpace(rv))
+                        reserved.Add(rv.Trim());
+            var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var itemCounts = new Dictionary<long, int>();
+
+            foreach (var link in rawItems)
+            {
+                var excelRow = ExcelRowOf(range, link);
+                if (HarvestSource.ItemIdOfKey(HarvestItemKey.FromLink(link.Link)) is not long id)
+                {
+                    noId.Add(new ExportSourceLink(excelRow, link.Link));
+                    continue;
+                }
+                var rawSku = skuKey is not null && link.Values.TryGetValue(skuKey, out var v) ? v.Trim() : "";
+                if (rawSku.Length == 0)
+                {
+                    missingSku.Add(new ExportSourceSkuNote(excelRow, link.Link, id, "", $"thiếu SKU — dòng {excelRow}"));
+                    continue;
+                }
+                itemCounts.TryGetValue(id, out var dupIndex);
+                itemCounts[id] = dupIndex + 1;
+
+                string sku;
+                if (assigned.Add(rawSku)) sku = rawSku;
+                else
+                {
+                    sku = NextUniqueSku(rawSku, reserved, assigned);
+                    warnings.Add(new ExportSourceSkuNote(excelRow, link.Link, id, sku,
+                        $"trùng SKU {rawSku} → tự gắn thành {sku}"));
+                }
+                kept.Add(new ExportSourceRow(excelRow, link.Link, id, sku,
+                    edit is null ? null : ExportEdits.BuildRowEdit(link.Values, edit), dupIndex));
+            }
+            return new ExportSource(kept, noId, 0, rowsInRange, missingSku, [], warnings, skuKey, editSheet);
+        }
+
         var firstSku = new Dictionary<long, string>();
         var duplicates = 0;
         foreach (var link in range.Links?.Items ?? [])
@@ -152,9 +263,34 @@ public static class ExportSourceReader
                 conflicts.Add(new ExportSourceSkuNote(r.ExcelRow, r.Link, r.ItemId, sku,
                     $"SKU {sku} trùng ở dòng {string.Join(", ", group.Select(x => x.ExcelRow))} (SP khác nhau) — không xuất"));
         var items = kept.Where(r => !bad.ContainsKey(r.Sku)).ToList();
-        return new ExportSource(items, noId, duplicates, Math.Max(0, range.DenseEnd - range.DenseStart + 1), missingSku,
-            conflicts.OrderBy(c => c.ExcelRow).ToList(), warnings, skuKey,
-            edit is null ? null : new ExportEditSheet(hasHeaderRow, edit.Name is not null, edit.Description is not null, edit.Sell is not null,
-                edit.Original is not null));
+        return new ExportSource(items, noId, duplicates, rowsInRange, missingSku,
+            conflicts.OrderBy(c => c.ExcelRow).ToList(), warnings, skuKey, editSheet);
+    }
+
+    /// <summary>Sinh SKU mới bằng cách gắn hậu tố chữ cái in hoa (<c>A</c>..<c>Z</c>, <c>AA</c>, <c>AB</c>…) sau <paramref name="baseSku"/>
+    /// sao cho không đụng tập <paramref name="reserved"/> (SKU nguyên bản của sheet) lẫn <paramref name="assigned"/> (đã cấp), đồng thời
+    /// ghi luôn vào <paramref name="assigned"/>.</summary>
+    internal static string NextUniqueSku(string baseSku, IReadOnlySet<string> reserved, HashSet<string> assigned)
+    {
+        for (var n = 0; ; n++)
+        {
+            var candidate = baseSku + LetterSuffix(n);
+            if (!reserved.Contains(candidate) && assigned.Add(candidate))
+                return candidate;
+        }
+    }
+
+    /// <summary>0 → "A", 1 → "B", …, 25 → "Z", 26 → "AA", 27 → "AB"…</summary>
+    internal static string LetterSuffix(int index)
+    {
+        var chars = new List<char>(4);
+        var n = index;
+        while (n >= 0)
+        {
+            chars.Add((char)('A' + (n % 26)));
+            n = n / 26 - 1;
+        }
+        chars.Reverse();
+        return new string(chars.ToArray());
     }
 }

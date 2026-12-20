@@ -131,12 +131,9 @@ public class AppGeneralSettingsTests
     /// thiếu chương trình. Ràng buộc đó phải có một chỗ nói ra bằng số, và đây là chỗ đó.</para>
     /// </summary>
     [Fact]
-    public void MacDinhChuKy_La120_VaDuChoMotGoiFlash()
+    public void MacDinhChuKy_La120_VaNamTrongKhoangNormalize()
     {
         Assert.Equal(120, AppGeneralSettings.DefaultOrderIntervalMinutes);
-        Assert.True(AppGeneralSettings.DefaultOrderIntervalMinutes >= KmLichTuDong.PhutKheToiThieuChoGoi,
-            "chu kỳ check đơn mặc định NGẮN hơn khe tối thiểu của một gói flash ⇒ vòng flash sẽ không bao giờ "
-            + "mở gói trên một máy mới, và không dòng log nào nói vì sao");
 
         // Vẫn nằm trong khoảng kẹp — mặc định mà bị Normalize kéo đi là hai con số khác nhau ở hai chỗ.
         Assert.Equal(AppGeneralSettings.DefaultOrderIntervalMinutes,

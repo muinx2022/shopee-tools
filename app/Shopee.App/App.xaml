@@ -4,7 +4,8 @@
              xmlns:settings="clr-namespace:Shopee.Suite.Modules.Settings"
              xmlns:conv="clr-namespace:Shopee.Suite.Infrastructure"
              xmlns:orders="clr-namespace:XuLyDonShopee.App.ViewModels;assembly=XuLyDonShopee.App"
-             xmlns:ordersViews="clr-namespace:XuLyDonShopee.App.Views;assembly=XuLyDonShopee.App">
+             xmlns:ordersViews="clr-namespace:XuLyDonShopee.App.Views;assembly=XuLyDonShopee.App"
+             xmlns:marketing="clr-namespace:Shopee.Marketing;assembly=Shopee.Marketing">
     <!-- KHÔNG đặt StartupUri: MainWindow dựng tay trong App.OnStartup để gán DataContext = ShellViewModel.
          Entry point thật là Program.Main (csproj: StartupObject) — Velopack phải chạy trước app WPF. -->
 
@@ -35,6 +36,9 @@
                  trong subtree đó, không đổ vào Application này). -->
             <DataTemplate DataType="{x:Type orders:MainViewModel}">
                 <ordersViews:MainView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type marketing:MarketingViewModel}">
+                <marketing:MarketingView />
             </DataTemplate>
         </ResourceDictionary>
     </Application.Resources>

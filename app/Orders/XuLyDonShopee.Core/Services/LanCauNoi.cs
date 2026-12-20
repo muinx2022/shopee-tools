@@ -29,4 +29,31 @@ public sealed record LanCauNoi(string Ten, int Cong, string GocTamExt, string Ti
     /// <summary>Làn cửa sổ xem — cổng cố định 47822, tên tạm KHÔNG chứa <c>shopee-orders</c>.</summary>
     public static readonly LanCauNoi Xem = new("xem", 47822,
         "od-ho-so-xem-ext", "ext-", "od-ho-so-xem-sync", "od-ho-so-xem");
+
+    /// <summary>Làn Marketing (KM / Combo / Flash Sale) — cổng cố định 47823, tên tạm KHÔNG chứa <c>shopee-orders</c> hay <c>od-ho-so-xem</c>.</summary>
+    public static readonly LanCauNoi Marketing = new("marketing", 47823,
+        "od-ho-so-mkt-ext", "mkt-", "od-ho-so-mkt-sync", "od-ho-so-mkt");
+
+    /// <summary>Tiền tố tên làn worker của lượt tự động nhiều tiến trình (<c>xem-viec-1</c>…).</summary>
+    public const string TienToTenWorker = "xem-viec-";
+
+    /// <summary>
+    /// Làn worker slot <paramref name="slot"/> (từ 1): cổng <c>47830 + slot</c> (slot 1 → 47831),
+    /// gốc tạm riêng vì <c>PrepareFreshExtensionCopy</c> xoá hết thư mục con của gốc tạm lúc mở.
+    /// Dấu giết riêng — không dùng dấu chung <c>od-ho-so-xem</c> (sẽ giết anh em).
+    /// </summary>
+    public static LanCauNoi XemWorker(int slot)
+    {
+        if (slot < 1) throw new ArgumentOutOfRangeException(nameof(slot));
+        var s = slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Gốc tạm / dấu giết KHÔNG chứa "od-ho-so-xem": bộ lọc giết làn Xem so CHỨA CHUỖI, thư mục tạm worker
+        // mà chứa dấu đó thì mở lại hồ sơ xem sẽ giết Brave worker.
+        return new LanCauNoi(TienToTenWorker + s, 47830 + slot,
+            "od-xv-w" + s + "-ext", "xw" + s + "-", "od-xv-w" + s + "-sync", "od-xv-w" + s);
+    }
+
+    /// <summary>Cửa sổ xem chính hoặc làn worker — được ghi <c>appDriveKey</c> / <c>deleteCheck</c> / cờ xoá. Làn Chính và Marketing thì không.</summary>
+    public static bool LaCuaSoXem(LanCauNoi? lan)
+        => lan is not null && (ReferenceEquals(lan, Xem) || lan.Ten.StartsWith(TienToTenWorker, StringComparison.Ordinal)
+            || lan.Equals(Xem));
 }

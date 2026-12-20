@@ -513,6 +513,36 @@ public sealed partial class OrdersBridgeSession : IDisposable
 
     /// <summary>Làn cầu nối của phiên: cổng WS, thư mục tạm, dấu giết. Mặc định <see cref="LanCauNoi.Chinh"/> (check đơn) — chỉ cửa sổ xem truyền <see cref="LanCauNoi.Xem"/>.</summary>
     private readonly LanCauNoi _lan;
+
+    /// <summary>Làn cầu nối của phiên (Xem / worker / Chính). Test đếm cổng và hồ sơ.</summary>
+    internal LanCauNoi Lan => _lan;
+
+    /// <summary>
+    /// Phiên còn dùng được: kênh WebSocket đã mở thì xét <see cref="OrdersBridgeChannel.DaNoi"/> (Brave fork PID
+    /// nên <c>Process.HasExited</c> không tin được). Kênh chưa mở (thân giả / chưa phóng) thì handle chưa báo thoát.
+    /// </summary>
+    public bool KenhConSong
+    {
+        get
+        {
+            if (_channel.Started) return _channel.DaNoi;
+            try { return Process is null || !Process.HasExited; }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
+    /// Chờ kênh nối lại tới hạn <see cref="OrdersBridgeChannel.ChoNoiLai"/> (90s, như <c>SendAsync</c>) trước khi kết luận chết.
+    /// Service worker MV3 có thể bị giết rồi tự nối lại sau 30–60s.
+    /// </summary>
+    public async Task<bool> ChoKenhSongLaiAsync(CancellationToken ct = default)
+    {
+        if (KenhConSong) return true;
+        if (!_channel.Started) return KenhConSong;
+        try { return await _channel.ChoNoiLaiAsync(ct: ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { throw; }
+        catch { return false; }
+    }
     private readonly Action<string>? _log;
     private readonly string _province;
     // Tab "Shops": callback do App rót (Core không ref App/DB) — CHỈ THÊM lời gọi, không đổi luồng. Null-safe.
@@ -534,6 +564,13 @@ public sealed partial class OrdersBridgeSession : IDisposable
     private bool _napProductMan;
     // Khoá điều khiển "Quản lý SP" ghi vào app-config.json của bản chép Product Man (CHỈ làn Xem — xem OrdersBridgeLauncher.ChuanBiExtension). Đặt bởi ChayQuanLySpMoiShopAsync; null = không cấp.
     private string? _appDriveKey;
+    /// <summary>Danh sách SP được giao cho từng shop (khoá <see cref="KhoaShop"/> → <c>kind:productId</c>). Null = gắn như cũ, không lọc.</summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<string>>? _itemIdsTheoShop;
+    /// <summary>Bộ đếm 429 của worker: mỗi lần gọi chỉ một shop, nên giữ qua các lần gọi trên cùng phiên.</summary>
+    private int _so429LienTiepWorker;
+    private int _soLanCho429Worker;
+    private readonly List<string> _ten429LienTiepWorker = new();
+    private bool LaLanWorker => _lan.Ten.StartsWith(LanCauNoi.TienToTenWorker, StringComparison.Ordinal);
     // Cờ XOÁ bản nháp ghi vào app-config.json CÙNG khoá điều khiển: CHỈ khi phiên này chạy việc Xoá bản nháp (ChayQuanLySpMoiShopAsync đặt). Mọi phiên khác = false ⇒ extension từ chối deleteDraftsStart.
     private bool _choPhepXoaNhap;
     // Cờ XOÁ SP ĐANG BÁN (tự xoá theo yêu cầu) — cờ RIÊNG, CHỈ khi phiên này chạy việc XoaSpDangBan. Mọi phiên khác = false ⇒ extension từ chối deleteLiveStart.
@@ -680,6 +717,11 @@ public sealed partial class OrdersBridgeSession : IDisposable
         _launcherChoTest = launcher;
         _nghiChoTest = nghi;
     }
+
+    /// <summary>True khi lần đọc danh sách shop gần nhất (<c>readShopList</c>) quét trọn mọi trang của picker;
+    /// <c>false</c> khi extension báo danh sách bị thiếu (lật trang trượt, không về được trang 1, chạm trần trang)
+    /// — caller dùng để quyết định có được xoá shop không còn trong tài khoản hay không.</summary>
+    public bool DanhSachShopDayDu => _channel.ShopListComplete;
 
     private void L(string m) => _log?.Invoke(m);
 
@@ -2645,6 +2687,14 @@ public sealed partial class OrdersBridgeSession : IDisposable
             return null; // caller kiểm CaptchaSeen
         }
 
+        // Worker nhiều tiến trình kế thừa cookie từ hồ sơ xem đã đăng nhập. Không hỏi user đăng nhập N lần:
+        // cookie hỏng thì worker này lỗi, host giao lại việc.
+        if (_lan.Ten.StartsWith(LanCauNoi.TienToTenWorker, StringComparison.Ordinal))
+        {
+            DongTrinhDuyetSach();
+            return lanDau.LyDo ?? "Worker chưa vào được trang chọn shop — cookie hồ sơ không dùng được.";
+        }
+
         // 2) Bản sạch không vào được → ĐÓNG hẳn nó rồi mới đăng nhập bằng trình duyệt điều khiển. Phải dùng
         //    DongTrinhDuyetSach (kill handle RỒI quét theo hồ sơ): Brave fork tiến trình browser thật sang PID
         //    khác nên kill-theo-handle một mình trượt, để lại cửa sổ mồ côi GIỮ HỒ SƠ → Playwright chết ngay ở
@@ -3410,7 +3460,19 @@ public sealed partial class OrdersBridgeSession : IDisposable
         }
         catch { /* bỏ qua */ }
 
-        try { BrowserProfileGuard.FreeProfile(_userDataDir, alsoMatchBridgeExtension: false, _log); }
+        // Handle launcher đã exit (Brave fork PID) thì Kill ở trên bị bỏ qua — quét theo hồ sơ của chính phiên.
+        GiaiPhongHoSoXem(_userDataDir, _log);
+    }
+
+    /// <summary>
+    /// Giải phóng đúng một hồ sơ xem khi phiên đã thả (cửa sổ để lại) nhưng Brave thật vẫn sống: handle launcher
+    /// đã <c>HasExited</c> nên Kill trượt. Gọi <see cref="BrowserProfileGuard.FreeProfile(string, bool, Action{string}?)"/>
+    /// với <c>alsoMatchBridgeExtension: false</c> — CHỈ <c>--user-data-dir</c> này, không match <c>shopee-orders</c>,
+    /// không dùng dấu giết cả máy của làn (<see cref="LanCauNoi.DauGiet"/>). Best-effort, nuốt lỗi.
+    /// </summary>
+    public static void GiaiPhongHoSoXem(string userDataDir, Action<string>? log = null)
+    {
+        try { BrowserProfileGuard.FreeProfile(userDataDir, alsoMatchBridgeExtension: false, log); }
         catch { /* bỏ qua */ }
     }
 

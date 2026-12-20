@@ -11,9 +11,9 @@ import { sleep } from "./util.js";
 
 export function dbgSend(target, method, params) {
   return new Promise((resolve, reject) => {
-    chrome.debugger.sendCommand(target, method, params || {}, () => {
+    chrome.debugger.sendCommand(target, method, params || {}, (result) => {
       const e = chrome.runtime.lastError;
-      if (e) reject(new Error(e.message)); else resolve();
+      if (e) reject(new Error(e.message)); else resolve(result);
     });
   });
 }

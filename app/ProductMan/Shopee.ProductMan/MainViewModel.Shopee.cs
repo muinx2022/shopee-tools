@@ -9,8 +9,8 @@ using Shopee.Upload.Services;
 
 namespace Shopee.Upload;
 
-/// <summary>Các màn (tab) của app (GĐ10b): đồng bộ Shopee, xuất Excel (tên <c>Config</c>), cấu hình chung (<c>Settings</c>).</summary>
-public enum AppScreen { ShopeeSync, Config, Settings }
+/// <summary>Các màn (tab) của app: tài khoản Product Man, đồng bộ Shopee, xuất Excel (tên <c>Config</c>), cấu hình chung (<c>Settings</c>), Upload nhiều shop (<c>MultiUpload</c>), Gắn video (<c>AttachVideo</c>).</summary>
+public enum AppScreen { Accounts, ShopeeSync, Config, Settings, MultiUpload, AttachVideo }
 
 /// <summary>Một shop Shopee đã đồng bộ lên Hub: dòng ở cột trái màn "Đồng bộ Shopee" và mục của ô chọn gắn shop ở màn Xuất Excel.</summary>
 public sealed partial class HubShopRow(SellerShopInfo info, DateTimeOffset now) : ObservableObject
@@ -320,6 +320,7 @@ public sealed partial class MainViewModel
     private bool _ordersShopsLoadedOnce;
 
     private readonly bool _autoThemShopCheckDon;
+    private readonly bool _enableBackgroundSync;
 
     /// <summary>Số lượt <see cref="RefreshShopeeShopsAsync"/> đang chạy (lượt nền bỏ qua khi &gt; 0) và cờ lượt nền đang chạy.</summary>
     private int _refreshing;
@@ -328,14 +329,17 @@ public sealed partial class MainViewModel
     // ─────────────── chọn màn ───────────────
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSyncScreen), nameof(IsConfigScreen), nameof(IsSettingsScreen), nameof(ShowExportPanel), nameof(ShowWarningsPanel))]
+    [NotifyPropertyChangedFor(nameof(IsAccountsScreen), nameof(IsSyncScreen), nameof(IsConfigScreen), nameof(IsSettingsScreen), nameof(IsMultiUploadScreen), nameof(IsAttachVideoScreen), nameof(ShowExportPanel), nameof(ShowWarningsPanel))]
     private AppScreen _screen = AppScreen.Config;
 
     /// <summary>Thanh "Xuất xlsx" chỉ hiện ở màn Xuất Excel (app GĐ8).</summary>
     public bool ShowExportPanel => ShowExportFeatures && IsConfigScreen;
 
-    /// <summary>Khung cảnh báo (thường về shop) hiện ở mọi tab trừ màn "Đồng bộ Shopee".</summary>
-    public bool ShowWarningsPanel => HasWarnings && !IsSyncScreen;
+    /// <summary>Khung cảnh báo (thường về shop) hiện ở mọi tab trừ màn "Đồng bộ Shopee", "Tài khoản" và "Gắn video".</summary>
+    public bool ShowWarningsPanel => HasWarnings && !IsSyncScreen && !IsAccountsScreen && !IsAttachVideoScreen;
+
+    /// <summary>Tab "Tài khoản": quản lý tài khoản đăng nhập riêng của Product Man và danh sách shop của từng tài khoản.</summary>
+    public bool IsAccountsScreen { get => Screen == AppScreen.Accounts; set { if (value) Screen = AppScreen.Accounts; } }
 
     public bool IsSyncScreen { get => Screen == AppScreen.ShopeeSync; set { if (value) Screen = AppScreen.ShopeeSync; } }
 
@@ -345,12 +349,24 @@ public sealed partial class MainViewModel
     /// <summary>Tab "Cấu hình": proxy chung, nhịp chạy, cấu hình xuất, ảnh tạm, dung lượng Hub.</summary>
     public bool IsSettingsScreen { get => Screen == AppScreen.Settings; set { if (value) Screen = AppScreen.Settings; } }
 
+    /// <summary>Tab "Upload nhiều shop": form Auto Upload (chọn shop, file Excel, danh mục) và nút chạy / Dừng trên chính tab.</summary>
+    public bool IsMultiUploadScreen { get => Screen == AppScreen.MultiUpload; set { if (value) Screen = AppScreen.MultiUpload; } }
+
+    /// <summary>Tab "Gắn video": chọn tài khoản, số tiến trình, SP/tiến trình, chọn shop, xem trực tiếp từng tiến trình và bảng tiến độ từng shop.</summary>
+    public bool IsAttachVideoScreen { get => Screen == AppScreen.AttachVideo; set { if (value) Screen = AppScreen.AttachVideo; } }
+
     private bool _loadingScreen;
 
     partial void OnScreenChanged(AppScreen value)
     {
         if (!_loadingScreen) _uiState.SaveScreen(value.ToString());
         NotifyRowActions();                                  // nút Xoá / Bật-Tắt khoá theo dòng chọn chỉ trên màn Đồng bộ
+        // Vào lại tab: tập shop hoặc nhãn / login / shop_id / tên Hub / sheet đã lưu đổi thì dựng form mới (kể cả cùng số shop).
+        // Không đổi thì chỉ làm mới điều kiện tiên quyết và cờ đã export.
+        if (value == AppScreen.MultiUpload && !_loadingScreen && !UploadNhieuShopDangChay)
+            ApDungTaiKhoanUploadNhieuShop(batBuoc: false);
+        if (value == AppScreen.AttachVideo && !_loadingScreen && !GanVideoDangChay)
+            LamMoiVongKhiVaoManGanVideo();
     }
 
     // ─────────────── dữ liệu ───────────────
@@ -381,6 +397,11 @@ public sealed partial class MainViewModel
     public bool SpLoi => TrangThaiTaiSp == TrangThaiTaiSp.Loi;
     public bool SpRong => TrangThaiTaiSp == TrangThaiTaiSp.Rong;
     public bool SpHienLopPhu => TrangThaiTaiSp is TrangThaiTaiSp.DangTai or TrangThaiTaiSp.Loi or TrangThaiTaiSp.Rong;
+
+    /// <summary>Câu hiện khi lưới SP trống: phân biệt rõ shop ĐÃ đồng bộ (0 SP trên Shopee) với shop chưa chốt đồng bộ nào.</summary>
+    public string EmptyProductsText => SelectedHubShop?.Info.LastSyncAt is { } at
+        ? $"Đã đồng bộ lên Hub lúc {BatchRow.Short(at)} — shop này hiện có 0 SP trên Shopee."
+        : "Shop này chưa có SP nào trên Hub";
 
     /// <summary>Đang đọc danh sách shop đã đồng bộ từ Hub (vòng quay nhỏ cạnh dòng trạng thái ở cột trái).</summary>
     [ObservableProperty] private bool _dangTaiShops;
@@ -557,7 +578,7 @@ public sealed partial class MainViewModel
 
     /// <summary>Nhắc dưới ô lọc khi lọc đang TẮT và chưa dùng được (lọc bật thì lý do nằm ở dòng tổng).</summary>
     public string UnsoldDisabledHint => UnsoldFilterOn || SelectedHubShop is null || UnsoldDataReason is not { } r ? ""
-        : SelectedHubShop.OrdersShopId is null ? "Chưa ghép shop bên check đơn — chọn ở ô \"Shop bên check đơn\" rồi bấm \"Ghép\" để lọc SP không bán được."
+        : SelectedHubShop.OrdersShopId is null ? "Chưa ghép shop bên check đơn (tuỳ chọn — chỉ cần ghép nếu muốn lọc SP không bán được theo lịch sử đơn)."
         : "Chưa lọc được: " + r;
 
     partial void OnUnsoldFilterOnChanged(bool value)
@@ -610,6 +631,7 @@ public sealed partial class MainViewModel
         ResetDeleteState(keepMessage: value is not null && value.ShopId == _prevHubShopId);
         if (value?.ShopId != _prevHubShopId) GoFirstPage();      // đổi sang shop khác thì về trang 1 (làm mới cùng shop thì giữ trang)
         OnPropertyChanged(nameof(HasSelectedHubShop));
+        OnPropertyChanged(nameof(EmptyProductsText));
         if (!_applyingRows) AlignRowToHub(value);            // gán thẳng (không qua dòng): kéo dòng chọn theo
         _shopeeAll = [];
         LoiTaiSp = "";
@@ -629,6 +651,7 @@ public sealed partial class MainViewModel
         if (delay is not null) _delay = delay;
         _shopee = shopee ?? DisabledShopeeShopsService.Instance;
         _uiState = uiState ?? new UploadUiState(null);
+        ApplyExportedExcelStateToAccounts();
         _loadingPageSize = true;
         try { ShopeePageSize = PhanTrangSp.ChuanCoTrang(_uiState.LoadPageSize() ?? PhanTrangSp.MacDinh); }
         finally { _loadingPageSize = false; }
@@ -638,8 +661,17 @@ public sealed partial class MainViewModel
         // App còn phần trình duyệt (GĐ5) thì không có màn đồng bộ — màn đồng bộ đã lưu đổi về màn xuất; màn Cấu hình giữ nguyên.
         try
         {
-            // IsDefined: "3" hay "Config, Settings" (Enum.TryParse vẫn nhận) không phải màn nào → về màn Xuất Excel.
-            var saved = Enum.TryParse<AppScreen>(_uiState.LoadScreen(), out var s) && Enum.IsDefined(s) ? s : AppScreen.Config;
+            // Chỉ nhận đúng tên màn đã biết (từ chối chuỗi số "3", "-1", danh sách "Config, Settings"...) → về màn Xuất Excel.
+            var saved = (_uiState.LoadScreen()?.Trim()) switch
+            {
+                nameof(AppScreen.Accounts) => AppScreen.Accounts,
+                nameof(AppScreen.ShopeeSync) => AppScreen.ShopeeSync,
+                nameof(AppScreen.Config) => AppScreen.Config,
+                nameof(AppScreen.Settings) => AppScreen.Settings,
+                nameof(AppScreen.MultiUpload) => AppScreen.MultiUpload,
+                nameof(AppScreen.AttachVideo) => AppScreen.AttachVideo,
+                _ => AppScreen.Config,
+            };
             Screen = ShowExportFeatures || saved == AppScreen.Settings ? saved : AppScreen.Config;
         }
         finally { _loadingScreen = false; }
@@ -695,6 +727,7 @@ public sealed partial class MainViewModel
         var id = LinkedShopId(Selected);
         var shop = id is null ? null : HubShops.FirstOrDefault(s => s.ShopId == id);
         ShopeeLinkedText = Selected is null ? ""
+            : id is null && Selected.PmAccountId is > 0 ? "Chưa có shop_id (chưa đồng bộ SP lần nào) — bấm \"Mở shop\" hoặc chạy \"Đồng bộ\" trên thanh công cụ để tự nhận shop_id, hoặc chọn thủ công nếu shop đã đồng bộ trên Hub."
             : id is null ? "Chưa gắn shop Shopee — không chống trùng được với SP trên Shopee. Chọn shop trong danh sách shop đã đồng bộ."
             : shop is null ? $"Đang gắn shop_id {id} (chưa thấy trên Hub — chưa đồng bộ lần nào)."
             : $"Đang gắn: {shop.Display}";
@@ -711,6 +744,17 @@ public sealed partial class MainViewModel
         {
             var names = Accounts.Where(a => LinkedShopId(a) == row.ShopId).Select(a => a.DisplayName).ToList();
             row.LinkedText = names.Count == 0 ? "chưa gắn" : "gắn: " + string.Join(", ", names);
+        }
+        // Đồng bộ tên shop trên Shopee/Hub + shop_id hiển thị sang AccountForm để danh sách tab Xuất Excel khớp 100% với tab Đồng bộ Shopee.
+        foreach (var f in Accounts)
+        {
+            var sid = LinkedShopId(f);
+            var hub = sid is { } s ? HubShops.FirstOrDefault(h => h.ShopId == s) : null;
+            var alias = hub is not null && !string.Equals(f.DisplayName.Trim(), hub.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? $"({hub.Name.Trim()})" : "";
+            var sidText = sid is { } v ? v.ToString(CultureInfo.InvariantCulture) : "";
+            if (f.HubAliasText != alias) f.HubAliasText = alias;
+            if (f.ShopIdDisplayText != sidText) f.ShopIdDisplayText = sidText;
         }
     }
 
@@ -781,7 +825,7 @@ public sealed partial class MainViewModel
             foreach (var h in HubShops) ApDungSoShopeeBao(h);
             foreach (var f in Accounts.Where(a => a.ShopeeShopId.Trim().Length == 0 && !_autoLinked.Contains(a.Id)))
             {
-                var keys = new[] { f.ShopeeLogin, f.Label }.Select(k => k.Trim()).Where(k => k.Length > 0).ToList();
+                var keys = new[] { f.PmShopLogin, f.ShopeeLogin, f.Label }.Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 var hits = shops.Where(s => s.Name is { } n && keys.Any(k => string.Equals(k, n.Trim(), StringComparison.OrdinalIgnoreCase)))
                     .ToList();
                 if (hits.Count != 1) continue;
@@ -844,13 +888,23 @@ public sealed partial class MainViewModel
         }
         var skus = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         var sourceNote = "";
-        if (Accounts.FirstOrDefault(a => LinkedShopId(a) == shop.ShopId) is { } f && f.WorkbookPath.Trim().Length > 0 && f.Sheet.Trim().Length > 0)
+        if (Accounts.FirstOrDefault(a => LinkedShopId(a) == shop.ShopId) is { } f)
         {
-            try
+            var sharedWb = Settings.SharedWorkbookPath.Trim();
+            var wbPath = sharedWb.Length > 0 ? sharedWb : f.WorkbookPath.Trim();
+            var sheetName = sharedWb.Length > 0
+                ? (Settings.IsSharedSingleSheet
+                    ? Settings.SharedSheet.Trim()
+                    : (!string.IsNullOrWhiteSpace(f.MatchedBulkSheet) ? f.MatchedBulkSheet.Trim() : f.Sheet.Trim()))
+                : f.Sheet.Trim();
+            if (wbPath.Length > 0 && sheetName.Length > 0)
             {
-                foreach (var (sku, id) in await _shopee.ReadSourceSkusAsync(f.WorkbookPath.Trim(), f.Sheet.Trim())) skus.TryAdd(SkuKey(sku), id);
+                try
+                {
+                    foreach (var (sku, id) in await _shopee.ReadSourceSkusAsync(wbPath, sheetName)) skus.TryAdd(SkuKey(sku), id);
+                }
+                catch (Exception ex) { sourceNote = $" Không đọc được file nguồn để tra itemId gốc: {ex.Message}"; }
             }
-            catch (Exception ex) { sourceNote = $" Không đọc được file nguồn để tra itemId gốc: {ex.Message}"; }
         }
         if (mine != _shopeeLoad) return;
         _shopeeAll = products.ToList();

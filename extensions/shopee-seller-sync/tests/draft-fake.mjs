@@ -30,6 +30,9 @@ export class Reloaded extends Error {}
 export const makeDraftPage = ({
   core, clock, ids, pageSize = 20, maxSelect = Infinity, publishable = () => true, mode = "refresh", modal = null, refreshMs = 2_000, stuck = new Set(), rowReason = "Sản phẩm chưa đủ điều kiện hiển thị",
   hiddenModals = false, quota = Infinity, tipN = null, footerLagMs = 0, extraBodyText = "", maxReason = "Bạn đã chọn quá số sản phẩm tối đa được hiển thị", infoText = "Đã gửi yêu cầu hiển thị sản phẩm", confirmText = "Bạn có chắc muốn hiển thị các sản phẩm đã chọn?",
+  maxDelete = Infinity, deleteModal = null, deletable = null, deleteReason = "Bạn đã chọn quá số sản phẩm tối đa được xoá", blocksDelete = () => false, stayPage = false,
+  edsDisable = false, lockBox = false,
+  listingLimitOnPublish = false, listingLimitVisible = false,
 }) => {
   const D = core.DRAFT_UI;
   // footerLagMs: nút thanh dưới phản ánh số dòng tick của footerLagMs trước (Vue cập nhật chậm) — để thử đọc trạng thái cũ
@@ -38,7 +41,7 @@ export const makeDraftPage = ({
   for (const m of ["add", "delete", "clear"]) { const f = checkedSet[m].bind(checkedSet); checkedSet[m] = (...a) => { const r = f(...a); sizeLog.push({ t: clock.now(), n: checkedSet.size }); return r; }; }
   const seenSize = () => { if (footerLagMs <= 0) return checkedSet.size; const cut = clock.now() - footerLagMs; let n = 0; for (const e of sizeLog) if (e.t <= cut) n = e.n; return n; };
   const page = {
-    all: [...ids], pageIdx: 0, checked: checkedSet, loading: false, reloadRequested: false, publishClicks: [], clickTimes: [], quota, dangerClicks: [], hiddenClicks: [], modalClicks: [], currentModal: null, headerClicks: 0, rowClicks: 0, nextClicks: 0,
+    all: [...ids], pageIdx: 0, checked: checkedSet, loading: false, reloadRequested: false, publishClicks: [], publishClickSizes: [], deleteClicks: [], clickTimes: [], quota, dangerClicks: [], hiddenClicks: [], modalClicks: [], currentModal: null, headerClicks: 0, rowClicks: 0, nextClicks: 0, prevClicks: 0, listingLimitShown: listingLimitVisible === true,
   };
   const pageIds = () => page.all.slice(page.pageIdx * pageSize, (page.pageIdx + 1) * pageSize);
 
@@ -78,13 +81,47 @@ export const makeDraftPage = ({
   const footerReallyOk = () => okFor(page.checked.size);
   const footerPopover = mkEl({ cls: "eds-popover", q: { [D.popoverContent]: [mkEl({ cls: "eds-popover__content", text: footerReason })] } });
   const danger = (label) => mkEl({ tag: "BUTTON", cls: "eds-button eds-button--normal", text: label, onClick: () => { page.dangerClicks.push(label); } });
+  const deleteOkFor = (n) => n > 0 && n <= maxDelete && [...page.checked].every((id) => blocksDelete(id) !== true);
+  const footerDeleteOk = () => deleteOkFor(seenSize());
+  const footerDeleteReallyOk = () => deleteOkFor(page.checked.size);
+  const deletePopover = mkEl({ cls: "eds-popover", q: { [D.popoverContent]: [mkEl({ cls: "eds-popover__content", text: () => (footerDeleteOk() ? "" : deleteReason) })] } });
+  const openDeleteModal = (ids) => {
+    const done = () => { page.currentModal = null; perform(ids); };
+    if (deleteModal === "confirm") {
+      page.currentModal = {
+        text: "Bạn có chắc muốn xóa các sản phẩm đã chọn?",
+        buttons: [
+          ["Huỷ", false, () => { page.currentModal = null; }],
+          ["Ẩn", false, () => { page.currentModal = null; page.dangerClicks.push("Ẩn"); }],
+          ["Hiển thị", true, () => { page.currentModal = null; page.publishClicks.push(["MODAL"]); }],
+          ["Xóa", false, done],
+        ],
+      };
+    } else if (deleteModal === "cancel-only") {
+      page.currentModal = { text: "Không xoá được sản phẩm này", buttons: [["Huỷ", true, () => { page.currentModal = null; }]] };
+    } else if (deleteModal === "xac-nhan") {
+      page.currentModal = { text: "Xác nhận thao tác?", buttons: [["Huỷ", false, () => { page.currentModal = null; }], ["Xác nhận", true, done]] };
+    } else if (deleteModal === "direct") done();
+  };
+  const deleteBtn = mkEl({
+    tag: "BUTTON", text: "Xóa", disabled: () => !footerDeleteOk(), closest: { [D.popover]: deletePopover },
+    onClick: () => {
+      page.dangerClicks.push("Xóa");
+      if (!footerDeleteReallyOk()) return;
+      const ids = [...page.checked];
+      page.deleteClicks.push(ids);
+      page.clickTimes.push(clock.now());
+      openDeleteModal(ids);
+    },
+  });
+  Object.defineProperty(deleteBtn, "className", { get: () => `eds-button eds-button--normal${footerDeleteOk() ? "" : " disabled"}` });
   const perform = (ids) => {
     const removed = ids.filter((id) => !stuck.has(id));
     const apply = () => {
       page.all = page.all.filter((id) => !removed.includes(id));
       page.quota -= removed.length;                       // quota: số SP còn được hiển thị thêm (hết → nút riêng của dòng mờ)
       page.checked.clear();
-      page.pageIdx = 0;
+      if (!stayPage) page.pageIdx = 0;
     };
     if (mode === "reload") { apply(); page.reloadRequested = true; return; }
     if (mode === "none") return;
@@ -92,21 +129,23 @@ export const makeDraftPage = ({
     clock.at(refreshMs, () => { apply(); page.loading = false; });
   };
   const publishBtn = mkEl({
-    tag: "BUTTON", cls: () => `eds-button eds-button--primary${footerOk() ? "" : " disabled"}`, text: "Hiển thị", disabled: () => !footerOk(), closest: { [D.popover]: footerPopover },
+    tag: "BUTTON", text: "Hiển thị", disabled: () => (edsDisable ? false : !footerOk()), closest: { [D.popover]: footerPopover },
     onClick: () => {
+      page.publishClickSizes.push(page.checked.size);
       if (!footerReallyOk()) return;
       const ids = [...page.checked];
       page.publishClicks.push(ids);
       page.clickTimes.push(clock.now());
+      if (listingLimitOnPublish) { page.listingLimitShown = true; return; }
       if (modal === "confirm") page.currentModal = { text: confirmText, buttons: [["Hủy", false, () => { page.currentModal = null; }], ["Xác nhận", true, () => { page.currentModal = null; perform(ids); }]] };
       else if (modal === "info") { perform(ids); page.currentModal = { text: infoText, buttons: [["OK", true, () => { page.currentModal = null; }]] }; }
       else if (modal === "danger") page.currentModal = { text: "Sản phẩm lỗi sẽ bị xóa khỏi bản nháp", buttons: [["Xác nhận", true, () => { page.currentModal = null; perform(ids); }]] };
       else perform(ids);
     },
   });
-  // className động: cho adapter đọc `className` như chuỗi
-  Object.defineProperty(publishBtn, "className", { get: () => `eds-button eds-button--primary${footerOk() ? "" : " disabled"}` });
-  const footerButtons = [danger("Xóa"), danger("Ẩn"), publishBtn];
+  // className động: mờ thường = token "disabled"; edsDisable = chỉ "eds-button--disabled" (disabled getter vẫn false, không attribute disabled).
+  Object.defineProperty(publishBtn, "className", { get: () => `eds-button eds-button--primary${footerOk() ? "" : (edsDisable ? " eds-button--disabled" : " disabled")}` });
+  const footerButtons = [deleteBtn, danger("Ẩn"), danger("Xoá"), publishBtn];
   const nextEl = mkEl({
     cls: "eds-pager__button-next", disabled: () => (page.pageIdx + 1) * pageSize >= page.all.length,
     onClick: () => {
@@ -118,19 +157,48 @@ export const makeDraftPage = ({
     },
   });
   Object.defineProperty(nextEl, "className", { get: () => `eds-pager__button-next${(page.pageIdx + 1) * pageSize >= page.all.length ? " disabled" : ""}` });
+  const prevEl = mkEl({
+    cls: "eds-pager__button-prev", disabled: () => page.pageIdx <= 0,
+    onClick: () => {
+      if (page.pageIdx <= 0) return;
+      page.prevClicks++;
+      page.pageIdx--;
+      page.loading = true;
+      clock.at(300, () => { page.loading = false; });
+    },
+  });
+  Object.defineProperty(prevEl, "className", { get: () => `eds-pager__button-prev${page.pageIdx <= 0 ? " disabled" : ""}` });
 
   const rowEls = () => pageIds().map((id) => {
-    const input = mkEl({ tag: "INPUT", cls: "eds-checkbox__input", name: String(id), checked: () => page.checked.has(id) });
-    const label = mkEl({ tag: "LABEL", cls: "eds-checkbox product-checkbox", onClick: () => { page.rowClicks++; if (page.checked.has(id)) page.checked.delete(id); else page.checked.add(id); } });
+    const boxLocked = () => lockBox && !page.checked.has(id) && page.checked.size >= page.quota;
+    const input = mkEl({ tag: "INPUT", cls: "eds-checkbox__input", name: String(id), checked: () => page.checked.has(id), disabled: () => boxLocked() });
+    const label = mkEl({
+      tag: "LABEL", cls: "eds-checkbox product-checkbox",
+      onClick: () => {
+        page.rowClicks++;
+        if (page.checked.has(id)) page.checked.delete(id);
+        else if (boxLocked()) return;
+        else page.checked.add(id);
+      },
+    });
+    Object.defineProperty(label, "className", { get: () => `eds-checkbox product-checkbox${boxLocked() ? " eds-checkbox--disabled" : ""}` });
     input.closest = (s) => (s === "label" ? label : null);
     const ok = publishable(id) && page.quota > 0;
     const pop = mkEl({ cls: "eds-popover", q: { [D.popoverContent]: [mkEl({ cls: "eds-popover__content", text: ok ? "" : rowReason })] } });
     const act = mkEl({ tag: "BUTTON", cls: `eds-button${ok ? "" : " disabled"}`, text: "Hiển thị", disabled: !ok, closest: { [D.popover]: pop }, onClick: () => { if (ok) page.publishClicks.push([id]); } });
     Object.defineProperty(act, "className", { value: `eds-button${ok ? "" : " disabled"}` });
+    const actions = [act];
+    if (typeof deletable === "function") {
+      const dok = deletable(id) === true;
+      const dpop = mkEl({ cls: "eds-popover", q: { [D.popoverContent]: [mkEl({ cls: "eds-popover__content", text: dok ? "" : "Sản phẩm không xoá được" })] } });
+      const rowDel = mkEl({ tag: "BUTTON", text: "Xóa", disabled: !dok, closest: { [D.popover]: dpop } });
+      Object.defineProperty(rowDel, "className", { value: `eds-button eds-button--normal${dok ? "" : " disabled"}` });
+      actions.push(rowDel);
+    }
     return mkEl({
       cls: "draft-product-list-table-row",
       q: {
-        [D.rowBox]: [input], [D.rowLink]: [mkEl({ tag: "A", attrs: { href: `/portal/product/unpublished/${id}` } })], [D.rowAction]: [act],
+        [D.rowBox]: [input], [D.rowLink]: [mkEl({ tag: "A", attrs: { href: `/portal/product/unpublished/${id}` } })], [D.rowAction]: actions,
         ".product-sku": [mkEl({ text: `SKU sản phẩm: B${id}` })],
       },
     });
@@ -158,6 +226,8 @@ export const makeDraftPage = ({
     return hiddenModals ? [...hiddenModalEls(), open] : [open];
   };
 
+  // Thanh vượt hạn niêm yết: có diện tích, chỉ lộ qua querySelectorAll("*") khi cờ bật (tắt thì [] như cũ — draftCount của test cũ không đổi).
+  const listingLimitEl = mkEl({ text: "The shop cannot create product because the product number exceeds shop listing limit" });
   const qsa = (sel) => {
     switch (sel) {
       case D.loading: return page.loading ? [loadingEl] : [];
@@ -169,6 +239,8 @@ export const makeDraftPage = ({
       case D.footerButtons: return page.checked.size > 0 ? footerButtons : [];
       case D.modal: return modalEls();
       case D.pagerNext: return [nextEl];
+      case D.pagerPrev: return [prevEl];
+      case "*": return page.listingLimitShown ? [listingLimitEl] : [];
       default: return [];
     }
   };

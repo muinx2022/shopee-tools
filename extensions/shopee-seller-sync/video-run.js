@@ -120,7 +120,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       `${run.stop ? " — đang dừng…" : ""}. Đừng đóng tab Seller Centre này.`;
   };
   const linesOf = (rep, which) => (which === "errors" ? rep.errorLines : which === "unverified" ? rep.unverifiedLines : rep.skippedLines) ?? [];
-  const slimReport = (rep) => (rep ? { at: rep.at, text: rep.text, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, errorCount: rep.errors?.length ?? 0, skippedCount: rep.skipped ?? 0, truncated: rep.truncated === true, interrupted: rep.interrupted ?? null, stopReason: rep.stopReason ?? null } : null);
+  const slimReport = (rep) => (rep ? { at: rep.at, text: rep.text, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, errorCount: rep.errors?.length ?? 0, skippedCount: rep.skipped ?? 0, truncated: rep.truncated === true, interrupted: rep.interrupted ?? null, stopReason: rep.stopReason ?? null, attachedItems: Array.isArray(rep.attachedItems) ? rep.attachedItems : [], failedItems: Array.isArray(rep.failedItems) ? rep.failedItems : [], skippedItems: Array.isArray(rep.skippedItems) ? rep.skippedItems : [], unverifiedItems: Array.isArray(rep.unverifiedItems) ? rep.unverifiedItems : [] } : null);
 
   /** Rút gọn báo cáo khi chrome.storage.session hết dung lượng: mức 1 cắt các danh sách dài (giữ đếm + chữ), mức 2 chỉ còn số + chữ ngắn. Luôn ghi rõ "đã cắt". */
   const shrinkReport = (rep, level) => {
@@ -252,7 +252,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     if (reason && !run.stopReason) run.stopReason = reason;
     clearTimers();
     const attached = (run.results ?? []).filter((r) => r.status === "attached").length;       // chỉ ĐỢT HIỆN TẠI (counts() là tổng các đợt)
-    const needSync = !run.shopChanged && (attached > 0 || run.clicked === true);
+    const needSync = !run.skipSync && !run.shopChanged && (attached > 0 || run.clicked === true);
     if (needSync) {
       run.phase = "returning";
       run.navAt = now();
@@ -401,7 +401,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
   // ── API ──
   const api = {
     /** Bắt đầu lượt cho kế hoạch `plan` (từ content: { shopId, shopName, items, skipped }) trên tab `tabId`. Lấy khoá chung; đang có lượt khác / khoá bị giữ → { ok:false, error, holder? }. */
-    start: ({ tabId, plan, autoContinue = false }) => serial(async () => {
+    start: ({ tabId, plan, autoContinue = false, includeIds = null, skipSync = false }) => serial(async () => {
       if (!Number.isSafeInteger(tabId)) return { ok: false, error: "không biết tab nào" };
       const cur = await load();
       if (isActive(cur)) {
@@ -418,8 +418,9 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
         id: `v${t.toString(36)}-${Math.floor(random() * 1e9).toString(36)}`, tabId, shopId: plan.shopId, shopName: typeof plan.shopName === "string" ? trim(plan.shopName, 120) : null,
         lockToken: acq.token, startedAt: t, updatedAt: t, activityAt: t, jobs, skippedPlanCount: skippedPlan.length, index: 0, phase: "navigating", navAt: t, results: [], fails: 0, stop: false, stopReason: null,
         shopChanged: false, clicked: false, savedProductId: null, nextAt: null, syncText: null, interrupted: null, chainNote: null,
+        ...(skipSync === true ? { skipSync: true } : {}),
         // Tự chạy tiếp các đợt (user tick lúc Xác nhận): gắn với đúng shop + tab này. batch = số đợt đang chạy; remaining = SP chưa kiểm của kế hoạch đợt đó; prior = kết quả (rút gọn) của các đợt đã xong.
-        chain: autoContinue === true ? { on: true, batch: 1, remaining: remainingOf(plan), prior: [] } : null,
+        chain: autoContinue === true ? { on: true, batch: 1, remaining: remainingOf(plan), prior: [], ...(Array.isArray(includeIds) && includeIds.length > 0 ? { includeIds: includeIds.map(String) } : {}) } : null,
       };
       await store.set(REPORT_KEY, null);
       await store.set(SKIPPED_KEY, skippedPlan);
@@ -577,7 +578,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
         const c = counts(run);
         return { active: true, phase: run.phase, index: run.index, total: run.jobs.length, sku: run.jobs[run.index]?.sku ?? null, tabId: run.tabId, stopping: run.stop === true, ...c, text: progressText(run), report: null,
           // Lượt tự chạy: content cần biết khi nào tới lúc lập kế hoạch đợt kế (phase "planning") và loại những SP nào ra khỏi kế hoạch.
-          chain: run.chain?.on ? { batch: run.chain.batch, shopId: run.shopId, ...(run.phase === "planning" ? { excludeIds: chainExcluded(run) } : {}) } : null };
+          chain: run.chain?.on ? { batch: run.chain.batch, shopId: run.shopId, ...(Array.isArray(run.chain.includeIds) ? { includeIds: run.chain.includeIds } : {}), ...(run.phase === "planning" ? { excludeIds: chainExcluded(run) } : {}) } : null };
       }
       return { active: false, report: slimReport(await loadReport()) };
     }),

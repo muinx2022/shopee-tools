@@ -81,6 +81,82 @@ public class LanCauNoiTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(12)]
+    public void ForAccountXemWorker_KhongLongChuoiVoiXemChinhMarketing(long id)
+    {
+        var worker = BrowserProfilePaths.ForAccountXemWorker(@"C:\data", id, "brave", 1);
+        Assert.Contains($"xem-viec", worker);
+        foreach (var idKhac in new long[] { 1, 12, 123 })
+        {
+            var xem = BrowserProfilePaths.ForAccountXem(@"C:\data", idKhac, "brave");
+            var chinh = BrowserProfilePaths.ForAccount(@"C:\data", idKhac, "brave");
+            var mkt = BrowserProfilePaths.ForAccountMarketing(@"C:\data", idKhac, "brave");
+            foreach (var kia in new[] { xem, chinh, mkt })
+            {
+                Assert.DoesNotContain(kia, worker, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(worker, kia, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        var w2 = BrowserProfilePaths.ForAccountXemWorker(@"C:\data", id, "brave", 2);
+        Assert.DoesNotContain(worker, w2, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(w2, worker, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void XemWorker_CongVaGocTam_KhongChuaShopeeOrders()
+    {
+        var w = LanCauNoi.XemWorker(1);
+        Assert.Equal(47831, w.Cong);
+        Assert.Equal("xem-viec-1", w.Ten);
+        Assert.True(LanCauNoi.LaCuaSoXem(w));
+        Assert.True(LanCauNoi.LaCuaSoXem(LanCauNoi.Xem));
+        Assert.False(LanCauNoi.LaCuaSoXem(LanCauNoi.Chinh));
+        foreach (var s in new[] { w.GocTamExt, w.TienToBanChep, w.GocTamProductMan, w.DauGiet })
+            Assert.DoesNotContain("shopee-orders", s);
+        Assert.NotEqual(LanCauNoi.Xem.GocTamExt, w.GocTamExt);
+        Assert.NotEqual(LanCauNoi.Xem.DauGiet, w.DauGiet);
+    }
+
+    [Fact]
+    public void ChuanBiExtension_LanWorker_GhiKhoa_KhongXoaGocXem()
+    {
+        var src = DungNguon("orders-w");
+        var pm = Path.Combine(_goc, "pm-w");
+        Directory.CreateDirectory(pm);
+        File.WriteAllText(Path.Combine(pm, "manifest.json"), "{}");
+        File.WriteAllText(Path.Combine(pm, "content.js"), "const DEFAULT_PORT = 47821;");
+        var tam = Path.Combine(_goc, "tam-w");
+        const string khoa = "0123456789abcdef0123456789abcdef";
+        var xem = OrdersBridgeLauncher.ChuanBiExtension(src, true, null, null, pm, tam, LanCauNoi.Xem, khoa);
+        var worker = OrdersBridgeLauncher.ChuanBiExtension(src, true, null, null, pm, tam, LanCauNoi.XemWorker(1), khoa);
+        Assert.True(Directory.Exists(xem[0]));
+        Assert.True(Directory.Exists(xem[1]));
+        var fileW = File.ReadAllText(Path.Combine(worker[1], ProductManExtension.TenFileCauHinh));
+        Assert.Contains($"\"appDriveKey\":\"{khoa}\"", fileW);
+        var chinh = OrdersBridgeLauncher.ChuanBiExtension(src, true, null, null, pm, tam, LanCauNoi.Chinh, khoa);
+        Assert.DoesNotContain("appDriveKey", File.ReadAllText(Path.Combine(chinh[1], ProductManExtension.TenFileCauHinh)));
+        Assert.StartsWith(Path.Combine(tam, "od-xv-w1-ext"), worker[0]);
+        Assert.DoesNotContain("od-ho-so-xem", worker[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BuildProcessFilter_DauGietXem_KhongKhopDongLenhWorker()
+    {
+        var hoSo = BrowserProfilePaths.ForAccountXem(@"C:\data", 12, "brave");
+        var f = BrowserProfileGuard.BuildProcessFilter(hoSo, LanCauNoi.Xem.DauGiet);
+        var w2 = LanCauNoi.XemWorker(2);
+        foreach (var s in new[] { w2.GocTamExt, w2.GocTamProductMan, w2.DauGiet, w2.TienToBanChep })
+            Assert.DoesNotContain("od-ho-so-xem", s, StringComparison.OrdinalIgnoreCase);
+        var dongWorker = $@"C:\Brave\brave.exe --user-data-dir=C:\data\xem-viec\2 --load-extension=C:\Temp\{w2.GocTamExt}\abc";
+        Assert.DoesNotContain(LanCauNoi.Xem.DauGiet, dongWorker, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("od-ho-so-xem", f);
+        Assert.DoesNotContain(w2.DauGiet, f);
+        var dongCu = @"C:\Brave\brave.exe --load-extension=C:\Temp\od-ho-so-xem-w2-ext\abc";
+        Assert.Contains("od-ho-so-xem", dongCu, StringComparison.OrdinalIgnoreCase);
+    }
+
     // ══════════════════════════════════════ BrowserProfileGuard ══════════════════════════════════════
 
     [Fact]

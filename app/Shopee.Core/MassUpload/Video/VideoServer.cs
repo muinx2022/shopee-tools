@@ -32,8 +32,9 @@ public sealed class VideoServer : IDisposable
     private readonly Func<string?> _apiToken;
     private readonly Action<string>? _log;
     private readonly CancellationTokenSource _cts = new();
-    /// <summary>Mỗi lúc tối đa 2 file video nằm trong bộ nhớ (mỗi file ≤ 30 MB). Chỉ bao bước đọc + gửi, KHÔNG bao bước kiểm / tải từ Hub.</summary>
-    private readonly SemaphoreSlim _fileGate = new(2, 2);
+    /// <summary>Mỗi lúc tối đa 8 file video nằm trong bộ nhớ (trần số tiến trình gắn video). Chỉ bao bước đọc + gửi, KHÔNG bao bước kiểm / tải từ Hub.</summary>
+    internal const int TranFileDongThoi = 8;
+    private readonly SemaphoreSlim _fileGate = new(TranFileDongThoi, TranFileDongThoi);
     /// <summary>Chỉ cho test: chạy NGAY SAU khi file đã nằm trong bộ nhớ (còn giữ cổng <see cref="_fileGate"/>), trước khi gửi — để đo số file trong bộ nhớ cùng lúc.</summary>
     internal Func<Task>? AfterReadForTest { get; set; }
     private HttpListener? _listener;

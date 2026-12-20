@@ -8,9 +8,14 @@ using Shopee.Upload.Services;
 
 namespace Shopee.Upload.Tests;
 
+/// <summary>Các test dựng cửa sổ WPF dùng chung một <see cref="Application"/> — không chạy song song (luồng STA khác nhau giành ScaleTransform).</summary>
+[CollectionDefinition("ProductManWpf")]
+public sealed class ProductManWpfCollection { }
+
 /// <summary>GĐ10b: dựng <see cref="ProductManView"/> THẬT (trong một Window thử) (STA) với Hub giả, chuyển qua lại ba tab "Đồng bộ Shopee" / "Xuất Excel" /
 /// "Cấu hình": không lỗi XAML, không lỗi binding (bắt qua <see cref="PresentationTraceSources.DataBindingSource"/>), mỗi màn hiện đúng phần
 /// của nó.</summary>
+[Collection("ProductManWpf")]
 public sealed class MainWindowScreensTests
 {
     /// <summary>Chốt chặn tab Product Man dựng được trong Suite: <see cref="ProductManTabView"/> (kể cả <see cref="ProductManView"/> lồng bên trong, đang ẩn) áp template + layout
@@ -19,7 +24,7 @@ public sealed class MainWindowScreensTests
     public void TabView_DungTrongSuite_KhongLoiXaml()
     {
         Exception? err = null;
-        var t = new Thread(() =>
+        TestHost.Run(() =>
         {
             try
             {
@@ -38,9 +43,6 @@ public sealed class MainWindowScreensTests
             }
             catch (Exception ex) { err = ex; }
         });
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
-        t.Join();
         if (err is not null) throw new AggregateException(err);
     }
 
@@ -95,7 +97,7 @@ public sealed class MainWindowScreensTests
     {
         Exception? err = null;
         var errors = new BindingErrors();
-        var t = new Thread(() =>
+        TestHost.Run(() =>
         {
             var dir = Path.Combine(Path.GetTempPath(), "upload-window-" + Guid.NewGuid().ToString("N"));
             try
@@ -119,9 +121,14 @@ public sealed class MainWindowScreensTests
                 Assert.False(Visible(w, "Trạng thái máy chủ video"));   // GĐ11a: dòng trạng thái chỉ ở màn Đồng bộ Shopee
                 Assert.False(Visible(w, "Ảnh bảng size"));          // phần cấu hình đã chuyển sang tab Cấu hình
                 Assert.False(Visible(w, "Danh sách lượt xuất"));
-                Assert.True(Visible(w, "Màn Đồng bộ Shopee"));       // thanh tab đủ ba tab
+                Assert.True(Visible(w, "Màn Đồng bộ Shopee"));       // thanh tab
                 Assert.True(Visible(w, "Màn Xuất Excel"));
+                Assert.True(Visible(w, "Màn Upload nhiều shop"));
+                Assert.True(Visible(w, "Màn Gắn video"));
                 Assert.True(Visible(w, "Màn Cấu hình"));
+                Assert.False(Visible(w, "Danh sách shop"));          // tab Upload nhiều shop đang ẩn
+                Assert.False(Visible(w, "Auto Upload nhiều shop"));
+                Assert.False(Visible(w, "Bắt đầu Gắn video"));       // tab Gắn video đang ẩn
 
                 vm.ViewLinkedShopeeShopCommand.Execute(null);      // nút "Xem" → màn 1, đúng shop
                 w.UpdateLayout();
@@ -150,8 +157,35 @@ public sealed class MainWindowScreensTests
                 Assert.False(Visible(w, "Danh sách file mẫu"));
                 Assert.False(Visible(w, "SP trên Shopee"));
 
+                vm.IsMultiUploadScreen = true;
+                w.UpdateLayout();
+                Dispatch(w);
+                Assert.Equal(AppScreen.MultiUpload, vm.Screen);
+                Assert.True(Visible(w, "Danh sách shop"));
+                Assert.True(Visible(w, "Auto Upload nhiều shop"));
+                Assert.True(Visible(w, "Dừng Upload nhiều shop"));
+                Assert.True(Visible(w, "Số tiến trình Upload nhiều shop"));
+                Assert.False(Visible(w, "Xuất xlsx"));
+                Assert.False(Visible(w, "Ảnh bảng size"));
+                Assert.False(Visible(w, "Bắt đầu Gắn video"));
+
+                vm.IsAttachVideoScreen = true;
+                w.UpdateLayout();
+                Dispatch(w);
+                Assert.Equal(AppScreen.AttachVideo, vm.Screen);
+                Assert.True(Visible(w, "Danh sách shop Gắn video"));
+                Assert.True(Visible(w, "Bảng tiến độ Gắn video"));
+                Assert.True(Visible(w, "Bắt đầu Gắn video"));
+                Assert.True(Visible(w, "Dừng Gắn video"));
+                Assert.False(Visible(w, "Auto Upload nhiều shop"));
+                Assert.False(Visible(w, "Xuất xlsx"));
+                Assert.False(Visible(w, "Ảnh bảng size"));
+
                 vm.IsSyncScreen = true;
                 w.UpdateLayout();
+                Assert.False(Visible(w, "Danh sách shop"));
+                Assert.False(Visible(w, "Auto Upload nhiều shop"));
+                Assert.False(Visible(w, "Bắt đầu Gắn video"));
                 Assert.False(Visible(w, "Ảnh bảng size"));
                 KiemManLocKhongBan(dir);                              // GĐ15 đợt 2: cửa sổ thứ hai, màn lọc + yêu cầu xoá
                 KiemManGopShop(dir);                                  // plan 2026-12-01: danh sách gộp + nút Mở shop + màn Xuất Excel gọn
@@ -166,9 +200,6 @@ public sealed class MainWindowScreensTests
                 try { Directory.Delete(dir, true); } catch { }
             }
         });
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
-        t.Join();
         Assert.Null(err);
         Assert.Empty(errors.Lines);
     }
@@ -255,6 +286,33 @@ public sealed class MainWindowScreensTests
         var nCheck = All(w).OfType<CheckBox>().Count(c => System.Windows.Automation.AutomationProperties.GetName(c) == "Chọn SP để xoá");
         Assert.True(nCheck >= 3, "số ô tick = " + nCheck + ", dòng lưới = " + luoi.Items.Count + ", ActualHeight = " + luoi.ActualHeight + ", visible = " + luoi.IsVisible);
 
+        // Checkbox check_all ở tiêu đề cột chọn: toggle thật qua AutomationPeer (true → false → true, và một phần null → false → true)
+        var checkAll = All(w).OfType<CheckBox>().Single(c => System.Windows.Automation.AutomationProperties.GetAutomationId(c) == "check_all");
+        Assert.True(checkAll.IsVisible);
+        Assert.True(checkAll.IsEnabled);
+        Assert.Equal(true, checkAll.IsChecked);                                            // 3/3 đã chọn từ SelectAllUnsoldCommand ở trên
+        var toggle = (System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(checkAll)
+            .GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle)!;
+        toggle.Toggle();                                                                   // true → false (bỏ chọn hết)
+        Dispatch(w);
+        Assert.Equal(0, vm.SelectedCount);
+        Assert.Equal(false, checkAll.IsChecked);
+        toggle.Toggle();                                                                   // false → true (chọn hết)
+        Dispatch(w);
+        Assert.Equal(3, vm.SelectedCount);
+        Assert.Equal(true, checkAll.IsChecked);
+        vm.ShopeeProducts[0].IsSelected = false;                                           // 2/3 → một phần (null)
+        Dispatch(w);
+        Assert.Null(checkAll.IsChecked);
+        toggle.Toggle();                                                                   // một phần (null) → false (bỏ chọn hết)
+        Dispatch(w);
+        Assert.Equal(0, vm.SelectedCount);
+        Assert.Equal(false, checkAll.IsChecked);
+        toggle.Toggle();                                                                   // false → true (chọn hết lại)
+        Dispatch(w);
+        Assert.Equal(3, vm.SelectedCount);
+        Assert.Equal(true, checkAll.IsChecked);
+
         Assert.DoesNotContain(All(w).OfType<CheckBox>(), c => System.Windows.Automation.AutomationProperties.GetName(c) == "Shop bán chậm vẫn cho xoá");   // T1: ô "shop bán chậm" đã bị bỏ hẳn
 
         vm.UnsoldFilterOn = false;
@@ -266,6 +324,8 @@ public sealed class MainWindowScreensTests
         w.UpdateLayout();
         Dispatch(w);
         Assert.False(Visible(w, "Chọn SP để yêu cầu xoá"));
+        Assert.False(Visible(w, "Chọn tất cả SP trong lưới"));
+        Assert.False(checkAll.IsEnabled);
         Assert.Equal(0, cot.Width);
         w.Close();
     }
@@ -511,6 +571,9 @@ public sealed class MainWindowScreensTests
 internal static class TestHost
 {
     public static void EnsureApp() => Shopee.TestSupport.SuiteTestHost.EnsureApp();
+
+    /// <summary>Mọi cửa sổ thử cùng một luồng STA (Application + UiZoom không chịu được luồng thứ hai).</summary>
+    public static void Run(Action body) => Shopee.TestSupport.SuiteTestHost.RunOnUi(body);
 
     public static Window Make(MainViewModel vm) => new()
     {

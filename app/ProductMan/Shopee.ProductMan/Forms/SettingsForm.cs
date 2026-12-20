@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Shopee.Core.MassUpload.Seller;
@@ -30,10 +31,15 @@ public sealed partial class SettingsForm : ObservableObject
     /// <summary>Thuộc tính suy ra (không phải ô nhập) — đổi chúng không tính là "có thay đổi chưa lưu".</summary>
     private static readonly HashSet<string> Derived =
         [nameof(KiotKeyMask), nameof(IsRandomRegion), nameof(StaticProxyPreview), nameof(ProxyInUse), nameof(StaticIgnoredNote),
-         nameof(DownloadMissingFromCdn)];
+         nameof(DownloadMissingFromCdn), nameof(IsSharedMatchByShopName), nameof(IsSharedSingleSheet)];
 
     /// <summary>Có ô nhập đổi giá trị.</summary>
     public event Action? Edited;
+
+    public SettingsForm()
+    {
+        SharedTemplatePaths.CollectionChanged += (_, _) => Edited?.Invoke();
+    }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(KiotKeyMask), nameof(ProxyInUse), nameof(StaticIgnoredNote))]
     private string _kiotKey = "";
@@ -65,6 +71,37 @@ public sealed partial class SettingsForm : ObservableObject
         get => !SkipMissingHubImages;
         set => SkipMissingHubImages = !value;
     }
+
+    /// <summary>File Excel gốc dùng chung cho xuất hàng loạt nhiều shop.</summary>
+    [ObservableProperty] private string _sharedWorkbookPath = "";
+
+    /// <summary>Cách chọn sheet từ file Excel gốc dùng chung: tự khớp theo tên shop hay dùng chung 1 sheet.</summary>
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsSharedMatchByShopName), nameof(IsSharedSingleSheet))]
+    private SharedSheetMode _sharedSheetMode = SharedSheetMode.MatchByShopName;
+
+    public bool IsSharedMatchByShopName
+    {
+        get => SharedSheetMode == SharedSheetMode.MatchByShopName;
+        set { if (value) SharedSheetMode = SharedSheetMode.MatchByShopName; }
+    }
+
+    public bool IsSharedSingleSheet
+    {
+        get => SharedSheetMode == SharedSheetMode.SingleSheet;
+        set { if (value) SharedSheetMode = SharedSheetMode.SingleSheet; }
+    }
+
+    /// <summary>Tên sheet khi chọn dùng chung 1 sheet.</summary>
+    [ObservableProperty] private string _sharedSheet = "";
+
+    /// <summary>Từ dòng (Excel) cho nguồn dùng chung (rỗng / 0 = từ đầu).</summary>
+    [ObservableProperty] private string _sharedFromRow = "";
+
+    /// <summary>Đến dòng (Excel) cho nguồn dùng chung (rỗng / 0 = tới hết).</summary>
+    [ObservableProperty] private string _sharedToRow = "";
+
+    /// <summary>File mẫu Đăng Hàng Loạt dùng chung cho tất cả shop (bản nâng cao theo ngành cấp 1, hoặc một bản basic).</summary>
+    public ObservableCollection<string> SharedTemplatePaths { get; } = [];
 
     [ObservableProperty] private string _pauseFilesMin = "";
     [ObservableProperty] private string _pauseFilesMax = "";

@@ -6,7 +6,7 @@ namespace XuLyDonShopee.Core.Services;
 
 /// <summary>Kết quả phần việc "mở đúng một shop" của <see cref="OrdersBridgeSession.MoShopAsync"/>: <see cref="Code"/> ∈ <see cref="MoShopMa"/> + câu nói người dùng đọc.</summary>
 /// <param name="CuaSoConMo">Sau lượt này còn cửa sổ Brave SỐNG để lại cho người dùng không (X7: câu nói "cửa sổ để ở…" / "check đơn còn dừng tới khi đóng cửa sổ" chỉ đúng khi còn). Mặc định <c>true</c>.</param>
-public sealed record KetQuaMoShop(string Code, string Message, bool CuaSoConMo = true);
+public sealed record KetQuaMoShop(string Code, string Message, bool CuaSoConMo = true, long? DiscoveredShopId = null, string? DiscoveredShopName = null);
 
 // Phần "MỞ SHOP" (Product Man nhờ app check đơn mở một shop Shopee cụ thể bằng hồ sơ Brave của app) — plans/2026-12-01-product-man-gop-shop-va-nut-mo-shop.md §4 (S3/S4).
 // Khung (mượn hồ sơ, khoá xuyên máy, đóng cửa sổ cũ, để cửa sổ lại cho người dùng) là của `AccountsViewModel.ChayLatCatAsync`; file này chỉ là THÂN lệnh.
@@ -156,7 +156,8 @@ public sealed partial class OrdersBridgeSession
                 return Chot(DoiChieuShopVaoThang(kq.Shops, sellerShopId, con));
             }
 
-            TienDoMoShop($"Đã vào trang chọn shop ({kq.Shops.Count} shop) — đang tìm shop {sellerShopId}...");
+            var shopLabel = sellerShopId > 0 ? sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture) : (nhanTrenPicker ?? "(chưa rõ)");
+            TienDoMoShop($"Đã vào trang chọn shop ({kq.Shops.Count} shop) — đang tìm shop {shopLabel}...");
             return Chot(await MoShopSauPickerAsync(
                 _channel, c => _flow.DongTabShopAsync(c), kq.Shops, sellerShopId, nhanTrenPicker, _log, tienDo, ct,
                 tuyChonXacMinh: TuyChonXacMinh, conCuaSo: ConCuaSoSong).ConfigureAwait(false));
@@ -188,7 +189,6 @@ public sealed partial class OrdersBridgeSession
     /// </summary>
     internal static KetQuaMoShop DoiChieuShopVaoThang(IReadOnlyList<ShopListItem> shops, long sellerShopId, bool conCuaSo = true)
     {
-        var id = sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var dau = shops.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.ShopId));
         if (dau is null)
         {
@@ -196,28 +196,43 @@ public sealed partial class OrdersBridgeSession
                 "Đã vào banhang.shopee.vn nhưng không đọc được shop_info để xác minh — hãy tự kiểm tra tên shop " + (conCuaSo ? "trong cửa sổ " : "") + "trước khi thao tác.");
         }
 
-        if (!string.Equals(dau.ShopId.Trim(), id, StringComparison.Ordinal))
+        var dauIdText = dau.ShopId.Trim();
+        long? parsedDauId = long.TryParse(dauIdText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var did) && did > 0 ? did : null;
+
+        if (sellerShopId <= 0)
+        {
+            return new KetQuaMoShop(MoShopMa.Ok, $"Đã mở shop \"{dau.ShopName}\" (id {dauIdText}).", true, parsedDauId, dau.ShopName);
+        }
+
+        var id = sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.Equals(dauIdText, id, StringComparison.Ordinal))
         {
             return new KetQuaMoShop(MoShopMa.WrongShop,
-                (conCuaSo ? "Cửa sổ" : "Trình duyệt") + $" đang đăng nhập shop \"{dau.ShopName}\" (id {dau.ShopId.Trim()}), KHÁC shop yêu cầu (id {id}). Đừng thao tác trong đó — "
+                (conCuaSo ? "Cửa sổ" : "Trình duyệt") + $" đang đăng nhập shop \"{dau.ShopName}\" (id {dauIdText}), KHÁC shop yêu cầu (id {id}). Đừng thao tác trong đó — "
                 + "đăng xuất rồi đăng nhập đúng shop, hoặc đóng cửa sổ.");
         }
 
-        return new KetQuaMoShop(MoShopMa.Ok, $"Đã mở đúng shop \"{dau.ShopName}\" (id {id}).");
+        return new KetQuaMoShop(MoShopMa.Ok, $"Đã mở đúng shop \"{dau.ShopName}\" (id {id}).", true, parsedDauId, dau.ShopName);
     }
 
-    /// <summary>PURE — chọn dòng picker của shop cần mở (S3): <c>ShopId</c> (rowKey) = shop_id yêu cầu; không có thì theo NHÃN (login) — phải DUY NHẤT.</summary>
+    /// <summary>PURE — chọn dòng picker của shop cần mở (S3): <c>ShopId</c> (rowKey) = shop_id yêu cầu (khi sellerShopId &gt; 0); không có thì theo NHÃN (login hoặc tên shop) — phải DUY NHẤT.</summary>
     internal static ShopListItem? TimDongPicker(IReadOnlyList<ShopListItem> shops, long sellerShopId, string? nhan)
     {
-        var id = sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var theoId = shops.Where(s => string.Equals(s.ShopId?.Trim(), id, StringComparison.Ordinal)).ToList();
-        if (theoId.Count == 1) { return theoId[0]; }
-        if (theoId.Count > 1) { return null; } // hai dòng cùng rowKey: không đoán
+        if (sellerShopId > 0)
+        {
+            var id = sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var theoId = shops.Where(s => string.Equals(s.ShopId?.Trim(), id, StringComparison.Ordinal)).ToList();
+            if (theoId.Count == 1) { return theoId[0]; }
+            if (theoId.Count > 1) { return null; } // hai dòng cùng rowKey: không đoán
+        }
 
         var n = nhan?.Trim();
         if (string.IsNullOrEmpty(n)) { return null; }
         var theoNhan = shops.Where(s => string.Equals(NhanShop(s).Trim(), n, StringComparison.OrdinalIgnoreCase)).ToList();
-        return theoNhan.Count == 1 ? theoNhan[0] : null;
+        if (theoNhan.Count == 1) { return theoNhan[0]; }
+        if (theoNhan.Count > 1) { return null; }
+        var theoTen = shops.Where(s => string.Equals((s.ShopName ?? string.Empty).Trim(), n, StringComparison.OrdinalIgnoreCase)).ToList();
+        return theoTen.Count == 1 ? theoTen[0] : null;
     }
 
     /// <summary>
@@ -250,14 +265,15 @@ public sealed partial class OrdersBridgeSession
         var dong = TimDongPicker(shops, sellerShopId, nhan);
         if (dong is null)
         {
+            var shopDesc = sellerShopId > 0 ? sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"\"{nhan}\"";
             // Không có dòng để bấm cũng không có dòng để tô sáng. Debugger đã được `MoDenDanhSachShopAsync` nhả (không có gì mới attach).
             return new KetQuaMoShop(MoShopMa.AtPicker,
-                $"Không thấy dòng của shop {sellerShopId} trên trang chọn shop của tài khoản này ({shops.Count} shop)"
+                $"Không thấy dòng của shop {shopDesc} trên trang chọn shop của tài khoản này ({shops.Count} shop)"
                 + (Con() ? " — cửa sổ để ở trang chọn shop, hãy tự tìm shop." : "."));
         }
 
         // Z5: dòng được chọn theo NHÃN (rowKey không phải shop_id yêu cầu) ⇒ bằng chứng yếu hơn, kết luận ĐÚNG cũng phải qua mốc chờ (xem XacMinhShopMoShop.Quyet).
-        var chonTheoNhan = !string.Equals(dong.ShopId.Trim(), sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        var chonTheoNhan = sellerShopId <= 0 || !string.Equals(dong.ShopId.Trim(), sellerShopId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         var huy = false;
         try
         {
@@ -284,6 +300,40 @@ public sealed partial class OrdersBridgeSession
             if (loiMo is not null)
             {
                 return await ToSangDongAsync(channel, dong, loiMo, log, tienDo, hanTo, Con, ct).ConfigureAwait(false);
+            }
+
+            // Shop chưa biết shop_id (mở trực tiếp theo tài khoản Product Man + tên shop trên picker): đọc shop_info để lấy shop_id thật và báo về cho Product Man tự gắn.
+            if (sellerShopId <= 0)
+            {
+                Tien("Đã mở tab shop — đang đọc shop_info để tự nhận shop_id...");
+                KetQuaDocShop? docOk = null;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (var attempt = 0; attempt < 4; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var doc = await DocShopDangMoAsync(channel, log, hanDocShop, ct).ConfigureAwait(false);
+                    if (doc.Loai == DongBoSanPham.LoiCaptcha || channel.CaptchaSeen)
+                    {
+                        return new KetQuaMoShop(MoShopMa.Captcha, CauCaptcha(Con()));
+                    }
+                    if (doc.Ok && doc.ShopId > 0)
+                    {
+                        docOk = doc;
+                        break;
+                    }
+                    if (sw.Elapsed + xm.Nhip > xm.Tran) { break; }
+                    await Task.Delay(xm.Nhip, ct).ConfigureAwait(false);
+                }
+
+                if (docOk is not null)
+                {
+                    return new KetQuaMoShop(MoShopMa.Ok,
+                        $"Đã mở shop \"{docOk.ShopName ?? NhanShop(dong)}\" (id {docOk.ShopId}) bằng tài khoản phụ.",
+                        true, docOk.ShopId, docOk.ShopName ?? NhanShop(dong));
+                }
+
+                return new KetQuaMoShop(MoShopMa.OpenedUnverified,
+                    $"Đã mở shop \"{NhanShop(dong)}\" nhưng chưa đọc được shop_id từ Shopee — cửa sổ Brave đang mở sẵn.");
             }
 
             // Tab shop đã mở. Đọc shop_info LẶP (X6) để chắc ĐÚNG shop — mở nhầm shop là hỏng nặng nhất, mà ngay sau khi mở shop_info có thể còn là của phiên trước:

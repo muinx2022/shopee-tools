@@ -50,6 +50,8 @@
     <ProjectReference Include="..\ProductMan\Shopee.ProductMan\Shopee.ProductMan.csproj" />
     <!-- Cửa sổ list shop (làn Xem, cổng 47822) của Product Man — ref Core + Shopee.ProductMan, KHÔNG ref check đơn (XuLyDonShopee.App); Shopee.App nối hai bên qua XemLaneServices. -->
     <ProjectReference Include="..\ProductMan\Shopee.ProductMan.XemLane\Shopee.ProductMan.XemLane.csproj" />
+    <!-- Tab Marketing (KM của Shop · Combo · Flash Sale — làn riêng cổng 47823, hồ sơ riêng, chạy cả ngày độc lập check đơn). -->
+    <ProjectReference Include="..\Marketing\Shopee.Marketing\Shopee.Marketing.csproj" />
     <!-- Module "Harvest" (GĐ4): thư viện UI + engine (ShopeeWorkspace.dll), hiện thành tab trong shell. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot). -->
     <ProjectReference Include="..\Harvest\Shopee.Workspace\Shopee.Workspace.csproj" />
   </ItemGroup>

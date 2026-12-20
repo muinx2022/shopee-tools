@@ -19,6 +19,9 @@ public enum ViecQuanLySp
     /// <summary>Xoá SP ĐANG BÁN theo YÊU CẦU XOÁ đã xác nhận (số gõ ở Product Man, <c>confirmedCount</c> &gt; 0) — dùng ĐÚNG lõi xoá của panel extension Product Man (đọc yêu cầu Hub + SP đang bán → kế hoạch → claim → xoá theo lô, kiểm lại yêu cầu trước MỖI lô → báo Hub).
     /// Chỉ chạy shop có yêu cầu (tham số <c>mucTieuXoaLive</c> của <see cref="OrdersBridgeSession.ChayQuanLySpMoiShopAsync"/>); không cần hỏi xác nhận lần nữa (người dùng đã gõ số khi tạo yêu cầu).</summary>
     XoaSpDangBan,
+
+    /// <summary>Upload file Excel sản phẩm từ thư mục xuất của Product Man lên trang Đăng Hàng Loạt của từng shop (tối đa 5 file xử lý song song, chờ xong hết mới sang shop kế).</summary>
+    UploadSp,
 }
 
 /// <summary>Tên hiển thị / tên gọi lệnh của <see cref="ViecQuanLySp"/>.</summary>
@@ -31,6 +34,7 @@ public static class ViecQuanLySpExt
         ViecQuanLySp.Video => "Gắn video",
         ViecQuanLySp.XoaNhap => "Xoá bản nháp",
         ViecQuanLySp.XoaSpDangBan => "Xoá SP đang bán",
+        ViecQuanLySp.UploadSp => "Upload sản phẩm",
         _ => v.ToString(),
     };
 
@@ -41,12 +45,34 @@ public static class ViecQuanLySpExt
         ViecQuanLySp.Video => "video",
         ViecQuanLySp.XoaNhap => "deleteDrafts",
         ViecQuanLySp.XoaSpDangBan => "deleteLive",
+        ViecQuanLySp.UploadSp => "uploadProducts",
         _ => "sync",
     };
 }
 
 /// <summary>Một câu tiến độ của lượt Quản lý SP: shop thứ <paramref name="ShopSo"/>/<paramref name="TongShop"/> đang chạy và chữ extension báo.</summary>
 public sealed record TienDoQuanLySp(int ShopSo, int TongShop, string ShopName, string Text);
+
+/// <summary>Kết quả xuất / ghép file Excel cho MỘT shop sau khi tải bản mẫu nâng cao về.</summary>
+public sealed record AutoUploadExportOutcome(
+    bool Ok,
+    IReadOnlyList<string> Files,
+    string Summary,
+    bool NothingToUpload = false);
+
+/// <summary>
+/// Đường ống Auto Upload 4 bước cho mỗi shop được chọn từ form Upload sản phẩm:
+/// (1) tải bản mẫu nâng cao theo <paramref name="CategoryName"/> →
+/// (2) ghép file Excel nguồn + bản mẫu vừa tải (<paramref name="ExportForShopAsync"/>) →
+/// (3) upload các file .xlsx tại <c>/portal/product-mass/import/upload</c> →
+/// (4) tự động kích hoạt "Hiển thị bản nháp" của extension Product Man.
+/// </summary>
+public sealed record AutoUploadShopPipeline(
+    string CategoryName,
+    string TempTemplateRootDir,
+    Func<ShopListItem, bool> MatchSelectedShop,
+    Func<ShopListItem, string, string?, Action<string>, CancellationToken, Task<AutoUploadExportOutcome>> ExportForShopAsync,
+    Action<ShopListItem>? OnShopUploaded = null);
 
 /// <summary>Kết quả Quản lý SP của MỘT shop (<paramref name="Ok"/> = extension báo xong không lỗi). <paramref name="Loai"/> = <c>loai</c> lỗi (vd "rate-limit" = Shopee từ chối riêng shop này bằng 429); null khi OK / không phân loại. <paramref name="CanhBao"/> = extension báo xong (Ok) NHƯNG có SP không xoá được vì Shopee KHOÁ (vd đang khuyến mãi): lượt đã hoàn tất, <paramref name="TomTat"/> là ghi chú cho người dùng — KHÔNG phải lỗi.</summary>
 public sealed record KetQuaQuanLySpMotShop(string ShopLogin, string ShopName, bool Ok, string TomTat, string? Loai = null, bool CanhBao = false)
@@ -99,11 +125,17 @@ public sealed record KetQuaQuanLySp(
 // Khung (đóng cửa sổ cũ, mượn hồ sơ xem, để cửa sổ lại) là của `AccountsViewModel.MoTrenHoSoXemAsync`; file này chỉ là THÂN lệnh.
 public sealed partial class OrdersBridgeSession
 {
-    /// <summary>Nghỉ giữa hai shop của MỌI việc tự động (Đồng bộ / Gắn video / Xoá bản nháp) — cận DƯỚI: 1 phút. Từng để 10–20s thì check đơn của CÙNG tài khoản gọi Shopee song song làm Shopee trả 403 rồi 429 ở shop thứ 13–15.</summary>
+    /// <summary>Nghỉ giữa hai shop của Đồng bộ / Gắn video / Xoá bản nháp — cận DƯỚI: 1 phút.</summary>
     internal static readonly TimeSpan NghiQuanLySpToiThieu = TimeSpan.FromSeconds(60);
 
-    /// <summary>Nghỉ giữa hai shop của mọi việc tự động — cận TRÊN: 2 phút.</summary>
+    /// <summary>Nghỉ giữa hai shop của Đồng bộ / Gắn video / Xoá bản nháp — cận TRÊN: 2 phút.</summary>
     internal static readonly TimeSpan NghiQuanLySpToiDa = TimeSpan.FromSeconds(120);
+
+    /// <summary>Nghỉ giữa hai shop của Auto Upload sản phẩm — cận DƯỚI: 3 phút.</summary>
+    internal static readonly TimeSpan NghiUploadSpToiThieu = TimeSpan.FromMinutes(3);
+
+    /// <summary>Nghỉ giữa hai shop của Auto Upload sản phẩm — cận TRÊN: 5 phút.</summary>
+    internal static readonly TimeSpan NghiUploadSpToiDa = TimeSpan.FromMinutes(5);
 
     /// <summary>Hạn extension Đơn hàng phải báo NHẬN lệnh <c>sellerApp</c> ở shop ĐẦU TIÊN — bản extension cũ không biết lệnh thì im lặng; quá hạn ⇒ dừng cả lượt (no-ext) thay vì chờ 10–15 phút mỗi shop. Test chỉnh được.</summary>
     internal static TimeSpan HanNhanLenhQuanLySp = TimeSpan.FromSeconds(60);
@@ -128,14 +160,20 @@ public sealed partial class OrdersBridgeSession
     /// <param name="mucTieuXoaLive">CHỈ cho <see cref="ViecQuanLySp.XoaSpDangBan"/>: nhãn shop trên picker (<see cref="KhoaShop"/>) → shop_id Shopee mà yêu cầu xoá nhắm tới. Vòng CHỈ đi qua các shop có trong bảng này; shop_id đọc được từ <c>shop_info</c> sau khi mở shop PHẢI bằng giá trị trong bảng, không thì shop bị ghi lỗi và KHÔNG xoá gì. Thiếu / rỗng ⇒ việc này không chạy.</param>
     /// <param name="chonShop">Chạy tiếp theo vòng (plans/2026-12-11-tu-dong-chay-tiep-theo-vong.md): nhận danh sách shop vừa đọc (đã lọc theo <paramref name="mucTieuXoaLive"/> nếu có) và trả danh sách SẼ chạy (phần chưa xong trong vòng, giữ thứ tự picker). <c>TongShop</c> và số [i/n] tính theo danh sách đã chọn. Trả rỗng ⇒ kết quả <c>Loi</c>, không mở shop nào; ném lỗi ⇒ chạy cả danh sách. Null ⇒ chạy mọi shop (hành vi cũ).</param>
     /// <param name="khiXacMinhShop">Gọi khi đã XÁC MINH CHẮC shop vừa mở: (dòng picker, shop_id đọc từ <c>shop_info</c>, tên shop_info). Khác null ⇒ MỖI shop (mọi việc) đọc <c>shop_info</c> lặp tới khi chắc (cùng luật xác minh của lượt Xoá bản nháp); không chắc ⇒ KHÔNG gọi (việc vẫn chạy). Null ⇒ không đọc thêm (hành vi cũ). Lỗi trong callback bị nuốt.</param>
+    /// <param name="khiDaGuiLenhGanVideo">Gắn video: gọi NGAY SAU <c>SendAsync</c> lệnh <c>sellerApp</c> video (không gọi ở nhịp "Đang mở shop..."). Lỗi trong callback bị nuốt.</param>
     public async Task<KetQuaQuanLySp> ChayQuanLySpMoiShopAsync(
         OrdersLoginParams login, ViecQuanLySp viec, string khoa, Action<TienDoQuanLySp>? tienDo, CancellationToken ct = default,
         Action<KetQuaQuanLySpMotShop>? khiXongShop = null, Action<ShopListItem, string, string?>? khiXacMinhShop = null,
         IReadOnlyDictionary<string, string>? mucTieuXoaLive = null,
-        Func<IReadOnlyList<ShopListItem>, IReadOnlyList<ShopListItem>>? chonShop = null)
+        Func<IReadOnlyList<ShopListItem>, IReadOnlyList<ShopListItem>>? chonShop = null,
+        Func<ShopListItem, IReadOnlyList<string>>? timFileUpload = null,
+        AutoUploadShopPipeline? uploadPipeline = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? itemIdsTheoShop = null,
+        Action? khiDaGuiLenhGanVideo = null)
     {
         var ketQua = new List<KetQuaQuanLySpMotShop>();
         ShopGayDungLuotNay = null;
+        _itemIdsTheoShop = itemIdsTheoShop;
         // Chặn SỚM, trước mọi việc (không đặt khoá, không phóng trình duyệt, không nhả debugger của một cầu nối chưa dùng).
         if (login.KieuDangNhap == KieuDangNhap.VaoThang)
         {
@@ -149,6 +187,10 @@ public sealed partial class OrdersBridgeSession
         if (viec == ViecQuanLySp.XoaSpDangBan && (mucTieuXoaLive is null || mucTieuXoaLive.Count == 0))
         {
             return new KetQuaQuanLySp(ketQua, 0, false, null, "Không có shop nào có yêu cầu xoá để chạy.");
+        }
+        if (viec == ViecQuanLySp.UploadSp && timFileUpload is null && uploadPipeline is null)
+        {
+            return new KetQuaQuanLySp(ketQua, 0, false, null, "Chưa có cấu hình upload sản phẩm.");
         }
         var tong = 0;
         var huy = false;
@@ -179,6 +221,44 @@ public sealed partial class OrdersBridgeSession
                     return new KetQuaQuanLySp(ketQua, 0, false, null, "Không thấy shop nào có yêu cầu xoá trong list shop của tài khoản này.");
                 }
             }
+            Dictionary<ShopListItem, IReadOnlyList<string>>? fileUploadTheoShop = null;
+            if (viec == ViecQuanLySp.UploadSp && uploadPipeline is not null)
+            {
+                shops = shops.Where(s => uploadPipeline.MatchSelectedShop(s)).ToList();
+                if (shops.Count == 0)
+                {
+                    return new KetQuaQuanLySp(ketQua, 0, false, null, "Không thấy shop nào đã chọn trong list shop của tài khoản này.");
+                }
+            }
+            else if (viec == ViecQuanLySp.UploadSp && timFileUpload is not null)
+            {
+                fileUploadTheoShop = new Dictionary<ShopListItem, IReadOnlyList<string>>(ReferenceEqualityComparer.Instance);
+                var coFile = new List<ShopListItem>();
+                var boQuaKhongFile = new List<string>();
+                foreach (var s in shops)
+                {
+                    var ds = timFileUpload(s) ?? Array.Empty<string>();
+                    if (ds.Count > 0)
+                    {
+                        fileUploadTheoShop[s] = ds;
+                        coFile.Add(s);
+                    }
+                    else
+                    {
+                        boQuaKhongFile.Add(s.ShopName);
+                    }
+                }
+                if (boQuaKhongFile.Count > 0)
+                {
+                    L($"[Quản lý SP — {viec.TenViec()}] Bỏ qua {boQuaKhongFile.Count} shop không có file .xlsx trong thư mục xuất: "
+                      + string.Join(", ", boQuaKhongFile.Take(5)) + (boQuaKhongFile.Count > 5 ? $", … (+{boQuaKhongFile.Count - 5})" : string.Empty));
+                }
+                shops = coFile;
+                if (shops.Count == 0)
+                {
+                    return new KetQuaQuanLySp(ketQua, 0, false, null, "Không tìm thấy file .xlsx nào khớp với các shop của tài khoản này trong thư mục xuất.");
+                }
+            }
             tong = shops.Count;
             if (shops.Count == 0)
             {
@@ -206,7 +286,7 @@ public sealed partial class OrdersBridgeSession
                 tong = shops.Count;
             }
             L($"[Quản lý SP — {nhan}] {shops.Count} shop" + (shops.Count != soShopDocDuoc ? $" (đã chọn từ {soShopDocDuoc} shop đọc được)" : string.Empty) + " — bắt đầu.");
-            var (lyDoDung, shopGayDung) = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
+            var (lyDoDung, shopGayDung) = await ChayCacShopQuanLySpAsync(shops, viec, khoa, nhan, ketQua, tienDo, khiXongShop, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
             return new KetQuaQuanLySp(ketQua, tong, _channel.CaptchaSeen && lyDoDung is not null && lyDoDung.StartsWith("captcha", StringComparison.OrdinalIgnoreCase), lyDoDung, null, shopGayDung);
         }
         catch (OperationCanceledException) { huy = true; throw; }
@@ -227,6 +307,7 @@ public sealed partial class OrdersBridgeSession
             {
                 await ThuNhaDebuggerAsync(_channel, _log, CancellationToken.None, chiKhiDaNoi: true).ConfigureAwait(false);
             }
+            _itemIdsTheoShop = null;
         }
     }
 
@@ -247,7 +328,9 @@ public sealed partial class OrdersBridgeSession
     private async Task<(string? LyDoDung, string? ShopGayDung)> ChayCacShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, ViecQuanLySp viec, string khoa, string nhan,
         List<KetQuaQuanLySpMotShop> ketQua, Action<TienDoQuanLySp>? tienDo, Action<KetQuaQuanLySpMotShop>? khiXongShop,
-        Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive, CancellationToken ct)
+        Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive,
+        IReadOnlyDictionary<ShopListItem, IReadOnlyList<string>>? fileUploadTheoShop, AutoUploadShopPipeline? uploadPipeline, CancellationToken ct,
+        Action? khiDaGuiLenhGanVideo = null)
     {
         void BaoKetQua(KetQuaQuanLySpMotShop mot)
         {
@@ -260,17 +343,25 @@ public sealed partial class OrdersBridgeSession
             try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, tenShop, text)); } catch { /* tiến độ là phụ */ }
         }
 
-        var soLanCho429 = 0;
+        var soLanCho429 = LaLanWorker ? _soLanCho429Worker : 0;
         // Số shop LIỀN TRƯỚC (kể cả shop vừa xong) kết thúc bằng 429: 429 lẻ một shop là Shopee từ chối RIÊNG shop đó (hoãn cuối lượt), 429 ở shop kế tiếp mới là giới hạn thật (chờ nguội).
-        var so429LienTiep = 0;
-        var ten429LienTiep = new List<string>();   // tên các shop trong chuỗi 429 liên tiếp hiện tại (để ghi vào lý do dừng)
+        var so429LienTiep = LaLanWorker ? _so429LienTiepWorker : 0;
+        var ten429LienTiep = LaLanWorker ? new List<string>(_ten429LienTiepWorker) : new List<string>();   // tên các shop trong chuỗi 429 liên tiếp hiện tại (để ghi vào lý do dừng)
         var cuoiLuot = new List<(int ViTriShop, int ViTriKetQua, string Loai)>();
+        void GhiBoDem429Worker()
+        {
+            if (!LaLanWorker) return;
+            _soLanCho429Worker = soLanCho429;
+            _so429LienTiepWorker = so429LienTiep;
+            _ten429LienTiepWorker.Clear();
+            _ten429LienTiepWorker.AddRange(ten429LienTiep);
+        }
 
         for (var i = 0; i < shops.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             var shop = shops[i];
-            var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
+            var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
             ThemKetQua(kc.Mot);
             var viTriKq = ketQua.Count - 1;
             var daThuLaiSauCho = false;
@@ -300,13 +391,14 @@ public sealed partial class OrdersBridgeSession
                 var veTruoc = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
                 if (veTruoc != KetQuaVePicker.VeDuoc) { return ($"không về được trang chọn shop sau shop {shop.ShopName}", null); }
                 soLanCho429++;
+                GhiBoDem429Worker();
                 var den = GioHienTaiQuanLySp().Add(ChoSauRateLimit);
                 var cauCho = CauChoRateLimit(den);
                 L($"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}: {cauCho} (lần chờ {soLanCho429}/{SoLanChoRateLimitToiDa}).");
                 BaoTienDo(i, shop.ShopName, cauCho);
                 await ChoQuanLySpAsync(ChoSauRateLimit, ct).ConfigureAwait(false);
 
-                kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
+                kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
                 daThuLaiSauCho = true;
                 ThayKetQua(viTriKq, kc.Mot);
             }
@@ -330,6 +422,7 @@ public sealed partial class OrdersBridgeSession
             so429LienTiep = CapNhatBoDem429(kc.Loai, so429Truoc);
             if (kc.Loai == "rate-limit") { ten429LienTiep.Add(shop.ShopName); }
             else if (kc.Loai != "forbidden") { ten429LienTiep.Clear(); }
+            GhiBoDem429Worker();
 
             var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
             if (ve != KetQuaVePicker.VeDuoc)
@@ -337,7 +430,7 @@ public sealed partial class OrdersBridgeSession
                 return ($"không về được trang chọn shop sau shop {shop.ShopName}", null);
             }
 
-            if (i < shops.Count - 1) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+            if (i < shops.Count - 1) { await NghiGiuaShopQuanLySpAsync(viec, ct, text => BaoTienDo(i, shop.ShopName, text)).ConfigureAwait(false); }
         }
 
         // Cuối lượt: các shop bị Shopee chặn 403 hoặc từ chối riêng bằng 429 được thử lại MỘT lần sau một quãng nguội (cùng routine từng shop như lần đầu — gồm xác minh shop + shopId của lệnh xoá).
@@ -364,9 +457,9 @@ public sealed partial class OrdersBridgeSession
                     ThayKetQua(viTriKq, cu with { TomTat = cu.TomTat + " — không thử lại cuối lượt (hai shop thử lại liền trước đó vẫn bị 429)" });
                     continue;
                 }
-                if (daThuMot) { await NghiGiuaShopQuanLySpAsync(viec, ct).ConfigureAwait(false); }
+                if (daThuMot) { await NghiGiuaShopQuanLySpAsync(viec, ct, text => BaoTienDo(viTriShop, shop.ShopName, text)).ConfigureAwait(false); }
                 daThuMot = true;
-                var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, ct).ConfigureAwait(false);
+                var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
                 ThayKetQua(viTriKq, kc.Mot);
 
                 so429CuoiLuot = CapNhatBoDem429(kc.Loai, so429CuoiLuot);
@@ -396,35 +489,42 @@ public sealed partial class OrdersBridgeSession
             }
         }
 
+        GhiBoDem429Worker();
         return (null, null);
     }
 
     /// <summary>
-    /// Chạy MỘT shop: mở Chi tiết → (xác minh) → <c>sellerApp</c> → chờ kết quả. Không ghi vào danh sách kết quả, không đóng tab, không nghỉ — người gọi lo. Không ném (trừ huỷ).
+    /// Chạy MỘT shop: mở Chi tiết → (xác minh) → <c>sellerApp</c> / đường ống Auto Upload 4 bước → chờ kết quả. Không ghi vào danh sách kết quả, không đóng tab, không nghỉ — người gọi lo. Không ném (trừ huỷ).
     /// </summary>
     private async Task<KetCucMotShopQlsp> ChayMotShopQuanLySpAsync(
         IReadOnlyList<ShopListItem> shops, int i, bool laThuLai, ViecQuanLySp viec, string khoa, string nhan,
-        Action<TienDoQuanLySp>? tienDo, Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive, CancellationToken ct)
+        Action<TienDoQuanLySp>? tienDo, Action<ShopListItem, string, string?>? khiXacMinhShop, IReadOnlyDictionary<string, string>? mucTieuXoaLive,
+        IReadOnlyDictionary<ShopListItem, IReadOnlyList<string>>? fileUploadTheoShop, AutoUploadShopPipeline? uploadPipeline, CancellationToken ct,
+        Action? khiDaGuiLenhGanVideo = null, bool dungNonceToken = false, bool? canHanNhanLenhOverride = null)
     {
         var (hanIm, hanTran) = viec switch
         {
             ViecQuanLySp.DongBo => (OrdersBridgeChannel.ChoChang.SellerAppImDongBo, OrdersBridgeChannel.ChoChang.SellerAppTranDongBo),
             ViecQuanLySp.XoaNhap => (OrdersBridgeChannel.ChoChang.SellerAppImXoaNhap, OrdersBridgeChannel.ChoChang.SellerAppTranXoaNhap),
             ViecQuanLySp.XoaSpDangBan => (OrdersBridgeChannel.ChoChang.SellerAppImXoaLive, OrdersBridgeChannel.ChoChang.SellerAppTranXoaLive),
+            ViecQuanLySp.UploadSp => (OrdersBridgeChannel.ChoChang.SellerAppImUploadSp, OrdersBridgeChannel.ChoChang.SellerAppTranUploadSp),
             _ => (OrdersBridgeChannel.ChoChang.SellerAppImVideo, OrdersBridgeChannel.ChoChang.SellerAppTranVideo),
         };
         var viecGoi = viec.TenLenh();
+        var viecHuy = viecGoi;
 
         var shop = shops[i];
         var shopLogin = KhoaShop(shop);
-        var token = shop.ShopId;
+        var token = dungNonceToken ? TokenSellerAppCoNonce(shop.ShopId) : shop.ShopId;
+        var canHanNhan = canHanNhanLenhOverride ?? (i == 0 && !laThuLai);
         var dem = $"[Quản lý SP — {nhan} {i + 1}/{shops.Count}] {shop.ShopName}" + (laThuLai ? " (thử lại)" : string.Empty);
         L($"{dem}: mở Chi tiết...");
-        _channel.SellerAppTienDo = text =>
+        void GuiTienDo(string text)
         {
             try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, text)); } catch { /* tiến độ là phụ */ }
-        };
-        try { tienDo?.Invoke(new TienDoQuanLySp(i + 1, shops.Count, shop.ShopName, laThuLai ? "Thử lại — đang mở shop..." : "Đang mở shop...")); } catch { /* tiến độ là phụ */ }
+        }
+        _channel.SellerAppTienDo = GuiTienDo;
+        GuiTienDo(laThuLai ? "Thử lại — đang mở shop..." : "Đang mở shop...");
 
         KetQuaQuanLySpMotShop? mot = null;
         string? loai = null;
@@ -441,6 +541,7 @@ public sealed partial class OrdersBridgeSession
             return Xong();
         }
 
+        string? shopTplDir = null;
         try
         {
             var d = await MoChiTietShopAsync(_channel, shop.ShopId, false, ct).ConfigureAwait(false);
@@ -478,27 +579,185 @@ public sealed partial class OrdersBridgeSession
             }
             else if (khiXacMinhShop is not null)
             {
-                // Đồng bộ / Gắn video: đọc shop_info chắc chắn để ghi sp_shop_id (map shop Product Man → tài khoản check đơn). KHÔNG chắc ⇒ bỏ qua ghi, việc vẫn chạy.
+                // Đồng bộ / Gắn video / Upload: đọc shop_info chắc chắn để ghi sp_shop_id (map shop Product Man → tài khoản check đơn). KHÔNG chắc ⇒ bỏ qua ghi, việc vẫn chạy.
                 var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
                 if (xm.Captcha || _channel.CaptchaSeen)
                 {
                     return Captcha("rơi captcha khi xác minh shop", $"captcha khi xác minh shop {shop.ShopName}");
                 }
-                if (xm.ShopId is not null) { xm.GhiNhanShop(khiXacMinhShop, shop); }
+                if (xm.ShopId is not null) { shopIdDaXacMinh = xm.ShopId; xm.GhiNhanShop(khiXacMinhShop, shop); }
                 else { L($"{dem}: không xác minh chắc được shop ({xm.LyDo}) — KHÔNG ghi sp_shop_id, việc vẫn chạy."); }
             }
 
-            if (!boQuaShop)
+            if (!boQuaShop && viec == ViecQuanLySp.UploadSp && uploadPipeline is not null)
+            {
+                // ── BƯỚC 1: Tải bản mẫu nâng cao từ /portal/product-mass/import/download ──
+                shopTplDir = Path.Combine(uploadPipeline.TempTemplateRootDir, $"s{i + 1}-{Guid.NewGuid().ToString("N")[..8]}");
+                Directory.CreateDirectory(shopTplDir);
+                var dlToken = token + "-tpl";
+                var tcsDl = _channel.ArmSellerApp(dlToken);
+                tcsLuot = tcsDl;
+                viecHuy = "downloadMassTemplate";
+                L($"{dem}: bước 1/4 — tải bản mẫu nâng cao ({uploadPipeline.CategoryName})...");
+                await _channel.SendAsync(new { action = "downloadMassTemplate", token = dlToken, categoryName = uploadPipeline.CategoryName, downloadDir = shopTplDir }).ConfigureAwait(false);
+                daGuiLenh = true;
+                var dlJson = await _channel.AwaitSellerAppAsync(
+                    tcsDl,
+                    OrdersBridgeChannel.ChoChang.SellerAppImTaiBanMau,
+                    OrdersBridgeChannel.ChoChang.SellerAppTranTaiBanMau,
+                    ct,
+                    hanNhan: canHanNhan ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
+                daGuiLenh = false;
+
+                var dlMot = DocKetQuaQuanLySpMotShop(dlJson, shopLogin, shop.ShopName, out var dlLoai);
+                if (_channel.CaptchaSeen || dlLoai == "captcha")
+                {
+                    mot = dlMot;
+                    loai = "captcha";
+                    dungCaLuot = $"captcha khi tải bản mẫu shop {shop.ShopName}";
+                    boQuaDongTab = true;
+                    return Xong();
+                }
+                if (!dlMot.Ok)
+                {
+                    mot = dlMot;
+                    loai = dlLoai;
+                    L($"{dem}: HỎNG tải bản mẫu — {mot.TomTat}");
+                    return Xong();
+                }
+
+                var templatePath = await TimFileBanMauVuaTaiAsync(dlJson, shopTplDir, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(templatePath))
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, "Đã bấm Tải về bản mẫu nhưng không tìm thấy file .xlsx tải về.");
+                    L($"{dem}: HỎNG — {mot.TomTat}");
+                    return Xong();
+                }
+
+                // ── BƯỚC 2: Ghép file nguồn + bản mẫu vừa tải (như màn Export Excel) ──
+                L($"{dem}: bước 2/4 — ghép file Excel nguồn với bản mẫu {Path.GetFileName(templatePath)}...");
+                GuiTienDo($"Đang ghép file Excel từ bản mẫu ({uploadPipeline.CategoryName})…");
+                var exportOutcome = await uploadPipeline.ExportForShopAsync(shop, templatePath, shopIdDaXacMinh, GuiTienDo, ct).ConfigureAwait(false);
+                if (!exportOutcome.Ok)
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, exportOutcome.Summary);
+                    L($"{dem}: HỎNG ghép Excel — {mot.TomTat}");
+                    return Xong();
+                }
+                if (exportOutcome.NothingToUpload || exportOutcome.Files.Count == 0)
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, true, exportOutcome.Summary);
+                    L($"{dem}: XONG (không có file mới) — {mot.TomTat}");
+                    return Xong();
+                }
+
+                // ── BƯỚC 3: Upload các file .xlsx vừa ghép tại /portal/product-mass/import/upload ──
+                var upToken = token + "-up";
+                var tcsUp = _channel.ArmSellerApp(upToken);
+                tcsLuot = tcsUp;
+                viecHuy = "uploadProducts";
+                L($"{dem}: bước 3/4 — upload {exportOutcome.Files.Count} file .xlsx...");
+                await _channel.SendAsync(new { action = "uploadProducts", token = upToken, files = exportOutcome.Files }).ConfigureAwait(false);
+                daGuiLenh = true;
+                var upJson = await _channel.AwaitSellerAppAsync(
+                    tcsUp,
+                    OrdersBridgeChannel.ChoChang.SellerAppImUploadSp,
+                    OrdersBridgeChannel.ChoChang.SellerAppTranUploadSp,
+                    ct).ConfigureAwait(false);
+                daGuiLenh = false;
+
+                var upMot = DocKetQuaQuanLySpMotShop(upJson, shopLogin, shop.ShopName, out var upLoai);
+                if (_channel.CaptchaSeen || upLoai == "captcha")
+                {
+                    mot = upMot;
+                    loai = "captcha";
+                    dungCaLuot = $"captcha khi upload shop {shop.ShopName}";
+                    boQuaDongTab = true;
+                    return Xong();
+                }
+                if (!upMot.Ok)
+                {
+                    mot = upMot;
+                    loai = upLoai;
+                    L($"{dem}: HỎNG upload — {mot.TomTat}");
+                    return Xong();
+                }
+
+                try { uploadPipeline.OnShopUploaded?.Invoke(shop); } catch { /* đánh dấu đã xuất là phụ */ }
+
+                // ── BƯỚC 4: Tự động kích hoạt "Hiển thị bản nháp" của extension Product Man ──
+                var pubToken = token + "-pub";
+                var tcsPub = _channel.ArmSellerApp(pubToken);
+                tcsLuot = tcsPub;
+                viecHuy = "publishDrafts";
+                L($"{dem}: bước 4/4 — tự động Hiển thị bản nháp...");
+                await _channel.SendAsync(new { action = "sellerApp", token = pubToken, viec = "publishDrafts", khoa }).ConfigureAwait(false);
+                daGuiLenh = true;
+                var pubJson = await _channel.AwaitSellerAppAsync(
+                    tcsPub,
+                    OrdersBridgeChannel.ChoChang.SellerAppImHienThiNhap,
+                    OrdersBridgeChannel.ChoChang.SellerAppTranHienThiNhap,
+                    ct).ConfigureAwait(false);
+                daGuiLenh = false;
+
+                var pubMot = DocKetQuaQuanLySpMotShop(pubJson, shopLogin, shop.ShopName, out var pubLoai);
+                if (_channel.CaptchaSeen || pubLoai == "captcha")
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, $"{upMot.TomTat} | Captcha khi hiển thị bản nháp");
+                    loai = "captcha";
+                    dungCaLuot = $"captcha khi hiển thị bản nháp shop {shop.ShopName}";
+                    boQuaDongTab = true;
+                    return Xong();
+                }
+                if (pubMot.Ok)
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, true, $"{upMot.TomTat} | Hiển thị bản nháp: {pubMot.TomTat}", null, upMot.CanhBao || pubMot.CanhBao);
+                }
+                else
+                {
+                    mot = new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, $"{upMot.TomTat} | Lỗi hiển thị bản nháp: {pubMot.TomTat}", pubLoai);
+                    loai = pubLoai;
+                }
+                L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
+            }
+            else if (!boQuaShop)
             {
                 var tcs = _channel.ArmSellerApp(token);
                 tcsLuot = tcs;
-                // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với shop của tab (ping / lệnh shopId: cnsc_shop_id trong URL, thiếu thì Shopee shop_info) và app-drive.js đối chiếu lần nữa (cả shop của kế hoạch) trước khi xoá (một lần / shop).
-                object lenh = shopIdDaXacMinh is null
-                    ? new { action = "sellerApp", token, viec = viecGoi, khoa }
-                    : new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };
+                object lenh;
+                if (viec == ViecQuanLySp.UploadSp)
+                {
+                    var files = fileUploadTheoShop is not null && fileUploadTheoShop.TryGetValue(shop, out var ds)
+                        ? ds
+                        : Array.Empty<string>();
+                    L($"{dem}: gửi lệnh upload {files.Count} file .xlsx...");
+                    lenh = new { action = "uploadProducts", token, files };
+                }
+                else
+                {
+                    // Lệnh xoá mang shopId ĐÃ XÁC MINH: extension đối chiếu với shop của tab (ping / lệnh shopId: cnsc_shop_id trong URL, thiếu thì Shopee shop_info) và app-drive.js đối chiếu lần nữa (cả shop của kế hoạch) trước khi xoá (một lần / shop).
+                    IReadOnlyList<string>? itemIds = null;
+                    if (viec == ViecQuanLySp.Video && _itemIdsTheoShop is not null
+                        && _itemIdsTheoShop.TryGetValue(shopLogin, out var idsShop) && idsShop.Count > 0)
+                    {
+                        itemIds = idsShop;
+                    }
+                    if (shopIdDaXacMinh is not null && itemIds is not null)
+                        lenh = new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh, itemIds };
+                    else if (shopIdDaXacMinh is not null)
+                        lenh = new { action = "sellerApp", token, viec = viecGoi, khoa, shopId = shopIdDaXacMinh };
+                    else if (itemIds is not null)
+                        lenh = new { action = "sellerApp", token, viec = viecGoi, khoa, itemIds };
+                    else
+                        lenh = new { action = "sellerApp", token, viec = viecGoi, khoa };
+                }
                 await _channel.SendAsync(lenh).ConfigureAwait(false);
                 daGuiLenh = true;
-                var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: i == 0 && !laThuLai ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
+                if (viec == ViecQuanLySp.Video)
+                {
+                    try { khiDaGuiLenhGanVideo?.Invoke(); } catch { /* mốc mở tiến trình sau là phụ với shop đang gắn */ }
+                }
+                var json = await _channel.AwaitSellerAppAsync(tcs, hanIm, hanTran, ct, hanNhan: canHanNhan ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
                 daGuiLenh = false;
                 mot = DocKetQuaQuanLySpMotShop(json, shopLogin, shop.ShopName, out loai);
                 L($"{dem}: " + (mot.Ok ? "XONG — " : "HỎNG — ") + mot.TomTat);
@@ -514,7 +773,7 @@ public sealed partial class OrdersBridgeSession
         {
             if (daGuiLenh)
             {
-                await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false);
+                await GuiHuySellerAppAsync(viecHuy).ConfigureAwait(false);
                 // XOÁ SP ĐANG BÁN (không hoàn tác; lô dở + báo Hub chạy trong trang): chờ extension báo lượt xoá KẾT THÚC (gói "đã dừng") tối đa HanChoDungXoaLive TRƯỚC khi để tầng App giết Brave —
                 // giết ngay thì lô đang gửi dở không kịp báo Hub (SP đã xoá mà Hub không biết).
                 if (viec == ViecQuanLySp.XoaSpDangBan && tcsLuot is not null) { await ChoLuotXoaDungXongAsync(tcsLuot, dem).ConfigureAwait(false); }
@@ -524,7 +783,7 @@ public sealed partial class OrdersBridgeSession
         catch (ExtensionKhongNhanLenhException ex)
         {
             // Shop ĐẦU TIÊN mà extension không nhận lệnh: mọi shop sau cũng vậy — ghi shop này lỗi rồi dừng cả lượt.
-            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            if (daGuiLenh) { await GuiHuySellerAppAsync(viecHuy).ConfigureAwait(false); }
             mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message);
             L($"{dem}: HỎNG — {ex.Message}");
             dungCaLuot = LyDoDungNoExt;
@@ -532,13 +791,77 @@ public sealed partial class OrdersBridgeSession
         catch (Exception ex)
         {
             // Shop này hỏng (hết hạn im lặng / trần, gửi lệnh không được, ...) — GHI rồi đi tiếp: một shop không được giết cả lượt.
-            if (daGuiLenh) { await GuiHuySellerAppAsync(viecGoi).ConfigureAwait(false); }
+            if (daGuiLenh) { await GuiHuySellerAppAsync(viecHuy).ConfigureAwait(false); }
             mot ??= new KetQuaQuanLySpMotShop(shopLogin, shop.ShopName, false, ex.Message);
             L($"{dem}: HỎNG — {ex.Message}. Bỏ qua shop này, đi tiếp.");
+        }
+        finally
+        {
+            if (shopTplDir is not null)
+            {
+                try { if (Directory.Exists(shopTplDir)) Directory.Delete(shopTplDir, recursive: true); } catch { /* dọn tạm best-effort */ }
+            }
         }
 
         if (laThuLai && mot is not null) { mot = mot with { TomTat = "thử lại: " + mot.TomTat }; }
         return Xong();
+    }
+
+    /// <summary>Đọc <c>filePath</c> từ gói kết quả <c>downloadMassTemplate</c>, dự phòng quét file <c>.xlsx</c> vừa tải xong trong <paramref name="shopTplDir"/>.</summary>
+    internal static async Task<string?> TimFileBanMauVuaTaiAsync(string? json, string shopTplDir, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("fileBase64", out var b64el) && b64el.ValueKind == JsonValueKind.String)
+                {
+                    var ghi = GhiBanMauTuBase64(shopTplDir, doc.RootElement, b64el.GetString());
+                    if (ghi is not null) return ghi;
+                }
+                if (doc.RootElement.TryGetProperty("filePath", out var fp) && fp.ValueKind == JsonValueKind.String)
+                {
+                    var p = (fp.GetString() ?? string.Empty).Trim();
+                    if (p.Length > 0 && File.Exists(p)) return p;
+                }
+            }
+            catch (JsonException) { /* bỏ qua, quét thư mục */ }
+        }
+
+        if (!Directory.Exists(shopTplDir)) return null;
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var hit = Directory.EnumerateFiles(shopTplDir, "*.xlsx", SearchOption.TopDirectoryOnly)
+                .Where(f => !Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal))
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+            if (hit is not null && new FileInfo(hit).Length > 0) return hit;
+            await Task.Delay(300, ct).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    /// <summary>Ghi bản mẫu extension đã đọc được (không qua hộp Save) vào thư mục shop. Tên file chỉ lấy phần tên, không nhận đường dẫn.</summary>
+    internal static string? GhiBanMauTuBase64(string shopTplDir, JsonElement root, string? base64)
+    {
+        if (string.IsNullOrWhiteSpace(base64) || string.IsNullOrWhiteSpace(shopTplDir)) return null;
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64.Trim()); }
+        catch (FormatException) { return null; }
+        if (bytes.Length == 0) return null;
+        var ten = "template.xlsx";
+        if (root.TryGetProperty("fileName", out var nel) && nel.ValueKind == JsonValueKind.String)
+        {
+            var raw = Path.GetFileName((nel.GetString() ?? "").Trim());
+            if (!string.IsNullOrWhiteSpace(raw)) ten = raw;
+        }
+        foreach (var c in Path.GetInvalidFileNameChars()) ten = ten.Replace(c, '_');
+        if (!ten.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) ten += ".xlsx";
+        Directory.CreateDirectory(shopTplDir);
+        var dest = Path.Combine(shopTplDir, ten);
+        File.WriteAllBytes(dest, bytes);
+        return dest;
     }
 
     /// <summary>PURE — shop_id đã xác minh (<paramref name="shopIdDaXacMinh"/>) có đúng là shop mà yêu cầu xoá nhắm tới cho dòng picker <paramref name="shopLogin"/> không. Bảng thiếu / không có dòng / lệch ⇒ false (không xoá).</summary>
@@ -550,7 +873,7 @@ public sealed partial class OrdersBridgeSession
     // ═════════ Nghỉ / chờ nguội / thử lại (Shopee 429, 403) ═════════
 
     /// <summary>Chờ nguội sau khi một shop bị Shopee giới hạn tần suất (429) rồi mới thử lại shop đó.</summary>
-    internal static readonly TimeSpan ChoSauRateLimit = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan ChoSauRateLimit = TimeSpan.FromMinutes(10);
 
     /// <summary>Số lần chờ nguội 429 tối đa MỖI LƯỢT; hết lần mà vẫn 429 ⇒ dừng cả lượt. Một shop chỉ được thử lại MỘT lần sau mỗi lần chờ.</summary>
     internal const int SoLanChoRateLimitToiDa = 2;
@@ -559,7 +882,7 @@ public sealed partial class OrdersBridgeSession
     internal static readonly TimeSpan ChoThuLai403 = TimeSpan.FromMinutes(3);
 
     /// <summary>Hành động sau khi một shop báo lỗi (<see cref="QuyetDinhSauLoaiLoi"/>).</summary>
-    internal enum HanhDongSauLoi
+    public enum HanhDongSauLoi
     {
         /// <summary>Ghi shop lỗi, sang shop kế.</summary>
         DiTiep,
@@ -575,7 +898,7 @@ public sealed partial class OrdersBridgeSession
     internal const string TienToLyDoRateLimitLienTiep = "Shopee giới hạn tần suất (429) ở ";
 
     /// <summary>PURE — cập nhật bộ đếm "shop 429 liên tiếp": 429 ⇒ +1; 403 (<c>forbidden</c>) TRUNG TÍNH, giữ nguyên (không tăng, không đặt lại — 403 không phải 429); mọi kết cục khác (xong, lỗi thường) ⇒ 0.</summary>
-    internal static int CapNhatBoDem429(string? loai, int dem) => loai switch
+    public static int CapNhatBoDem429(string? loai, int dem) => loai switch
     {
         "rate-limit" => dem + 1,
         "forbidden" => dem,
@@ -591,7 +914,7 @@ public sealed partial class OrdersBridgeSession
     /// — ≥ 2 shop 429 liền trước (đây là shop thứ BA liên tiếp) ⇒ <see cref="HanhDongSauLoi.DungCaLuot"/>.
     /// 403 (<c>forbidden</c>) ⇒ <see cref="HanhDongSauLoi.ThuLaiCuoiLuot"/>. Loại nặng khác (<see cref="LyDoDungTheoLoai"/> khác null) ⇒ dừng; còn lại đi tiếp. null ⇒ đi tiếp.
     /// </summary>
-    internal static HanhDongSauLoi QuyetDinhSauLoaiLoi(string? loai, int soShop429LienTiepTruoc, int soLanDaChoRateLimit, bool daThuLaiSauCho)
+    public static HanhDongSauLoi QuyetDinhSauLoaiLoi(string? loai, int soShop429LienTiepTruoc, int soLanDaChoRateLimit, bool daThuLaiSauCho)
     {
         if (loai == "rate-limit")
         {
@@ -627,22 +950,24 @@ public sealed partial class OrdersBridgeSession
     }
 
     /// <summary>PURE — lý do dừng cả lượt khi 429 lặp ở các shop liên tiếp (<paramref name="tenShops"/> = shop cuối cùng là shop vừa bị; <paramref name="soLanDaCho"/> = số lần đã chờ nguội trong lượt này).</summary>
-    internal static string LyDoDungRateLimitLienTiep(IReadOnlyList<string> tenShops, int soLanDaCho)
+    public static string LyDoDungRateLimitLienTiep(IReadOnlyList<string> tenShops, int soLanDaCho)
     {
         var so = tenShops.Count switch { 2 => "hai", 3 => "ba", var n => n.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         return $"{TienToLyDoRateLimitLienTiep}{so} shop liên tiếp ({string.Join(", ", tenShops)}) — Shopee đang giới hạn tần suất thật, không phải từ chối riêng một shop; chờ một lúc rồi chạy lại phần còn lại"
                + (soLanDaCho > 0 ? $" (đã chờ {soLanDaCho} lần x {ChoSauRateLimit.TotalMinutes:0} phút mà Shopee vẫn giới hạn)" : string.Empty);
     }
 
-    /// <summary>PURE — khoảng nghỉ giữa hai shop: cả ba việc dùng chung <see cref="NghiQuanLySpToiThieu"/>–<see cref="NghiQuanLySpToiDa"/> (1–2 phút).</summary>
+    /// <summary>PURE — khoảng nghỉ giữa hai shop: Upload sản phẩm nghỉ 3–5 phút (<see cref="NghiUploadSpToiThieu"/>–<see cref="NghiUploadSpToiDa"/>); các việc khác 1–2 phút.</summary>
     internal static (TimeSpan ToiThieu, TimeSpan ToiDa) KhoangNghiGiuaShop(ViecQuanLySp viec)
-        => (NghiQuanLySpToiThieu, NghiQuanLySpToiDa);
+        => viec == ViecQuanLySp.UploadSp
+            ? (NghiUploadSpToiThieu, NghiUploadSpToiDa)
+            : (NghiQuanLySpToiThieu, NghiQuanLySpToiDa);
 
     /// <summary>PURE — câu trạng thái trong lúc chờ nguội 429.</summary>
     internal static string CauChoRateLimit(DateTime den) => $"Shopee giới hạn tần suất — chờ đến {den:HH:mm} rồi chạy tiếp";
 
     /// <summary>PURE — phân loại câu lỗi của shop khi extension chỉ báo "other": HTTP 403 (không phải của Hub / app Shopee Upload) ⇒ "forbidden". Không đổi sync-core.js: câu lỗi của nó chứa "HTTP 403" / "(403)".</summary>
-    internal static string? PhanLoaiTheoTomTat(string? loai, string tomTat)
+    public static string? PhanLoaiTheoTomTat(string? loai, string tomTat)
     {
         if (loai is not null && loai != "other") { return loai; }
         // Câu lỗi của sync-core có đuôi "(chưa gửi gì lên Hub)" — bỏ đuôi đó trước khi xét "Hub" (lỗi của Hub / app Shopee Upload thì KHÔNG phải 403 của Shopee).
@@ -793,12 +1118,18 @@ public sealed partial class OrdersBridgeSession
         catch { /* best-effort */ }
     }
 
-    /// <summary>Gửi <c>sellerAppStop</c> (không token = lượt hiện tại của shop đang chạy). Best-effort, không ném, không chờ nối lại lâu.</summary>
+    /// <summary>Gửi <c>sellerAppStop</c> / <c>uploadProductsStop</c> / <c>downloadMassTemplateStop</c>. Best-effort, không ném, không chờ nối lại lâu.</summary>
     private async Task GuiHuySellerAppAsync(string viecGoi)
     {
         try
         {
-            await _channel.SendAsync(new { action = "sellerAppStop", token = _channel.TokenSellerAppDangCho, viec = viecGoi, khoa = _appDriveKey }, HanGuiHuyQuanLySp).ConfigureAwait(false);
+            object lenh = viecGoi switch
+            {
+                "uploadProducts" => new { action = "uploadProductsStop", token = _channel.TokenSellerAppDangCho },
+                "downloadMassTemplate" => new { action = "downloadMassTemplateStop", token = _channel.TokenSellerAppDangCho },
+                _ => new { action = "sellerAppStop", token = _channel.TokenSellerAppDangCho, viec = viecGoi, khoa = _appDriveKey },
+            };
+            await _channel.SendAsync(lenh, HanGuiHuyQuanLySp).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -807,12 +1138,15 @@ public sealed partial class OrdersBridgeSession
     }
 
     /// <summary>Nghỉ giữa hai shop theo <see cref="KhoangNghiGiuaShop"/>; dùng chung chỗ nối test <c>_nghiChoTest</c> với nghỉ của vòng check đơn.</summary>
-    private async Task NghiGiuaShopQuanLySpAsync(ViecQuanLySp viec, CancellationToken ct)
+    private async Task NghiGiuaShopQuanLySpAsync(ViecQuanLySp viec, CancellationToken ct, Action<string>? baoTienDo = null)
     {
         var (min, max) = KhoangNghiGiuaShop(viec);
         var ms = _rng.Next((int)min.TotalMilliseconds, (int)max.TotalMilliseconds + 1);
         LanNghiGiuaShopQuanLySp.Add(TimeSpan.FromMilliseconds(ms));
-        L($"Nghỉ ~{ms / 1000}s trước shop kế...");
+        var giay = ms / 1000;
+        var cau = giay >= 60 ? $"Nghỉ {giay / 60}p{giay % 60:00}s trước shop kế..." : $"Nghỉ ~{giay}s trước shop kế...";
+        L(cau);
+        try { baoTienDo?.Invoke(cau); } catch { /* tiến độ là phụ */ }
         if (_nghiChoTest is not null)
         {
             await _nghiChoTest(ct).ConfigureAwait(false);

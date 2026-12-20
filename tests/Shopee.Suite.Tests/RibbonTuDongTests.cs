@@ -31,6 +31,7 @@ public class RibbonTuDongTests
         public List<AutoAccount> Acc { get; } = [new(1, "a@mail.com"), new(2, "b@mail.com")];
         public long? Mac { get; set; } = 2;
         public List<(long Id, AutoJob Job)> Chay { get; } = [];
+        public List<(int N, int? K)> TienTrinh { get; } = [];
         public List<long> Mo { get; } = [];
         public int Dong;
         public TaskCompletionSource<AutoRunResult>? Cho { get; set; }
@@ -42,9 +43,10 @@ public class RibbonTuDongTests
             Mo.Add(accountId);
             return Cho?.Task ?? Task.FromResult(new AutoRunResult(true, "Đã mở list shop."));
         }
-        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default)
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null)
         {
             Chay.Add((accountId, job));
+            TienTrinh.Add((soTienTrinh, soSpMoiTienTrinh));
             return Cho?.Task ?? Task.FromResult(new AutoRunResult(true, "xong"));
         }
         public void CloseListShop() => Dong++;
@@ -52,10 +54,19 @@ public class RibbonTuDongTests
         public bool CoCuaSoListShop => Co;
         public event Action? CuaSoListShopDoi;
         public void Phat() => CuaSoListShopDoi?.Invoke();
+        public bool Dang { get; set; }
+        public bool DangChayTuDong => Dang;
+        public event Action? TuDongDoi;
+        public void PhatTuDong() => TuDongDoi?.Invoke();
         public bool XoaTuDong { get; set; }
         public bool DangXoaSpTuDong => XoaTuDong;
         public event Action<AutoDeleteLiveStatus>? AutoDeleteLiveStatusChanged;
         public void PhatXoa(AutoDeleteLiveStatus s) => AutoDeleteLiveStatusChanged?.Invoke(s);
+        public event Action<TienDoVongTuDong>? TienDoVongDoi;
+        public void PhatBan(TienDoVongTuDong b) => TienDoVongDoi?.Invoke(b);
+        public List<long> ResetVong { get; } = [];
+        public int XoaVongKetQua { get; set; }
+        public int XoaVongTuDong(long accountId) { ResetVong.Add(accountId); return XoaVongKetQua; }
     }
 
     private static (AutoProductManRibbon R, AutoGia A, List<string> Hoi, List<string> Bao) Dung(bool dongY = true, Func<AutoJob, string?>? kiem = null)
@@ -70,18 +81,19 @@ public class RibbonTuDongTests
     // ═════════════ factory nhóm ═════════════
 
     [Fact]
-    public void TaoNhomTuDong_DungTen_OChonTruoc_SauDoSauNut_DungThuTuVaCommand()
+    public void TaoNhomTuDong_DungTen_OChonTruoc_SauDoNamNut_KhongCoGanVideoHayTienDo()
     {
         var combo = new RibbonComboItem("Tài khoản");
-        var l = Enumerable.Range(0, 6).Select(_ => new LenhGia()).ToArray();
+        var l = Enumerable.Range(0, 5).Select(_ => new LenhGia()).ToArray();
 
-        var nhom = AutoProductManRibbon.TaoNhomTuDong(combo, l[0], l[1], l[2], l[3], l[4], l[5]);
+        var nhom = AutoProductManRibbon.TaoNhomTuDong(combo, l[0], l[1], l[2], l[3], l[4]);
 
         Assert.Equal("Tự động", nhom.Title);
         Assert.Same(combo, nhom.Items[0]);
         var nut = nhom.Items.Skip(1).Cast<RibbonActionItem>().ToList();
-        Assert.Equal(new[] { "Mở list shop", "Đồng bộ", "Gắn video", "Xoá bản nháp", "Dừng", "Đóng list shop" }, nut.Select(n => n.Title).ToArray());
-        for (var i = 0; i < 6; i++) { Assert.Same(l[i], nut[i].Command); }
+        Assert.Equal(new[] { "Mở list shop", "Đồng bộ", "Xoá bản nháp", "Dừng", "Đóng list shop" }, nut.Select(n => n.Title).ToArray());
+        for (var i = 0; i < 5; i++) { Assert.Same(l[i], nut[i].Command); }
+        Assert.DoesNotContain(nut, n => n.Title is "Gắn video" or "Tiến độ");
         Assert.True(nhom.IsEnabled);
     }
 
@@ -90,7 +102,7 @@ public class RibbonTuDongTests
     {
         var (r, _, _, _) = Dung();
         Assert.Same(r.TrangThaiItem, r.Group.Items[^1]);
-        Assert.IsType<RibbonTextItem>(r.Group.Items[^1]);
+        Assert.DoesNotContain(r.Group.Items.OfType<RibbonActionItem>(), n => n.Title is "Gắn video" or "Tiến độ");
 
         r.NhanTrangThaiLanXem("Đang mở list shop trên hồ sơ riêng — vài phút...");
         Assert.Equal("Đang mở list shop trên hồ sơ riêng — vài phút...", r.TrangThaiItem.Text);
@@ -120,6 +132,10 @@ public class RibbonTuDongTests
         }
         Assert.NotNull(xaml);
         Assert.Contains("DataType=\"{x:Type vm:RibbonTextItem}\"", xaml);
+        var i = xaml.IndexOf("DataType=\"{x:Type vm:RibbonActionItem}\"", StringComparison.Ordinal);
+        Assert.True(i >= 0);
+        var doan = xaml.Substring(i, Math.Min(900, xaml.Length - i));
+        Assert.Contains("Visibility=\"{Binding IsVisible, Converter={StaticResource BoolToVis}}\"", doan);
     }
 
     [StaFact]
@@ -132,8 +148,12 @@ public class RibbonTuDongTests
             app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary { Source = uri });
         }
         var l = new LenhGia();
-        var nhom = AutoProductManRibbon.TaoNhomTuDong(new RibbonComboItem("x"), l, l, l, l, l, l);
+        var nhom = AutoProductManRibbon.TaoNhomTuDong(new RibbonComboItem("x"), l, l, l, l, l);
         Assert.All(nhom.Items.OfType<RibbonActionItem>(), n => Assert.NotNull(n.Icon));
+        var (r, _, _, _) = Dung();
+        var reset = r.Group.Items.OfType<RibbonActionItem>().Single(n => n.Title == "Reset vòng");
+        Assert.NotNull(reset.Icon);
+        Assert.Same(r.ResetVongCommand, reset.Command);
     }
 
     [Fact]
@@ -161,6 +181,7 @@ public class RibbonTuDongTests
         Assert.Equal(2, r.TaiKhoan.Options.Count);
         Assert.True(r.DongBoCommand.CanExecute(null));
         Assert.True(r.MoListShopCommand.CanExecute(null));
+        Assert.True(r.ResetVongCommand.CanExecute(null));
         Assert.False(r.DongListShopCommand.CanExecute(null));   // chưa có cửa sổ list shop ⇒ nút tắt
         Assert.False(r.DungCommand.CanExecute(null));   // chưa chạy
     }
@@ -173,9 +194,9 @@ public class RibbonTuDongTests
         var r = new AutoProductManRibbon(a, (_, _) => Task.FromResult(true));
         Assert.Null(r.TaiKhoan.SelectedValue);
         Assert.False(r.DongBoCommand.CanExecute(null));
-        Assert.False(r.GanVideoCommand.CanExecute(null));
         Assert.False(r.XoaNhapCommand.CanExecute(null));
         Assert.False(r.MoListShopCommand.CanExecute(null));
+        Assert.False(r.ResetVongCommand.CanExecute(null));
     }
 
     [Fact]
@@ -243,12 +264,13 @@ public class RibbonTuDongTests
     }
 
     [Fact]
-    public async Task BamGanVideo_ChayVideo_VaMoListShopGoiDungHam()
+    public async Task BamDongBoVaMoListShop_ChayMotTienTrinh_VaDongListShopGoiDungHam()
     {
         var (r, a, _, _) = Dung();
-        await r.GanVideoCommand.ExecuteAsync(null);
+        await r.DongBoCommand.ExecuteAsync(null);
         await r.MoListShopCommand.ExecuteAsync(null);
-        Assert.Equal([(2L, AutoJob.Video)], a.Chay);
+        Assert.Equal([(2L, AutoJob.Sync)], a.Chay);
+        Assert.Equal([(1, (int?)null)], a.TienTrinh);
         Assert.Equal([2L], a.Mo);
         r.DongListShopCommand.Execute(null);
         Assert.Equal(1, a.Dong);
@@ -285,14 +307,14 @@ public class RibbonTuDongTests
         var chay = r.DongBoCommand.ExecuteAsync(null);
         Assert.True(r.DangChay);
         Assert.False(r.DongBoCommand.CanExecute(null));
-        Assert.False(r.GanVideoCommand.CanExecute(null));
         Assert.False(r.XoaNhapCommand.CanExecute(null));
         Assert.False(r.MoListShopCommand.CanExecute(null));
+        Assert.False(r.ResetVongCommand.CanExecute(null));
         Assert.False(r.DongListShopCommand.CanExecute(null));
         Assert.True(r.DungCommand.CanExecute(null));
 
         // Bấm thêm một việc khi đang chạy (đường tắt qua Execute): không chạy lượt thứ hai.
-        await r.GanVideoCommand.ExecuteAsync(null);
+        await r.XoaNhapCommand.ExecuteAsync(null);
         Assert.Single(a.Chay);
 
         r.DungCommand.Execute(null);
@@ -307,18 +329,20 @@ public class RibbonTuDongTests
     }
 
     [Fact]
-    public async Task GanVideo_ProductManChuaSanSang_BiTuChoiVoiCauMoi_KhongNhacAppShopeeUpload_KhongChay()
+    public async Task KiemTruoc_ChanViecNeuTraLyDo_VaKiemSanSangGanVideoTraCauMoi()
     {
-        var (r, a, _, bao) = Dung(kiem: job => job == AutoJob.Video ? ShellViewModel.KiemSanSangGanVideo(false) : null);
+        var (r, a, _, bao) = Dung(kiem: job => job == AutoJob.DeleteDrafts ? "chặn thử" : null);
 
-        await r.GanVideoCommand.ExecuteAsync(null);
+        await r.XoaNhapCommand.ExecuteAsync(null);
         await r.DongBoCommand.ExecuteAsync(null);
 
-        var cau = Assert.Single(bao);
+        Assert.Equal(["chặn thử"], bao);
+        Assert.Equal([(2L, AutoJob.Sync)], a.Chay);
+
+        var cau = ShellViewModel.KiemSanSangGanVideo(false)!;
         Assert.Contains("Product Man chưa sẵn sàng", cau);
         Assert.Contains("17890", cau);
         Assert.DoesNotContain("Shopee Upload", cau);
-        Assert.Equal([(2L, AutoJob.Sync)], a.Chay);          // chỉ Đồng bộ chạy; Gắn video bị chặn
         Assert.Null(ShellViewModel.KiemSanSangGanVideo(true));
     }
 
@@ -340,9 +364,10 @@ public class RibbonTuDongTests
     // ═════════════ móc sang module check đơn ═════════════
 
     [Fact]
-    public void ViecCuaModule_AnhXaDuBaViec()
+    public void ViecCuaModule_AnhXaDuBonViec()
     {
         Assert.Equal(ViecQuanLySp.DongBo, XemLaneHost.ViecCuaModule(AutoJob.Sync));
+        Assert.Equal(ViecQuanLySp.UploadSp, XemLaneHost.ViecCuaModule(AutoJob.UploadProducts));
         Assert.Equal(ViecQuanLySp.Video, XemLaneHost.ViecCuaModule(AutoJob.Video));
         Assert.Equal(ViecQuanLySp.XoaNhap, XemLaneHost.ViecCuaModule(AutoJob.DeleteDrafts));
     }
@@ -353,10 +378,17 @@ public class RibbonTuDongTests
         public IReadOnlyList<AutoAccount> ListAccounts() => [new AutoAccount(5, "x")];
         public long? DefaultAccountId => 5;
         public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct) { Goi.Add("open" + accountId); return Task.FromResult(new AutoRunResult(true, "m")); }
-        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) { Goi.Add($"run{accountId}:{job}"); return Task.FromResult(new AutoRunResult(true, "r")); }
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null) { Goi.Add($"run{accountId}:{job}"); return Task.FromResult(new AutoRunResult(true, "r")); }
         public void CloseListShop() => Goi.Add("close");
+        public int XoaVongTuDong(long accountId) { Goi.Add("reset" + accountId); return 3; }
         public bool CoCuaSoListShop => false;
         public event Action? CuaSoListShopDoi { add { } remove { } }
+        public bool CoTuDong { get; set; }
+        public bool DangChayTuDong => CoTuDong;
+        public event Action? TuDongDoi;
+        public void PhatTuDong() => TuDongDoi?.Invoke();
+        public event Action<TienDoVongTuDong>? TienDoVongDoi;
+        public void PhatBan(TienDoVongTuDong b) => TienDoVongDoi?.Invoke(b);
     }
 
     [Fact]
@@ -370,12 +402,64 @@ public class RibbonTuDongTests
         await xem.OpenListShopAsync(5);
         await xem.RunAutoAsync(5, AutoJob.DeleteDrafts, null);
         xem.CloseListShop();
-        Assert.Equal(new[] { "open5", "run5:DeleteDrafts", "close" }, auto.Goi);
+        Assert.Equal(3, xem.XoaVongTuDong(5));
+        Assert.Equal(new[] { "open5", "run5:DeleteDrafts", "close", "reset5" }, auto.Goi);
+
+        var n = 0;
+        xem.TuDongDoi += () => n++;
+        Assert.False(xem.DangChayTuDong);
+        auto.CoTuDong = true;
+        Assert.True(xem.DangChayTuDong);
+        auto.PhatTuDong();
+        Assert.Equal(1, n);
 
         var trong = new InProcessMoCuaSoXem(null!, (_, _) => Task.FromResult(false));
         Assert.Empty(trong.ListAccounts());
+        Assert.False(trong.DangChayTuDong);
+        trong.TuDongDoi += () => n++;
+        Assert.Equal(1, n);
+        trong.TienDoVongDoi += _ => n++;
+        Assert.Equal(1, n);
         Assert.False((await trong.RunAutoAsync(5, AutoJob.Sync, null)).Started);
         trong.CloseListShop();
+        Assert.Equal(0, trong.XoaVongTuDong(5));
+
+        TienDoVongTuDong? nhan = null;
+        xem.TienDoVongDoi += b => nhan = b;
+        var ban = new TienDoVongTuDong(true, "Đồng bộ SP", "x", "Đang mở list shop…", Array.Empty<DongTienDoShop>());
+        auto.PhatBan(ban);
+        Assert.Same(ban, nhan);
+    }
+
+    [Fact]
+    public void HostDangChayTuDong_TatNutViec_DungVanBamDuoc_SuKienVeUi()
+    {
+        var a = new AutoGia();
+        var hang = new List<Action>();
+        var r = new AutoProductManRibbon(a, (_, _) => Task.FromResult(true), veUi: hang.Add);
+        Assert.True(r.DongBoCommand.CanExecute(null));
+        Assert.False(r.DungCommand.CanExecute(null));
+
+        a.Dang = true;
+        a.PhatTuDong();
+        Assert.Single(hang);
+        hang[0]();
+
+        Assert.False(r.DongBoCommand.CanExecute(null));
+        Assert.False(r.XoaNhapCommand.CanExecute(null));
+        Assert.False(r.MoListShopCommand.CanExecute(null));
+        Assert.False(r.ResetVongCommand.CanExecute(null));
+        a.Co = true;
+        Assert.False(r.DongListShopCommand.CanExecute(null));
+        Assert.True(r.DungCommand.CanExecute(null));
+        r.DungCommand.Execute(null);
+        Assert.Equal(1, a.Dong);
+
+        a.Dang = false;
+        a.PhatTuDong();
+        hang[1]();
+        Assert.True(r.DongBoCommand.CanExecute(null));
+        Assert.False(r.DungCommand.CanExecute(null));
     }
 
     // ═════════════ Vòng sửa phản biện (2026-12-10) ═════════════
@@ -446,14 +530,30 @@ public class RibbonTuDongTests
     }
 
     [Fact]
+    public void HostDangGiuCho_RaLyDoHoanCapNhat()
+    {
+        var (r, a, _, _) = Dung();
+        Assert.Null(AutoProductManRibbon.LyDoHoanCapNhat(r.HostDangGiuCho));
+        a.Dang = true;
+        Assert.Equal(Shopee.Upload.MainViewModel.CauHoanCapNhatTuDong, AutoProductManRibbon.LyDoHoanCapNhat(r.HostDangGiuCho));
+        a.Dang = false;
+        Assert.Null(AutoProductManRibbon.LyDoHoanCapNhat(r.HostDangGiuCho));
+    }
+
+    [Fact]
     public void L_b_GopLyDoHoanCapNhat_ThuTuUuTien_VaShellNoiVaoUpdateGate()
     {
         Assert.Equal("pm", ShellViewModel.GopLyDoHoanCapNhat("pm", "auto", "hv"));
         Assert.Equal("auto", ShellViewModel.GopLyDoHoanCapNhat(null, "auto", "hv"));
+        Assert.Equal("mkt", ShellViewModel.GopLyDoHoanCapNhat(null, null, "hv", "mkt"));
         Assert.Equal("hv", ShellViewModel.GopLyDoHoanCapNhat(null, null, "hv"));
         Assert.Null(ShellViewModel.GopLyDoHoanCapNhat(null, null, null));
         var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
-        Assert.Contains("UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay) : null, Harvest!.UpdateBlockReason);", shell);
+        Assert.Contains("UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(", shell);
+        Assert.Contains("ProductMan.UpdateBlockReason", shell);
+        Assert.Contains("AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay || ar.HostDangGiuCho)", shell);
+        Assert.Contains("Harvest!.UpdateBlockReason", shell);
+        Assert.Contains("MarketingHost?.DangChay == true", shell);
     }
 
     [Fact]
@@ -471,8 +571,11 @@ public class RibbonTuDongTests
         Assert.False(r.DongBoCommand.CanExecute(null));
         Assert.False(r.XoaNhapCommand.CanExecute(null));
         Assert.False(r.MoListShopCommand.CanExecute(null));
+        Assert.False(r.ResetVongCommand.CanExecute(null));
         var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
-        Assert.Contains("ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () => _autoRibbon?.LamMoiTaiKhoan();", shell);
+        Assert.Contains("ordersVm.AccountsVm.DanhSachTaiKhoanDoi +=", shell);
+        Assert.Contains("_autoRibbon?.LamMoiTaiKhoan();", shell);
+        Assert.Contains("MarketingVm?.Reload();", shell);
     }
 
     [Fact]
@@ -534,5 +637,71 @@ public class RibbonTuDongTests
             Assert.Contains("[Tự động] lý do B", vm.LogText);
         }
         finally { try { File.Delete(Path.Combine(dir, "a.json")); } catch { } try { Directory.Delete(dir); } catch { } }
+    }
+
+    // ═════════════ Reset vòng (plans/2026-12-20-reset-vong-tu-dong.md) ═════════════
+
+    [Fact]
+    public void NhomInstance_CoNutResetVong_IconRefresh_VaTrangThaiOCuoi()
+    {
+        var (r, _, _, _) = Dung();
+        Assert.Same(r.TaiKhoan, r.Group.Items[0]);
+        var nut = r.Group.Items.OfType<RibbonActionItem>().ToList();
+        Assert.Equal(new[] { "Mở list shop", "Đồng bộ", "Xoá bản nháp", "Dừng", "Đóng list shop", "Reset vòng" }, nut.Select(n => n.Title).ToArray());
+        var reset = nut.Single(n => n.Title == "Reset vòng");
+        Assert.Same(r.ResetVongCommand, reset.Command);
+        Assert.Same(r.TrangThaiItem, r.Group.Items[^1]);
+    }
+
+    [Fact]
+    public void ResetVong_XoaDuoc_CapNhatTrangThai_GoiDungTaiKhoan()
+    {
+        var (r, a, _, _) = Dung();
+        a.XoaVongKetQua = 2;
+        r.TaiKhoan.Selected = r.TaiKhoan.Options[0];
+
+        r.ResetVongCommand.Execute(null);
+
+        Assert.Equal([1L], a.ResetVong);
+        Assert.Equal("Đã reset vòng của a@mail.com — lần chạy kế sẽ bắt đầu lại từ đầu.", r.TrangThai);
+        Assert.Equal(r.TrangThai, r.TrangThaiItem.Text);
+    }
+
+    [Fact]
+    public void ResetVong_KhongCoVong_BaoKhongCoVongDangDo()
+    {
+        var (r, a, _, _) = Dung();
+        a.XoaVongKetQua = 0;
+
+        r.ResetVongCommand.Execute(null);
+
+        Assert.Equal([2L], a.ResetVong);
+        Assert.Equal("b@mail.com hiện không có vòng đang dở.", r.TrangThai);
+    }
+
+    [Fact]
+    public void ResetVong_HostTraAm1_BaoDangChay()
+    {
+        var (r, a, _, _) = Dung();
+        a.XoaVongKetQua = -1;
+
+        r.ResetVongCommand.Execute(null);
+
+        Assert.Equal("Đang chạy lượt tự động — dừng lượt trước khi reset vòng.", r.TrangThai);
+    }
+
+    [Fact]
+    public async Task ResetVong_DangChayLuot_NutTat_KhongGoiHost()
+    {
+        var (r, a, _, _) = Dung();
+        a.Cho = new TaskCompletionSource<AutoRunResult>();
+        var chay = r.DongBoCommand.ExecuteAsync(null);
+        Assert.False(r.ResetVongCommand.CanExecute(null));
+        r.ResetVongCommand.Execute(null);
+        Assert.Empty(a.ResetVong);
+
+        a.Cho.SetResult(new AutoRunResult(true, "xong"));
+        await chay;
+        Assert.True(r.ResetVongCommand.CanExecute(null));
     }
 }

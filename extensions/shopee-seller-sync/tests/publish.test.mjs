@@ -341,6 +341,58 @@ test("nút thanh dưới cập nhật CHẬM (đọc trạng thái cũ): sau ch�
   assert.deepEqual(b.page.publishClicks[0], range(60, 1));
 });
 
+test("nút Hiển thị chỉ mờ bằng eds-button--disabled (quota 10 / 20, không tipN): bấm đúng 10 dòng đầu, không bấm khi tick quá 10, không bấm Xóa/Ẩn", async () => {
+  const probe = setupA({ ids: range(20, 1), quota: 10, edsDisable: true });
+  const ui = probe.deps().ui;
+  assert.equal(ui.clickHeader(), true);
+  const btn = ui.footer().button;
+  assert.equal(btn.el.disabled, false);
+  assert.equal(btn.el.getAttribute("disabled"), null);
+  assert.equal(btn.el.getAttribute("aria-disabled"), null);
+  assert.match(btn.el.className, /\beds-button--disabled\b/);
+  assert.doesNotMatch(btn.el.className, /(^|\s)disabled(\s|$)/);
+  assert.equal(btn.enabled, false);
+  assert.equal(ui.clickFooterPublish(), false);
+  assert.deepEqual(probe.page.publishClickSizes, []);
+  assert.deepEqual(probe.page.publishClicks, []);
+
+  const a = setupA({ ids: range(20, 1), quota: 10, edsDisable: true });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks, [range(10, 1)]);
+  assert.deepEqual(a.page.publishClickSizes, [10]);
+  assert.deepEqual(a.page.dangerClicks, []);
+  assert.equal(e.ok, true);
+});
+
+test("ô tick khóa khi đã đủ chỗ (lockBox, quota 10 / 20): chọn dần dừng ở ô khóa, bấm Hiển thị đúng 10 dòng đầu", async () => {
+  const a = setupA({ ids: range(20, 1), quota: 10, lockBox: true });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks, [range(10, 1)]);
+  assert.equal(a.page.rowClicks, 10);
+  assert.doesNotMatch(e.reason, /không tick được dòng để chọn dần/);
+  assert.doesNotMatch(e.reason, /không tick được "Chọn tất cả"/);
+  assert.equal(e.ok, true);
+  assert.deepEqual(a.page.dangerClicks, []);
+});
+
+test("shop còn đủ chỗ (quota ≥ 20, không khóa ô): vẫn một lần Chọn tất cả, không tick từng dòng", async () => {
+  const a = setupA({ ids: range(20, 1), quota: 20 });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.equal(e.ok, true);
+  assert.deepEqual(a.page.publishClicks, [range(20, 1)]);
+  assert.equal(a.page.rowClicks, 0);
+  assert.equal(a.page.headerClicks, 1);
+});
+
+test("tooltip 69 và backoff 69→60 vẫn đúng số dòng", async () => {
+  const tip = setupA({ ids: range(100, 1), pageSize: 100, quota: 69, tipN: 69 });
+  await core.runPublishUi(tip.deps(), tip.run);
+  assert.deepEqual(tip.page.publishClicks[0], range(69, 1));
+  const back = setupA({ ids: range(100, 1), pageSize: 100, quota: 60, tipN: 69 });
+  await core.runPublishUi(back.deps(), back.run);
+  assert.deepEqual(back.page.publishClicks[0], range(60, 1));
+});
+
 test("draftCount: đọc 'N Sản Phẩm' (phần tử lá, bỏ dấu chấm nghìn), không dính nút 'Thêm 1 sản phẩm mới'", () => {
   const leaf = (t, children = []) => ({ textContent: t, children });
   const doc = (els, body) => ({ querySelectorAll: (sel) => (sel === "*" ? els : []), body: { textContent: body } });
@@ -350,6 +402,117 @@ test("draftCount: đọc 'N Sản Phẩm' (phần tử lá, bỏ dấu chấm ng
   assert.equal(bodyOnly.draftCount().total, 647);
   const page = makeDraftPage({ core, clock: makeClock(), ids: range(5, 1), extraBodyText: "Thêm 1 sản phẩm mới " });
   assert.equal(core.makeDraftListUi({ document: page.document }).draftCount().total, 5);
+});
+
+test("vượt hạn niêm yết: bấm Hiển thị xong mới hiện thanh → đúng 1 lần bấm, không lần 2, SP còn trong list, không bấm Xóa/Ẩn", async () => {
+  const ids = range(8, 1);
+  const { page, clock, deps, run } = setupA({ ids, listingLimitOnPublish: true });
+  const t0 = clock.now();
+  const end = await core.runPublishUi(deps(), run);
+  assert.equal(page.publishClicks.length, 1);
+  assert.match(end.reason, /^Shopee không cho hiển thị: /);
+  assert.match(end.reason, /exceeds shop listing limit/i);
+  assert.equal(end.reason, `Shopee không cho hiển thị: ${run.lastNote}`);
+  assert.equal(end.ok, run.removed > 0);
+  assert.equal(run.removed, 0);
+  assert.deepEqual(page.dangerClicks, []);
+  assert.deepEqual(page.all, ids);
+  assert.ok(clock.now() - t0 < 60_000);
+});
+
+test("vượt hạn niêm yết: thanh hiện sẵn từ đầu → 0 lần bấm Hiển thị", async () => {
+  const ids = range(8, 1);
+  const { page, clock, deps, run } = setupA({ ids, listingLimitVisible: true });
+  const t0 = clock.now();
+  const end = await core.runPublishUi(deps(), run);
+  assert.equal(page.publishClicks.length, 0);
+  assert.equal(page.headerClicks, 0);
+  assert.equal(page.rowClicks, 0);
+  assert.match(end.reason, /^Shopee không cho hiển thị: /);
+  assert.match(end.reason, /exceeds shop listing limit/i);
+  assert.equal(end.reason, `Shopee không cho hiển thị: ${run.lastNote}`);
+  assert.equal(end.ok, run.removed > 0);
+  assert.equal(run.removed, 0);
+  assert.deepEqual(page.dangerClicks, []);
+  assert.ok(clock.now() - t0 < 60_000);
+});
+
+test("câu vượt hạn chỉ nằm trong con cao 0 / display:none: shopListingLimit null, vẫn bấm và hiển thị hết SP", async () => {
+  const ids = range(5, 1);
+  const sentence = "The shop cannot create product because the product number exceeds shop listing limit";
+  const { page, deps, run } = setupA({ ids });
+  const hidden = {
+    nodeType: 1, hidden: false, rect: { width: 1200, height: 0 }, style: { display: "none" }, textContent: sentence,
+    childNodes: [{ nodeType: 3, textContent: sentence }],
+    getBoundingClientRect() { return this.rect; },
+  };
+  const parent = {
+    nodeType: 1, hidden: false, rect: { width: 1200, height: 800 }, style: {}, childNodes: [hidden],
+    get textContent() { return sentence; },
+    getBoundingClientRect() { return this.rect; },
+  };
+  const orig = page.document.querySelectorAll;
+  page.document.querySelectorAll = (sel) => (sel === "*" ? [parent, hidden, ...orig(sel)] : orig(sel));
+  const ui = core.makeDraftListUi({ document: page.document });
+  assert.match(parent.textContent, /exceeds shop listing limit/i);
+  assert.equal(ui.shopListingLimit(), null);
+  const end = await core.runPublishUi(deps(), run);
+  assert.equal(ui.shopListingLimit(), null);
+  assert.deepEqual(page.publishClicks, [ids]);
+  assert.deepEqual(page.all, []);
+  assert.equal(end.ok, true);
+  assert.equal(end.reason, "đã hết bản nháp");
+});
+
+test("câu vượt hạn trong span của cha opacity 0 hoặc height 0 overflow hidden: shopListingLimit null, vẫn hiển thị hết", async () => {
+  const sentence = "The shop cannot create product because the product number exceeds shop listing limit";
+  const cases = [
+    { name: "opacity 0", rect: { width: 400, height: 40 }, style: { opacity: "0" } },
+    { name: "height 0 overflow hidden", rect: { width: 400, height: 0 }, style: { overflow: "hidden" } },
+  ];
+  for (const c of cases) {
+    const ids = range(4, 1);
+    const { page, deps, run } = setupA({ ids });
+    const span = {
+      nodeType: 1, hidden: false, rect: { width: 240, height: 24 }, style: { opacity: "1" }, textContent: sentence,
+      getBoundingClientRect() { return this.rect; },
+    };
+    const parent = {
+      nodeType: 1, hidden: false, parentElement: null, rect: c.rect, style: c.style, childNodes: [span],
+      get textContent() { return sentence; },
+      getBoundingClientRect() { return this.rect; },
+    };
+    span.parentElement = parent;
+    const orig = page.document.querySelectorAll;
+    page.document.querySelectorAll = (sel) => (sel === "*" ? [parent, span, ...orig(sel)] : orig(sel));
+    const ui = core.makeDraftListUi({ document: page.document });
+    assert.equal(ui.shopListingLimit(), null, c.name);
+    const end = await core.runPublishUi(deps(), run);
+    assert.equal(ui.shopListingLimit(), null, c.name);
+    assert.deepEqual(page.publishClicks, [ids], c.name);
+    assert.deepEqual(page.all, [], c.name);
+    assert.equal(end.ok, true, c.name);
+    assert.equal(end.reason, "đã hết bản nháp", c.name);
+  }
+});
+
+test("vượt hạn sau khi một SP đã rời list: cộng đúng 1, ok, không bấm Hiển thị lần 2", async () => {
+  const ids = [1, 2];
+  const { page, clock, deps, run } = setupA({ ids, stuck: new Set([2]) });
+  const origAt = clock.at.bind(clock);
+  clock.at = (ms, fn) => origAt(ms, () => {
+    const before = page.all.length;
+    fn();
+    if (page.all.length < before) page.listingLimitShown = true;
+  });
+  const end = await core.runPublishUi(deps(), run);
+  assert.deepEqual(page.publishClicks, [ids]);
+  assert.equal(run.removed, 1);
+  assert.equal(end.ok, true);
+  assert.match(end.reason, /^Shopee không cho hiển thị: /);
+  assert.match(end.reason, /exceeds shop listing limit/i);
+  assert.deepEqual(page.all, [2]);
+  assert.equal(run.lastIds.length, 0);
 });
 
 // ══ (B) content.js THẬT ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -368,8 +531,9 @@ const mkDom = () => {
  * Nạp sync-core.js + content.js THẬT vào một "trang" mới (= một lần tải trang). `page` / `clock` / `session` / `lock` DÙNG CHUNG giữa các lần nạp để mô phỏng tải lại.
  * Trang cũ "chết" khi test gọi kill(): mọi hẹn giờ của nó không chạy nữa.
  */
-const loadTab = ({ page, clock, session = new Map(), lock = createLockManager(memoryStore()), tabId = 1, href = DRAFT_URL, shopId = 7, limit429 = 0, shopQuota } = {}) => {
-  const st = { dead: false, sent: [], posts: [], gets: [], assigned: [], reloads: 0, intervals: [], logs: [], listener: null, lockEvents: [], pushes: 0, cookiesCalls: 0 };
+const loadTab = ({ page, clock, session = new Map(), lock = createLockManager(memoryStore()), tabId = 1, href = DRAFT_URL, shopId = 7, limit429 = 0, shopQuota, giuChoDongBo90 = false } = {}) => {
+  const st = { dead: false, sent: [], posts: [], gets: [], assigned: [], reloads: 0, intervals: [], logs: [], listener: null, lockEvents: [], pushes: 0, cookiesCalls: 0, cho90: [], daHuyTimer: [] };
+  let timerSeq = 0;
   const dom = mkDom();
   const respond = (json, status = 200) => ({ status, ok: status === 200, json: async () => json });
   const fetchImpl = async (url, init = {}) => {
@@ -394,7 +558,17 @@ const loadTab = ({ page, clock, session = new Map(), lock = createLockManager(me
   const ctx = vm.createContext({
     URL, Date: FakeDate, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, console: { log: (...a) => st.logs.push(a.join(" ")) },
     // mọi hẹn giờ của content (nghỉ 300 ms / 5–10 giây...) chạy ngay nhưng cộng vào đồng hồ giả; trang đã chết thì không chạy gì.
-    setTimeout: (f, ms) => { realST(() => { if (st.dead || page.reloadRequested) return; clock.advance(ms); f(); }, 0); return 0; }, clearTimeout: () => {},
+    setTimeout: (f, ms) => {
+      const id = ++timerSeq;
+      // Vòng chờ 90 giây sau 429: test giữ lại để bấm Dừng cắt được, không để timer 0ms nuốt mất.
+      if (giuChoDongBo90 && ms === 90_000) { st.cho90.push({ id, f, ms }); return id; }
+      realST(() => { if (st.dead || page.reloadRequested) return; clock.advance(ms); f(); }, 0);
+      return id;
+    },
+    clearTimeout: (id) => {
+      const i = st.cho90.findIndex((t) => t.id === id);
+      if (i >= 0) { st.cho90.splice(i, 1); st.daHuyTimer.push(id); }
+    },
     setInterval: (f) => { st.intervals.push(f); return st.intervals.length; }, clearInterval: () => {},
     fetch: (url, init) => fetchImpl(url, init),
     navigator: { clipboard: { writeText: async () => {} } },
@@ -619,10 +793,28 @@ test("content: nguồn không còn đường API hiển thị — không publish
   assert.equal(CORE_SRC.includes('publishDraft'), false);
   assert.equal(/publishPostJson|createPublishSession|preparePublishDrafts|publishOutcome/.test(CONTENT_SRC + CORE_SRC), false);
   assert.equal(/withReload\([^)]*"publish"/.test(CONTENT_SRC), false);
-  assert.equal(/Xóa|Xoá|"Ẩn"/.test(CORE_SRC.slice(CORE_SRC.indexOf("const DRAFT_UI"), CORE_SRC.indexOf("const MODAL_DANGER")).replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);   // selector / chữ nút Xóa / Ẩn không có trong DRAFT_UI
+  assert.equal(/Xóa|Xoá|"Ẩn"/.test(CORE_SRC.slice(CORE_SRC.indexOf("const DRAFT_UI"), CORE_SRC.indexOf("const PUBLISH_UI")).replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);   // selector của DRAFT_UI không chứa chữ nút Xóa / Ẩn (nút Xóa nằm ở vòng xoá riêng)
 });
 
 const quotaRun = (clock, left, limit = 1100) => { const r = newRun(clock); r.quota = { limit, used: limit - left, left, at: clock.now() }; r.quotaBase = 0; return r; };
+
+test("tooltip 69 lớn hơn chỗ thật 60, ô vượt chỗ bị khóa: bấm Hiển thị đúng 60 dòng đầu, không lỗi tick theo giới hạn", async () => {
+  const a = setupA({ ids: range(100, 1), pageSize: 100, quota: 60, tipN: 69, lockBox: true });
+  const e = await core.runPublishUi(a.deps(), a.run);
+  assert.deepEqual(a.page.publishClicks[0], range(60, 1));
+  assert.equal(a.page.publishClicks.length, 1);
+  assert.doesNotMatch(e.reason, /không tick được các dòng theo giới hạn/);
+});
+
+test("suất tự đếm 12 lớn hơn chỗ thật 10, ô vượt chỗ bị khóa: bấm Hiển thị đúng 10 dòng đầu", async () => {
+  const clock = makeClock();
+  const page = makeDraftPage({ core, clock, ids: range(20, 1), quota: 10, lockBox: true });
+  const run = quotaRun(clock, 12);
+  const e = await core.runPublishUi(mkDeps(page, clock), run);
+  assert.deepEqual(page.publishClicks[0], range(10, 1));
+  assert.equal(page.publishClicks.length, 1);
+  assert.doesNotMatch(e.reason, /không tick được các dòng theo giới hạn/);
+});
 
 test("hạn mức biết trước: còn trống 69 / trang 100 dòng → tick ĐÚNG 69 dòng đầu ngay, KHÔNG 'Chọn tất cả' ở vòng đầu; vòng sau (ta đếm hết suất) vẫn để giao diện Shopee quyết; tóm tắt có dòng giới hạn", async () => {
   const clock = makeClock();
@@ -681,6 +873,32 @@ test("content: prepare đọc hạn mức shop — còn trống → chữ 'Giớ
     await until(async () => (await t2.call({ type: "SELLER_PUBLISH_STATUS" })).running === false && /Xong|Dừng/.test(t2.note()), "lượt xong (UI)");
     assert.deepEqual(w2.page.publishClicks[0], range(7, 1));                       // đường giao diện chọn dần
   }
+});
+
+test("content: ghi kết quả hiển thị trước đồng bộ Hub; Dừng lúc chờ 90 giây cắt vòng và không thử lại", async () => {
+  const RESULT = "seller-sync-appdrive-publish-result";
+  const w = newWorld({ mode: "refresh", ids: range(5, 1) });
+  const tab = loadTab({ ...w, limit429: 99, giuChoDongBo90: true });
+  await prepareAndConfirm(tab);
+  await until(() => tab.st.cho90.some((t) => t.ms === 90_000), "đang chờ 90 giây để đồng bộ lại");
+  assert.equal(w.session.has(RESULT), true, "đã ghi kết quả trước vòng chờ");
+  const truoc = JSON.parse(w.session.get(RESULT));
+  assert.equal(truoc.done, true);
+  assert.equal(truoc.ok, true);
+  assert.ok(truoc.at > 0);
+  assert.equal(/Đã đồng bộ|Chưa đồng bộ/.test(truoc.text), false);
+  assert.equal(tab.st.cookiesCalls - 4, 1, "mới một lượt đồng bộ (bị 429)");
+  const stop = await tab.call({ type: "SELLER_PUBLISH_STOP" });
+  assert.equal(stop.ok, true);
+  assert.doesNotMatch(stop.text, /Không có lượt/);
+  assert.equal(tab.st.cho90.length, 0, "timer 90 giây bị cắt");
+  assert.equal(tab.st.daHuyTimer.length, 1);
+  await tick(); await tick();
+  assert.equal(tab.st.cookiesCalls - 4, 1, "không đồng bộ lại sau Dừng");
+  const sau = JSON.parse(w.session.get(RESULT));
+  assert.equal(sau.done, true);
+  assert.ok(sau.at >= truoc.at);
+  await until(() => !/chờ 90 giây/.test(tab.note()), "bảng nổi không kẹt ở vòng chờ");
 });
 
 test("content: đồng bộ Hub cuối lượt gặp 429 → chờ 90 giây rồi đồng bộ lại (tối đa 2 lần); 429 một lần rồi OK → đồng bộ được; 429 mãi → báo chưa đồng bộ", async () => {

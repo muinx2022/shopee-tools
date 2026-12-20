@@ -40,6 +40,7 @@ public class DataRootKnobTests
         var paths = new Dictionary<string, string>
         {
             ["seller-accounts"] = ProductManPaths.SellerAccountsFile,
+            ["pm-accounts.db"] = ProductManPaths.AccountsDb,
             ["upload.db"] = ProductManPaths.UploadDb,
             ["ui-state"] = UploadUiState.DefaultPath(),
             ["video-server"] = ProductManPaths.VideoServerFile,
@@ -60,6 +61,7 @@ public class DataRootKnobTests
     public void TenFileVaThuMuc_GiuNguyenNhuExeCu()
     {
         Assert.Equal(Path.Combine("upload", "seller-accounts.json"), Rel(ProductManPaths.SellerAccountsFile));
+        Assert.Equal(Path.Combine("upload", "pm-accounts.db"), Rel(ProductManPaths.AccountsDb));
         Assert.Equal(Path.Combine("upload", "upload.db"), Rel(ProductManPaths.UploadDb));
         Assert.Equal(Path.Combine("upload", "ui-state.json"), Rel(ProductManPaths.UiStateFile));
         Assert.Equal(Path.Combine("upload", "video-server.json"), Rel(ProductManPaths.VideoServerFile));

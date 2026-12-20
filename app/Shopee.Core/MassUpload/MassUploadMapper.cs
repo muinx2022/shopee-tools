@@ -219,7 +219,8 @@ public static class MassUploadMapper
             rows.Add(row);
         }
 
-        return new MassUploadProduct(id, listing.TopCategoryId, leaf, rows, warnings, needsFix, missing, notes);
+        return new MassUploadProduct(id, listing.TopCategoryId, leaf, rows, warnings, needsFix, missing, notes,
+            ParentSku: string.IsNullOrWhiteSpace(parentSku) ? null : sku);
     }
 
     /// <summary>Giá trị mặc định ngoài khoảng Shopee nhận là lỗi cấu hình của cả lượt → NÉM.</summary>

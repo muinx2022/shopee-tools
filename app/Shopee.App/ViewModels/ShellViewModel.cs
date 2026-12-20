@@ -10,6 +10,7 @@ using Shopee.Core.Infrastructure;
 using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
 using Shopee.Suite.Services;
+using Shopee.Marketing;
 using Shopee.ProductMan.XemLane;
 using Shopee.Upload;
 using Shopee.Upload.Services;
@@ -77,8 +78,17 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Module Product Man (tab "Product Man"). <see cref="ProductManModule.Init"/> gọi sau khi cửa sổ hiện (App.OnStartup).</summary>
     public ProductManModule ProductMan { get; }
 
-    /// <summary>Host cửa sổ list shop (làn Xem) của Product Man; null khi module check đơn không dựng được. Đóng ở đường thoát app (<see cref="DongCuaSoXemKhiThoat"/>).</summary>
+    /// <summary>Kho tài khoản &amp; shop theo tài khoản RIÊNG của Product Man (<c>&lt;Workspace&gt;\upload\pm-accounts.db</c>), độc lập Check Đơn.</summary>
+    public PmAccountStore PmAccounts { get; }
+
+    /// <summary>Host cửa sổ list shop (làn Xem) của Product Man (chạy trên tài khoản riêng của Product Man). Đóng ở đường thoát app (<see cref="DongCuaSoXemKhiThoat"/>).</summary>
     public XemLaneHost? XemLane { get; private set; }
+
+    /// <summary>Host tab Marketing (làn riêng cổng 47823, chạy cả ngày KM/Combo/Flash); null khi module check đơn không dựng được.</summary>
+    public MarketingHost? MarketingHost { get; private set; }
+
+    /// <summary>ViewModel tab Marketing; null khi module check đơn không dựng được.</summary>
+    public MarketingViewModel? MarketingVm { get; private set; }
 
     /// <summary>Thoát app / dừng-êm trước khi cập nhật: huỷ lượt tự động + đóng Brave làn Xem + dọn bản chép tạm (Job Object là lưới cuối). Idempotent, không ném.</summary>
     public void DongCuaSoXemKhiThoat()
@@ -86,12 +96,22 @@ public sealed partial class ShellViewModel : ObservableObject
         try { XemLane?.Dispose(); } catch { /* bỏ qua khi thoát */ }
     }
 
+    /// <summary>Thoát app / dừng-êm trước khi cập nhật: huỷ lượt KM/Combo/Flash + đóng Brave làn Marketing + dọn timer. Idempotent, không ném.</summary>
+    public void DongMarketingKhiThoat()
+    {
+        try { MarketingVm?.Dispose(); } catch { /* bỏ qua khi thoát */ }
+        try { MarketingHost?.Dispose(); } catch { /* bỏ qua khi thoát */ }
+    }
+
     /// <summary>Nhóm ribbon "Tự động" của tab Product Man (null chỉ trong lúc constructor đang dựng).</summary>
     private AutoProductManRibbon? _autoRibbon;
-    private RibbonTab? _productManTab;
 
-    /// <summary>PURE — lý do hoãn cập nhật từ xa theo thứ tự ưu tiên: Product Man dở việc → lượt tự động đang chạy → Harvest đang lấy dữ liệu. Tất cả null = được cập nhật.</summary>
-    internal static string? GopLyDoHoanCapNhat(string? productMan, string? tuDong, string? harvest) => productMan ?? tuDong ?? harvest;
+    private RibbonTab? _productManTab;
+    private RibbonTab? _marketingTab;
+
+    /// <summary>PURE — lý do hoãn cập nhật từ xa theo thứ tự ưu tiên: Product Man dở việc → lượt tự động Product Man → Marketing đang chạy → Harvest đang lấy dữ liệu. Tất cả null = được cập nhật.</summary>
+    internal static string? GopLyDoHoanCapNhat(string? productMan, string? tuDong, string? harvest, string? marketing = null)
+        => productMan ?? tuDong ?? marketing ?? harvest;
 
     /// <summary>Nhóm "Tự động" của tab Product Man (cho test / soi).</summary>
     internal AutoProductManRibbon? AutoRibbon => _autoRibbon;
@@ -105,8 +125,9 @@ public sealed partial class ShellViewModel : ObservableObject
 
     partial void OnSelectedTabChanged(RibbonTab? value)
     {
-        // Mở tab Product Man ⇒ nạp lại danh sách tài khoản check đơn (có thể vừa thêm / đổi tài khoản đang chọn bên check đơn).
+        // Mở tab Product Man / Marketing ⇒ nạp lại danh sách tài khoản check đơn.
         if (value is not null && ReferenceEquals(value, _productManTab)) _autoRibbon?.LamMoiTaiKhoan();
+        if (value is not null && ReferenceEquals(value, _marketingTab)) MarketingVm?.Reload();
         OnPropertyChanged(nameof(CurrentScreen));
         OnPropertyChanged(nameof(IsProductManActive));
         OnPropertyChanged(nameof(IsHarvestActive));
@@ -145,8 +166,9 @@ public sealed partial class ShellViewModel : ObservableObject
         // Module đơn hàng: kill hết phiên Brave trước khi restart.
         UpdateService.PrepareShutdownAsync = async () =>
         {
-            // Đóng cửa sổ xem + huỷ lượt Tự động TRƯỚC khi chờ module check đơn dừng: StopAsync có thể mất vài giây, lượt Tự động đang chạy phải dừng ngay chứ không chạy tiếp trong lúc chờ.
+            // Đóng cửa sổ xem + làn Marketing TRƯỚC khi chờ module check đơn dừng: StopAsync có thể mất vài giây, lượt đang chạy phải dừng ngay.
             DongCuaSoXemKhiThoat();
+            DongMarketingKhiThoat();
             await OrdersModuleHost.StopAsync();
             await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
             await Harvest!.ShutdownAsync();   // dừng runner Harvest + đẩy nốt outbox (chạy trên UI thread, có hạn)
@@ -186,20 +208,15 @@ public sealed partial class ShellViewModel : ObservableObject
                     "Phiên mở mới sẽ xóa hồ sơ trình duyệt của tài khoản rồi tạo lại — phải đăng nhập lại. Áp cho mọi phiên mở mới."),
             });
 
-            // Nhóm "Khuyến mãi" — mở form "KM của Shop" cho tài khoản đang xem. Cùng luật bật/tắt với hai nhóm
-            // trên: chỉ có nghĩa ở màn "Tài khoản".
-            var oKmGroup = TaoNhomKhuyenMai(acc.MoFormKmCommand);
-
             ordersTab = new RibbonTab("Shopee", new List<RibbonGroup>
             {
                 new RibbonGroup("Màn hình", new object[] { oAccounts, oOrders, oStatistics }),
                 oActionGroup,
                 oOptionGroup,
-                oKmGroup,
             });
 
             // Nối bật/tắt 2 nhóm với màn đang chọn: CHỈ màn "Tài khoản" (SelectedNavIndex==0) → bật; các màn
-            // Đơn hàng/Proxy → làm mờ CẢ NHÓM (disable, KHÔNG ẩn). Gate ở mức NHÓM để ở màn Tài
+            // Đơn hàng/Thống kê → làm mờ CẢ NHÓM (disable, KHÔNG ẩn). Gate ở mức NHÓM để ở màn Tài
             // khoản các nút vẫn theo CanExecute riêng của command, không bị đè.
             var ordersMain = ordersVm; // capture non-null cho closure
             void SyncOrdersActionGroups()
@@ -207,7 +224,6 @@ public sealed partial class ShellViewModel : ObservableObject
                 var onAccounts = ordersMain.SelectedNavIndex == 0;
                 oActionGroup.IsEnabled = onAccounts;
                 oOptionGroup.IsEnabled = onAccounts;
-                oKmGroup.IsEnabled = onAccounts;
             }
             SyncOrdersActionGroups();
             ordersMain.PropertyChanged += (_, e) =>
@@ -216,20 +232,86 @@ public sealed partial class ShellViewModel : ObservableObject
             };
         }
 
-        // ── Tab: Product Man (GĐ3) — LUÔN có. "Mở shop" / mở link SP đi THẲNG sang module check đơn (cửa sổ Xem) trong cùng tiến trình;
-        // không có module check đơn thì Product Man vẫn chạy, nút Mở shop báo "check đơn chưa chạy". Init chạy sau khi cửa sổ hiện. ──
-        // Cửa sổ list shop (làn Xem) THUỘC Product Man (plans/2026-12-10-cua-so-list-shop-ve-product-man.md): một host cho cả process, lấy dữ liệu check đơn qua XemLaneServices;
-        // check đơn chỉ hỏi qua ICuaSoXemGuard (AppServices.CuaSoXemGuard) trước khi đụng hồ sơ — KHÔNG còn dừng / đóng nó.
-        if (ordersVm is not null && OrdersModuleHost.Services is { } ordersServices)
+        // ── Tab: Product Man — ĐỘC LẬP hoàn toàn với Check Đơn: kho tài khoản + shop + hồ sơ Brave riêng (<Workspace>\upload\pm-accounts.db).
+        // Có nút "Nhập từ Check Đơn" đọc một chiều (chỉ đọc) từ OrdersModuleHost nếu module đơn hàng có sẵn. ──
+        var ordersServices = OrdersModuleHost.Services;
+        Func<CheckDonImportSnapshot?>? checkDonImport = ordersServices is null
+            ? null
+            : () => new CheckDonImportSnapshot(
+                ordersServices.Accounts.GetAll(),
+                ordersServices.Results.GetShopsChiTiet(null));
+
+        PmAccounts = new PmAccountStore(ProductManPaths.AccountsDb, checkDonImport);
+
+        bool TaiKhoanPmDangChayMarketing(long pmAccountId)
         {
-            XemLane = new XemLaneHost(new XemLaneServices(ordersServices, () => ordersVm.AccountsVm.TaiKhoanDangChon));
-            ordersServices.CuaSoXemGuard = XemLane;
+            if (MarketingHost is not { NganMarketingDangDung: true } || ordersServices is null) return false;
+            var pmEmail = PmAccounts.GetAccount(pmAccountId)?.Email?.Trim();
+            if (string.IsNullOrEmpty(pmEmail)) return false;
+            var mktId = MarketingHost.TaiKhoanDangChay;
+            var mktEmail = mktId is long mid ? ordersServices.Accounts.GetById(mid)?.Email?.Trim() : null;
+            return !string.IsNullOrEmpty(mktEmail) && string.Equals(pmEmail, mktEmail, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static XuLyDonShopee.Core.Services.HubExtensionConfig? LayCauHinhHubExtension()
+        {
+            var client = Shopee.Core.Coordination.CoordinationRuntime.Client;
+            if (client is null) return null;
+            var srv = Shopee.Core.Coordination.HubServerConfigStore.Shared.Current;
+            var saved = Shopee.Core.Coordination.HubClientConfigStore.Shared.Current;
+            return XuLyDonShopee.Core.Services.HubExtensionConfig.ChonTuCauHinhDangDung(
+                client.BaseUrl, srv.Enabled, srv.Port, srv.ApiToken, saved.BaseUrl, saved.ApiToken);
+        }
+
+        XemLane = new XemLaneHost(new PmXemLaneServices(
+            PmAccounts,
+            taiKhoanDangChon: () => ProductMan?.Tab.Main?.SelectedPmAccount?.Id,
+            layCauHinhHub: LayCauHinhHubExtension,
+            thuMucNhatKy: SuitePaths.WorkspaceModuleDir("logs"),
+            thuMucTrangThai: ProductManPaths.UploadDir,
+            taiKhoanDangChayMarketing: TaiKhoanPmDangChayMarketing,
+            layCauHinhUploadSp: LayCauHinhUploadSp,
+            taoBoXuatAutoUpload: TaoBoXuatAutoUpload));
+        PmAccounts.Guard = XemLane;
+
+        if (ordersVm is not null && ordersServices is not null)
+        {
+            var mktSvc = new MarketingServices(
+                ordersServices,
+                taiKhoanDangBanBenProductMan: ordersAccId =>
+                {
+                    var pmEmail = XemLane?.EmailTaiKhoanDangDung?.Trim();
+                    if (string.IsNullOrEmpty(pmEmail)) return false;
+                    var ordEmail = ordersServices.Accounts.GetById(ordersAccId)?.Email?.Trim();
+                    return !string.IsNullOrEmpty(ordEmail) && string.Equals(pmEmail, ordEmail, StringComparison.OrdinalIgnoreCase);
+                });
+            MarketingHost = new MarketingHost(mktSvc);
+            MarketingHost.TaiKhoanXong += ordersAccId =>
+            {
+                var ordEmail = ordersServices.Accounts.GetById(ordersAccId)?.Email?.Trim();
+                if (string.IsNullOrEmpty(ordEmail)) return;
+                foreach (var pmAcc in PmAccounts.ListAccounts())
+                {
+                    if (string.Equals(pmAcc.Email.Trim(), ordEmail, StringComparison.OrdinalIgnoreCase))
+                        XemLane?.KhiMarketingXongTaiKhoan(pmAcc.Id);
+                }
+            };
+            ordersServices.MarketingGuard = MarketingHost;
+            MarketingVm = new MarketingViewModel(mktSvc, MarketingHost);
         }
         IMoCuaSoXem? moCuaSoXem = XemLane;
-        ProductMan = new ProductManModule(new ProductManModuleOptions { MoCuaSoXem = moCuaSoXem });
+        ProductMan = new ProductManModule(new ProductManModuleOptions
+        {
+            MoCuaSoXem = moCuaSoXem,
+            PmAccounts = PmAccounts,
+        });
         // Cập nhật app: Hub/tự động đẩy mà Product Man còn chưa lưu / đang xuất → HOÃN (không mất việc); người dùng bấm tay → hỏi lưu như lúc đóng app.
-        // + Harvest đang lấy dữ liệu (hoãn tới khi rảnh; người dùng bấm tay thì hỏi dừng + thoát).
-        UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(ProductMan.UpdateBlockReason, _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay) : null, Harvest!.UpdateBlockReason);
+        // + Marketing đang chạy KM/Combo/Flash + Harvest đang lấy dữ liệu.
+        UpdateGate.RemoteBlocker = () => GopLyDoHoanCapNhat(
+            ProductMan.UpdateBlockReason,
+            _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay || ar.HostDangGiuCho) : null,
+            Harvest!.UpdateBlockReason,
+            MarketingHost?.DangChay == true ? "Marketing đang chạy chương trình (KM / Combo / Flash Sale)." : null);
         UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
@@ -256,24 +338,66 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Màn hình", new object[] { hvScreen }),
         });
         var pmScreen = new RibbonScreenItem("Product Man", AppIcons.Inventory, ProductMan.Tab, toolTip: "Xuất Excel đăng hàng loạt · đồng bộ SP với Shopee · danh sách shop");
-        // Nhóm "Tự động" (plans/2026-12-10): ô chọn tài khoản check đơn + Mở list shop / Đồng bộ / Gắn video / Xoá bản nháp / Dừng / Đóng list shop. Không có module check đơn ⇒ danh sách rỗng, nút tắt.
+        // Nhóm "Tự động": ô chọn tài khoản Product Man + Mở list shop / Đồng bộ / Xoá bản nháp / Dừng / Đóng list shop / Reset vòng. Upload nhiều shop và Gắn video nằm trên các màn riêng của Product Man.
         _autoRibbon = new AutoProductManRibbon(
             (IAutoProductMan?)moCuaSoXem ?? DisabledMoShopClient.Instance,
             xacNhan: AutoProductManRibbon.HoiXacNhanPhaHuy,
-            kiemTruoc: job => job == AutoJob.Video ? KiemSanSangGanVideo(ProductMan.VideoReady) : null,
+            kiemTruoc: job => job switch
+            {
+                AutoJob.Video => KiemSanSangGanVideo(ProductMan.VideoReady),
+                AutoJob.UploadProducts => KiemSanSangUploadSp(LayCauHinhUploadSp()),
+                _ => null,
+            },
             thongBao: cau => BaoCauTuDong(ProductMan.Tab.Main, cau, c => Dialogs.Notify(c, "Tự động Product Man", DialogIcon.Warning)),   // vào ô log Product Man; Product Man chưa chạy (Main null) ⇒ hộp thoại như cũ
             veUi: viec => { var d = System.Windows.Application.Current?.Dispatcher; if (d is null || d.CheckAccess()) viec(); else d.BeginInvoke(viec); });
         // Trạng thái của làn Xem (đăng nhập / chờ mã / từng shop) hiện ở ô "Trạng thái" của nhóm "Tự động" (Product Man): host phát từ luồng bất kỳ ⇒ về UI thread.
         if (XemLane is { } xemLane)
             xemLane.TrangThaiDoi += cau => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => _autoRibbon?.NhanTrangThaiLanXem(cau));
-        // Danh sách tài khoản check đơn đổi (thêm / xoá / sync shop) ⇒ làm mới ô chọn ngay (không đợi mở lại tab); tài khoản đã chọn mà bị xoá thì ô tự bỏ chọn và nút tắt.
-        if (ordersVm is not null) ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () => _autoRibbon?.LamMoiTaiKhoan();
+        // Danh sách tài khoản RIÊNG của Product Man đổi (thêm / sửa / xoá / nhập từ Check Đơn) ⇒ làm mới ô chọn trên ribbon Product Man ngay.
+        PmAccounts.AccountsChanged += () =>
+        {
+            var d = System.Windows.Application.Current?.Dispatcher;
+            if (d is null || d.CheckAccess()) _autoRibbon?.LamMoiTaiKhoan();
+            else d.BeginInvoke(() => _autoRibbon?.LamMoiTaiKhoan());
+        };
+        // Danh sách tài khoản check đơn đổi ⇒ làm mới danh sách tab Marketing.
+        if (ordersVm is not null)
+        {
+            ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () =>
+            {
+                MarketingVm?.Reload();
+            };
+        }
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
             new RibbonGroup("Màn hình", new object[] { pmScreen }),
             _autoRibbon.Group,
         });
         _productManTab = productManTab;
+
+        // ── Tab: Marketing (KM của Shop · Combo · Flash Sale — làn riêng cổng 47823, chỉ có khi module đơn hàng dựng được) ──
+        RibbonTab? marketingTab = null;
+        if (MarketingVm is not null && MarketingHost is not null)
+        {
+            var mktScreen = new RibbonScreenItem("Marketing", AppIcons.Campaign, MarketingVm,
+                toolTip: "KM của Shop · Combo Khuyến Mãi · Flash Sale (làn riêng chạy cả ngày, độc lập check đơn)");
+            var mktStatus = new RibbonTextItem("Trạng thái", "Trạng thái làn Marketing (KM / Combo / Flash Sale)")
+            {
+                Text = "Sẵn sàng (tự động cả ngày)",
+            };
+            MarketingHost.TrangThaiDoi += cau =>
+            {
+                var d = System.Windows.Application.Current?.Dispatcher;
+                if (d is null || d.CheckAccess()) mktStatus.Text = cau;
+                else d.BeginInvoke(() => mktStatus.Text = cau);
+            };
+            marketingTab = new RibbonTab("Marketing", new List<RibbonGroup>
+            {
+                new RibbonGroup("Màn hình", new object[] { mktScreen }),
+                TaoNhomMarketing(MarketingVm.MoFormKmCommand, MarketingVm.DungCommand, MarketingVm.DongCuaSoCommand, mktStatus),
+            });
+            _marketingTab = marketingTab;
+        }
 
         // ── Tab 2: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ──
         var setScreen = new RibbonScreenItem("Cài đặt", AppIcons.Settings, unifiedSettings,
@@ -305,10 +429,11 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Hành động", new object[] { nutCapNhat }),
         });
 
-        // Thứ tự tab: Shopee → Product Man → Harvest → Cài đặt (Shopee chỉ có khi module đơn hàng dựng được).
+        // Thứ tự tab: Shopee → Product Man → Marketing → Scrape Data → Cài đặt (Shopee & Marketing chỉ có khi module đơn hàng dựng được).
         settingsTabRef = settingsTab;
         if (ordersTab is not null) Tabs.Add(ordersTab);
         Tabs.Add(productManTab);
+        if (marketingTab is not null) Tabs.Add(marketingTab);
         Tabs.Add(harvestTab);
         Tabs.Add(settingsTab);
 
@@ -357,7 +482,7 @@ public sealed partial class ShellViewModel : ObservableObject
         if (ReferenceEquals(tab, SelectedTab)) OnPropertyChanged(nameof(CurrentScreen));
     }
 
-    /// <summary>Ctrl+1…4 (Shopee, Product Man, Harvest, Cài đặt): chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
+    /// <summary>Ctrl+1…5 (Shopee, Product Man, Marketing, Scrape Data, Cài đặt): chọn tab theo chỉ số (0-based). Chỉ số ngoài tập tab hiện có → bỏ qua.</summary>
     [RelayCommand]
     private void SelectTabAt(string? index)
     {
@@ -370,19 +495,64 @@ public sealed partial class ShellViewModel : ObservableObject
         => productManVideoSanSang ? null
             : "Product Man chưa sẵn sàng: máy chủ video (127.0.0.1:17890) chưa chạy. Mở tab Product Man, đợi nó khởi động xong (hoặc kiểm tra cổng bị chiếm ở thanh trạng thái Product Man) rồi bấm lại \"Gắn video\".";
 
+    /// <summary>PURE — điều kiện của "Upload sản phẩm" tự động: thư mục ghi file xuất của Product Man đã cấu hình, tồn tại và có ít nhất một file <c>.xlsx</c>.</summary>
+    internal static string? KiemSanSangUploadSp(UploadCatalog? catalog)
+        => UploadFileResolver.CheckReady(catalog?.ExportDirectory);
+
+    /// <summary>Tạo bộ xuất / ghép Excel của Product Man cho lượt Auto Upload (chụp cấu hình trên UI thread).</summary>
+    private IAutoUploadRunner? TaoBoXuatAutoUpload(AutoUploadPlan plan)
+    {
+        try
+        {
+            if (ProductMan?.Tab.Main is not { } main) return null;
+            var disp = System.Windows.Application.Current?.Dispatcher;
+            if (disp is null || disp.CheckAccess()) return main.CreateAutoUploadRunner(plan);
+            return disp.Invoke(() => main.CreateAutoUploadRunner(plan));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Chụp cấu hình xuất của Product Man (thư mục xuất + danh sách shop kèm nhãn / sheet / shop_id). Ưu tiên form đang mở trên UI; chưa mở thì đọc trực tiếp file <c>seller-accounts.json</c>.</summary>
+    private UploadCatalog? LayCauHinhUploadSp()
+    {
+        try
+        {
+            if (ProductMan?.Tab.Main is { } main)
+            {
+                var disp = System.Windows.Application.Current?.Dispatcher;
+                if (disp is null || disp.CheckAccess()) return main.GetUploadCatalog();
+                return disp.Invoke(() => main.GetUploadCatalog());
+            }
+            var data = new Shopee.Core.MassUpload.Seller.SellerAccountStore().Load();
+            var dir = data.Settings.ExportDirectory?.Trim() ?? string.Empty;
+            var shops = data.Accounts.Select(a => new UploadShopDescriptor(
+                a.Id,
+                a.Label?.Trim() ?? string.Empty,
+                string.IsNullOrWhiteSpace(a.Source.Sheet) ? null : a.Source.Sheet.Trim(),
+                string.IsNullOrWhiteSpace(a.ShopeeLogin) ? null : a.ShopeeLogin.Trim(),
+                a.ShopeeShopId)).ToList();
+            return new UploadCatalog(dir, shops);
+        }
+        catch { return null; }
+    }
+
     /// <summary>
-    /// Dựng nhóm ribbon "Khuyến mãi" của tab Shopee (một nút "KM của Shop").
-    /// <para><b>Tách thành factory <c>internal static</c> để TEST được</b>: dựng cả
-    /// <see cref="ShellViewModel"/> trong test là khởi động trọn bộ module + database thật của người dùng, nên
-    /// nhóm ribbon vốn nằm ngoài tầm kiểm chứng. Ở dạng này chỉ cần một <c>ICommand</c> giả.</para>
-    /// <para>Icon <c>IconAdd</c> ("Thêm") theo bảng ánh xạ ở <c>Themes/Icons.xaml</c> — việc thật của nút là TẠO
-    /// một chương trình khuyến mãi mới. Cố ý KHÔNG lấy <c>IconSparkle</c>: bảng gán nó cho "Sinh mới / AI", dễ
-    /// bị hiểu là tính năng AI.</para>
+    /// Dựng nhóm ribbon "Khuyến mãi" của tab Marketing: KM của Shop · Dừng · Đóng cửa sổ · Trạng thái.
+    /// Tách thành factory <c>internal static</c> để TEST được mà không phải khởi động cả suite.
     /// </summary>
-    internal static RibbonGroup TaoNhomKhuyenMai(ICommand moFormKm)
-        => new("Khuyến mãi", new object[]
+    internal static RibbonGroup TaoNhomMarketing(
+        ICommand moFormKm, ICommand dung, ICommand dongCuaSo, RibbonTextItem? trangThai = null)
+    {
+        var items = new List<object>
         {
             new RibbonActionItem("KM của Shop", "IconAdd", moFormKm,
-                "Tạo chương trình khuyến mãi hàng loạt cho mọi shop của tài khoản đang chọn"),
-        });
+                "Cấu hình và chạy KM của Shop / Combo Khuyến Mãi / Flash Sale cho tài khoản đang chọn"),
+            new RibbonActionItem("Dừng", "IconStop", dung,
+                "Dừng lượt KM / Combo / Flash Sale đang chạy trên làn Marketing"),
+            new RibbonActionItem("Đóng cửa sổ", "IconClose", dongCuaSo,
+                "Đóng cửa sổ Brave của làn Marketing (nếu đang mở)"),
+        };
+        if (trangThai is not null) items.Add(trangThai);
+        return new RibbonGroup("Khuyến mãi", items);
+    }
 }

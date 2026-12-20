@@ -12,9 +12,8 @@ using Shopee.Upload.Services;
 namespace Shopee.Suite.ViewModels;
 
 /// <summary>
-/// Nhóm ribbon <b>"Tự động"</b> của tab Product Man (plans/2026-12-10-auto-product-man-ribbon.md): ô chọn tài khoản check đơn + các nút <b>Mở list shop</b>, <b>Đồng bộ</b>, <b>Gắn video</b>, <b>Xoá bản nháp</b>, <b>Dừng</b>, <b>Đóng list shop</b>.
-/// <para>Ribbon chỉ chứa nút; tiến độ, kết quả từng shop và tổng kết đi vào ô LOG của Product Man (<see cref="IAutoProductMan.NhatKyTuDong"/>) — không còn cửa sổ / hộp thoại tiến độ. Đây là lớp mỏng trên <see cref="IAutoProductMan"/>:
-/// dựng được trong test không cần ShellViewModel / module thật (mọi thứ ngoài rót qua constructor).</para>
+/// Nhóm ribbon <b>"Tự động"</b> của tab Product Man: ô chọn tài khoản Product Man + các nút <b>Mở list shop</b>, <b>Đồng bộ</b>, <b>Xoá bản nháp</b>, <b>Dừng</b>, <b>Đóng list shop</b>, <b>Reset vòng</b> và ô <b>Trạng thái</b>.
+/// <para><b>Upload nhiều shop</b> và <b>Gắn video</b> nằm trên các màn riêng bên trong Product Man (kèm cấu hình số tiến trình và bảng tiến độ trực tiếp — không còn nút Gắn video / Tiến độ / ô số tiến trình trên ribbon).</para>
 /// <para>Một lượt một lúc: đang chạy ⇒ mọi nút tắt trừ <b>Dừng</b>. <b>Xoá bản nháp</b> hỏi xác nhận MỘT lần trước khi mở gì (Huỷ ⇒ không mở gì, không đổi trạng thái).</para>
 /// </summary>
 public sealed partial class AutoProductManRibbon : ObservableObject
@@ -37,9 +36,9 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     private readonly Action<Action> _veUi;
     private CancellationTokenSource? _cts;
 
-    /// <param name="auto">Cầu sang module check đơn.</param>
+    /// <param name="auto">Cầu sang host làn Xem của Product Man.</param>
     /// <param name="xacNhan">Hộp xác nhận (Shell rót <c>Dialogs.ConfirmAsync</c>).</param>
-    /// <param name="kiemTruoc">Điều kiện trước khi chạy (vd Gắn video cần Product Man + máy chủ video sẵn sàng).</param>
+    /// <param name="kiemTruoc">Điều kiện trước khi chạy (mặc định không kiểm gì).</param>
     /// <param name="thongBao">Ghi lý do từ chối / lỗi (vào log Product Man).</param>
     /// <param name="veUi">Chuyển một việc về UI thread (sự kiện cửa sổ list shop đổi phát từ luồng bất kỳ); null = chạy ngay.</param>
     public AutoProductManRibbon(IAutoProductMan auto, Func<string, string, Task<bool>> xacNhan,
@@ -51,7 +50,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         _kiemTruoc = kiemTruoc ?? (_ => null);
         _thongBao = thongBao ?? (_ => { });
 
-        TaiKhoan = new RibbonComboItem("Tài khoản check đơn", "Tài khoản dùng cho các việc tự động (mặc định = tài khoản đang chọn bên check đơn)");
+        TaiKhoan = new RibbonComboItem("Tài khoản", "Tài khoản Product Man dùng cho các việc tự động (quản lý ở tab Tài khoản của Product Man)");
         TaiKhoan.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(RibbonComboItem.Selected)) NotifyCanExecute();
@@ -59,11 +58,12 @@ public sealed partial class AutoProductManRibbon : ObservableObject
 
         MoListShopCommand = new AsyncRelayCommand(MoListShopAsync, CoTheBam);
         DongBoCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.Sync), CoTheBam);
-        GanVideoCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.Video), CoTheBam);
         XoaNhapCommand = new AsyncRelayCommand(() => ChayAsync(AutoJob.DeleteDrafts), CoTheBam);
-        DungCommand = new RelayCommand(Dung, () => DangChay || XoaTuDongDangChay);   // Dừng cả lượt TỰ XOÁ do host tự chạy (nhịp nền / sau khi tạo yêu cầu) — không còn cửa sổ có nút Dừng riêng
+        DungCommand = new RelayCommand(Dung, () => DangChay || XoaTuDongDangChay || HostDangChayTuDong());   // Dừng cả lượt của tab Upload nhiều shop / Gắn video và lượt TỰ XOÁ do host tự chạy
         DongListShopCommand = new RelayCommand(() => _auto.CloseListShop(), CoTheDongListShop);
+        ResetVongCommand = new RelayCommand(ResetVong, CoTheBam);
         _auto.CuaSoListShopDoi += KhiCuaSoListShopDoi;
+        _auto.TuDongDoi += () => _veUi(NotifyCanExecute);   // lượt tự động (tab hoặc ribbon) bắt đầu / kết thúc ⇒ làm mới nút
         _auto.AutoDeleteLiveStatusChanged += _ => _veUi(NotifyCanExecute);   // lượt tự xoá bắt đầu / kết thúc ⇒ làm mới nút Dừng (UI thread)
 
         TrangThaiItem = new RibbonTextItem("Trạng thái", "Trạng thái của cửa sổ list shop (mở list shop / đăng nhập / từng shop)");
@@ -75,18 +75,18 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     /// <summary>Nhóm ribbon đã dựng (gắn vào tab Product Man).</summary>
     public RibbonGroup Group { get; }
 
-    /// <summary>Ô chọn tài khoản check đơn.</summary>
+    /// <summary>Ô chọn tài khoản Product Man.</summary>
     public RibbonComboItem TaiKhoan { get; }
 
-    /// <summary>Dòng chữ trạng thái của nhóm (cuối nhóm): câu tiến độ / tổng kết của lượt, và trạng thái của làn Xem (<see cref="NhanTrangThaiLanXem"/>).</summary>
+    /// <summary>Dòng chữ trạng thái của nhóm: câu tiến độ / tổng kết của lượt, và trạng thái của làn Xem (<see cref="NhanTrangThaiLanXem"/>).</summary>
     public RibbonTextItem TrangThaiItem { get; }
 
     public IAsyncRelayCommand MoListShopCommand { get; }
     public IAsyncRelayCommand DongBoCommand { get; }
-    public IAsyncRelayCommand GanVideoCommand { get; }
     public IAsyncRelayCommand XoaNhapCommand { get; }
     public IRelayCommand DungCommand { get; }
     public IRelayCommand DongListShopCommand { get; }
+    public IRelayCommand ResetVongCommand { get; }
 
     /// <summary>Đang có lượt (mở list shop / một việc tự động) chạy.</summary>
     [ObservableProperty] private bool _dangChay;
@@ -114,7 +114,7 @@ public sealed partial class AutoProductManRibbon : ObservableObject
     /// <summary>Nút "Đóng list shop": chỉ bật khi có cửa sổ list shop (đang mở / mở dở) và không có lượt do ribbon chạy (lượt đó dừng bằng nút Dừng).</summary>
     private bool CoTheDongListShop()
     {
-        if (DangChay) return false;
+        if (DangChay || HostDangChayTuDong()) return false;
         try { return _auto.CoCuaSoListShop; }
         catch { return false; }
     }
@@ -142,17 +142,27 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         catch { return false; }
     }
 
-    private bool CoTheBam() => !DangChay && TaiKhoan.SelectedValue is long;
+    private bool HostDangChayTuDong()
+    {
+        try { return _auto.DangChayTuDong; }
+        catch { return false; }
+    }
+
+    /// <summary>Host đang giữ chỗ hoặc đang chạy lượt (đọc Excel, mở list shop, Brave). Shell đưa vào <see cref="LyDoHoanCapNhat"/>.</summary>
+    internal bool HostDangGiuCho => HostDangChayTuDong();
+
+    private bool CoTheBam() => !DangChay && !HostDangChayTuDong() && TaiKhoan.SelectedValue is long;
 
     private void NotifyCanExecute()
     {
-        foreach (var c in new[] { MoListShopCommand, DongBoCommand, GanVideoCommand, XoaNhapCommand })
+        foreach (var c in new[] { MoListShopCommand, DongBoCommand, XoaNhapCommand })
             c.NotifyCanExecuteChanged();
         DungCommand.NotifyCanExecuteChanged();
         DongListShopCommand.NotifyCanExecuteChanged();
+        ResetVongCommand.NotifyCanExecuteChanged();
     }
 
-    /// <summary>Nạp lại danh sách tài khoản check đơn (gọi khi mở tab Product Man). Giữ lựa chọn cũ nếu còn; không thì chọn tài khoản đang chọn bên check đơn.</summary>
+    /// <summary>Nạp lại danh sách tài khoản Product Man (gọi khi mở tab Product Man). Giữ lựa chọn cũ nếu còn; không thì chọn tài khoản mặc định.</summary>
     public void LamMoiTaiKhoan()
     {
         IReadOnlyList<AutoAccount> ds;
@@ -167,13 +177,13 @@ public sealed partial class AutoProductManRibbon : ObservableObject
 
     private async Task MoListShopAsync()
     {
-        if (DangChay || TaiKhoanDaChon() is not { } acc) return;
+        if (DangChay || HostDangChayTuDong() || TaiKhoanDaChon() is not { } acc) return;
         await ChayLuotAsync(ct => _auto.OpenListShopAsync(acc.Id, ct));
     }
 
     private async Task ChayAsync(AutoJob job)
     {
-        if (DangChay || TaiKhoanDaChon() is not { } acc) return;
+        if (DangChay || HostDangChayTuDong() || TaiKhoanDaChon() is not { } acc) return;
 
         var lyDo = _kiemTruoc(job);
         if (lyDo is not null)
@@ -221,11 +231,30 @@ public sealed partial class AutoProductManRibbon : ObservableObject
         }
     }
 
-    /// <summary>Nút Dừng: huỷ lượt của ribbon (qua token) VÀ gọi "Đóng list shop" của module check đơn — chính đường Dừng host dùng cho lượt tự xoá SP đang bán (ghi dấu "người dùng Dừng" theo yêu cầu; "Chạy lại tự xoá" ở Product Man bỏ dấu).</summary>
+    /// <summary>Nút Dừng: huỷ lượt của ribbon (qua token) VÀ gọi "Đóng list shop" của host làn Xem — chính đường Dừng host dùng cho lượt tự động và tự xoá SP đang bán.</summary>
     private void Dung()
     {
         try { _cts?.Cancel(); } catch { /* bỏ qua */ }
         _auto.CloseListShop();
+    }
+
+    /// <summary>Nút «Reset vòng»: xoá vòng dở của tài khoản đang chọn. Không đụng <c>videoKnown</c> — chỉ xoá danh sách shop đã xong của vòng.</summary>
+    private void ResetVong()
+    {
+        if (DangChay || HostDangChayTuDong() || TaiKhoanDaChon() is not { } acc) return;
+        int kq;
+        try { kq = _auto.XoaVongTuDong(acc.Id); }
+        catch (Exception ex)
+        {
+            TrangThai = "Lỗi: " + ex.Message;
+            _thongBao(TrangThai);
+            return;
+        }
+        TrangThai = kq > 0
+            ? $"Đã reset vòng của {acc.Ten} — lần chạy kế sẽ bắt đầu lại từ đầu."
+            : kq == 0
+                ? $"{acc.Ten} hiện không có vòng đang dở."
+                : "Đang chạy lượt tự động — dừng lượt trước khi reset vòng.";
     }
 
     /// <summary>Hộp xác nhận cho việc phá huỷ (Shell rót vào <c>xacNhan</c>): nút mặc định là "Không" — Enter / Esc KHÔNG đồng ý xoá.</summary>
@@ -234,18 +263,21 @@ public sealed partial class AutoProductManRibbon : ObservableObject
 
     /// <summary>PURE — lý do HOÃN cập nhật tự động khi đang có lượt tự động chạy (null = không chặn). Gắn vào <c>UpdateGate.RemoteBlocker</c> ở Shell.</summary>
     internal static string? LyDoHoanCapNhat(bool dangChay)
-        => dangChay ? "Product Man đang chạy tự động (mở list shop / đồng bộ / gắn video / xoá bản nháp) — cập nhật sẽ làm đứt lượt này; chờ xong hoặc bấm Dừng rồi mới cập nhật." : null;
+        => dangChay ? Shopee.Upload.MainViewModel.CauHoanCapNhatTuDong : null;
 
     /// <summary>PURE — câu hỏi xác nhận của "Xoá bản nháp": nói rõ phạm vi (MỌI shop của tài khoản) và không hoàn tác.</summary>
     internal static string CauXacNhanXoaNhap(string tenTaiKhoan)
         => $"Xoá bản nháp sẽ xoá TOÀN BỘ bản nháp của MỌI shop thuộc tài khoản \"{tenTaiKhoan}\" — KHÔNG thể hoàn tác.\n\nTiếp tục?";
 
     /// <summary>
-    /// Dựng nhóm ribbon "Tự động": ô chọn tài khoản + 6 nút. <b>Factory <c>internal static</c> để TEST được</b> (cùng lý do với <c>ShellViewModel.TaoNhomKhuyenMai</c>): chỉ cần các <see cref="ICommand"/> / ô chọn giả.
-    /// Icon theo bảng ánh xạ ở <c>Themes/Icons.xaml</c>: Mở list shop = IconOpenExternal, Đồng bộ = IconSync, Gắn video = IconPlay, Xoá bản nháp = IconDelete, Dừng = IconStop, Đóng list shop = IconClose.
+    /// Dựng nhóm ribbon "Tự động": ô chọn tài khoản + các nút việc (Mở list shop · Đồng bộ · Xoá bản nháp · Dừng · Đóng list shop · Reset vòng), rồi dòng Trạng thái.
+    /// <b>Factory <c>internal static</c> để TEST được</b>: chỉ cần các <see cref="ICommand"/> / ô chọn giả.
+    /// Icon theo bảng ánh xạ ở <c>Themes/Icons.xaml</c>: Mở list shop = IconOpenExternal, Đồng bộ = IconSync, Xoá bản nháp = IconDelete, Dừng = IconStop, Đóng list shop = IconClose, Reset vòng = IconRefresh.
+    /// <paramref name="resetVong"/> null ⇒ nhóm không có nút Reset vòng (test factory cơ bản).
     /// </summary>
-    internal static RibbonGroup TaoNhomTuDong(RibbonComboItem taiKhoan, ICommand moListShop, ICommand dongBo, ICommand ganVideo,
-        ICommand xoaNhap, ICommand dung, ICommand dongListShop, RibbonTextItem? trangThai = null)
+    internal static RibbonGroup TaoNhomTuDong(RibbonComboItem taiKhoan, ICommand moListShop, ICommand dongBo,
+        ICommand xoaNhap, ICommand dung, ICommand dongListShop, RibbonTextItem? trangThai = null,
+        ICommand? resetVong = null)
     {
         var items = new List<object>
         {
@@ -254,8 +286,6 @@ public sealed partial class AutoProductManRibbon : ObservableObject
                 "Mở Brave (hồ sơ riêng cho xem) tới trang chọn shop của tài khoản đã chọn rồi để nguyên cho bạn thao tác. Check đơn vẫn chạy, KHÔNG bị dừng."),
             new RibbonActionItem("Đồng bộ", "IconSync", dongBo,
                 "Đóng cửa sổ xem cũ → mở lại list shop → lần lượt từng shop: đọc SP đang bán rồi đẩy lên Hub"),
-            new RibbonActionItem("Gắn video", "IconPlay", ganVideo,
-                "Lần lượt từng shop: gắn video vào SP (chuỗi đợt chạy tới hết). Bản nháp gắn video xong sẽ được ĐĂNG. Cần Product Man đã khởi động xong."),
             new RibbonActionItem("Xoá bản nháp", "IconDelete", xoaNhap,
                 "Xoá TOÀN BỘ bản nháp của MỌI shop thuộc tài khoản đã chọn — KHÔNG hoàn tác (hỏi xác nhận một lần trước khi chạy)"),
             new RibbonActionItem("Dừng", "IconStop", dung,
@@ -263,10 +293,13 @@ public sealed partial class AutoProductManRibbon : ObservableObject
             new RibbonActionItem("Đóng list shop", "IconClose", dongListShop,
                 "Đóng cửa sổ Brave của list shop (cửa sổ xem)"),
         };
+        if (resetVong is not null)
+            items.Add(new RibbonActionItem("Reset vòng", "IconRefresh", resetVong,
+                "Xoá vòng tự động đang dở của tài khoản đã chọn — lần chạy kế bắt đầu lại từ đầu. Không gắn đè video đã có trên Shopee."));
         if (trangThai is not null) items.Add(trangThai);
         return new RibbonGroup(TenNhom, items);
     }
 
     private static RibbonGroup TaoNhomTuDong(AutoProductManRibbon r)
-        => TaoNhomTuDong(r.TaiKhoan, r.MoListShopCommand, r.DongBoCommand, r.GanVideoCommand, r.XoaNhapCommand, r.DungCommand, r.DongListShopCommand, r.TrangThaiItem);
+        => TaoNhomTuDong(r.TaiKhoan, r.MoListShopCommand, r.DongBoCommand, r.XoaNhapCommand, r.DungCommand, r.DongListShopCommand, r.TrangThaiItem, r.ResetVongCommand);
 }

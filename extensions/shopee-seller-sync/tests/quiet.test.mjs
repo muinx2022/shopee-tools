@@ -213,8 +213,9 @@ test("im lặng + người dùng bấm xoá / hiển thị bản nháp và gắn
   const c = loadContent({ appMode: async () => ({ quiet: true }) });
   await settle();
   const del = await c.call({ type: "SELLER_DELETE_PREPARE" });
-  assert.ok(del && typeof del === "object");                                       // trả lời (không treo / không ném)
-  assert.ok(c.state.fetches.some((p) => p.endsWith("/get_draft_product_list")));   // thật sự đọc bản nháp
+  assert.equal(del.ok, true, del.error);                                           // không bị công tắc chặn: hiện chữ xác nhận + planId
+  assert.match(del.summary?.text ?? "", /«Xóa»/);
+  assert.equal(c.state.fetches.some((p) => p.endsWith("/get_draft_product_list")), false);   // prepare không đọc list qua API
   const pub = await c.call({ type: "SELLER_PUBLISH_PREPARE" });
   assert.ok(pub && typeof pub === "object");
   const vid = await c.call({ type: "SELLER_VIDEO_STATUS" });
@@ -380,7 +381,7 @@ test("nguồn content.js: lượt hỏi tự động duy nhất là khối khở
   assert.deepEqual(calls.sort(), ["", "", "", "{ manual: true }", "{ manual: true }", "{ manual: true }"]);   // + hai lời gọi trong watchUrl (cửa sổ xem: vào shop / thử lại một lần) — vẫn qua cổng autoDeleteCheckAllowed
   const start = src.slice(src.lastIndexOf("  mount();\n  render();"));
   assert.match(start, /checkDeleteLive\(\)\.catch/);
-  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch", "autoOpenDeleteLive", "resumeUiPublish", "watchUrl"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
+  assert.equal([...start.matchAll(/\b(\w+)\(\)/g)].map((m) => m[1]).filter((n) => !["mount", "render", "showSavedResult", "videoHello", "checkDeleteLive", "catch", "autoOpenDeleteLive", "resumeUiPublish", "resumeUiDelete", "watchUrl"].includes(n)).length, 0, "khối khởi động có lượt gọi lạ");
   assert.match(src, /send\(\{ type: "SELLER_APP_MODE" \}\)/);
   assert.equal(/app-config|getURL/.test(src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "")), false);          // content script không đọc file trong gói extension
   // chỉ MỘT điểm gác trong checkDeleteLive, trước khi gọi Shopee / Hub

@@ -134,21 +134,4 @@ public static class DialogService
 
         return dlg.FileName;
     }
-
-    /// <summary>
-    /// Mở form "KM của Shop" (modal trên cửa sổ chính). Trả <c>true</c> nếu người dùng bấm "Chạy chương trình"
-    /// VÀ dữ liệu hợp lệ; <c>false</c> nếu bấm "Đóng", dữ liệu sai, hoặc chưa gán cửa sổ chính.
-    /// <para>Cấu hình LUÔN được nơi gọi lưu (cả khi đóng) — dialog chỉ cho biết có chạy hay không.</para>
-    /// </summary>
-    public static bool ShowKm(KmDialogViewModel vm)
-    {
-        if (MainWindow is null)
-        {
-            return false;
-        }
-
-        var dlg = new KmDialog(vm) { Owner = MainWindow };
-        dlg.ShowDialog();
-        return dlg.DaBamChay;
-    }
 }

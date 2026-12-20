@@ -79,9 +79,9 @@ public sealed class LatCatChoGuongTests
         using var vm = new AccountsViewModel(services);
 
         Assert.NotNull(services.LatCatDangChayCua);
-        vm.DatTenLatCatChoTest(AccountsViewModel.TenViecFlash, id, giuCauNoi: true);
+        vm.DatTenLatCatChoTest("Chạy thử (bridge)", id, giuCauNoi: true);
 
-        Assert.Equal(AccountsViewModel.TenViecFlash, services.LatCatDangChayCua!(id));
+        Assert.Equal("Chạy thử (bridge)", services.LatCatDangChayCua!(id));
     }
 
     /// <summary>Dispose VM ⇒ hook được GỠ khỏi <c>AppServices</c> (không hạ hờ), đúng khuôn <c>_hookLenhHub</c>

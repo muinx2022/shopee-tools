@@ -27,6 +27,16 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     {
         _svc = services ?? throw new ArgumentNullException(nameof(services));
         _tepNhatKy = new XemLaneFileLog(_svc.ThuMucNhatKy);
+        // Gán ở ctor (không phải field initializer): hàm chọn shop của Auto Upload là instance method.
+        ThanAutoUploadPipeline = (phien, login, khoa, tienDo, khiXong, khiXacMinh, pipeline, ct) =>
+            phien.ChayQuanLySpMoiShopAsync(login, ViecQuanLySp.UploadSp, khoa, tienDo, ct, khiXong, khiXacMinh, chonShop: ChonShopChoBangUpload, uploadPipeline: pipeline);
+        DonTamLanXem = moc =>
+        {
+            OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Xem, moc);
+            if (_dangNhieuTienTrinh || ConWorkerSong()) return;
+            for (var slot = 1; slot <= ChiaViecTienTrinh.TranTienTrinh; slot++)
+                OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.XemWorker(slot), moc);
+        };
         CuaSoDoi += KhiCuaSoDoiXoaLive;   // tự xoá SP đang bán xếp hàng chờ cửa sổ list shop của người dùng đóng thì chạy khi nó đóng
     }
 
@@ -99,6 +109,24 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     /// <summary>Tiến trình Brave của cửa sổ xem còn để lại cho người dùng thao tác.</summary>
     private Process? _xemCuaSo;
 
+    /// <summary>
+    /// Đường hồ sơ xem của lần <see cref="TaoPhienCauNoi"/> gần nhất. Sau lượt, <see cref="_xemPhien"/> bị thả nhưng cửa sổ còn:
+    /// Dừng / Đóng list shop giải phóng đúng thư mục này khi không còn session (handle launcher đã exit thì Kill trượt).
+    /// </summary>
+    private string? _duongHoSoXem;
+
+    /// <summary>
+    /// CHỖ NỐI TEST: thay <see cref="OrdersBridgeSession.DongTrinhDuyetSach"/> khi còn phiên. Null = gọi thật
+    /// (Kill handle rồi <see cref="OrdersBridgeSession.GiaiPhongHoSoXem"/>). Test đếm lần gọi, không chạy PowerShell.
+    /// </summary>
+    internal Action<OrdersBridgeSession>? DongTrinhDuyetCuaPhien { get; set; }
+
+    /// <summary>
+    /// CHỖ NỐI TEST: thay <see cref="OrdersBridgeSession.GiaiPhongHoSoXem"/> khi phiên đã thả. Null = gọi thật
+    /// (<c>alsoMatchBridgeExtension: false</c>, không dấu giết cả máy).
+    /// </summary>
+    internal Action<string>? GiaiPhongHoSoXemCuaHost { get; set; }
+
     /// <summary>Còn cửa sổ Brave của hồ sơ xem đang sống không. Nuốt lỗi (property có thể bị binding đọc).</summary>
     public bool CuaSoHoSoXemDangMo
     {
@@ -115,11 +143,32 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     /// <summary>Tài khoản đang giữ cửa sổ xem (hoặc đang mở dở nó); null = không ai.</summary>
     internal long? TaiKhoanCuaSoHoSoXem => _xemTaiKhoan;
 
-    /// <summary>Ngăn xem đang có thứ gì cần đóng không: cửa sổ còn sống HOẶC khung đang mở dở.</summary>
-    private bool NganXemDangDung => CuaSoHoSoXemDangMo || _xemDangMo;
+    /// <summary>Tài khoản đang được làn Xem / các worker của làn Xem sử dụng; null = rảnh.</summary>
+    private long? TaiKhoanDangDungHienTai
+    {
+        get
+        {
+            if ((CuaSoHoSoXemDangMo || _xemDangMo) && _xemTaiKhoan is long idXem) return idXem;
+            if (_quanLySpAccountId is long idQl) return idQl;
+            if (_giuChoAccountId is long idGc) return idGc;
+            if (_luotTuDong is { DangChay: true, AccountId: var idLuot }) return idLuot;
+            return WorkerAccountIdHienTai();
+        }
+    }
 
-    /// <summary>Cửa sổ xem hiện thuộc về <paramref name="accountId"/> (và còn sống / đang mở dở).</summary>
-    private bool CuaSoHoSoXemThuocTaiKhoan(long accountId) => _xemTaiKhoan == accountId && NganXemDangDung;
+    /// <summary>Email tài khoản đang giữ cửa sổ xem / worker (hoặc đang mở dở nó); null = không ai. Dùng để chống race theo Email với tab Marketing.</summary>
+    public string? EmailTaiKhoanDangDung => TaiKhoanDangDungHienTai is long id ? _svc.GetAccount(id)?.Email : null;
+
+    /// <summary>Ngăn xem đang có thứ gì cần đóng không: cửa sổ xem còn sống, khung đang mở dở, HOẶC còn cửa sổ worker đang mở.</summary>
+    private bool NganXemDangDung => CuaSoHoSoXemDangMo || _xemDangMo || ConWorkerSong();
+
+    /// <summary>Cửa sổ xem / worker / lượt tự động hiện thuộc về <paramref name="accountId"/>.</summary>
+    private bool CuaSoHoSoXemThuocTaiKhoan(long accountId)
+        => (_xemTaiKhoan == accountId && (CuaSoHoSoXemDangMo || _xemDangMo))
+           || _quanLySpAccountId == accountId
+           || _giuChoAccountId == accountId
+           || (_luotTuDong is { DangChay: true } l && l.AccountId == accountId)
+           || WorkerAccountIdHienTai() == accountId;
 
     /// <summary>CHỖ NỐI TEST: thân việc "Mở list shop". Mặc định = đường THẬT, phóng Brave. Test PHẢI thay bằng bản giả.</summary>
     internal Func<OrdersBridgeSession, OrdersLoginParams, CancellationToken, Task<OrdersBridgeSliceResult>> ThanMoListShop { get; set; }
@@ -141,13 +190,26 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     internal bool CuaSoXemChoXoaNhap => _xemChoXoaNhap;
 
     /// <summary>CHỖ NỐI TEST: dọn bản chép extension tạm của làn Xem (có token Hub). Tham số = mốc UTC lúc lên lịch dọn: chỉ xoá thư mục tạo TRƯỚC mốc.</summary>
-    internal Action<DateTime> DonTamLanXem { get; set; } = moc => OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Xem, moc);
+    internal Action<DateTime> DonTamLanXem { get; set; } = _ => { };
 
     /// <summary>CHỖ NỐI TEST: gọi ngay sau khi <see cref="TaoPhienCauNoi"/> dựng xong phiên (test cho phiên ném trước khi phóng Brave).</summary>
     internal Action<OrdersBridgeSession>? PhienCauNoiDuocDungChoTest { get; set; }
 
     private static string ThuongHoaChuDau(string s)
         => string.IsNullOrEmpty(s) ? s : char.ToLowerInvariant(s[0]) + s[1..];
+
+    /// <summary>Câu phiên cầu nối về đăng nhập / OTP / captcha — vẫn lên ribbon khi cửa sổ tiến trình 1 mở lại.</summary>
+    internal static bool LaCauDangNhapOtpCaptcha(string? m)
+    {
+        if (string.IsNullOrWhiteSpace(m)) return false;
+        if (m.Contains("không captcha", StringComparison.OrdinalIgnoreCase)) return false;
+        return m.Contains("đăng nhập", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("OTP", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("captcha", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("verify", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("nhập mã", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("mã xác minh", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Đuôi câu cho nhánh lỗi/captcha: HỎI tiến trình xem cửa sổ còn không rồi mới nói (xem phản biện 18/08/2026 của check đơn).</summary>
     private static string DuoiCauTheoCuaSo(OrdersBridgeSession phien)
@@ -207,6 +269,15 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
             return;
         }
 
+        if (_svc.TaiKhoanDangChayMarketing(accountId))
+        {
+            const string cauMkt = "Tài khoản này đang chạy Marketing (KM / Combo / Flash Sale) — chờ xong hoặc bấm Dừng ở tab Marketing để tránh xung đột trên Shopee.";
+            Log(email, cauMkt);
+            DatTrangThai(cauMkt);
+            BaoKetCuc(baoKetCuc, new KetCuc(KieuKetCuc.DangBan, "Marketing (KM / Combo / Flash Sale)"));
+            return;
+        }
+
         // Cửa sổ xem của CHÍNH tài khoản này còn sống ⇒ KHÔNG phóng lại (phóng lại = giết nó): người dùng hay dùng cửa sổ này cho việc thủ công dài.
         if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId && !_xemChoXoaNhap)
         {
@@ -255,8 +326,18 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
             {
                 if (cts.IsCancellationRequested)
                 {
-                    // Người dùng bấm Đóng/Dừng giữa lúc đang phóng: Brave vừa phóng xong (Process gán muộn) KHÔNG được nhận làm cửa sổ để lại — giết luôn.
-                    try { if (session.Process is { HasExited: false } p) { p.Kill(entireProcessTree: true); } }
+                    // Đóng/Dừng giữa than: DongCuaSoHoSoXemCu đã quét và quên _duongHoSoXem. Brave có thể phóng
+                    // (rồi fork, handle launcher đã exit) SAU lần quét đó — chỉ Kill khi HasExited == false thì
+                    // cửa sổ mồ côi sống, lần Dừng sau không còn đường hồ sơ để quét. Quét lại đúng hồ sơ phiên
+                    // (Kill handle còn sống rồi FreeProfile, không match shopee-orders). Seam test thay lời gọi thật.
+                    try
+                    {
+                        if (session is { } phien)
+                        {
+                            if (DongTrinhDuyetCuaPhien is { } thay) thay(phien);
+                            else phien.DongTrinhDuyetSach();
+                        }
+                    }
                     catch { /* bỏ qua */ }
                 }
                 else
@@ -327,26 +408,54 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
 
     /// <summary>
     /// <b>Huỷ lượt xem đang chạy + đóng cửa sổ xem</b> — đường của "Đóng list shop" / Dừng của Product Man và của việc thoát app. Dọn bản chép extension tạm của làn Xem (nền, best-effort) để token Hub không nằm lại.
+    /// Huỷ token TRƯỚC, rồi mới giết Brave / giải phóng hồ sơ (dọn có thể vài giây).
     /// </summary>
     internal void DongCuaSoHoSoXem()
     {
         try { _xemCts?.Cancel(); } catch { /* bỏ qua */ }
+        DongMoiWorkerTienTrinh();
         DongCuaSoHoSoXemCu();
         DonTamLanXemNenSau();
     }
 
-    /// <summary>CHỈ đóng cửa sổ xem còn sót rồi quên chủ — không huỷ token (khung cần đúng phần này lúc mở lượt mới).</summary>
+    /// <summary>
+    /// CHỈ đóng cửa sổ xem còn sót rồi quên chủ — không huỷ token (khung cần đúng phần này lúc mở lượt mới).
+    /// Còn phiên thì <see cref="OrdersBridgeSession.DongTrinhDuyetSach"/> (Kill handle rồi quét đúng hồ sơ phiên, không match <c>shopee-orders</c>).
+    /// Phiên đã thả mà cửa sổ để lại: Kill handle nếu còn sống, rồi <see cref="OrdersBridgeSession.GiaiPhongHoSoXem"/> theo đường đã nhớ — không dùng <c>FreeProfile</c> theo làn (dấu giết cả máy).
+    /// </summary>
     private void DongCuaSoHoSoXemCu()
     {
-        var dangMo = _xemPhien?.Process;
-        try { if (dangMo is { HasExited: false }) dangMo.Kill(entireProcessTree: true); }
+        // Kill handle còn sống (launcher). HasExited thì bỏ qua — Brave fork sống ở PID khác, bước giải phóng hồ sơ bắt.
+        try { if (_xemPhien?.Process is { HasExited: false } dangMo) dangMo.Kill(entireProcessTree: true); }
+        catch { /* bỏ qua */ }
+        try { if (_xemCuaSo is { HasExited: false } cua) cua.Kill(entireProcessTree: true); }
         catch { /* bỏ qua */ }
 
-        try { if (_xemCuaSo is { HasExited: false }) _xemCuaSo.Kill(entireProcessTree: true); }
-        catch { /* bỏ qua */ }
+        var hoSo = _duongHoSoXem;
+        var email = EmailCua(_xemTaiKhoan);
+        if (_xemPhien is { } phien)
+        {
+            try
+            {
+                if (DongTrinhDuyetCuaPhien is { } thay) thay(phien);
+                else phien.DongTrinhDuyetSach();
+            }
+            catch { /* bỏ qua */ }
+        }
+        else if (!string.IsNullOrWhiteSpace(hoSo))
+        {
+            try
+            {
+                if (GiaiPhongHoSoXemCuaHost is { } thay) thay(hoSo);
+                else OrdersBridgeSession.GiaiPhongHoSoXem(hoSo, m => Log(email, "[Cửa sổ xem] " + m));
+            }
+            catch { /* bỏ qua */ }
+        }
+
         _xemCuaSo = null;
         _xemTaiKhoan = null;
         _xemChoXoaNhap = false;   // cửa sổ mang quyền xoá đã đóng / quên chủ: lượt kế phải mở bản mới (không cờ)
+        _duongHoSoXem = null;
         BaoCoDoiCuaSo();
     }
 
@@ -356,7 +465,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     /// </summary>
     private void DonTamLanXemNenSau()
     {
-        if (!_xemTungChay || _xemDangMo || CuaSoHoSoXemDangMo) { return; }
+        if (!_xemTungChay || _xemDangMo || CuaSoHoSoXemDangMo || ConWorkerSong()) { return; }
+        if (_dangNhieuTienTrinh) { return; }
         var don = DonTamLanXem;
         var moc = DateTime.UtcNow;
         _ = Task.Run(() =>
@@ -392,20 +502,25 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
     private OrdersBridgeSession TaoPhienCauNoi(long accountId, string? province, string email)
     {
         var userDataDir = BrowserProfilePaths.ForAccountXem(_svc.BaseDir, accountId, BrowserLocator.LoaiHoSo);
-        var phien = new OrdersBridgeSession(userDataDir,
+        _duongHoSoXem = userDataDir;
+        OrdersBridgeSession? phien = null;
+        phien = new OrdersBridgeSession(userDataDir,
             m =>
             {
                 Log(email, "[Cửa sổ xem] " + m);   // tệp nhật ký + Trace: đủ mọi dòng
                 PhatDongPhien(email, m);           // log Product Man: chỉ sự kiện đã chọn (bắt đầu shop, nghỉ / chờ, lỗi cả lượt…)
                 // Đăng nhập / mã OTP / captcha có thể kéo dài vài phút: dòng mới nhất hiện ở trạng thái (ribbon Product Man) — chỉ khi lượt còn chạy, kẻo đè câu kết cục.
-                if (_xemDangMo) { DatTrangThai("[Cửa sổ xem] " + m); }
+                // Lượt nhiều tiến trình: chặn câu [Cửa sổ xem] đè ribbon sau khi đã nạp lưới, TRỪ đăng nhập / OTP / captcha
+                // (kể cả lúc mở lại cửa sổ tiến trình 1 sau khi chép hồ sơ).
+                if (_xemDangMo && (!_dangNhieuTienTrinh || !_daNapLuoiVaCoCauTienDo || LaCauDangNhapOtpCaptcha(m))) { DatTrangThai("[Cửa sổ xem] " + m); }
             }, _svc.InvoiceDir, province,
-            onShopListRead: shops => _svc.OnShopListRead(accountId, shops),
+            onShopListRead: shops => _svc.OnShopListRead(accountId, shops, phien?.DanhSachShopDayDu ?? true),
             // Cấu hình Hub cấp cho extension Product Man (phiên làn Xem nạp Product Man) — hỏi TƯƠI mỗi lần phóng.
             layCauHinhHub: () => _svc.LayCauHinhHub(),
             onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
                 _svc.OnProductCount(accountId, shopLogin, tongSp, gioiHanSp, m => Log(email, m)),
             lan: LanCauNoi.Xem);
+        Interlocked.Increment(ref _soLanTaoPhienXem);
         PhienCauNoiDuocDungChoTest?.Invoke(phien);
         return phien;
     }
@@ -422,7 +537,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         {
             HuyQuanLySp(accountId);   // lượt tự động của tài khoản này (kể cả lúc còn CHỜ lượt xem cũ thoát — chưa có cửa sổ nào để đóng)
             if (!CuaSoHoSoXemThuocTaiKhoan(accountId)) { return; }
-            DongCuaSoHoSoXem();
+            if (WorkerAccountIdHienTai() == accountId) { DongMoiWorkerTienTrinh(); }
+            if (_xemTaiKhoan == accountId && (CuaSoHoSoXemDangMo || _xemDangMo)) { DongCuaSoHoSoXem(); }
         }
         catch { /* best-effort */ }
     }
@@ -437,6 +553,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         {
             ChoLuotXoaKhiThoat();   // đang giữa lượt xoá SP đang bán: huỷ + chờ CÓ HẠN extension báo kết thúc (kẻo SP đã xoá mà Hub không biết)
             HuyQuanLySp();
+            DongMoiWorkerTienTrinh();
             if (NganXemDangDung) { DongCuaSoHoSoXem(); }
         }
         catch { /* bỏ qua khi thoát */ }

@@ -835,4 +835,74 @@ public sealed class MainViewModelMoShopTests : IDisposable
         Assert.DoesNotContain("tk-nhạy-cảm", vm.LogText);
         Assert.Contains("ok", vm.LogText);
     }
+
+    // ─────────────── nút "Mở shop" ở tab Xuất Excel ───────────────
+
+    [Fact]
+    public async Task NutMoShopTabXuatExcel_BatTheoShopDangChon_ShopIdHoacTaiKhoanPm()
+    {
+        var (vm, mo, _) = Setup();
+        Assert.True(vm.OpenExportShopCommand.CanExecute(null));                           // Shop A: shop_id 7
+
+        vm.Selected = vm.Accounts[1];                                                     // Shop B: chưa gắn shop_id, chưa gán PM account
+        Assert.False(vm.OpenExportShopCommand.CanExecute(null));
+
+        vm.Accounts[1].PmAccountId = 42;                                                  // gán tài khoản Product Man → mở được dù chưa có shop_id
+        Assert.True(vm.OpenExportShopCommand.CanExecute(null));
+
+        await vm.OpenExportShopCommand.ExecuteAsync(null);
+        var o = Assert.Single(mo.Opens);
+        Assert.Equal((0L, 42L, "Shop B"), (o.SellerShopId, o.PmAccountId, o.OrdersUsername));
+
+        vm.Selected = null;
+        Assert.False(vm.OpenExportShopCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task NutMoShopTabXuatExcel_MoDungShopDangChon_DuTabDongBoChonHubOnlyHoacNull()
+    {
+        var (vm, mo, _) = Setup();
+        mo.OnQuery = (_, _) => Task.FromResult(Ok("subacc", "sub.a"));
+        // Tab Đồng bộ đang chọn dòng Hub-only (shop 9), trong khi tab Xuất Excel vẫn đang chọn Shop A (shop 7).
+        vm.SelectedSyncRow = vm.SyncRows.Single(r => r.IsHubOnly);
+        Assert.Equal("Shop A", vm.Selected?.Label);
+        Assert.True(vm.OpenExportShopCommand.CanExecute(null));
+
+        await vm.OpenExportShopCommand.ExecuteAsync(null);
+
+        var q = Assert.Single(mo.Queries);
+        var o = Assert.Single(mo.Opens);
+        Assert.Equal((7L, "sub.a", "Shop A kiểm đơn"), (q.SellerShopId, q.OrdersUsername, q.OrdersName));
+        Assert.Equal((7L, "sub.a", "Shop A kiểm đơn"), (o.SellerShopId, o.OrdersUsername, o.OrdersName));
+        Assert.Equal("Lối vào: qua tài khoản phụ sub.a", vm.ExportOpenShopEntryText);
+        Assert.Equal("", vm.OpenShopEntryText);                                           // tab Đồng bộ vẫn đang ở shop 9
+
+        // Tab Đồng bộ không chọn dòng nào (vd bị lọc ẩn) → nút Mở shop tab Xuất Excel vẫn bật và mở đúng Shop A.
+        vm.SelectedSyncRow = null;
+        Assert.False(vm.OpenShopCommand.CanExecute(null));
+        Assert.True(vm.OpenExportShopCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task NutMoShopTabXuatExcel_DangChayKhoaCaHaiNut_VaSuaShopIdLucChoKhongMo()
+    {
+        var (vm, mo, _) = Setup();
+        var query = new TaskCompletionSource<MoShopResult>();
+        mo.OnQuery = (_, _) => query.Task;
+
+        var run = vm.OpenExportShopCommand.ExecuteAsync(null);
+        Assert.True(vm.IsOpeningShop);
+        Assert.False(vm.OpenExportShopCommand.CanExecute(null));
+        Assert.False(vm.OpenShopCommand.CanExecute(null));
+
+        vm.Accounts[0].ShopeeShopId = "9";
+        query.SetResult(Ok(stops: true));
+        await run;
+
+        Assert.Empty(mo.Opens);
+        Assert.Equal("Shop A (shop_id 7): shop_id vừa đổi, bấm lại.", vm.OpenShopResultText);
+        Assert.False(vm.IsOpeningShop);
+        Assert.True(vm.OpenExportShopCommand.CanExecute(null));
+        Assert.True(vm.OpenShopCommand.CanExecute(null));
+    }
 }

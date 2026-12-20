@@ -8,6 +8,24 @@ public sealed record DongShopTaiKhoan(string ShopLogin, string? ShopName, string
 
 public partial class ResultsRepository
 {
+    /// <summary>Đọc bảng <c>shop_login → sp_shop_id</c> đã xác minh của một tài khoản (bỏ qua dòng trống). Dùng cho Upload SP khớp shop Product Man theo <c>ShopeeShopId</c>.</summary>
+    public Dictionary<string, string> DocSpShopIdTheoTaiKhoan(long accountId)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT shop_login, sp_shop_id FROM account_shops WHERE account_id = $a AND sp_shop_id IS NOT NULL AND TRIM(sp_shop_id) <> '';";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var login = r.IsDBNull(0) ? string.Empty : r.GetString(0).Trim();
+            var spId = r.IsDBNull(1) ? string.Empty : r.GetString(1).Trim();
+            if (login.Length > 0 && spId.Length > 0) map[login] = spId;
+        }
+        return map;
+    }
+
     /// <summary>
     /// Ghi <c>account_shops.sp_shop_id</c> (shop_id Shopee ĐÃ XÁC MINH qua <c>shop_info</c>) cho đúng (tài khoản, shop của picker). Chỗ ghi DUY NHẤT từ 10/12/2026:
     /// bước "Đồng bộ SP" của check đơn đã bỏ (commit f79845b) nên vòng "Tự động Product Man" của cửa sổ list shop (Shopee.ProductMan.XemLane) ghi thay — <c>TimTaiKhoanMoShop</c> bậc (b) đọc nó để

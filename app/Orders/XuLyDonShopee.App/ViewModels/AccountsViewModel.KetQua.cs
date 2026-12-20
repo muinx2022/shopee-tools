@@ -35,12 +35,6 @@ public partial class AccountsViewModel
     /// không cần khóa.</summary>
     private readonly Dictionary<long, HashSet<string>> _shopDaCheck = new();
 
-    /// <summary>Tab "Shops" (ba cột KM | Combo | Flash Sale): shop mà vòng KM/Combo của TỪNG tài khoản đang/vừa
-    /// xử — nhãn shop + LOẠI chương trình + có đang chạy hay không. Riêng với <see cref="_shopCheck"/> vì cột tiến
-    /// độ chỉ cần biết "shop nào", còn ba ô số cần biết ĐIỀN VÀO Ô NÀO. Chỉ ghi/đọc trên UI thread (xem
-    /// <see cref="OnShopProgramChanged"/> đã marshal qua <see cref="RunOnUi"/>) nên không cần khóa.</summary>
-    private readonly Dictionary<long, (string ShopLabel, LoaiChuongTrinh Loai, bool DangChay)> _shopChuongTrinh = new();
-
     /// <summary>Tab "Shops": NGÀY đang lọc (mặc định hôm nay). Đổi ngày → <see cref="LoadResults"/> nạp lại số
     /// chuẩn bị hàng của ngày đó. DatePicker trả <c>DateTimeOffset?</c> — dùng kiểu KHÔNG null nên xóa trắng lịch
     /// KHÔNG ghi được về đây (giữ giá trị cũ).</summary>
@@ -202,64 +196,10 @@ public partial class AccountsViewModel
         try
         {
             RunOnUi(() => KiemTraSangNgay(DateTimeOffset.Now.Date));
-
-            // Cùng nhịp 60 giây, kiểm luôn LỊCH KM TỰ ĐỘNG. Dùng chung đồng hồ thay vì dựng cái thứ hai: hai
-            // đồng hồ 60 giây trên cùng một VM là hai chỗ phải nhớ dọn khi thoát app, quên một cái thì VM bị giữ
-            // lại (rò bộ nhớ) — lỗi im lặng đúng kiểu khó lần.
-            //
-            // ⚠ `_ = NhipLichKmAsync(...)` TRẦN là một task KHÔNG AI QUAN SÁT: ngoại lệ trong lượt KM tự động
-            // (cả vòng 12 shop chạy lúc 2h sáng) sẽ rơi vào TaskScheduler.UnobservedTaskException — không nhật
-            // ký, không dấu vết, người dùng chỉ thấy "đêm qua KM không chạy". Bọc lại để lỗi RA NHẬT KÝ.
-            RunOnUi(() => _ = ChayNhipLichKmAsync(DateTime.Now));
         }
         catch
         {
             // bỏ nhịp này
-        }
-    }
-
-    /// <summary>Đồng hồ đọc LẠI cho KM/Combo sau khi nhịp flash chạy xong — production đọc <c>DateTime.Now</c>;
-    /// test rót mốc cố định để đo được "KM nhận đồng hồ tươi, không phải <c>bayGio</c> cũ" mà không phải chờ
-    /// một gói flash thật chạy hàng giờ. Xem khối "ĐỌC LẠI ĐỒNG HỒ" trong <see cref="ChayNhipLichKmAsync"/>.</summary>
-    internal Func<DateTime> DongHoNhipLich { get; set; } = () => DateTime.Now;
-
-    /// <summary>CHỖ NỐI TEST: ghi lại mốc mà <c>NhipLichKmAsync</c>/<c>NhipLichComboAsync</c> THẬT SỰ nhận
-    /// ("KM"/"Combo", mốc). Đo giá trị chảy xuống hai nhịp, không đếm số lần đọc đồng hồ — phép đếm vẫn xanh khi
-    /// đọc xong rồi vứt (phản biện 04/09/2026, VỪA-E).</summary>
-    internal Action<string, DateTime>? MocNhipDaNhanChoTest { get; set; }
-
-    /// <summary>
-    /// Bọc ba nhịp lịch tự động: ngoại lệ ĐI RA NHẬT KÝ thay vì chìm vào một task không ai await.
-    /// <para>Không ném lại: đây là một nhịp đồng hồ nền, ném ra là không ai bắt.</para>
-    ///
-    /// <para><b>⚠ THỨ TỰ LÀ FLASH → KM → COMBO, và đó là một QUYẾT ĐỊNH</b> (người dùng chốt 03/09/2026:
-    /// <i>"ưu tiên flash sale, nếu flash sale đang chạy, không chạy các flow khác"</i>). Ba nhịp gọi NỐI ĐUÔI
-    /// trong cùng một tick, và mỗi nhịp lùi khi <c>_bridgeRunning</c> hoặc khi một cờ vòng khác đang bật — nên
-    /// nhịp gọi TRƯỚC là nhịp thắng khi hai vòng cùng tới hạn trong một tick.
-    /// <para>Khung flash nay là CẢ NGÀY [0,23) (01/09/2026) nên nó TRÙM hai khung kia (02–04h và 06–08h): với
-    /// thứ tự cũ (KM → Combo → Flash) thì mọi đêm KM tới hạn đều đẩy gói flash của tick đó sang tick sau, tức
-    /// đúng chiều ngược với ưu tiên người dùng vừa chốt. Đổi lại thứ tự là đủ; không cần cờ mới.</para></para>
-    /// </summary>
-    internal async Task ChayNhipLichKmAsync(DateTime bayGio)
-    {
-        try
-        {
-            // KM & Combo ĐI TRƯỚC — người dùng chốt 08/09/2026: KM và Combo chạy 3 ngày 1 lần trong khung
-            // 01:00–04:00 nên được ưu tiên chạy trước, không để Flash Sale chiếm cầu nối.
-            await NhipLichKmAsync(bayGio);
-            var bayGioCombo = DongHoNhipLich();
-            await NhipLichComboAsync(bayGioCombo);
-            var bayGioFlash = DongHoNhipLich();
-            await NhipLichFlashAsync(bayGioFlash);
-        }
-        catch (System.OperationCanceledException)
-        {
-            // Lượt bị huỷ (người dùng bấm Dừng / thoát app) — không phải lỗi.
-        }
-        catch (Exception ex)
-        {
-            try { _services.Log.Append(BatchLogSource, "Lịch KM tự động LỖI: " + ex.ToString()); }
-            catch { /* ghi log mà cũng hỏng thì thôi — không được làm chết nhịp đồng hồ */ }
         }
     }
 
@@ -287,9 +227,6 @@ public partial class AccountsViewModel
         var shops = _services.Results.GetShops(accountId);
         var counts = _services.Results.GetPreparedByDay(accountId, day);
         var productCounts = _services.Results.GetProductCounts(accountId);
-        // MỘT lượt đọc cho cả tài khoản (y khuôn GetPreparedByDay) — hàm này chạy lại sau MỖI đơn arrange xong,
-        // truy vấn theo từng dòng lưới là 12 lượt đọc mỗi đơn.
-        var soSp = _services.Results.GetChuongTrinhByDay(accountId, day);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (shopLogin, shopName) in shops)
@@ -297,11 +234,7 @@ public partial class AccountsViewModel
             seen.Add(shopLogin);
             var name = string.IsNullOrWhiteSpace(shopName) ? shopLogin : shopName;
             var (pCount, pLimit) = productCounts.GetValueOrDefault(shopLogin);
-            ResultRows.Add(new ShopPrepareRow(name, shopLogin, counts.GetValueOrDefault(shopLogin, 0),
-                SoSanPhamCua(soSp, shopLogin, LoaiChuongTrinh.ChuongTrinhShop),
-                SoSanPhamCua(soSp, shopLogin, LoaiChuongTrinh.Combo),
-                SoSanPhamCua(soSp, shopLogin, LoaiChuongTrinh.FlashSale),
-                pCount, pLimit));
+            ResultRows.Add(new ShopPrepareRow(name, shopLogin, counts.GetValueOrDefault(shopLogin, 0), pCount, pLimit));
         }
 
         // Shop có đơn nhưng chưa nằm trong account_shops → UNION thêm (nhãn = chính shop_login) để không sót đếm.
@@ -310,11 +243,7 @@ public partial class AccountsViewModel
             if (!seen.Contains(kv.Key))
             {
                 var (pCount, pLimit) = productCounts.GetValueOrDefault(kv.Key);
-                ResultRows.Add(new ShopPrepareRow(kv.Key, kv.Key, kv.Value,
-                    SoSanPhamCua(soSp, kv.Key, LoaiChuongTrinh.ChuongTrinhShop),
-                    SoSanPhamCua(soSp, kv.Key, LoaiChuongTrinh.Combo),
-                    SoSanPhamCua(soSp, kv.Key, LoaiChuongTrinh.FlashSale),
-                    pCount, pLimit));
+                ResultRows.Add(new ShopPrepareRow(kv.Key, kv.Key, kv.Value, pCount, pLimit));
             }
         }
 
@@ -326,93 +255,12 @@ public partial class AccountsViewModel
         // Dòng vừa dựng lại là dòng MỚI (cờ tiến độ về mặc định) → áp lại tick/vòng quay. Bắt buộc: hàm này chạy
         // sau MỖI đơn chuẩn bị xong (PrepareCountChanged), thiếu bước này là tick nhấp nháy/biến mất khi đang chạy.
         ApplyShopCheckFlags();
-        // Cùng lý do, cho chữ "đang chạy…" của ba cột chương trình: bỏ lượt này là chữ đó nhấp nháy rồi biến mất
-        // giữa lượt chạy.
-        ApplyShopProgramFlags();
         ApplyAddressErrorFlags();
 
         // Số vừa dựng ở trên là số CỤC BỘ → áp ĐÈ lại số HUB đã lấy được (nếu còn đúng bối cảnh). Bắt buộc vì
         // cùng lý do với ApplyShopCheckFlags: hàm này chạy sau MỖI đơn, thiếu bước này là số nhảy về số của máy.
         ApplyHubCounts();
     }
-
-    /// <summary>
-    /// Số sản phẩm của MỘT ô (shop × loại chương trình) trong ngày đang lọc — <c>null</c> khi map KHÔNG có khóa
-    /// đó, tức hôm đó shop này KHÔNG chạy loại này (ô hiện <c>—</c>). Dòng có số 0 vẫn trả về 0, không phải null:
-    /// đó là ca "đã chạy mà không tạo được sản phẩm nào". Xem <c>ResultsRepository.GetChuongTrinhByDay</c>.
-    /// </summary>
-    private static int? SoSanPhamCua(
-        Dictionary<(string ShopLogin, LoaiChuongTrinh Loai), int> map, string shopLogin, LoaiChuongTrinh loai)
-        => map.TryGetValue((shopLogin, loai), out var so) ? so : null;
-
-    /// <summary>
-    /// Áp cờ <see cref="ShopPrepareRow.LoaiDangChay"/> lên các dòng đang hiển thị theo shop mà vòng KM/Combo của
-    /// TÀI KHOẢN ĐANG MỞ đang xử. Không có tài khoản đang mở / tài khoản đó chưa chạy chương trình nào / lượt đã
-    /// xong shop → xóa sạch cờ (mọi dòng về <c>null</c>). Chạy trên UI thread.
-    /// <para>Khớp nhãn bằng chính <see cref="MatchesShopLabel"/> của cột tiến độ — một quy tắc so khớp cho cả hai
-    /// đường, đã lo hoa/thường + khoảng trắng thừa.</para>
-    /// </summary>
-    private void ApplyShopProgramFlags()
-    {
-        (string ShopLabel, LoaiChuongTrinh Loai, bool DangChay) state = default;
-        var hasState = false;
-        if (SelectedRow?.Id is long accountId)
-        {
-            hasState = _shopChuongTrinh.TryGetValue(accountId, out state);
-        }
-
-        foreach (var row in ResultRows)
-        {
-            row.LoaiDangChay = hasState && state.DangChay && MatchesShopLabel(row, state.ShopLabel)
-                ? state.Loai
-                : null;
-        }
-    }
-
-    /// <summary>
-    /// Vòng KM/Combo vừa BẮT ĐẦU (<paramref name="dangChay"/> = true) hoặc XONG (false) việc tạo chương trình
-    /// <paramref name="loai"/> cho shop <paramref name="shopLabel"/> của tài khoản <paramref name="accountId"/>.
-    /// <list type="bullet">
-    /// <item>bắt đầu → ĐÚNG ô của loại đó trên ĐÚNG một dòng hiện chữ "đang chạy…"; hai ô kia không đổi;</item>
-    /// <item>xong → tắt chữ đó rồi nạp lại lưới để ô hiện SỐ vừa ghi vào <c>km_program_daily</c>.</item>
-    /// </list>
-    /// Nhớ cho MỌI tài khoản nhưng chỉ vẽ lại lưới khi đúng tài khoản đang mở. Sự kiện đến từ THREAD NỀN của
-    /// phiên → marshal về UI thread trước khi đụng <c>ResultRows</c>.
-    /// <para>Số KHÔNG lấy từ <paramref name="soSanPham"/> mà đọc lại từ DB qua <see cref="LoadResults"/>: dòng DB
-    /// là chỗ CỘNG DỒN, nên gán thẳng số của lượt này sẽ nuốt mất số của lượt trước trong cùng ngày.</para>
-    /// </summary>
-    private void OnShopProgramChanged(
-        long accountId, string shopLabel, LoaiChuongTrinh loai, bool dangChay, int soSanPham) => RunOnUi(() =>
-    {
-        if (string.IsNullOrWhiteSpace(shopLabel))
-        {
-            return;
-        }
-
-        if (dangChay)
-        {
-            _shopChuongTrinh[accountId] = (shopLabel, loai, true);
-        }
-        else
-        {
-            // Xong shop: GIỮ nhãn + loại đang nhớ (để không dòng nào còn chữ "đang chạy…"), chỉ hạ cờ.
-            _shopChuongTrinh[accountId] = (shopLabel, loai, false);
-        }
-
-        if (SelectedRow?.Id != accountId)
-        {
-            return;
-        }
-
-        if (dangChay)
-        {
-            ApplyShopProgramFlags();  // DB chưa đổi → khỏi dựng lại cả lưới
-        }
-        else
-        {
-            LoadResults();            // số vừa ghi DB → dựng lại dòng (đã kèm ApplyShopProgramFlags)
-        }
-    });
 
     /// <summary>
     /// Gắn <see cref="ShopPrepareRow.CoLoiDiaChi"/> theo banner lỗi địa chỉ còn active của tài khoản đang mở.
@@ -705,17 +553,21 @@ public partial class AccountsViewModel
 
         var shops = _services.Results.GetShops(accountId);
         var daCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var timThay = false;
         foreach (var (shopLogin, shopName) in shops)
         {
             daCheck.Add(shopLogin);
             if (string.Equals(shopLogin, lastChecked, StringComparison.OrdinalIgnoreCase)
                 || (!string.IsNullOrWhiteSpace(shopName) && string.Equals(shopName, lastChecked, StringComparison.OrdinalIgnoreCase)))
             {
+                timThay = true;
                 break;
             }
         }
 
-        if (daCheck.Count > 0)
+        // Chỉ khôi phục tick khi shop mốc THẬT SỰ còn trong danh sách hiện tại — nếu shop mốc đã bị xoá
+        // khỏi tài khoản thì vòng kế sẽ chạy lại từ shop 1, KHÔNG được đánh tick hết mọi shop còn lại.
+        if (timThay && daCheck.Count > 0)
         {
             _shopDaCheck[accountId] = daCheck;
         }

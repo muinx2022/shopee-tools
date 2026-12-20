@@ -48,10 +48,22 @@ public partial class ResultsRepository
     /// </para>
     /// </summary>
     public void UpsertShops(long accountId, IEnumerable<ShopListItem> shops, bool ghiShopId = false)
+        => DongBoShops(accountId, shops, ghiShopId, xoaShopKhongCon: false);
+
+    /// <summary>
+    /// Đồng bộ danh sách shop của một tài khoản: UPSERT mọi shop hợp lệ trong <paramref name="shops"/> (y hệt
+    /// <see cref="UpsertShops"/> — giữ nguyên mốc trả hàng, số SP, <c>shop_id</c>/<c>sp_shop_id</c> của shop còn lại)
+    /// VÀ — khi <paramref name="xoaShopKhongCon"/> = <c>true</c> và danh sách có ít nhất một shop hợp lệ —
+    /// <b>XOÁ khỏi <c>account_shops</c></b> mọi shop cũ của tài khoản KHÔNG còn trong <paramref name="shops"/>.
+    /// <para>Trả về danh sách <c>shop_login</c> đã bị xoá (rỗng nếu không xoá dòng nào). Chốt an toàn: danh sách rỗng
+    /// hoặc toàn dòng không định danh được ⇒ <b>TUYỆT ĐỐI không xoá</b> (tránh trang chưa render quét sạch shop).</para>
+    /// </summary>
+    public IReadOnlyList<string> DongBoShops(
+        long accountId, IEnumerable<ShopListItem> shops, bool ghiShopId = false, bool xoaShopKhongCon = false)
     {
         if (shops is null)
         {
-            return;
+            return Array.Empty<string>();
         }
 
         var nowStr = DbSerialization.FormatDate(DateTime.UtcNow);
@@ -60,6 +72,7 @@ public partial class ResultsRepository
         // Vị trí shop trong danh sách nguồn — chỉ tăng cho shop THỰC SỰ ghi được (shop bị bỏ vì không định danh
         // được KHÔNG chiếm số thứ tự, kẻo để lại lỗ hổng giữa dãy).
         var sortOrder = 0;
+        var keptLogins = new HashSet<string>(StringComparer.Ordinal);
         foreach (var shop in shops)
         {
             if (shop is null)
@@ -92,9 +105,45 @@ public partial class ResultsRepository
             cmd.Parameters.AddWithValue("$sort", sortOrder);
             cmd.Parameters.AddWithValue("$now", nowStr);
             cmd.ExecuteNonQuery();
+            keptLogins.Add(login);
             sortOrder++;
         }
+
+        var daXoa = new List<string>();
+        // Chỉ xoá shop cũ khi bên gọi XÁC NHẬN danh sách đã đọc ĐẦY ĐỦ và có ít nhất 1 shop hợp lệ
+        // (tránh lỗi render rỗng hoặc lật trang trượt làm xoá oan toàn bộ shop đang lưu).
+        if (xoaShopKhongCon && keptLogins.Count > 0)
+        {
+            using (var q = conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = "SELECT shop_login FROM account_shops WHERE account_id = $a;";
+                q.Parameters.AddWithValue("$a", accountId);
+                using var r = q.ExecuteReader();
+                while (r.Read())
+                {
+                    if (r.IsDBNull(0)) continue;
+                    var existing = r.GetString(0);
+                    if (!keptLogins.Contains(existing))
+                    {
+                        daXoa.Add(existing);
+                    }
+                }
+            }
+
+            foreach (var loginCu in daXoa)
+            {
+                using var del = conn.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM account_shops WHERE account_id = $a AND shop_login = $login;";
+                del.Parameters.AddWithValue("$a", accountId);
+                del.Parameters.AddWithValue("$login", loginCu);
+                del.ExecuteNonQuery();
+            }
+        }
+
         tx.Commit();
+        return daXoa;
     }
 
     /// <summary>
@@ -244,12 +293,19 @@ public partial class ResultsRepository
     }
 
     /// <summary>
-    /// <see cref="UpsertShops"/> theo KIỂU ĐĂNG NHẬP của tài khoản: chỉ <see cref="Models.KieuDangNhap.VaoThang"/> ghi
-    /// <c>shop_id</c> (ShopId của nó đọc từ API shop_info nên là thật). MỘT cửa chung cho vòng chạy
+    /// <see cref="DongBoShops"/> theo KIỂU ĐĂNG NHẬP của tài khoản: chỉ <see cref="Models.KieuDangNhap.VaoThang"/> ghi
+    /// <c>shop_id</c> (ShopId của nó đọc từ API shop_info nên là thật); chỉ <see cref="Models.KieuDangNhap.Subaccount"/>
+    /// áp dụng <paramref name="xoaShopKhongCon"/> (kiểu vào thẳng chỉ có 1 shop, quản lý bằng <c>shop_id</c> +
+    /// <see cref="DoiNhanShop"/>/<see cref="XoaShopCuaTaiKhoan"/>). MỘT cửa chung cho vòng chạy
     /// (<c>AccountSession</c>) và các lát cắt (<c>AccountsViewModel</c>) — hai nơi tự quyết cờ là hai nơi có thể lệch.
     /// </summary>
-    public void UpsertShopsTheoKieu(long accountId, IEnumerable<ShopListItem> shops, Models.KieuDangNhap kieu)
-        => UpsertShops(accountId, shops, ghiShopId: kieu == Models.KieuDangNhap.VaoThang);
+    public IReadOnlyList<string> UpsertShopsTheoKieu(
+        long accountId, IEnumerable<ShopListItem> shops, Models.KieuDangNhap kieu, bool xoaShopKhongCon = false)
+        => DongBoShops(
+            accountId,
+            shops,
+            ghiShopId: kieu == Models.KieuDangNhap.VaoThang,
+            xoaShopKhongCon: xoaShopKhongCon && kieu == Models.KieuDangNhap.Subaccount);
 
     /// <summary>
     /// <c>shop_id</c> thật của Shopee đã lưu cho shop này (<c>account_shops.shop_id</c>) — CHỈ có với tài khoản "vào

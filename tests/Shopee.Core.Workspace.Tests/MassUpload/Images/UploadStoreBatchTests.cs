@@ -381,4 +381,30 @@ public sealed class UploadStoreBatchTests : IDisposable
         await reopened.RecordExportFilesAsync("cu", [@"D:\x.xlsx"]);
         Assert.Equal(1, Scalar("SELECT count(*) FROM export_file;"));
     }
+
+    [Fact]
+    public async Task ClearBatch_NhieuAnh_XoaDuKhongSpamLogTungAnhThanhCong()
+    {
+        var logs = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var store = new UploadStore(DbPath, () => _clock.Now, log: s => logs.Add(s));
+        await store.CreateBatchAsync("lot-big", "shop-a", "Shop A", @"D:\out");
+        var keys = Enumerable.Range(1, 20).Select(i => $"img-{i:D3}").ToList();
+        await store.EnqueueForBatchAsync("lot-big", "shop-a", 100, keys);
+        foreach (var k in keys)
+        {
+            var hosted = store.MarkHosted(new ImagePrepEntry("shop-a", k, ImagePrepKind.Product, 0),
+                "md5", "image/jpeg", $"{HubRoutes.PublicMedia}/{k}.jpg", $"https://media.example.com/api/media/{k}.jpg", T0.AddDays(7))!;
+            Assert.True(store.MarkVerified(hosted));
+            _world.Stored[k + ".jpg"] = [1];
+        }
+
+        var r = await store.ClearBatchAsync("lot-big", _hub);
+
+        Assert.Equal((20, 0, 0, 0), (r.Deleted, r.SharedKept, r.SizeChartKept, r.Failed));
+        // Chỉ 1 dòng tổng kết, KHÔNG spam 20 dòng "đã xoá ảnh ..." làm treo UI khi xoá lượt lớn
+        var only = Assert.Single(logs);
+        Assert.Contains("lot-big", only);
+        Assert.Contains("xoá 20", only);
+        Assert.All(keys, k => Assert.Null(store.Inspect("shop-a", k)));
+    }
 }

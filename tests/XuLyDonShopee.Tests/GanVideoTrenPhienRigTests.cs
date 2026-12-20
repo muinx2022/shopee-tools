@@ -1,0 +1,535 @@
+using System.Text.Json;
+using XuLyDonShopee.Core.Models;
+using XuLyDonShopee.Core.Services;
+
+namespace XuLyDonShopee.Tests;
+
+/// <summary>
+/// Gắn video trên phiên đang mở: không phóng lại Brave, khoá đếm = khoá gắn, đọc danh sách SP.
+/// Cầu nối thật + extension giả, không Brave.
+/// </summary>
+public class GanVideoTrenPhienRigTests
+{
+    private const string MotShop =
+        """[{"rowKey":"111","name":"Shop Một","login":"shop.mot"},""" +
+        """{"rowKey":"222","name":"Shop Hai","login":"shop.hai"}]""";
+
+    private const string Khoa = "0123456789abcdef0123456789abcdef";
+
+    [Fact]
+    public void DocKetQuaGanVideo_DocDanhSachDaGanLoiBoQua()
+    {
+        var json = """{"ok":false,"tomTat":"còn lỗi","loai":"other","attachedItems":[{"kind":"live","productId":"1"}],"failedItems":[{"kind":"draft","productId":"2","reason":"timeout"}],"skippedItems":[{"kind":"live","productId":"3","reason":"đã có video"}]}""";
+        var kq = OrdersBridgeSession.DocKetQuaGanVideoMotShop(json);
+        Assert.False(kq.Ok);
+        Assert.Equal("live:1", kq.DaGan[0].KhoaSp);
+        Assert.Equal("draft:2", kq.LoiSp[0].KhoaSp);
+        Assert.True(kq.BoQua[0].LaDaCoVideo);
+        Assert.Equal("live:3", kq.BoQua[0].KhoaSp);
+        Assert.True(kq.CoDanhSach);
+    }
+
+    [Fact]
+    public void DocKetQuaGanVideo_ThieuDanhSach_CoDanhSachFalse()
+    {
+        var kq = OrdersBridgeSession.DocKetQuaGanVideoMotShop("""{"ok":true,"tomTat":"xong"}""");
+        Assert.True(kq.Ok);
+        Assert.False(kq.CoDanhSach);
+        Assert.Empty(kq.DaGan);
+        Assert.Empty(kq.BoQua);
+    }
+
+    [Fact]
+    public void DocKetQuaGanVideo_DocUnverifiedItems()
+    {
+        var json = """{"ok":true,"tomTat":"xong","attachedItems":[],"failedItems":[],"skippedItems":[],"unverifiedItems":[{"kind":"draft","productId":"9","reason":"chưa xác minh"}]}""";
+        var kq = OrdersBridgeSession.DocKetQuaGanVideoMotShop(json);
+        Assert.True(kq.CoDanhSach);
+        Assert.Equal("draft:9", kq.ChuaXacMinhSp[0].KhoaSp);
+    }
+
+    [Fact]
+    public void DocDanhSachSpVideoList_ThieuItemsKhiOk_LaLoi()
+    {
+        var ds = OrdersBridgeSession.DocDanhSachSpVideoList("""{"ok":true,"tomTat":"xong"}""", out var ok, out var loi, out _);
+        Assert.False(ok);
+        Assert.Empty(ds);
+        Assert.Contains("không trả danh sách", loi);
+    }
+
+    [Fact]
+    public void TokenSellerAppCoNonce_KhongChiShopId()
+    {
+        var a = OrdersBridgeSession.TokenSellerAppCoNonce("111");
+        var b = OrdersBridgeSession.TokenSellerAppCoNonce("111");
+        Assert.StartsWith("111:", a);
+        Assert.StartsWith("111:", b);
+        Assert.NotEqual("111", a);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public async Task ChuanBiMotLan_DemVaGanHaiShop_KhongLaunchLai_CungKhoa()
+    {
+        await using var b = await Ban.DungAsync();
+        var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        Assert.Equal(2, shops.Count);
+        var lanPhong = b.Phien.LanPhongAppDriveKey.Count;
+        Assert.Equal(1, lanPhong);
+        Assert.Equal(Khoa, b.Phien.LanPhongAppDriveKey[0]);
+
+        var shop1 = shops.First(s => s.ShopId == "111");
+        var shop2 = shops.First(s => s.ShopId == "222");
+        var guiGan = 0;
+
+        b.TraLoi = (n, token, rig) =>
+        {
+            var goi = JsonDocument.Parse(b.GoiSellerApp[^1]).RootElement;
+            var viec = goi.GetProperty("viec").GetString();
+            Assert.Equal(Khoa, goi.GetProperty("khoa").GetString());
+            if (viec == "videoList")
+            {
+                return rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token,
+                    data = new { ok = true, viec = "videoList", tomTat = "Còn 1 SP", items = new[] { new { kind = "live", productId = token.StartsWith("111", StringComparison.Ordinal) ? "11" : "22" } } },
+                });
+            }
+            return rig.GuiAsync(new
+            {
+                action = "pageData",
+                kind = "sellerAppKetQua",
+                token,
+                data = new
+                {
+                    ok = true,
+                    viec = "video",
+                    tomTat = "Gắn video xong: gắn 1, lỗi 0, bỏ qua 0.",
+                    attachedItems = new[] { new { kind = "live", productId = token.StartsWith("111", StringComparison.Ordinal) ? "11" : "22" } },
+                    failedItems = Array.Empty<object>(),
+                    skippedItems = Array.Empty<object>(),
+                },
+            });
+        };
+
+        var dem1 = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(shop1, Khoa));
+        Assert.True(dem1.Ok);
+        Assert.Equal("11", dem1.Items[0].ProductId);
+        Assert.StartsWith("111:", JsonDocument.Parse(b.GoiSellerApp[0]).RootElement.GetProperty("token").GetString());
+
+        var gan1 = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(
+            shop1, Khoa, new[] { "live:11" }, khiDaGuiLenhGanVideo: () => guiGan++));
+        Assert.True(gan1.Ok);
+        Assert.Equal("live:11", gan1.DaGan[0].KhoaSp);
+        Assert.Equal(1, guiGan);
+
+        var dem2 = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(shop2, Khoa));
+        Assert.True(dem2.Ok);
+        var gan2 = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(shop2, Khoa, new[] { "live:22" }));
+        Assert.True(gan2.Ok);
+
+        Assert.Equal(lanPhong, b.Phien.LanPhongAppDriveKey.Count);
+        Assert.All(b.Phien.LanPhongAppDriveKey, k => Assert.Equal(Khoa, k));
+        Assert.Equal(4, b.GoiSellerApp.Count);
+        Assert.All(b.GoiSellerApp.Select(g => JsonDocument.Parse(g).RootElement), g => Assert.Equal(Khoa, g.GetProperty("khoa").GetString()));
+        Assert.DoesNotContain(b.HanhDong.SkipWhile(a => a != "sellerApp").Skip(1), a => a is "gotoSellerCentre" or "readShopList");
+        Assert.True(b.Phien.KenhConSong);
+    }
+
+    [Fact]
+    public async Task Worker_ChuanBiMotLan_GanHaiShop_LaunchMotLan()
+    {
+        await using var b = await Ban.DungAsync(LanCauNoi.XemWorker(2));
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        Assert.Single(b.Phien.LanPhongAppDriveKey);
+
+        b.TraLoi = (_, token, rig) => rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "sellerAppKetQua",
+            token,
+            data = new { ok = true, viec = "video", tomTat = "xong", attachedItems = new[] { new { kind = "live", productId = "1" } } },
+        });
+
+        var shop1 = new ShopListItem("111", "Shop Một", "shop.mot");
+        var shop2 = new ShopListItem("222", "Shop Hai", "shop.hai");
+        Assert.True((await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(shop1, Khoa, new[] { "live:1" }))).Ok);
+        Assert.True((await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(shop2, Khoa, new[] { "live:1" }))).Ok);
+        Assert.Single(b.Phien.LanPhongAppDriveKey);
+        Assert.Equal(Khoa, b.Phien.LanPhongAppDriveKey[0]);
+    }
+
+    [Fact]
+    public async Task Worker_ChayMotShopTrenPhienDangMo_HaiShopDongBo_LaunchMotLan()
+    {
+        await using var b = await Ban.DungAsync(LanCauNoi.XemWorker(1));
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        Assert.Single(b.Phien.LanPhongAppDriveKey);
+
+        b.TraLoi = (_, token, rig) => rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "sellerAppKetQua",
+            token,
+            data = new { ok = true, viec = "sync", tomTat = "đồng bộ xong" },
+        });
+
+        var shop1 = new ShopListItem("111", "Shop Một", "shop.mot");
+        var shop2 = new ShopListItem("222", "Shop Hai", "shop.hai");
+
+        var kq1 = await ChoAsync(b.Phien.ChayMotShopTrenPhienDangMoAsync(shop1, ViecQuanLySp.DongBo, Khoa));
+        Assert.True(kq1.Mot.Ok);
+        Assert.True(kq1.VePickerOk);
+
+        var kq2 = await ChoAsync(b.Phien.ChayMotShopTrenPhienDangMoAsync(shop2, ViecQuanLySp.DongBo, Khoa));
+        Assert.True(kq2.Mot.Ok);
+        Assert.True(kq2.VePickerOk);
+
+        Assert.Single(b.Phien.LanPhongAppDriveKey);
+        Assert.Equal(2, b.Ext.Dem("closeShopTab"));
+    }
+
+    [Fact]
+    public async Task DemSp_ThieuItems_KhongOk()
+    {
+        await using var b = await Ban.DungAsync();
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        b.TraLoi = (_, token, rig) => rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "sellerAppKetQua",
+            token,
+            data = new { ok = true, viec = "videoList", tomTat = "Còn SP" },
+        });
+        var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(new ShopListItem("111", "Shop Một", "shop.mot"), Khoa));
+        Assert.False(dem.Ok);
+        Assert.Contains("không trả danh sách", dem.Loi);
+    }
+
+    [Fact]
+    public async Task DemSp_ExtensionKhongNhanLenh_LoaiNoExt()
+    {
+        var cu = OrdersBridgeSession.HanNhanLenhQuanLySp;
+        OrdersBridgeSession.HanNhanLenhQuanLySp = TimeSpan.FromMilliseconds(400);
+        try
+        {
+            await using var b = await Ban.DungAsync();
+            var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+            Assert.Null(err);
+            Assert.False(cap);
+            b.TraLoi = (_, _, _) => Task.CompletedTask;
+            var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(new ShopListItem("111", "Shop Một", "shop.mot"), Khoa), 15);
+            Assert.False(dem.Ok);
+            Assert.Equal("no-ext", dem.Loai);
+            Assert.False(dem.Captcha);
+        }
+        finally { OrdersBridgeSession.HanNhanLenhQuanLySp = cu; }
+    }
+
+    [Fact]
+    public async Task DemSp_SoLoiDoc_KhongOk()
+    {
+        await using var b = await Ban.DungAsync();
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        b.TraLoi = (_, token, rig) => rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "sellerAppKetQua",
+            token,
+            data = new { ok = true, viec = "videoList", tomTat = "Còn 1 SP", items = new[] { new { kind = "live", productId = "11" } }, soLoiDoc = 2 },
+        });
+        var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(new ShopListItem("111", "Shop Một", "shop.mot"), Khoa));
+        Assert.False(dem.Ok);
+        Assert.Equal(2, dem.SoLoiDoc);
+    }
+
+    [Fact]
+    public async Task KenhRot_NoiLaiTrong90s_KhongLaunchLai()
+    {
+        await using var b = await Ban.DungAsync();
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        var lanPhong = b.Phien.LanPhongAppDriveKey.Count;
+        Assert.Equal(1, lanPhong);
+        Assert.True(b.Phien.KenhConSong);
+
+        await b.Rig.NgatKetNoiAsync();
+        Assert.False(b.Phien.KenhConSong);
+        var cho = b.Phien.ChoKenhSongLaiAsync();
+        await Task.Delay(200);
+        await b.Rig.NoiLaiAsync();
+        Assert.True(await ChoAsync(cho, 15));
+        Assert.True(b.Phien.KenhConSong);
+        Assert.Equal(lanPhong, b.Phien.LanPhongAppDriveKey.Count);
+
+        await b.Ext.DisposeAsync();
+        b.Ext = new VaoThangVongMotShopTests.GiaExtension(b.Rig);
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "gotoSellerCentre") { await b.Rig.GuiAsync(new { action = "atSellerCentre" }); return true; }
+            if (a == "sellerApp")
+            {
+                b.GoiSellerApp.Add(g.GetRawText());
+                var token = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token,
+                    data = new { ok = true, viec = "videoList", tomTat = "Còn 1 SP", items = new[] { new { kind = "live", productId = "11" } } },
+                });
+                return true;
+            }
+            return false;
+        };
+        await Task.Delay(50);
+        var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(new ShopListItem("111", "Shop Một", "shop.mot"), Khoa));
+        Assert.True(dem.Ok);
+        Assert.Equal("11", dem.Items[0].ProductId);
+        Assert.Equal(lanPhong, b.Phien.LanPhongAppDriveKey.Count);
+    }
+
+    [Fact]
+    public async Task VePickerLoi_CoVePickerOkFalse()
+    {
+        await using var b = await Ban.DungAsync();
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "gotoSellerCentre") { await b.Rig.GuiAsync(new { action = "atSellerCentre" }); return true; }
+            if (a == "sellerApp")
+            {
+                b.GoiSellerApp.Add(g.GetRawText());
+                await b.Rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token = g.GetProperty("token").GetString(),
+                    data = new { ok = true, viec = "video", tomTat = "xong", attachedItems = new[] { new { kind = "live", productId = "1" } }, failedItems = Array.Empty<object>(), skippedItems = Array.Empty<object>() },
+                });
+                return true;
+            }
+            if (a == "closeShopTab")
+            {
+                await b.Rig.GuiAsync(new { action = "shopTabClosed", ok = false });
+                return true;
+            }
+            return false;
+        };
+        var gan = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(
+            new ShopListItem("111", "Shop Một", "shop.mot"), Khoa, new[] { "live:1" }), 40);
+        Assert.True(gan.Ok);
+        Assert.False(gan.VePickerOk);
+        Assert.Equal(ShopFlowRunner.SoLanThuDongTabShop, b.Ext.Dem("closeShopTab"));
+    }
+
+    [Fact]
+    public async Task DemSp_CoKhiXacMinhShop_ChoShopInfoOnDinhQua403Dau_VaGhiSpShopId()
+    {
+        await using var b = await Ban.DungAsync();
+        b.Phien.TuyChonXacMinh = new XuLyDonShopee.Core.Services.MoShop.TuyChonXacMinhShop(
+            TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(60));
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+
+        var lanDocShop = 0;
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "gotoSellerCentre") { await b.Rig.GuiAsync(new { action = "atSellerCentre" }); return true; }
+            if (a == "readSyncShop")
+            {
+                var tk = g.GetProperty("token").GetString()!;
+                var lan = Interlocked.Increment(ref lanDocShop);
+                if (lan == 1)
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "productShop", token = tk, data = new { ok = false, loai = "403", error = "HTTP 403" } });
+                else
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "productShop", token = tk, data = new { ok = true, shopId = 111L, shopName = "Shop Một" } });
+                return true;
+            }
+            if (a == "sellerApp")
+            {
+                b.GoiSellerApp.Add(g.GetRawText());
+                var tk = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token = tk,
+                    data = new { ok = true, viec = "videoList", tomTat = "Còn 1 SP", items = new[] { new { kind = "live", productId = "11" } } },
+                });
+                return true;
+            }
+            return false;
+        };
+
+        string? xacMinhId = null;
+        var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(
+            new ShopListItem("111", "Shop Một", "shop.mot"),
+            Khoa,
+            khiXacMinhShop: (_, spId, _) => xacMinhId = spId));
+
+        Assert.True(dem.Ok);
+        Assert.Equal(3, lanDocShop); // lần 1 bị 403, lần 2+3 khớp 111 liên tiếp → mới gửi videoList
+        Assert.Equal("111", xacMinhId);
+        Assert.Equal("111", JsonDocument.Parse(b.GoiSellerApp[0]).RootElement.GetProperty("shopId").GetString());
+    }
+
+    [Fact]
+    public async Task DemSpVaGanVideo_Gap403ShopInfoLanDau_DongTabMoLaiMotLanVaThanhCong()
+    {
+        await using var b = await Ban.DungAsync();
+        var choList = new List<TimeSpan>();
+        b.Phien.ChoNguoiQuanLySpChoTest = (ts, _) => { choList.Add(ts); return Task.CompletedTask; };
+        var (_, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+
+        var lanDem = 0;
+        var lanGan = 0;
+        var guiMocGan = 0;
+        b.TraLoi = (_, token, rig) =>
+        {
+            var goi = JsonDocument.Parse(b.GoiSellerApp[^1]).RootElement;
+            var viec = goi.GetProperty("viec").GetString();
+            if (viec == "videoList")
+            {
+                if (Interlocked.Increment(ref lanDem) == 1)
+                {
+                    return rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "sellerAppKetQua",
+                        token,
+                        data = new { ok = false, viec = "videoList", loai = "other", tomTat = "lỗi gọi Shopee / app: HTTP 403 [lệnh: /api/selleraccount/shop_info/]" },
+                    });
+                }
+                return rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token,
+                    data = new { ok = true, viec = "videoList", tomTat = "Còn 1 SP", items = new[] { new { kind = "live", productId = "11" } } },
+                });
+            }
+
+            Assert.True(goi.GetProperty("skipSync").GetBoolean());
+            if (Interlocked.Increment(ref lanGan) == 1)
+            {
+                return rig.GuiAsync(new
+                {
+                    action = "pageData",
+                    kind = "sellerAppKetQua",
+                    token,
+                    data = new { ok = false, viec = "video", loai = "other", tomTat = "lỗi gọi Shopee / app: HTTP 403 [lệnh: /api/selleraccount/shop_info/]" },
+                });
+            }
+            return rig.GuiAsync(new
+            {
+                action = "pageData",
+                kind = "sellerAppKetQua",
+                token,
+                data = new
+                {
+                    ok = true,
+                    viec = "video",
+                    tomTat = "Gắn video xong: gắn 1, lỗi 0, bỏ qua 0.",
+                    attachedItems = new[] { new { kind = "live", productId = "11" } },
+                    failedItems = Array.Empty<object>(),
+                    skippedItems = Array.Empty<object>(),
+                },
+            });
+        };
+
+        var shop = new ShopListItem("111", "Zhaha store", "zhaha.store");
+        var dem = await ChoAsync(b.Phien.DemSpGanVideoMotShopAsync(shop, Khoa));
+        Assert.True(dem.Ok);
+        Assert.Equal(2, lanDem);
+
+        var gan = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(
+            shop, Khoa, new[] { "live:11" },
+            khiDaGuiLenhGanVideo: () => Interlocked.Increment(ref guiMocGan),
+            skipSync: true));
+        Assert.True(gan.Ok);
+        Assert.Equal(2, lanGan);
+        Assert.Equal(1, guiMocGan); // callback mở tiến trình sau chỉ bắn đúng 1 lần dù có mở lại tab
+        Assert.Equal(2, choList.Count);
+        Assert.Equal(4, b.Ext.Dem("openShopDetail"));
+        Assert.Equal(4, b.Ext.Dem("closeShopTab"));
+    }
+
+    private static async Task<T> ChoAsync<T>(Task<T> t, int giay = 20)
+    {
+        var xong = await Task.WhenAny(t, Task.Delay(TimeSpan.FromSeconds(giay)));
+        Assert.True(xong == t, "không kết thúc trong hạn test");
+        return await t;
+    }
+
+    private sealed class Ban : IAsyncDisposable
+    {
+        public BridgeTestRig Rig = null!;
+        public VaoThangVongMotShopTests.GiaExtension Ext = null!;
+        public OrdersBridgeSession Phien = null!;
+        public string ThuMuc = null!;
+        public List<string> GoiSellerApp { get; } = new();
+        public Func<int, string, BridgeTestRig, Task> TraLoi { get; set; } = null!;
+
+        public static async Task<Ban> DungAsync(LanCauNoi? lan = null)
+        {
+            var b = new Ban();
+            b.Rig = await BridgeTestRig.StartAsync();
+            b.Ext = new VaoThangVongMotShopTests.GiaExtension(b.Rig);
+            b.Ext.DanhSachShop.Clear();
+            b.Ext.DanhSachShop.Add(MotShop);
+            b.TraLoi = (_, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "video", tomTat = "xong" } });
+            b.Ext.Chen = async (a, n, g) =>
+            {
+                if (a == "gotoSellerCentre") { await b.Rig.GuiAsync(new { action = "atSellerCentre" }); return true; }
+                if (a == "sellerApp")
+                {
+                    b.GoiSellerApp.Add(g.GetRawText());
+                    await b.TraLoi(n, g.GetProperty("token").GetString()!, b.Rig);
+                    return true;
+                }
+                return false;
+            };
+            b.ThuMuc = Path.Combine(Path.GetTempPath(), "xlds_ganvd_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(b.ThuMuc);
+            b.Phien = new OrdersBridgeSession(
+                userDataDir: Path.Combine(b.ThuMuc, "profiles", "9-brave"), log: b.Rig.Log, invoiceDir: Path.Combine(b.ThuMuc, "phieu"), province: "Thanh Hóa",
+                layCauHinhHub: () => throw new InvalidOperationException("hook cấu hình Hub KHÔNG được gọi qua seam test"),
+                lan: lan ?? LanCauNoi.Xem);
+            b.Phien.DungChoTest(b.Rig.Channel,
+                launcher: url => { _ = b.Rig.GuiAsync(new { action = "ready" }); return null; },
+                nghi: _ => Task.CompletedTask);
+            return b;
+        }
+
+        public static OrdersLoginParams Login() => new("tk.a", "", null, null, KieuDangNhap.Subaccount, null);
+
+        public IReadOnlyList<string> HanhDong => Ext.Actions.ToList();
+
+        public async ValueTask DisposeAsync()
+        {
+            await Ext.DisposeAsync();
+            try { Phien.Dispose(); } catch { }
+            await Rig.DisposeAsync();
+            try { Directory.Delete(ThuMuc, true); } catch { }
+        }
+    }
+}

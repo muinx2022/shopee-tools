@@ -34,4 +34,31 @@ public static class BrowserProfilePaths
         return System.IO.Path.Combine(baseDir, "profiles", "xem",
             $"{accountId.ToString(System.Globalization.CultureInfo.InvariantCulture)}-{kind}");
     }
+
+    /// <summary>
+    /// Hồ sơ RIÊNG cho tab Marketing (làn <see cref="LanCauNoi.Marketing"/> — KM / Combo / Flash Sale):
+    /// <c>&lt;baseDir&gt;/profiles/marketing/&lt;id&gt;-&lt;kind&gt;</c>. Đặt dưới thư mục con <c>marketing</c> để
+    /// không bao giờ là chuỗi con của đường dẫn hồ sơ chính hay hồ sơ xem.
+    /// </summary>
+    public static string ForAccountMarketing(string baseDir, long accountId, string browserKind)
+    {
+        var kind = (browserKind ?? string.Empty).Trim().ToLowerInvariant();
+        return System.IO.Path.Combine(baseDir, "profiles", "marketing",
+            $"{accountId.ToString(System.Globalization.CultureInfo.InvariantCulture)}-{kind}");
+    }
+
+    /// <summary>
+    /// Hồ sơ worker của lượt tự động nhiều tiến trình:
+    /// <c>&lt;baseDir&gt;/profiles/xem-viec/&lt;slot&gt;/&lt;id&gt;-&lt;kind&gt;</c>, <paramref name="slot"/> từ 1.
+    /// Đặt dưới <c>xem-viec</c> để không là chuỗi con của hồ sơ chính, hồ sơ xem, hồ sơ marketing, và ngược lại
+    /// (bộ lọc giết so CHỨA CHUỖI).
+    /// </summary>
+    public static string ForAccountXemWorker(string baseDir, long accountId, string browserKind, int slot)
+    {
+        if (slot < 1) throw new ArgumentOutOfRangeException(nameof(slot));
+        var kind = (browserKind ?? string.Empty).Trim().ToLowerInvariant();
+        return System.IO.Path.Combine(baseDir, "profiles", "xem-viec",
+            slot.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            $"{accountId.ToString(System.Globalization.CultureInfo.InvariantCulture)}-{kind}");
+    }
 }

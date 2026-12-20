@@ -18,7 +18,7 @@ public sealed class HubClientSourceImageTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
-            Calls.Add((request.Method, request.RequestUri!.PathAndQuery, body));
+            lock (Calls) Calls.Add((request.Method, request.RequestUri!.PathAndQuery, body));
             return respond(request, body);
         }
     }
@@ -160,5 +160,56 @@ public sealed class HubClientSourceImageTests
     {
         using var c = Client(new FakeHub((_, _) => Json("{\"error\":\"confirm-required\"}", HttpStatusCode.BadRequest)));
         await Assert.ThrowsAsync<HttpRequestException>(() => c.DeleteAllSourceImagesAsync());
+    }
+
+    [Fact]
+    public async Task LinksBatch_GomNhom_VaTuRoiVeLinksKhiHubCu404()
+    {
+        var hub = new FakeHub((req, body) =>
+        {
+            Assert.Equal(HubRoutes.SourceImagesLinksBatch, req.RequestUri!.AbsolutePath);
+            var r = JsonSerializer.Deserialize<SourceImageLinksBatchRequest>(body!, Web)!;
+            var groups = r.Groups!.Select(g => new SourceImageLinksBatchGroup(
+                g.ShopKey!,
+                g.Ids!.Select(id => new SourceImageLink(id, $"https://hub.example/api/v/{g.ShopKey!.Replace('#', '_')}-{id}.jpg")).ToList(),
+                [])).ToList();
+            return Json(JsonSerializer.Serialize(new SourceImageLinksBatchResponse(groups), Web));
+        });
+        using var c = Client(hub);
+        var k1 = "shop-a";
+        var k2 = SourceImageLimits.VariantShopKey(k1, "12345XA");
+        var (status, body, code) = await c.GetSourceImageLinksBatchAsync([(k1, new[] { Id(1), Id(2) }), (k2, new[] { Id(1) })]);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Null(code);
+        Assert.Single(hub.Calls);
+        Assert.Equal(2, body!.Groups.Count);
+        Assert.NotEqual(body.Groups[0].Items[0].Url, body.Groups[1].Items[0].Url);
+
+        // Hub cũ chưa có /links-batch: ASP.NET Core trả 405 Method Not Allowed (do khớp route /api/source-images/{id} cho GET/PUT/DELETE) hoặc 404 → tự rơi về /links
+        foreach (var missingCode in new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed })
+        {
+            var oldHub = new FakeHub((req, b) =>
+            {
+                if (req.RequestUri!.AbsolutePath == HubRoutes.SourceImagesLinksBatch)
+                    return new HttpResponseMessage(missingCode);
+                var r = JsonSerializer.Deserialize<SourceImageLinksRequest>(b!, Web)!;
+                return Json(JsonSerializer.Serialize(new SourceImageLinksResponse(
+                    r.Ids!.Select(id => new SourceImageLink(id, $"https://hub.example/api/v/old-{r.ShopKey!.Replace('#', '_')}-{id}.jpg")).ToList(),
+                    []), Web));
+            });
+            using var cOld = Client(oldHub);
+            var (st2, body2, code2) = await cOld.GetSourceImageLinksBatchAsync([(k1, new[] { Id(1) }), (k2, new[] { Id(1) })]);
+            Assert.Equal(HttpStatusCode.OK, st2);
+            Assert.Null(code2);
+            Assert.Equal(3, oldHub.Calls.Count); // 1 lần 404/405 + 2 lần fallback /links
+            Assert.NotEqual(body2!.Groups[0].Items[0].Url, body2.Groups[1].Items[0].Url);
+        }
+
+        // VariantShopKey luôn ≤ MaxShopKeyLength dù SKU dài
+        var longKey = SourceImageLimits.VariantShopKey(new string('a', 32), new string('X', 200));
+        Assert.True(longKey.Length <= SourceImageLimits.MaxShopKeyLength);
+        Assert.True(SourceImageLimits.IsShopKeyOrVariant(new string('a', 32), longKey));
+        Assert.False(SourceImageLimits.IsShopKeyOrVariant("shop-a", "shop-ab#1"));
     }
 }

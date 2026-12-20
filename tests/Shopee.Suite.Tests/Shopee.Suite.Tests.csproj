@@ -39,6 +39,7 @@
        dùng. Chỉ gọi các factory `internal static` đã tách sẵn. -->
   <ItemGroup>
     <ProjectReference Include="..\..\app\Shopee.App\Shopee.App.csproj" />
+    <ProjectReference Include="..\..\app\Marketing\Shopee.Marketing\Shopee.Marketing.csproj" />
   </ItemGroup>
 
 </Project>

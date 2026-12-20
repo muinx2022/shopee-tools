@@ -772,19 +772,20 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
 
         Assert.Null(vm.ErrorMessage);
         Assert.Equal(KieuDangNhap.VaoThang, services.Accounts.GetById(id)!.KieuDangNhap);
-        // Dọn CẢ hồ sơ chính lẫn hồ sơ xem (cửa sổ "Mở list shop"/"Mở shop" chạy trên hồ sơ riêng).
+        // Dọn CẢ ba hồ sơ (chính + hồ sơ xem Product Man + hồ sơ Marketing).
         var baseDir = Path.GetDirectoryName(services.Database.Path) ?? ".";
         Assert.Equal(new[]
         {
             BrowserProfilePaths.ForAccount(baseDir, id, BrowserLocator.LoaiHoSo),
             BrowserProfilePaths.ForAccountXem(baseDir, id, BrowserLocator.LoaiHoSo),
+            BrowserProfilePaths.ForAccountMarketing(baseDir, id, BrowserLocator.LoaiHoSo),
         }, daDon);
         Assert.Contains(services.Log.Snapshot("doi-kieu-ranh@mail.com"), e => e.Message.Contains("đã dọn hồ sơ trình duyệt"));
 
-        // Đổi NGƯỢC lại cũng dọn.
+        // Đổi NGƯỢC lại cũng dọn cả ba hồ sơ.
         vm.EditKieuDangNhap = KieuDangNhap.Subaccount;
         vm.SaveCommand.Execute(null);
-        Assert.Equal(4, daDon.Count);
+        Assert.Equal(6, daDon.Count);
         Assert.Equal(KieuDangNhap.Subaccount, services.Accounts.GetById(id)!.KieuDangNhap);
     }
 
@@ -869,49 +870,6 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
         Assert.Equal(1, soLan2);
     }
 
-    [StaFact]
-    public async Task MoFormKm_TaiKhoanVaoThang_KhongMoHopThoai()
-    {
-        var (temp, services, vm, id) = DungVmCoTk("form-km-vt@mail.com", KieuDangNhap.VaoThang);
-        using var _ = temp;
-        var daMo = 0;
-        vm.MoHopThoaiKm = k => { daMo++; return false; };
-
-        await vm.MoFormKmCommand.ExecuteAsync(null);
-
-        Assert.Equal(0, daMo);
-        Assert.Contains(services.Log.Snapshot("form-km-vt@mail.com"), e => e.Message.Contains("chưa hỗ trợ KM / Combo / Flash Sale"));
-    }
-
-    [StaFact]
-    public async Task NhipLichKm_BoQuaTaiKhoanVaoThang_NhungVanChayChoSubaccount()
-    {
-        var (temp, services, vm, id) = DungVmCoTk("nhip-vt@mail.com", KieuDangNhap.VaoThang);
-        using var _ = temp;
-        services.AcquireAccountLease = (login, ct) => Task.FromResult(new OrdersLeaseResult(false, "MAY-KHAC"));
-        services.ReleaseAccountLease = login => Task.CompletedTask;
-        services.KmConfig.Save(new KmConfig(id, TuDong: true, SoNgay: 1, PhanTram: 5, GioBatDau: "09:30", GioKetThuc: "10:30",
-            LanChayCuoi: null, LanThuTuDong: null));
-
-        var bayGio = new DateTime(2026, 8, 19, 2, 5, 0);
-        await vm.NhipLichKmAsync(bayGio);
-
-        // Tài khoản vào thẳng: không log, không đánh dấu đã thử.
-        Assert.Empty(services.Log.Snapshot("nhip-vt@mail.com"));
-        Assert.Null(services.KmConfig.Get(id).LanThuTuDong);
-
-        // Đối chứng: cùng cấu hình trên tài khoản subaccount THÌ chạy (có log mở lượt, ghi mốc thử).
-        var (temp2, services2, vm2, id2) = DungVmCoTk("nhip-sub@mail.com", KieuDangNhap.Subaccount);
-        using var __ = temp2;
-        services2.AcquireAccountLease = (login, ct) => Task.FromResult(new OrdersLeaseResult(false, "MAY-KHAC"));
-        services2.ReleaseAccountLease = login => Task.CompletedTask;
-        services2.KmConfig.Save(new KmConfig(id2, TuDong: true, SoNgay: 1, PhanTram: 5, GioBatDau: "09:30", GioKetThuc: "10:30",
-            LanChayCuoi: null, LanThuTuDong: null));
-        await vm2.NhipLichKmAsync(bayGio);
-        Assert.NotEmpty(services2.Log.Snapshot("nhip-sub@mail.com"));
-        Assert.NotNull(services2.KmConfig.Get(id2).LanThuTuDong);
-    }
-
     [Fact]
     public void AccountRowViewModel_LaVaoThang_TheoKieu()
     {
@@ -984,37 +942,6 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
             Assert.Single(await chay);
             Assert.Equal(1, lanBan);
         }
-    }
-
-    [Fact]
-    public void NenNhuongKhungChoTaiKhoan_VaoThangKhongBaoGioNhuong_SubaccountDiDungLuatCu()
-    {
-        // Cấu hình KM tự động BẬT, chưa chạy lần nào, mốc vòng kế rơi giữa khung 01–04h ⇒ subaccount PHẢI nhường.
-        var cf = new KmConfig(1, TuDong: true, SoNgay: 1, PhanTram: 5, GioBatDau: "09:30", GioKetThuc: "10:30",
-            LanChayCuoi: null, LanThuTuDong: null);
-        var bayGio = new DateTime(2026, 9, 1, 0, 30, 0);
-        var moc = new DateTime(2026, 9, 1, 2, 0, 0);
-
-        Assert.True(KmLichTuDong.NenNhuongKhung(cf, null, moc, bayGio)); // đối chứng: luật cũ có nhường
-        Assert.True(KmLichTuDong.NenNhuongKhungTheoKieu(KieuDangNhap.Subaccount, cf, null, moc, bayGio));
-        Assert.False(KmLichTuDong.NenNhuongKhungTheoKieu(KieuDangNhap.VaoThang, cf, null, moc, bayGio));
-    }
-
-    [StaFact]
-    public void LenhHub_KmComboFlash_ChoTaiKhoanVaoThang_Failed_KemLyDo_KhongGhiLogTamDung()
-    {
-        var (temp, services, vm, id) = DungVmCoTk("hub-vt@mail.com", KieuDangNhap.VaoThang);
-        using var _ = temp;
-        foreach (var action in new[] { HanhDongLenhTuHub.ChayKm, HanhDongLenhTuHub.ChayCombo, HanhDongLenhTuHub.ChayFlash })
-        {
-            var (status, loi) = vm.XuLyLenhTuHub(action, id, "hub-vt@mail.com");
-            Assert.Equal(KetQuaLenhTuHub.Failed, status);
-            Assert.Contains("chưa hỗ trợ", loi);
-        }
-        var log = services.Log.Snapshot("hub-vt@mail.com");
-        Assert.Contains(log, e => e.Message.Contains("TỪ CHỐI"));
-        Assert.DoesNotContain(log, e => e.Message.Contains("Check đơn tạm dừng"));
-        Assert.Null(services.Sessions.Get(id));
     }
 
     [Fact]
@@ -1447,37 +1374,32 @@ VALUES ('cu@mail.com', 'mk', 'HoatDong', '2020-01-01T00:00:00.0000000', '2020-01
     }
 
     [StaFact]
-    public async Task KhoiChayTuDongSauKhoiDong_NhuongKhungChoSubaccount_NhungKhongChoVaoThang()
+    public async Task KhoiChayTuDongSauKhoiDong_KhongConNhuongKhungKm_ChayCaSubaccountVaVaoThang()
     {
         var luc = new DateTime(2026, 9, 1, 2, 0, 0);
 
         var (t1, s1, vm1, kho1, id1) = DungVmPhienGia("kc-sub@mail.com", KieuDangNhap.Subaccount);
         using var _1 = t1;
         await vm1.KhoiChayTuDongCheckDonSauKhoiDongAsync(TimeSpan.Zero, luc);
-        Assert.Equal(0, kho1.Values.Sum(p => p.SoLanStart)); // nhường: không mở phiên giữa khung 01–04h
+        Assert.Equal(1, kho1[id1].SoLanStart); // KM đã tách sang tab Marketing -> check đơn không còn nhường
 
         var (t2, s2, vm2, kho2, id2) = DungVmPhienGia("kc-vt@mail.com", KieuDangNhap.VaoThang);
         using var _2 = t2;
         await vm2.KhoiChayTuDongCheckDonSauKhoiDongAsync(TimeSpan.Zero, luc);
-        Assert.Equal(1, kho2[id2].SoLanStart); // vào thẳng KHÔNG BAO GIỜ nhường: chạy ngay
+        Assert.Equal(1, kho2[id2].SoLanStart);
     }
 
     [StaFact]
-    public void SauKhiDongMoListShop_NhuongKhungChoSubaccount_NhungKhongChoVaoThang()
+    public void SauKhiDongLatCat_KhongConHoanNhuongKhung_ChayLaiNgayCaSubaccountVaVaoThang()
     {
-        var luc = new DateTime(2026, 9, 1, 2, 0, 0);
-
         var (t1, s1, vm1, kho1, id1) = DungVmPhienGia("dong-sub@mail.com", KieuDangNhap.Subaccount);
         using var _1 = t1;
-        vm1.DongHoHoanChayLai = () => luc;
         vm1.TraHoSoChoTest(id1);
-        Assert.Equal(0, kho1.Values.Sum(p => p.SoLanStart));
-        Assert.Contains(s1.Log.Snapshot("dong-sub@mail.com"), e => e.Message.Contains("HOÃN chạy lại check đơn"));
-        vm1.Dispose(); // huỷ lượt hoãn đang chờ (không để task chờ hàng giờ sống tiếp sau test)
+        Assert.Equal(1, kho1[id1].SoLanStart);
+        Assert.DoesNotContain(s1.Log.Snapshot("dong-sub@mail.com"), e => e.Message.Contains("HOÃN chạy lại check đơn"));
 
         var (t2, s2, vm2, kho2, id2) = DungVmPhienGia("dong-vt@mail.com", KieuDangNhap.VaoThang);
         using var _2 = t2;
-        vm2.DongHoHoanChayLai = () => luc;
         vm2.TraHoSoChoTest(id2);
         Assert.Equal(1, kho2[id2].SoLanStart);
         Assert.DoesNotContain(s2.Log.Snapshot("dong-vt@mail.com"), e => e.Message.Contains("HOÃN chạy lại check đơn"));

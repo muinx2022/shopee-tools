@@ -30,6 +30,9 @@ namespace Shopee.Core.MassUpload.Export;
 /// false = SP chỉ bị chặn bởi sổ (không phải bởi Hub) làm lượt dừng để hỏi.</param>
 /// <param name="DropOutOfStock">true = bỏ SP / phân loại hết hàng theo <c>has_stock</c> lúc cào (luật ở <see cref="MassUploadMapper.Map(ShopeeListing, MassUploadDefaults, TemplateSchema, Func{string, ImageResolution}, AttributeDictionary?, MassUploadLimits?, VariationStandard?, string?, bool)"/>);
 /// SP bỏ vì hết hàng nằm trong <see cref="MassUploadExportResult.Skipped"/>. Mặc định false = như cũ.</param>
+/// <param name="IgnoreTemplateShopId">true = đang dùng file mẫu mass upload DÙNG CHUNG cho nhiều shop: bỏ qua kiểm tra ô D2 (không báo đổi shop / lệch shop_id, không ghi D2 vào <c>last_template_shop_id</c>, và TUYỆT ĐỐI không lấy ô D2 làm shop_id chống trùng khi shop chưa gắn <see cref="ShopeeShopId"/>).</param>
+/// <param name="PreloadedSource">Nguồn Excel đã đọc sẵn (xuất hàng loạt đọc 1 lần cho nhiều shop). null = đọc từ đĩa như cũ.</param>
+/// <param name="AllowDuplicateLinks">true (mặc định) = giữ mọi dòng trùng link trong nguồn (tự gắn chữ cái SKU nếu trùng) và đổi MD5 ảnh riêng từng dòng/SKU; chống trùng sổ SKU theo SKU (kèm SKU số kiểu cũ) chứ không chặn nhầm SKU khác cùng itemId gốc. false = hành vi cũ (khử trùng theo itemId).</param>
 public sealed record MassUploadExportRequest(
     string BatchId,
     string ShopKey,
@@ -51,7 +54,10 @@ public sealed record MassUploadExportRequest(
     bool AllowTemplateShopeeShopMismatch = false,
     bool AllowUnsyncedShopee = false,
     bool DropOutOfStock = false,
-    bool ReplaceLedgerBatches = false);
+    bool ReplaceLedgerBatches = false,
+    bool IgnoreTemplateShopId = false,
+    ExportSource? PreloadedSource = null,
+    bool AllowDuplicateLinks = true);
 
 /// <summary>(GĐ9) Ảnh SP chưa có trong kho ảnh gốc Hub: tải từ CDN Shopee như cũ (mặc định), hay bỏ hẳn SP đó.</summary>
 public enum MissingHubImagePolicy { DownloadFromCdn, SkipProduct }
@@ -264,35 +270,40 @@ public sealed class MassUploadExporter
     private readonly UploadStore _store;
     private readonly ImagePrepWorker _worker;
     private readonly Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> _fetch;
-    private readonly Func<string, string, int, int, CancellationToken, Task<ExportSource>> _readSource;
+    private readonly Func<string, string, int, int, CancellationToken, Task<ExportSource>>? _readSource;
     private readonly Func<DateTimeOffset> _clock;
     private readonly MassUploadExportOptions _opt;
     private readonly Action<string>? _log;
     private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<HubImageLinks>>? _hubLinks;
+    private readonly Func<IReadOnlyList<(string ShopKey, IReadOnlyList<string> Ids)>, CancellationToken, Task<IReadOnlyDictionary<string, HubImageLinks>>>? _hubLinksBatch;
     private readonly Func<long, IReadOnlyList<string>, CancellationToken, Task<SellerShopBySkuResponse>>? _shopeeExisting;
 
     /// <param name="hubLinks">(GĐ9) Hỏi link ảnh gốc trên Hub cho (shopKey, các id ảnh) — app thật:
     /// <c>HubClient.GetSourceImageLinksAsync</c>. null = không dùng kho ảnh gốc (mọi ảnh đi đường cũ). Lỗi (mạng, 5xx, Hub trả
     /// sai) → cả lượt đi đường cũ kèm cảnh báo, không bỏ ảnh âm thầm.</param>
     /// <param name="fetch">Lấy dữ liệu Hub theo itemId (app thật: <see cref="HubClient.GetHarvestedByItemsAsync"/>).</param>
-    /// <param name="readSource">Đọc nguồn; null = <see cref="ExportSourceReader.ReadAsync"/>.</param>
+    /// <param name="readSource">Đọc nguồn; null = <see cref="ExportSourceReader.ReadAsync"/> (truyền kèm <see cref="MassUploadExportRequest.AllowDuplicateLinks"/>).</param>
     /// <param name="shopeeExisting">(GĐ10) Hỏi Hub các SP của shop Shopee (shop_id, kể cả SP đã mất) có SKU khớp — app thật:
     /// <c>HubClient.GetSellerShopBySkuAsync</c>. null = không chống trùng (chỗ gọi cũ / test). Lỗi → <see cref="ShopeeDuplicateCheckException"/>
     /// (trừ khi user đã chọn xuất tiếp), không bao giờ âm thầm bỏ bước này.</param>
+    /// <param name="hubLinksBatch">Gom nhiều <c>(shopKey, ids)</c> trong một lời gọi Hub (<c>POST /api/source-images/links-batch</c>)
+    /// khi cùng 1 shop có nhiều biến thể MD5 theo SKU; null = gọi <paramref name="hubLinks"/> theo từng nhóm.</param>
     public MassUploadExporter(UploadStore store, ImagePrepWorker worker,
         Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> fetch,
         Func<string, string, int, int, CancellationToken, Task<ExportSource>>? readSource = null,
         Func<DateTimeOffset>? clock = null, MassUploadExportOptions? options = null, Action<string>? log = null,
         Func<string, IReadOnlyList<string>, CancellationToken, Task<HubImageLinks>>? hubLinks = null,
-        Func<long, IReadOnlyList<string>, CancellationToken, Task<SellerShopBySkuResponse>>? shopeeExisting = null)
+        Func<long, IReadOnlyList<string>, CancellationToken, Task<SellerShopBySkuResponse>>? shopeeExisting = null,
+        Func<IReadOnlyList<(string ShopKey, IReadOnlyList<string> Ids)>, CancellationToken, Task<IReadOnlyDictionary<string, HubImageLinks>>>? hubLinksBatch = null)
     {
         _shopeeExisting = shopeeExisting;
         _hubLinks = hubLinks;
+        _hubLinksBatch = hubLinksBatch;
         _log = log;
         _store = store;
         _worker = worker;
         _fetch = fetch;
-        _readSource = readSource ?? ((path, sheet, from, to, token) => ExportSourceReader.ReadAsync(path, sheet, from, to, token));
+        _readSource = readSource;
         _clock = clock ?? (() => DateTimeOffset.Now);
         _opt = options ?? new MassUploadExportOptions();
     }
@@ -329,7 +340,7 @@ public sealed class MassUploadExporter
         Report(ExportStep.Prepare, 0, 0, "Kiểm file mẫu, ảnh bảng size, giá trị mặc định…");
         if (string.IsNullOrWhiteSpace(req.OutputDirectory)) throw new MassUploadExportException("Chưa chọn thư mục xuất file.");
         if (req.TemplatePaths.Count == 0) throw new MassUploadExportException("Chưa chọn file mẫu nào.");
-        var (templates, templateErrors) = ExportTemplates.Load(req.TemplatePaths);
+        var (templates, templateErrors) = ExportTemplates.Load(req.TemplatePaths, allowMixedShops: req.IgnoreTemplateShopId);
         if (templateErrors.Count > 0) throw new MassUploadExportException(string.Join(" ", templateErrors));
         if (string.IsNullOrWhiteSpace(req.SizeChartImagePath)) throw new MassUploadExportException("Chưa có ảnh bảng size.");
         SizeChartImage sizeChart;
@@ -338,7 +349,7 @@ public sealed class MassUploadExporter
         MassUploadDefaults defaults;
         try { defaults = req.Defaults.ToMassUploadDefaults(sizeChart.Key); }
         catch (InvalidOperationException ex) { throw new MassUploadExportException(ex.Message, ex); }
-        var templateShopId = templates.Select(t => t.Schema.ShopId).FirstOrDefault(id => id.Length > 0);
+        var templateShopId = req.IgnoreTemplateShopId ? null : templates.Select(t => t.Schema.ShopId).FirstOrDefault(id => id.Length > 0);
         if (templateShopId is not null && !req.AllowTemplateShopChange
             && await _store.GetLastTemplateShopIdAsync(req.ShopKey, ct).ConfigureAwait(false) is { } previous
             && !string.Equals(previous, templateShopId, StringComparison.Ordinal))
@@ -348,10 +359,20 @@ public sealed class MassUploadExporter
         // 2. Nguồn
         Report(ExportStep.ReadSource, 0, 0, $"Đọc {Path.GetFileName(req.WorkbookPath)} › {req.Sheet}…");
         ExportSource source;
-        try { source = await _readSource(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+        if (req.PreloadedSource is { } preloaded) source = preloaded;
+        else
         {
-            throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
+            try
+            {
+                source = _readSource is not null
+                    ? await _readSource(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct).ConfigureAwait(false)
+                    : await ExportSourceReader.ReadAsync(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct,
+                        allowDuplicateLinks: req.AllowDuplicateLinks).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
+            }
         }
         Report(ExportStep.ReadSource, source.Items.Count, source.Items.Count,
             $"Nguồn: {source.Items.Count} SP, {source.NoItemId.Count} link không có mã SP, {source.DuplicateRows} dòng trùng" +
@@ -372,7 +393,7 @@ public sealed class MassUploadExporter
         ct.ThrowIfCancellationRequested();
         Report(ExportStep.FetchHub, 0, items.Count, "Lấy dữ liệu đã cào từ Hub…");
         IReadOnlyList<HarvestedItemData> harvested;
-        try { harvested = await _fetch(items.Select(i => i.ItemId).ToList(), ct).ConfigureAwait(false); }
+        try { harvested = await _fetch(items.Select(i => i.ItemId).Distinct().ToList(), ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
         {
             throw new MassUploadExportException($"Không lấy được dữ liệu từ Hub: {ex.Message}", ex);
@@ -381,7 +402,8 @@ public sealed class MassUploadExporter
         foreach (var h in harvested) byId.TryAdd(h.ItemId, h);
         var notHarvested = items.Where(i => !byId.ContainsKey(i.ItemId))
             .Select(i => new ExportSourceLink(i.ExcelRow, i.Link)).ToList();
-        Report(ExportStep.FetchHub, byId.Count, items.Count, $"Hub có {byId.Count}/{items.Count} SP, chưa cào {notHarvested.Count}.");
+        var harvestedRowCount = items.Count - notHarvested.Count;
+        Report(ExportStep.FetchHub, harvestedRowCount, items.Count, $"Hub có {harvestedRowCount}/{items.Count} SP, chưa cào {notHarvested.Count}.");
 
         // 4. Đọc listing + chia theo mẫu
         var skipped = new List<ExportItemNote>();
@@ -428,35 +450,118 @@ public sealed class MassUploadExporter
         var exported = 0;
         try
         {
-            var needed = new HashSet<string>(StringComparer.Ordinal) { sizeChart.Key };
             var itemKeys = new Dictionary<long, List<string>>();
-            foreach (var (_, listing, _) in routed) itemKeys[listing.ItemId] = ImageKeys(listing);
+            foreach (var (_, listing, _) in routed)
+                if (!itemKeys.ContainsKey(listing.ItemId)) itemKeys[listing.ItemId] = ImageKeys(listing);
+
+            // Dòng đầu chưa trùng ảnh dùng khoá ảnh gốc của shop (tương thích hoàn toàn với lượt cũ); dòng trùng link
+            // (DuplicateIndex > 0) hoặc chia sẻ mã ảnh với dòng trước dùng biến thể shopKey#<SKU> để ra URL và MD5 ảnh riêng.
+            var claimedBaseImages = new HashSet<string>(StringComparer.Ordinal);
+            var routedScoped = new List<(ExportSourceRow Row, ShopeeListing Listing, ExportTemplate Template, string ScopeKey)>(routed.Count);
+            foreach (var (row, listing, template) in routed)
+            {
+                var keys = itemKeys[listing.ItemId];
+                var useVariant = row.DuplicateIndex > 0 || keys.Any(claimedBaseImages.Contains);
+                var scopeKey = useVariant ? SourceImageLimits.VariantShopKey(req.ShopKey, row.Sku) : req.ShopKey;
+                if (!useVariant) claimedBaseImages.UnionWith(keys);
+                routedScoped.Add((row, listing, template, scopeKey));
+            }
 
             // GĐ9: ảnh SP / phân loại có trong kho ảnh gốc Hub → ghi thẳng link Hub (không hạn, không vào hàng chờ, không theo
             // lượt). Hub báo THIẾU: chế độ CDN → đường cũ (tải CDN, đổi MD5, kho tạm theo lượt); chế độ Bỏ SP → coi ảnh đó LỖI, để
             // mapper quyết (ảnh sau lên thay / bỏ cột ảnh phân loại; chỉ bỏ SP khi mapper Skip). Hỏi theo từng lô, mỗi lô thử lại.
-            var hubUrls = new Dictionary<string, string>(StringComparer.Ordinal);
-            var hubMissing = new HashSet<string>(StringComparer.Ordinal);    // Hub trả lời: chưa có ảnh gốc
-            var hubFailed = new HashSet<string>(StringComparer.Ordinal);     // lô Hub lỗi sau mọi lần thử
-            var allKeys = itemKeys.Values.SelectMany(k => k).Distinct(StringComparer.Ordinal).ToList();
-            if (_hubLinks is not null && allKeys.Count > 0)
+            var hasHubLinks = _hubLinksBatch is not null || _hubLinks is not null;
+            var hubUrls = new Dictionary<(string ScopeKey, string Id), string>();
+            var hubMissing = new HashSet<string>(StringComparer.Ordinal);          // Hub trả lời: chưa có ảnh gốc (chung mọi scope)
+            var hubFailed = new HashSet<(string ScopeKey, string Id)>();           // lô Hub lỗi sau mọi lần thử
+            var askOrder = new List<string>();
+            var askByScope = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var askSeenByScope = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var totalUniqueScopeImages = 0;
+            foreach (var (_, listing, _, scopeKey) in routedScoped)
             {
-                var askable = allKeys.Where(SourceImageLimits.IsValidId).ToList();
-                hubMissing.UnionWith(allKeys.Where(k => !SourceImageLimits.IsValidId(k)));   // không đúng luật mã ảnh: không hỏi
-                Report(ExportStep.Images, 0, allKeys.Count, $"Hỏi Hub link {askable.Count} ảnh gốc…");
-                string? lastError = null;
-                foreach (var lot in askable.Chunk(Math.Max(1, _opt.HubLinksBatchSize)))
+                if (!askSeenByScope.TryGetValue(scopeKey, out var seen))
                 {
-                    var links = await HubLinksWithRetryAsync(req.ShopKey, lot, ct).ConfigureAwait(false);
-                    if (links.Result is not { } got)
+                    askOrder.Add(scopeKey);
+                    askSeenByScope[scopeKey] = seen = new HashSet<string>(StringComparer.Ordinal);
+                    askByScope[scopeKey] = [];
+                }
+                foreach (var k in itemKeys[listing.ItemId])
+                {
+                    if (!seen.Add(k)) continue;
+                    totalUniqueScopeImages++;
+                    if (SourceImageLimits.IsValidId(k)) askByScope[scopeKey].Add(k);
+                    else hubMissing.Add(k);   // không đúng luật mã ảnh: không hỏi
+                }
+            }
+            var totalAskable = askByScope.Values.Sum(l => l.Count);
+            if (hasHubLinks && totalUniqueScopeImages > 0)
+            {
+                Report(ExportStep.Images, 0, totalUniqueScopeImages, $"Hỏi Hub link {totalAskable} ảnh gốc…");
+                string? lastError = null;
+                var perCallLimit = Math.Max(1, _opt.HubLinksBatchSize);
+                if (_hubLinksBatch is not null && askOrder.Count > 1)
+                {
+                    var subGroups = new List<(string ScopeKey, string[] Ids)>();
+                    foreach (var scopeKey in askOrder)
+                        foreach (var lot in askByScope[scopeKey].Chunk(perCallLimit))
+                            subGroups.Add((scopeKey, lot));
+                    var idx = 0;
+                    while (idx < subGroups.Count)
                     {
-                        hubFailed.UnionWith(lot);
-                        lastError = links.Error;
-                        continue;
+                        var batch = new List<(string ShopKey, IReadOnlyList<string> Ids)>();
+                        var count = 0;
+                        while (idx < subGroups.Count
+                               && batch.Count < SourceImageLimits.MaxBatchGroups
+                               && count + subGroups[idx].Ids.Length <= SourceImageLimits.MaxBatchTotalIds)
+                        {
+                            batch.Add((subGroups[idx].ScopeKey, subGroups[idx].Ids));
+                            count += subGroups[idx].Ids.Length;
+                            idx++;
+                        }
+                        var links = await HubLinksBatchWithRetryAsync(batch, ct).ConfigureAwait(false);
+                        if (links.Result is not { } got)
+                        {
+                            foreach (var (scope, ids) in batch)
+                                foreach (var id in ids) hubFailed.Add((scope, id));
+                            lastError = links.Error;
+                            continue;
+                        }
+                        foreach (var (scope, ids) in batch)
+                        {
+                            if (!got.TryGetValue(scope, out var scopeLinks))
+                            {
+                                foreach (var id in ids) hubFailed.Add((scope, id));
+                                continue;
+                            }
+                            foreach (var id in ids)
+                                if (scopeLinks.Urls.TryGetValue(id, out var url) && !string.IsNullOrWhiteSpace(url))
+                                    hubUrls[(scope, id)] = url;
+                                else hubMissing.Add(id);
+                        }
                     }
-                    foreach (var id in lot)
-                        if (got.Urls.TryGetValue(id, out var url) && !string.IsNullOrWhiteSpace(url)) hubUrls[id] = url;
-                        else hubMissing.Add(id);
+                }
+                else
+                {
+                    foreach (var scopeKey in askOrder)
+                    {
+                        foreach (var lot in askByScope[scopeKey].Chunk(perCallLimit))
+                        {
+                            var links = _hubLinks is not null
+                                ? await HubLinksWithRetryAsync(scopeKey, lot, ct).ConfigureAwait(false)
+                                : await HubLinksSingleFromBatchWithRetryAsync(scopeKey, lot, ct).ConfigureAwait(false);
+                            if (links.Result is not { } got)
+                            {
+                                foreach (var id in lot) hubFailed.Add((scopeKey, id));
+                                lastError = links.Error;
+                                continue;
+                            }
+                            foreach (var id in lot)
+                                if (got.Urls.TryGetValue(id, out var url) && !string.IsNullOrWhiteSpace(url))
+                                    hubUrls[(scopeKey, id)] = url;
+                                else hubMissing.Add(id);
+                        }
+                    }
                 }
                 if (hubFailed.Count > 0)
                 {
@@ -467,32 +572,31 @@ public sealed class MassUploadExporter
                     notices.Add($"Hub lỗi khi lấy link {hubFailed.Count} ảnh gốc ({lastError}) — các ảnh này tải từ CDN như cũ.");
                 }
             }
-            var skipMissing = _hubLinks is not null && req.MissingHubImages == MissingHubImagePolicy.SkipProduct;
-            var cdnKeys = new HashSet<string>(StringComparer.Ordinal);
+            var skipMissing = hasHubLinks && req.MissingHubImages == MissingHubImagePolicy.SkipProduct;
+            var needed = new HashSet<(string ScopeKey, string Key)> { (req.ShopKey, sizeChart.Key) };
+            var cdnPairs = new HashSet<(string ScopeKey, string Key)>();
             await _store.EnqueueSizeChartForBatchAsync(req.BatchId, req.ShopKey, sizeChart, ct).ConfigureAwait(false);
-            foreach (var (_, listing, _) in routed)
+            foreach (var (_, listing, _, scopeKey) in routedScoped)
             {
                 var fromCdn = itemKeys[listing.ItemId]
-                    .Where(k => !hubUrls.ContainsKey(k) && !(skipMissing && hubMissing.Contains(k))).ToList();
+                    .Where(k => !hubUrls.ContainsKey((scopeKey, k)) && !(skipMissing && hubMissing.Contains(k))).ToList();
                 if (fromCdn.Count == 0) continue;
-                cdnKeys.UnionWith(fromCdn);
-                needed.UnionWith(fromCdn);
-                await _store.EnqueueForBatchAsync(req.BatchId, req.ShopKey, listing.ItemId, fromCdn, ct).ConfigureAwait(false);
+                foreach (var k in fromCdn)
+                {
+                    cdnPairs.Add((scopeKey, k));
+                    needed.Add((scopeKey, k));
+                }
+                await _store.EnqueueForBatchAsync(req.BatchId, scopeKey, listing.ItemId, fromCdn, ct).ConfigureAwait(false);
             }
             _worker.Start();
             _worker.Nudge();
-            var (waited, timedOut) = await WaitImagesAsync(req.ShopKey, needed, Report, ct).ConfigureAwait(false);
-            var failedImages = needed.Count(k => waited(k).State == ImageReadiness.Failed);
+            var (waited, timedOut) = await WaitImagesAsync(needed, Report, ct).ConfigureAwait(false);
+            var failedImages = needed.Count(p => waited(p.ScopeKey, p.Key).State == ImageReadiness.Failed);
             // Hết giờ chờ: ảnh còn chờ coi như lỗi → mapper bỏ ảnh đó (luật bỏ SP thiếu ảnh của mapper giữ nguyên).
             var dropped = timedOut
-                ? needed.Where(k => waited(k).State == ImageReadiness.Pending).ToHashSet(StringComparer.Ordinal)
+                ? needed.Where(p => waited(p.ScopeKey, p.Key).State == ImageReadiness.Pending).ToHashSet()
                 : [];
             var minutes = _opt.ImageWaitIdleLimit.TotalMinutes.ToString("0.#", CultureInfo.InvariantCulture);
-            Func<string, ImageResolution> resolve = k =>
-                hubUrls.TryGetValue(k, out var hubUrl) ? ImageResolution.Ready(hubUrl)
-                : skipMissing && hubMissing.Contains(k) ? ImageResolution.Failed("chưa có trên Hub (đang chọn Bỏ SP — không tải CDN)")
-                : dropped.Contains(k) ? ImageResolution.Failed($"chưa xong sau {minutes} phút chờ — bỏ")
-                : waited(k);
 
             // 6. Map
             var imageSkipped = new List<ExportItemNote>();
@@ -501,6 +605,7 @@ public sealed class MassUploadExporter
             var itemNotes = new List<ExportItemNote>();
             var cdnItems = new List<ExportItemNote>();
             var groups = new Dictionary<ExportTemplate, List<MassUploadProduct>>();
+            var exportedRows = new List<(string Sku, long ItemId)>();
             var notices2 = new List<string>();
             // GĐ8d: dữ liệu sửa từ Excel nguồn. Đếm trên SP ĐÃ vào file (SP bị bỏ ở mapper không tính).
             var editNotes = new List<ExportItemNote>();
@@ -510,12 +615,18 @@ public sealed class MassUploadExporter
                 notices2.Add($"{dropped.Count} ảnh chưa xong sau {minutes} phút chờ — đã bỏ (bấm \"Làm lại ảnh lỗi\" / xuất lại để thử lại).");
                 _log?.Invoke($"[xuất] lượt {req.BatchId}: {dropped.Count} ảnh chưa xong sau {minutes} phút — bỏ");
             }
-            // Ảnh THỰC SỰ có trong file (khử trùng giữa các SP): đếm Hub / CDN và tính hạn lượt trên đúng tập này.
-            var usedCdnKeys = new HashSet<string>(StringComparer.Ordinal);
-            var usedHubKeys = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (row, listing, template) in routed)
+            // Ảnh THỰC SỰ có trong file (khử trùng theo (scopeKey, ảnh)): đếm Hub / CDN và tính hạn lượt trên đúng tập này.
+            var usedCdnPairs = new HashSet<(string ScopeKey, string Key)>();
+            var usedHubPairs = new HashSet<(string ScopeKey, string Key)>();
+            foreach (var (row, listing, template, scopeKey) in routedScoped)
             {
-                if (dropped.Count > 0 && itemKeys[listing.ItemId].Count(dropped.Contains) is var n && n > 0)
+                Func<string, ImageResolution> resolve = k =>
+                    string.Equals(k, sizeChart.Key, StringComparison.Ordinal) ? waited(req.ShopKey, k)
+                    : hubUrls.TryGetValue((scopeKey, k), out var hubUrl) ? ImageResolution.Ready(hubUrl)
+                    : skipMissing && hubMissing.Contains(k) ? ImageResolution.Failed("chưa có trên Hub (đang chọn Bỏ SP — không tải CDN)")
+                    : dropped.Contains((scopeKey, k)) ? ImageResolution.Failed($"chưa xong sau {minutes} phút chờ — bỏ")
+                    : waited(scopeKey, k);
+                if (dropped.Count > 0 && itemKeys[listing.ItemId].Count(k => dropped.Contains((scopeKey, k))) is var n && n > 0)
                     warnings.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, $"{n} ảnh chưa xong, đã bỏ"));
                 var editWarnings = new List<string>();
                 var editUse = default(ExportEditUse);
@@ -554,15 +665,17 @@ public sealed class MassUploadExporter
                     needsFix.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link, string.Join("; ", product.NeedsFixReasons)));
                 if (!groups.TryGetValue(template, out var list)) groups[template] = list = [];
                 list.Add(product);
+                exportedRows.Add((row.Sku, row.ItemId));
                 var inFile = product.Rows.SelectMany(x => x.Values).Select(c => c.Text).ToHashSet(StringComparer.Ordinal);
                 var itemCdn = itemKeys[listing.ItemId]
-                    .Where(k => cdnKeys.Contains(k) && resolve(k).Url is { } u && inFile.Contains(u)).ToList();
-                usedCdnKeys.UnionWith(itemCdn);
-                usedHubKeys.UnionWith(itemKeys[listing.ItemId].Where(k => hubUrls.TryGetValue(k, out var u) && inFile.Contains(u)));
+                    .Where(k => cdnPairs.Contains((scopeKey, k)) && resolve(k).Url is { } u && inFile.Contains(u)).ToList();
+                foreach (var k in itemCdn) usedCdnPairs.Add((scopeKey, k));
+                foreach (var k in itemKeys[listing.ItemId])
+                    if (hubUrls.TryGetValue((scopeKey, k), out var u) && inFile.Contains(u)) usedHubPairs.Add((scopeKey, k));
                 if (itemCdn.Count > 0)
                     cdnItems.Add(new ExportItemNote(row.ExcelRow, row.ItemId, row.Link,
-                        _hubLinks is null ? $"{itemCdn.Count} ảnh tải từ CDN"
-                        : itemCdn.Any(hubFailed.Contains) ? $"{itemCdn.Count} ảnh tải từ CDN (Hub lỗi / chưa có trên Hub)"
+                        !hasHubLinks ? $"{itemCdn.Count} ảnh tải từ CDN"
+                        : itemCdn.Any(k => hubFailed.Contains((scopeKey, k))) ? $"{itemCdn.Count} ảnh tải từ CDN (Hub lỗi / chưa có trên Hub)"
                         : $"{itemCdn.Count} ảnh tải từ CDN (chưa có trên Hub)"));
             }
             notices.AddRange(notices2);
@@ -571,13 +684,13 @@ public sealed class MassUploadExporter
             // đi kho tạm: có ảnh SP đường cũ thì gộp vào hạn lượt; lượt toàn link Hub thì hạn lượt = null, chỉ báo hạn bảng size.
             var sizeChartExpiresAt = await _store.GetEarliestExpiryAsync(req.ShopKey, [sizeChart.Key], CancellationToken.None)
                 .ConfigureAwait(false);
-            var productExpiresAt = usedCdnKeys.Count == 0 ? null
-                : await _store.GetEarliestExpiryAsync(req.ShopKey, usedCdnKeys, CancellationToken.None).ConfigureAwait(false);
+            var productExpiresAt = usedCdnPairs.Count == 0 ? null
+                : await _store.GetEarliestExpiryAsync(usedCdnPairs, CancellationToken.None).ConfigureAwait(false);
             DateTimeOffset? expiresAt = productExpiresAt is not { } pe ? null
                 : sizeChartExpiresAt is { } se && se < pe ? se : pe;
-            var usedCdn = usedCdnKeys.Count;
-            var usedHub = usedHubKeys.Count;
-            if (_hubLinks is not null && cdnItems.Count > 0)
+            var usedCdn = usedCdnPairs.Count;
+            var usedHub = usedHubPairs.Count;
+            if (hasHubLinks && cdnItems.Count > 0)
                 notices.Add($"{cdnItems.Count} SP có ảnh chưa có trên Hub → tải từ CDN (kho tạm, có hạn).");
 
             // 7. Ghi vào thư mục tạm, đủ hết mới chuyển ra
@@ -608,13 +721,10 @@ public sealed class MassUploadExporter
             // chốt done, huỷ…) lỗi → nhánh catch xoá file VÀ các dòng sổ của lượt.
             if (_shopeeExisting is not null)
             {
-                var skuOf = routed.ToDictionary(r => r.Listing.ItemId, r => r.Row);
-                var rowsInFile = groups.Values.SelectMany(g => g).Where(pr => skuOf.ContainsKey(pr.ItemId))
-                    .Select(pr => (skuOf[pr.ItemId].Sku, skuOf[pr.ItemId].ItemId)).ToList();
                 ledgerWritten = true;   // đặt TRƯỚC: ghi dở (giao dịch lỗi giữa chừng) cũng được dọn ở catch
                 try
                 {
-                    await _store.RecordExportedSkusAsync(req.ShopKey, shopeeShopId.ShopId, req.BatchId, rowsInFile, _clock(), CancellationToken.None)
+                    await _store.RecordExportedSkusAsync(req.ShopKey, shopeeShopId.ShopId, req.BatchId, exportedRows, _clock(), CancellationToken.None)
                         .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
@@ -705,10 +815,13 @@ public sealed class MassUploadExporter
         return notices;
     }
 
-    /// <summary>(GĐ10) shop_id Shopee dùng để chống trùng: shop đang gắn; chưa gắn thì ô D2 của file mẫu (kèm ghi chú). D2 khác shop đang gắn
-    /// → <see cref="TemplateShopeeShopMismatchException"/> (trừ khi user đã xác nhận).</summary>
+    /// <summary>(GĐ10) shop_id Shopee dùng để chống trùng: shop đang gắn; chưa gắn thì ô D2 của file mẫu (kèm ghi chú), TRỪ KHI
+    /// <see cref="MassUploadExportRequest.IgnoreTemplateShopId"/> = true (mẫu chung: TUYỆT ĐỐI không dùng D2 của mẫu làm shop_id).
+    /// D2 khác shop đang gắn → <see cref="TemplateShopeeShopMismatchException"/> (trừ khi user đã xác nhận hoặc mẫu chung).</summary>
     private static (long? ShopId, string? Note) EffectiveShopeeShopId(MassUploadExportRequest req, string? templateShopId)
     {
+        if (req.IgnoreTemplateShopId)
+            return req.ShopeeShopId is { } onlyLinked && onlyLinked > 0 ? (onlyLinked, null) : (null, null);
         long? d2 = long.TryParse(templateShopId, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
         if (req.ShopeeShopId is { } linked && linked > 0)
         {
@@ -753,7 +866,8 @@ public sealed class MassUploadExporter
         {
             try
             {
-                existing = await _shopeeExisting!(sid, rows.Select(r => r.Sku).Concat(rows.Select(r => Id(r.ItemId))).ToList(), ct)
+                existing = await _shopeeExisting!(sid, rows.Select(r => r.Sku).Concat(rows.Select(r => Id(r.ItemId)))
+                        .Distinct(StringComparer.OrdinalIgnoreCase).ToList(), ct)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException
@@ -777,8 +891,13 @@ public sealed class MassUploadExporter
         try
         {
             var shopKeys = (req.ShopKeysOfShopeeShop ?? []).Append(req.ShopKey).Distinct(StringComparer.Ordinal).ToList();
-            ledgerRows = await _store.FindExportedAsync(shopKeys, shopId, rows.Select(r => r.Sku), rows.Select(r => r.ItemId), ct)
-                .ConfigureAwait(false);
+            // Khi cho phép xuất nhiều dòng trùng link: tra sổ theo SKU (kèm SKU số kiểu cũ itemId.ToString()) chứ KHÔNG theo
+            // item_id_goc của SKU khác — tránh chặn nhầm dòng trùng link thứ 2/3 khi dòng đầu đã xuất ở lượt trước.
+            ledgerRows = req.AllowDuplicateLinks
+                ? await _store.FindExportedAsync(shopKeys, shopId,
+                    rows.Select(r => r.Sku).Concat(rows.Select(r => Id(r.ItemId))), [], ct).ConfigureAwait(false)
+                : await _store.FindExportedAsync(shopKeys, shopId, rows.Select(r => r.Sku), rows.Select(r => r.ItemId), ct)
+                    .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or IOException)
         {
@@ -821,9 +940,12 @@ public sealed class MassUploadExporter
                 }
                 continue;
             }
-            // Một SKU có thể nằm ở nhiều lượt: gom MỌI dòng sổ khớp (theo SKU hoặc itemId nguồn), mới nhất trước; ghi chú lấy dòng đầu.
+            // Một SKU có thể nằm ở nhiều lượt: gom MỌI dòng sổ khớp (AllowDuplicateLinks = theo SKU hoặc SKU số kiểu cũ; tắt = cả itemId nguồn), mới nhất trước.
+            var extraLedger = req.AllowDuplicateLinks
+                ? (ledgerBySku.TryGetValue(Key(Id(row.ItemId)), out var legacyMatches) ? legacyMatches : [])
+                : (ledgerById.TryGetValue(row.ItemId, out var idMatches) ? idMatches : []);
             var matches = (ledgerBySku.TryGetValue(Key(row.Sku), out var skuMatches) ? skuMatches : [])
-                .Concat(ledgerById.TryGetValue(row.ItemId, out var idMatches) ? idMatches : [])
+                .Concat(extraLedger)
                 .DistinctBy(m => (m.BatchId, Key(m.Sku))).OrderByDescending(m => m.ExportedAt).ThenBy(m => m.BatchId, StringComparer.Ordinal).ToList();
             if (matches.Count > 0)
             {
@@ -941,10 +1063,10 @@ public sealed class MassUploadExporter
         var shopId = shopeeShopId ?? rows.Select(r => r.ShopeeShopId).FirstOrDefault(x => x is not null);
         var keys = shopKeys.Append(batch?.ShopKey ?? "").Where(k => k.Length > 0).Distinct(StringComparer.Ordinal).ToList();
 
-        // Còn nằm ở lượt khác?
-        var others = await _store.FindExportedAsync(keys, shopId, rows.Select(r => r.Sku), rows.Select(r => r.ItemId), ct).ConfigureAwait(false);
+        // Còn nằm ở lượt khác? (so theo SKU + SKU số kiểu cũ; không so chéo item_id_goc giữa các SKU khác nhau)
+        var others = await _store.FindExportedAsync(keys, shopId,
+            rows.Select(r => r.Sku).Concat(rows.Select(r => r.ItemId.ToString(CultureInfo.InvariantCulture))), [], ct).ConfigureAwait(false);
         var otherSkus = others.Where(o => o.BatchId != batchId).Select(o => Key(o.Sku)).ToHashSet(StringComparer.Ordinal);
-        var otherIds = others.Where(o => o.BatchId != batchId).Select(o => o.ItemId).ToHashSet();
 
         // Hub đã thấy?
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -969,8 +1091,8 @@ public sealed class MassUploadExporter
                 hubError = ex is OperationCanceledException ? "quá thời gian chờ" : ex.Message;
             }
         }
-        var inOthers = rows.Count(r => otherSkus.Contains(Key(r.Sku)) || otherIds.Contains(r.ItemId));
-        var unblocked = rows.Count(r => !seen.Contains(Key(r.Sku)) && !otherSkus.Contains(Key(r.Sku)) && !otherIds.Contains(r.ItemId));
+        var inOthers = rows.Count(r => otherSkus.Contains(Key(r.Sku)) || otherSkus.Contains(r.ItemId.ToString(CultureInfo.InvariantCulture)));
+        var unblocked = rows.Count(r => !seen.Contains(Key(r.Sku)) && !otherSkus.Contains(Key(r.Sku)) && !otherSkus.Contains(r.ItemId.ToString(CultureInfo.InvariantCulture)));
         var notSynced = shopId is null || (hubError is null && (!synced || created is { } c && (lastSync is not { } l || l < c)));
         return new UnblockPreview(rows.Count, seen.Count, inOthers, unblocked, lastSync, notSynced, hubError, shopId, created);
     }
@@ -981,14 +1103,28 @@ public sealed class MassUploadExporter
     {
         ArgumentNullException.ThrowIfNull(req);
         if (_shopeeExisting is null) return new ShopeeExistingPreview(0, 0, null);
-        var (templates, _) = ExportTemplates.Load(req.TemplatePaths);
-        var templateShopId = templates.Select(t => t.Schema.ShopId).FirstOrDefault(id => id.Length > 0);
+        string? templateShopId = null;
+        if (!req.IgnoreTemplateShopId)
+        {
+            var (templates, _) = ExportTemplates.Load(req.TemplatePaths);
+            templateShopId = templates.Select(t => t.Schema.ShopId).FirstOrDefault(id => id.Length > 0);
+        }
         var shop = EffectiveShopeeShopId(req with { AllowTemplateShopeeShopMismatch = true }, templateShopId);
         ExportSource source;
-        try { source = await _readSource(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+        if (req.PreloadedSource is { } preloaded) source = preloaded;
+        else
         {
-            throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
+            try
+            {
+                source = _readSource is not null
+                    ? await _readSource(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct).ConfigureAwait(false)
+                    : await ExportSourceReader.ReadAsync(req.WorkbookPath, req.Sheet, req.FromRow, req.ToRow, ct,
+                        allowDuplicateLinks: req.AllowDuplicateLinks).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                throw new MassUploadExportException($"Không đọc được nguồn: {ex.Message}", ex);
+            }
         }
         var (hits, hubError, _, _) = await FindExistingAsync(req, shop.ShopId, source.Items, throwOnHubError: false, ct).ConfigureAwait(false);
         return new ShopeeExistingPreview(hits.Count, source.Items.Count, hubError);
@@ -1014,6 +1150,31 @@ public sealed class MassUploadExporter
         }
     }
 
+    private async Task<(HubImageLinks? Result, string? Error)> HubLinksSingleFromBatchWithRetryAsync(string shopKey, IReadOnlyList<string> lot,
+        CancellationToken ct)
+    {
+        var (res, err) = await HubLinksBatchWithRetryAsync([(shopKey, lot)], ct).ConfigureAwait(false);
+        return res is not null && res.TryGetValue(shopKey, out var got) ? (got, null) : (null, err ?? "không có nhóm trả về");
+    }
+
+    private async Task<(IReadOnlyDictionary<string, HubImageLinks>? Result, string? Error)> HubLinksBatchWithRetryAsync(
+        IReadOnlyList<(string ShopKey, IReadOnlyList<string> Ids)> batch, CancellationToken ct)
+    {
+        string? error = null;
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return (await _hubLinksBatch!(batch, ct).ConfigureAwait(false), null); }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException
+                                           or ArgumentException
+                                       || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+                error = ex is OperationCanceledException ? "quá thời gian chờ" : ex.Message;
+            }
+            if (attempt >= _opt.HubLinksRetryDelays.Count) return (null, error);
+            await Task.Delay(_opt.HubLinksRetryDelays[attempt], ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Ảnh đưa vào bước đệm cho một SP: ảnh lựa chọn nhóm 1 + tối đa N ảnh SP đầu.</summary>
     private List<string> ImageKeys(ShopeeListing listing)
     {
@@ -1028,9 +1189,11 @@ public sealed class MassUploadExporter
     /// <see cref="MassUploadExportOptions.ImageMinRemaining"/> (kể cả bảng size). Không thêm ảnh nào xong trong
     /// <see cref="MassUploadExportOptions.ImageWaitIdleLimit"/> → thôi chờ (<c>TimedOut</c> = true). Worker dừng vì cấu hình hỏng, hay Hub
     /// hết chỗ (507 / media-quota-exceeded / disk-low) → <see cref="MassUploadExportException"/>.</summary>
-    private async Task<(Func<string, ImageResolution> Resolve, bool TimedOut)> WaitImagesAsync(string shopKey,
-        IReadOnlyCollection<string> needed, Action<ExportStep, int, int, string> report, CancellationToken ct)
+    private async Task<(Func<string, string, ImageResolution> Resolve, bool TimedOut)> WaitImagesAsync(
+        IReadOnlyCollection<(string ScopeKey, string Key)> needed, Action<ExportStep, int, int, string> report, CancellationToken ct)
     {
+        var byScope = needed.GroupBy(p => p.ScopeKey, StringComparer.Ordinal)
+            .Select(g => (ScopeKey: g.Key, Keys: g.Select(x => x.Key).Distinct(StringComparer.Ordinal).ToList())).ToList();
         var first = true;
         var lastDone = -1;
         var idle = System.Diagnostics.Stopwatch.StartNew();
@@ -1040,12 +1203,16 @@ public sealed class MassUploadExporter
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var resolve = await _store.GetResolverAsync(shopKey, needed, first ? _opt.ImageMinRemaining : TimeSpan.Zero, ct)
-                .ConfigureAwait(false);
+            var minRem = first ? _opt.ImageMinRemaining : TimeSpan.Zero;
+            var resolvers = new Dictionary<string, Func<string, ImageResolution>>(byScope.Count, StringComparer.Ordinal);
+            foreach (var (scope, keys) in byScope)
+                resolvers[scope] = await _store.GetResolverAsync(scope, keys, minRem, ct).ConfigureAwait(false);
             first = false;
+            Func<string, string, ImageResolution> resolve = (scope, k) =>
+                resolvers.TryGetValue(scope, out var fn) ? fn(k) : ImageResolution.Pending;
             int ready = 0, failed = 0;
-            foreach (var k in needed)
-                switch (resolve(k).State)
+            foreach (var (scope, k) in needed)
+                switch (resolve(scope, k).State)
                 {
                     case ImageReadiness.Ready: ready++; break;
                     case ImageReadiness.Failed: failed++; break;

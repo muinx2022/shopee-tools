@@ -31,9 +31,9 @@ function lapTrang(kichBan, { ne = (cmd) => false } = {}) {
   chrome.scripting.executeScript = async ({ target, func, args, world }) => {
     assert.equal(func, sa.pageGuiLenhSellerApp, "chỉ tiêm đúng MỘT hàm cố định");
     assert.equal(world, "ISOLATED");
-    const [khoa, cmd, hanMs, shopId] = args;
+    const [khoa, cmd, hanMs, shopId, itemIds] = args;
     assert.ok(Number.isFinite(hanMs));
-    log.push({ tabId: target.tabId, khoa, cmd, shopId });
+    log.push({ tabId: target.tabId, khoa, cmd, shopId, itemIds });
     lan[cmd] = (lan[cmd] || 0) + 1;
     if (ne(cmd, lan[cmd])) throw new Error("Frame with ID 0 was removed.");
     const r = await kichBan(cmd, khoa, lan[cmd]);
@@ -54,7 +54,7 @@ test("nguồn flow-seller-app.js: không gửi action error, không debugger / m
   assert.equal((code.match(/chrome\.scripting\.executeScript/g) || []).length, 1);
   const m = JSON.parse(fs.readFileSync(path.join(GOC, "manifest.json"), "utf8"));
   assert.deepEqual([...m.host_permissions].sort(), ["https://accounts.shopee.vn/*", "https://banhang.shopee.vn/*", "https://subaccount.shopee.com/*"]);
-  assert.equal(m.content_scripts.length, 1);
+  assert.equal(m.content_scripts.length, 2);
   assert.equal("externally_connectable" in m, false);
   const bg = fs.readFileSync(path.join(GOC, "background.js"), "utf8");
   assert.match(bg, /case "sellerApp":\s*await doSellerApp\(cmd\)/);
@@ -104,11 +104,14 @@ test("video: videoStart → hỏi videoStatus (qua các đợt) → kết quả 
     if (cmd === "videoStart") return { ok: true, started: true };
     if (lan === 1) return { ok: true, running: true, done: false, phase: "preparing", text: null };
     if (lan === 2) return { ok: true, running: true, done: false, phase: "working", batch: 2, text: "SP 5/100" };
-    return { ok: true, running: false, done: true, success: true, attached: 190, failed: 3, skipped: 12, unverified: 1, report: "Đã gắn 190 SP\nchi tiết" };
+    return { ok: true, running: false, done: true, success: true, attached: 190, failed: 3, skipped: 12, unverified: 1, report: "Đã gắn 190 SP\nchi tiết", attachedItems: [{ kind: "live", productId: "9" }], failedItems: [{ kind: "live", productId: "8", reason: "lỗi" }], skippedItems: [] };
   });
   await sa.doSellerApp({ token: "t3", viec: "video", khoa: KHOA, shopId: "777" });
   assert.equal(ketQua().length, 1);
-  assert.deepEqual(ketQua()[0].data, { ok: true, viec: "video", tomTat: "Gắn video xong: gắn 190, lỗi 3, bỏ qua 12, chưa xác minh 1. Đã gắn 190 SP" });
+  assert.equal(ketQua()[0].data.ok, true);
+  assert.match(ketQua()[0].data.tomTat, /gắn 190, lỗi 3, bỏ qua 12/);
+  assert.deepEqual(ketQua()[0].data.attachedItems, [{ kind: "live", productId: "9" }]);
+  assert.deepEqual(ketQua()[0].data.failedItems, [{ kind: "live", productId: "8", reason: "lỗi" }]);
   assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang lập kế hoạch gắn video…", "Đang gắn video (đợt 2): SP 5/100"]);
 });
 
@@ -293,6 +296,10 @@ test("phanLoaiLoi + chuTienDo + tomTatVideo: bảng ca khớp bản của Produc
     vm.runInContext(src, c);
     for (const [t, l] of bang) assert.equal(vm.runInContext("globalThis", c).__shopeeSellerAppDrive.classifyError(t), l, t);
   }
+  assert.equal(sa.chuTienDo("deleteDrafts", { phase: "preparing" }), "Đang chuẩn bị xoá bản nháp…");
+  assert.equal(sa.chuTienDo("deleteDrafts", { phase: "navigating" }), "Đang chuyển sang trang Bản nháp…");
+  assert.equal(sa.chuTienDo("deleteDrafts", { phase: "navigating", text: "đang sang trang" }), "đang sang trang");
+  assert.equal(sa.chuTienDo("deleteDrafts", { phase: "deleting", text: "Đang xoá lô 2/5" }), "Đang xoá bản nháp: Đang xoá lô 2/5");
   assert.equal(sa.chuTienDo("sync", { text: "đang đọc" }), "đang đọc");
   assert.equal(sa.chuTienDo("video", { phase: "working", batch: 1, text: "SP 1/2" }), "Đang gắn video: SP 1/2");
   assert.match(sa.tomTatVideo({ nothing: true, report: "không có" }), /không có/);
@@ -435,7 +442,7 @@ test("deleteDrafts: ping → deleteDraftsStart → hỏi deleteDraftsStatus tớ
   await sa.doSellerApp({ token: "d1", viec: "deleteDrafts", khoa: KHOA, shopId: "777" });
   assert.deepEqual(log.map((x) => x.cmd), ["ping", "deleteDraftsStart", "deleteDraftsStatus", "deleteDraftsStatus", "deleteDraftsStatus"]);
   assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteDrafts", tomTat: "✓ Đã xoá 100/100 bản nháp của Shop A" }]);
-  assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang đọc bản nháp để lập kế hoạch xoá…", "Đang xoá bản nháp: Đang xoá lô 2/5"]);
+  assert.deepEqual(tienDo().map((g) => g.data.text), ["Đang chuẩn bị xoá bản nháp…", "Đang xoá bản nháp: Đang xoá lô 2/5"]);
   assert.ok(!log.some((x) => x.cmd === "deleteDraftsStop"));
 });
 
@@ -641,6 +648,44 @@ test("deleteLive + Dừng: gửi deleteLiveStop rồi CHỜ trang báo lượt x
   assert.equal(ketQua().length, 0);
 });
 
+test("publishDrafts: sellerAppStop cắt vòng hỏi vẫn gửi ĐÚNG MỘT gói «đã dừng theo yêu cầu», không chờ như deleteLive", async () => {
+  datLai();
+  const { log } = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "publishStart") return { ok: true, started: true };
+    if (cmd === "publishStop") return { ok: true, text: "Đã nhận lệnh dừng" };
+    return { ok: true, running: true, done: false, phase: "publishing", text: "Đang bấm Hiển thị vòng 2…" };
+  });
+  const chay = sa.doSellerApp({ token: "pub-dung", viec: "publishDrafts", khoa: KHOA });
+  await cho(80);
+  const truoc = Date.now();
+  await sa.doSellerAppStop({ token: "pub-dung" });
+  assert.ok(Date.now() - truoc < 500, "không chờ 60 giây như deleteLive");
+  await chay;
+  const kq = ketQua();
+  assert.equal(kq.length, 1);
+  assert.equal(kq[0].token, "pub-dung");
+  assert.deepEqual(kq[0].data, { ok: false, viec: "publishDrafts", tomTat: "đã dừng theo yêu cầu", loai: "other" });
+  assert.equal(log.filter((x) => x.cmd === "publishStop").length, 1);
+  const soHoi = log.filter((x) => x.cmd === "publishStatus").length;
+  await cho(60);
+  assert.equal(log.filter((x) => x.cmd === "publishStatus").length, soHoi, "đã dừng hỏi");
+
+  // Lượt đã chốt kết quả: Dừng không gửi thêm gói.
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "publishStart") return { ok: true, started: true };
+    if (cmd === "publishStop") return { ok: true };
+    return { ok: true, running: false, done: true, success: true, text: "✓ Xong: đã hết bản nháp." };
+  });
+  await sa.doSellerApp({ token: "pub-xong", viec: "publishDrafts", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, true);
+  await sa.doSellerAppStop({ token: "pub-xong" });
+  assert.equal(ketQua().length, 1);
+});
+
 test("deleteLive: Product Man báo xong KÈM SP bị Shopee khoá ⇒ MỘT gói ok:true + canhBao 'sp-bi-khoa' + tomTat = ghi chú; không khoá ⇒ không có canhBao", async () => {
   datLai();
   const ghiChu = "đã xoá 1/2 — 1 SP không xoá được: SP đang trong chương trình khuyến mãi (id 56020012051)";
@@ -651,4 +696,162 @@ test("deleteLive: Product Man báo xong KÈM SP bị Shopee khoá ⇒ MỘT gói
   });
   await sa.doSellerApp({ token: "kh1", viec: "deleteLive", khoa: KHOA, shopId: "777" });
   assert.deepEqual(ketQua().map((g) => g.data), [{ ok: true, viec: "deleteLive", tomTat: ghiChu, canhBao: "sp-bi-khoa" }]);
+});
+
+test("sellerApp việc video chuyển itemIds xuống tin trang; không có itemIds thì videoStart như cũ", async () => {
+  datLai();
+  const { log } = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, attached: 1, failed: 0, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "vid-ids", viec: "video", khoa: KHOA, shopId: "777", itemIds: ["live:11", "draft:22"] });
+  const start = log.find((x) => x.cmd === "videoStart");
+  assert.deepEqual(start.itemIds, ["live:11", "draft:22"]);
+
+  datLai();
+  const { log: log2 } = lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, attached: 1, failed: 0, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "vid-cu", viec: "video", khoa: KHOA, shopId: "777" });
+  const start2 = log2.find((x) => x.cmd === "videoStart");
+  assert.equal(start2.itemIds, undefined);
+});
+
+test("sellerApp việc videoList: ping rồi videoList, gói kết quả mang items", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, items: [{ kind: "live", productId: "5" }], remaining: 0 };
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl1", viec: "videoList", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, true);
+  assert.equal(ketQua()[0].data.viec, "videoList");
+  assert.deepEqual(ketQua()[0].data.items, [{ kind: "live", productId: "5" }]);
+});
+
+test("sellerApp việc videoList: start rồi hỏi status, chuyển nhịp i/n về app", async () => {
+  datLai();
+  const { log } = lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, started: true };
+    if (cmd === "videoListStatus") {
+      if (lan === 1) return { ok: true, running: true, done: false, text: "Đang kiểm SP đã có video chưa: 1/9…" };
+      if (lan === 2) return { ok: true, running: true, done: false, text: "Đang kiểm SP đã có video chưa: 4/9…" };
+      return { ok: true, running: false, done: true, success: true, items: [{ kind: "live", productId: "5" }], remaining: 0 };
+    }
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl2", viec: "videoList", khoa: KHOA });
+  assert.ok(log.some((x) => x.cmd === "videoListStatus"));
+  const nhip = tienDo().map((g) => g.data.text);
+  assert.ok(nhip.some((t) => String(t).includes("Đang kiểm SP đã có video chưa: 1/9")));
+  assert.ok(nhip.some((t) => String(t).includes("Đang kiểm SP đã có video chưa: 4/9")));
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, true);
+  assert.deepEqual(ketQua()[0].data.items, [{ kind: "live", productId: "5" }]);
+});
+
+test("videoListMs không cắt đếm ở 15 phút", () => {
+  assert.ok(sa.HAN_SELLER_APP.videoListMs > 900_000, String(sa.HAN_SELLER_APP.videoListMs));
+});
+
+test("sellerApp videoList: soLoiDoc > 0 ⇒ ok false, không coi là đếm xong", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, started: true };
+    if (cmd === "videoListStatus") return { ok: true, running: false, done: true, success: true, items: [{ kind: "live", productId: "5" }], soLoiDoc: 2, remaining: 0 };
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl-loi-doc", viec: "videoList", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.equal(ketQua()[0].data.soLoiDoc, 2);
+});
+
+test("sellerApp videoList: success mà thiếu items ⇒ ok false", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, started: true };
+    if (cmd === "videoListStatus") return { ok: true, running: false, done: true, success: true, remaining: 0 };
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl-thieu-items", viec: "videoList", khoa: KHOA });
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.match(String(ketQua()[0].data.tomTat), /không trả danh sách/);
+});
+
+test("sellerApp videoList: Product Man không trả lời ⇒ no-app", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return null;
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl-no-app", viec: "videoList", khoa: KHOA });
+  assert.equal(ketQua().length, 1);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.equal(ketQua()[0].data.loai, "no-app");
+});
+
+test("sellerApp videoList: nhịp chỉ gửi khi i/n đổi, không heartbeat lúc đứng yên", async () => {
+  datLai();
+  lapTrang((cmd, khoa, lan) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, started: true };
+    if (cmd === "videoListStatus") {
+      if (lan <= 8) return { ok: true, running: true, done: false, text: "Đang kiểm SP đã có video chưa: 1/9…" };
+      return { ok: true, running: false, done: true, success: true, items: [{ kind: "live", productId: "5" }], remaining: 0 };
+    }
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl-nhip", viec: "videoList", khoa: KHOA });
+  const nhip = tienDo().map((g) => g.data.text).filter((t) => String(t).includes("1/9"));
+  assert.equal(nhip.length, 1, "cùng i/n không gửi lại: " + JSON.stringify(tienDo().map((g) => g.data.text)));
+  assert.equal(ketQua()[0].data.ok, true);
+});
+
+test("sellerApp video có itemIds: failed > 0 ⇒ ok false; không itemIds giữ ok true", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, attached: 1, failed: 1, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "vid-n1", viec: "video", khoa: KHOA, shopId: "777" });
+  assert.equal(ketQua()[0].data.ok, true);
+
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return { ok: true, running: false, done: true, success: true, attached: 1, failed: 1, skipped: 0 };
+  });
+  await sa.doSellerApp({ token: "vid-ids-fail", viec: "video", khoa: KHOA, shopId: "777", itemIds: ["live:11"] });
+  assert.equal(ketQua()[0].data.ok, false);
+});
+
+test("sellerApp video nothing: chuyển skippedItems / unverifiedItems về app", async () => {
+  datLai();
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true };
+    if (cmd === "videoStart") return { ok: true, started: true };
+    return {
+      ok: true, running: false, done: true, success: true, nothing: true,
+      report: "Không còn SP nào cần gắn video",
+      attachedItems: [], failedItems: [],
+      skippedItems: [{ kind: "live", productId: "3", reason: "đã có video" }],
+      unverifiedItems: [{ kind: "draft", productId: "4", reason: "chưa xác minh" }],
+    };
+  });
+  await sa.doSellerApp({ token: "vid-nothing-ds", viec: "video", khoa: KHOA });
+  assert.equal(ketQua()[0].data.ok, true);
+  assert.deepEqual(ketQua()[0].data.skippedItems, [{ kind: "live", productId: "3", reason: "đã có video" }]);
+  assert.deepEqual(ketQua()[0].data.unverifiedItems, [{ kind: "draft", productId: "4", reason: "chưa xác minh" }]);
 });

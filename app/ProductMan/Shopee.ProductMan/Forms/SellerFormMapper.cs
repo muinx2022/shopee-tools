@@ -21,7 +21,7 @@ public static class SellerFormMapper
     {
         var shared = settings.SharedProxy ?? new KiotProxySettings();
         var p = settings.Pacing ?? new SellerPacing();
-        return new SettingsForm
+        var form = new SettingsForm
         {
             KiotKey = shared.KiotKey ?? "",
             Region = NormalizeRegion(shared.Region),
@@ -30,6 +30,11 @@ public static class SellerFormMapper
             SizeChartImagePath = settings.SizeChartImagePath ?? "",
             ExportDirectory = settings.ExportDirectory ?? "",
             SkipMissingHubImages = settings.SkipMissingHubImages == true,
+            SharedWorkbookPath = settings.SharedWorkbookPath ?? "",
+            SharedSheetMode = settings.SharedSheetMode ?? SharedSheetMode.MatchByShopName,
+            SharedSheet = settings.SharedSheet ?? "",
+            SharedFromRow = settings.SharedFromRow is > 0 ? Num(settings.SharedFromRow.Value) : "",
+            SharedToRow = settings.SharedToRow is > 0 ? Num(settings.SharedToRow.Value) : "",
             PauseFilesMin = Num(p.PauseBetweenFilesMinMinutes),
             PauseFilesMax = Num(p.PauseBetweenFilesMaxMinutes),
             PauseShopsMin = Num(p.PauseBetweenShopsMinMinutes),
@@ -37,6 +42,8 @@ public static class SellerFormMapper
             ActiveFromHour = Num(p.ActiveFromHour),
             ActiveToHour = Num(p.ActiveToHour),
         };
+        foreach (var t in settings.SharedTemplatePaths ?? []) form.SharedTemplatePaths.Add(t);
+        return form;
     }
 
     public static AccountForm ToForm(SellerAccount a)
@@ -48,6 +55,7 @@ public static class SellerFormMapper
         {
             Label = a.Label ?? "",
             Enabled = a.Enabled,
+            IsBulkSelected = false,
             ProfileDir = a.ProfileDir ?? "",
             Proxy = ov is null ? ProxyChoice.Shared : ov.Kind == SellerProxyKind.Kiot ? ProxyChoice.KiotOwn : ProxyChoice.Static,
             StockPerVariation = Num(d.StockPerVariation),
@@ -63,6 +71,8 @@ public static class SellerFormMapper
             FromRow = Num(src.FromRow),
             ToRow = Num(src.ToRow),
             ThemTay = a.ThemTay == true,
+            PmAccountId = a.PmAccountId,
+            PmShopLogin = a.PmShopLogin ?? "",
             ShopeeLogin = a.ShopeeLogin ?? "",
             ShopeePassword = a.ShopeePassword ?? "",
             VerifyEmail = a.VerifyEmail ?? "",
@@ -99,6 +109,15 @@ public static class SellerFormMapper
         s.SizeChartImagePath = NullIfBlank(f.SizeChartImagePath);
         s.ExportDirectory = NullIfBlank(f.ExportDirectory);
         s.SkipMissingHubImages = f.SkipMissingHubImages ? true : null;
+        s.SharedWorkbookPath = NullIfBlank(f.SharedWorkbookPath);
+        s.SharedSheetMode = f.SharedSheetMode == SharedSheetMode.MatchByShopName ? null : f.SharedSheetMode;
+        s.SharedSheet = NullIfBlank(f.SharedSheet);
+        var sharedFrom = Int(f.SharedFromRow, "Nguồn dùng chung: từ dòng", errors, blankAs: 0);
+        var sharedTo = Int(f.SharedToRow, "Nguồn dùng chung: đến dòng", errors, blankAs: 0);
+        s.SharedFromRow = sharedFrom > 0 ? sharedFrom : null;
+        s.SharedToRow = sharedTo > 0 ? sharedTo : null;
+        var sharedTemplates = f.SharedTemplatePaths.Select(NullIfBlank).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        s.SharedTemplatePaths = sharedTemplates.Count == 0 ? null : sharedTemplates;
         s.Pacing ??= new SellerPacing();
         s.Pacing.PauseBetweenFilesMinMinutes = Int(f.PauseFilesMin, pre + "nghỉ giữa 2 file (từ)", errors);
         s.Pacing.PauseBetweenFilesMaxMinutes = Int(f.PauseFilesMax, pre + "nghỉ giữa 2 file (đến)", errors);
@@ -124,6 +143,8 @@ public static class SellerFormMapper
         a.ProfileDir = NullIfBlank(f.ProfileDir);
         a.ShopeeShopId = ShopId(f.ShopeeShopId, pre + "shop Shopee (shop_id)", errors);
         a.ThemTay = f.ThemTay ? true : null;
+        a.PmAccountId = f.PmAccountId is > 0 ? f.PmAccountId : null;
+        a.PmShopLogin = NullIfBlank(f.PmShopLogin);
 
         if (f.Proxy == ProxyChoice.Shared)
         {

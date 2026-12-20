@@ -15,20 +15,31 @@ namespace Shopee.Upload;
 public sealed class ShopListRow : ObservableObject
 {
     public const string GroupAppName = "Shop trong danh sách";
+    public const string GroupUnassignedName = "Chưa gán tài khoản";
     public const string GroupHubOnlyName = "Đã đồng bộ, chưa thêm vào danh sách";
 
-    internal ShopListRow(AccountForm? account, HubShopRow? hub)
+    private bool _hasPmAccounts;
+
+    internal ShopListRow(AccountForm? account, HubShopRow? hub, bool hasPmAccounts = false)
     {
         Account = account;
         Hub = hub;
+        _hasPmAccounts = hasPmAccounts;
         if (account is not null)
         {
             account.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName is nameof(AccountForm.Label) or nameof(AccountForm.DisplayName) or nameof(AccountForm.Enabled) or nameof(AccountForm.ShopeeShopId) or nameof(AccountForm.GoiYXoa))
+                if (e.PropertyName is nameof(AccountForm.Label) or nameof(AccountForm.DisplayName) or nameof(AccountForm.Enabled) or nameof(AccountForm.ShopeeShopId) or nameof(AccountForm.GoiYXoa) or nameof(AccountForm.PmAccountId) or nameof(AccountForm.PmAccountName))
                     OnPropertyChanged(string.Empty);
             };
         }
+    }
+
+    internal void SetHasPmAccounts(bool value)
+    {
+        if (_hasPmAccounts == value) return;
+        _hasPmAccounts = value;
+        OnPropertyChanged(nameof(GroupName));
     }
 
     /// <summary>Shop trong danh sách của app; null = dòng nhóm 2 (chỉ có trên Hub).</summary>
@@ -51,14 +62,23 @@ public sealed class ShopListRow : ObservableObject
     /// <summary>shop_id của dòng: nhóm 1 theo ô shop_id (null = chưa gắn / ô sai), nhóm 2 theo shop Hub.</summary>
     public long? ShopId => Account is not null ? MainViewModel.LinkedShopId(Account) : Hub?.ShopId;
 
-    public string GroupName => IsApp ? GroupAppName : GroupHubOnlyName;
+    public string GroupName => !IsApp ? GroupHubOnlyName
+        : Account!.PmAccountId is not null && !string.IsNullOrWhiteSpace(Account.PmAccountName) ? $"Tài khoản: {Account.PmAccountName.Trim()}"
+        : _hasPmAccounts ? GroupUnassignedName : GroupAppName;
 
     public string Title => Account?.DisplayName ?? Hub?.Name ?? "(không tên)";
 
+    /// <summary>Tên shop trên Shopee (từ Hub) khi khác tên đăng nhập/nhãn — giúp nhận ra ngay vd <c>h17qtbuuhc</c> là <c>Baby.Sneakers</c>.</summary>
+    public string HubAliasText =>
+        Account is not null && Hub is not null && !string.Equals(Title.Trim(), Hub.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? $"({Hub.Name.Trim()})"
+            : "";
+
     public string ShopIdText => ShopId?.ToString(CultureInfo.InvariantCulture) ?? "";
 
-    /// <summary>Dòng trạng thái đồng bộ: "chưa gắn shop Shopee" / "chưa đồng bộ" / "Đồng bộ dd/MM HH:mm".</summary>
-    public string SyncText => Account is not null && ShopId is null ? "chưa gắn shop Shopee"
+    /// <summary>Dòng trạng thái đồng bộ: shop thuộc tài khoản PM chưa có shop_id → "chưa đồng bộ SP"; shop chưa gán acc &amp; chưa có shop_id → "chưa gắn shop Shopee"; còn lại theo Hub.</summary>
+    public string SyncText => Account is not null && ShopId is null
+        ? (Account.PmAccountId is > 0 ? "chưa đồng bộ SP" : "chưa gắn shop Shopee")
         : Hub is null ? "chưa đồng bộ"
         : Hub.LastSyncText;
 
@@ -127,26 +147,47 @@ public sealed partial class MainViewModel
     private void RebuildSyncRows()
     {
         if (_rowsBatch > 0) return;
+        var hasPm = HasPmAccounts;
+        var filter = SelectedSyncAccountFilter;
+        var q = SyncShopSearchText.Trim();
+        var showAllAccounts = filter is null || (filter.AccountId is null && !filter.UnassignedOnly);
         var desired = new List<ShopListRow>();
         var linked = new HashSet<long>();
+
+        // Tập hợp mọi shop_id đã gắn trên TOÀN BỘ Accounts (kể cả shop đang bị ẩn bởi bộ lọc tài khoản) để không bị đẩy sang nhóm "chưa thêm".
         foreach (var a in Accounts)
         {
-            if (!_appRows.TryGetValue(a, out var row)) _appRows[a] = row = new ShopListRow(a, null);
+            if (LinkedShopId(a) is { } v) linked.Add(v);
+        }
+
+        var visibleAccounts = OrderAccountsForDisplay(
+            Accounts.Where(a => (filter is null || filter.Matches(a)) && MatchesAccountSearch(a, q)));
+
+        foreach (var a in visibleAccounts)
+        {
+            if (a.HasPmAccountsInApp != hasPm) a.HasPmAccountsInApp = hasPm;
+            if (!_appRows.TryGetValue(a, out var row)) _appRows[a] = row = new ShopListRow(a, null, hasPm);
+            else row.SetHasPmAccounts(hasPm);
             var id = LinkedShopId(a);
-            if (id is { } v) linked.Add(v);
             row.SetHub(id is { } want ? HubShops.FirstOrDefault(h => h.ShopId == want) : null);
             desired.Add(row);
         }
         foreach (var gone in _appRows.Keys.Where(k => !Accounts.Contains(k)).ToList()) _appRows.Remove(gone);
 
         var hubRows = new Dictionary<long, ShopListRow>();
-        foreach (var h in HubShops)
+        if (showAllAccounts)
         {
-            if (linked.Contains(h.ShopId) || hubRows.ContainsKey(h.ShopId)) continue;
-            if (_hubRows.TryGetValue(h.ShopId, out var row)) row.SetHub(h);
-            else row = new ShopListRow(null, h);
-            hubRows[h.ShopId] = row;
-            desired.Add(row);
+            foreach (var h in HubShops)
+            {
+                if (linked.Contains(h.ShopId) || hubRows.ContainsKey(h.ShopId)) continue;
+                if (q.Length > 0 && !h.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                    && !h.ShopId.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (_hubRows.TryGetValue(h.ShopId, out var row)) row.SetHub(h);
+                else row = new ShopListRow(null, h, hasPm);
+                hubRows[h.ShopId] = row;
+                desired.Add(row);
+            }
         }
         _hubRows = hubRows;
 
@@ -213,6 +254,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(IsAppRowSelected));
         OnPropertyChanged(nameof(IsHubOnlyRowSelected));
         OnPropertyChanged(nameof(SyncDetailTitle));
+        SyncPickedShopPmAccount();
         NotifyRowActions();
         if (_applyingRows) return;
         _applyingRows = true;
@@ -266,9 +308,35 @@ public sealed partial class MainViewModel
     /// <summary>Sửa shop_id của MỘT shop trong danh sách (user gõ, chọn trong ô, tự gắn theo tên, nhập…): dựng lại danh sách + áp shop Hub mới NGAY.</summary>
     private void OnAccountPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(AccountForm.Label) or nameof(AccountForm.ShopeeLogin) or nameof(AccountForm.PmShopLogin))
+        {
+            if (sender is AccountForm changed) OnAccountIdentityChangedForBulkMatch(changed);
+            else RefreshBulkSelectionSummary();
+            if (ReferenceEquals(sender, Selected) || ReferenceEquals(sender, SelectedSyncRow?.Account))
+            {
+                OpenShopCommand.NotifyCanExecuteChanged();
+                OpenExportShopCommand.NotifyCanExecuteChanged();
+            }
+        }
+        else if (e.PropertyName is nameof(AccountForm.IsBulkSelected) or nameof(AccountForm.Enabled) or nameof(AccountForm.WorkbookPath))
+        {
+            RefreshBulkSelectionSummary();
+        }
+        else if (e.PropertyName == nameof(AccountForm.Sheet) && sender is AccountForm edited)
+        {
+            OnAccountSheetManuallyEdited(edited);
+        }
+        if (e.PropertyName is nameof(AccountForm.PmAccountId) or nameof(AccountForm.PmAccountName) && _rowsBatch == 0)
+        {
+            RebuildSyncRows();
+            RebuildExportAccounts();
+            SyncPickedShopPmAccount();
+        }
         if (e.PropertyName != nameof(AccountForm.ShopeeShopId) || _rowsBatch > 0) return;
         UpdateLinkedText();
         RebuildSyncRows();
+        if (sender is AccountForm linkedChanged) OnAccountIdentityChangedForBulkMatch(linkedChanged);
+        else RefreshBulkSelectionSummary();
     }
 
     private void BeginRowsBatch() => _rowsBatch++;
@@ -278,6 +346,8 @@ public sealed partial class MainViewModel
         if (--_rowsBatch > 0) return;
         UpdateLinkedText();
         RebuildSyncRows();
+        RebuildExportAccounts();
+        RefreshBulkSelectionSummary();
     }
 
     /// <summary>Lưới SP trống kèm câu hướng dẫn khi dòng đang chọn chưa có shop Hub.</summary>
@@ -286,6 +356,7 @@ public sealed partial class MainViewModel
         ShopeeProductsStatus = SelectedSyncRow switch
         {
             null => HubShops.Count == 0 ? "Chưa có shop nào đồng bộ trên Hub." : "Chọn một shop ở danh sách bên trái.",
+            { IsApp: true, ShopId: null, Account.PmAccountId: > 0 } => "Shop này chưa đồng bộ SP lần nào — bấm \"Mở shop\" hoặc chạy \"Đồng bộ\" trên thanh trên để tự nhận shop_id và tải SP lên Hub.",
             { IsApp: true, ShopId: null } => "Shop này chưa gắn shop Shopee — chọn shop đã đồng bộ (hoặc nhập shop_id) ở phần chi tiết bên cạnh để xem SP.",
             { IsApp: true, ShopId: { } id } => $"shop_id {id} chưa thấy trên Hub — shop này chưa đồng bộ lần nào (xem hướng dẫn đồng bộ ở cột bên trái), hoặc bấm \"Làm mới\".",
             _ => "Shop này không còn trên Hub.",
@@ -305,8 +376,10 @@ public sealed partial class MainViewModel
         ToggleCommand.NotifyCanExecuteChanged();
         AddHubShopToListCommand.NotifyCanExecuteChanged();
         OpenShopCommand.NotifyCanExecuteChanged();
+        OpenExportShopCommand.NotifyCanExecuteChanged();
         OpenShopForDeleteCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(OpenShopEntryText));
+        OnPropertyChanged(nameof(ExportOpenShopEntryText));
     }
 
     private bool CanAddHubShopToList() => SelectedSyncRow is { IsHubOnly: true, Hub: not null };

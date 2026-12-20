@@ -101,6 +101,17 @@ public sealed class GuongLatCatQuaHookTests : IDisposable
         Assert.True(OrdersModuleHost._mirrorDirty);
     }
 
+    [Fact]
+    public void ShopListChanged_BatCoBanCuaWorkerGuong()
+    {
+        OrdersModuleHost.RotNguonKichGuong(_services);
+        OrdersModuleHost._mirrorDirty = false;
+
+        _services.RaiseShopListChanged(1, luotChayMoi: false);
+
+        Assert.True(OrdersModuleHost._mirrorDirty);
+    }
+
     public void Dispose()
     {
         _services.LatCatDangChayCua = null;

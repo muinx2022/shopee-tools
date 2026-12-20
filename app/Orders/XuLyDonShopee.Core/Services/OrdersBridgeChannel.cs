@@ -408,6 +408,24 @@ internal sealed class OrdersBridgeChannel : IDisposable
         /// <summary>"Tự động Product Man" — TRẦN tổng một shop khi xoá SP đang bán (tối đa 1.000 SP / yêu cầu, vài chục phút là cùng).</summary>
         internal static readonly TimeSpan SellerAppTranXoaLive = TimeSpan.FromHours(2);
 
+        /// <summary>"Tự động Product Man" — hạn im lặng khi tải bản mẫu nâng cao (.xlsx).</summary>
+        internal static readonly TimeSpan SellerAppImTaiBanMau = TimeSpan.FromMinutes(3);
+
+        /// <summary>"Tự động Product Man" — TRẦN tổng bước tải bản mẫu nâng cao một shop.</summary>
+        internal static readonly TimeSpan SellerAppTranTaiBanMau = TimeSpan.FromMinutes(5);
+
+        /// <summary>"Tự động Product Man" — hạn im lặng khi Upload sản phẩm (extension báo tiến độ định kỳ khi chờ Shopee xử lý file).</summary>
+        internal static readonly TimeSpan SellerAppImUploadSp = TimeSpan.FromMinutes(15);
+
+        /// <summary>"Tự động Product Man" — TRẦN tổng một shop khi Upload sản phẩm (nhiều file, tối đa 5 file xử lý song song).</summary>
+        internal static readonly TimeSpan SellerAppTranUploadSp = TimeSpan.FromHours(6);
+
+        /// <summary>"Tự động Product Man" — hạn im lặng khi Hiển thị bản nháp sau Upload.</summary>
+        internal static readonly TimeSpan SellerAppImHienThiNhap = TimeSpan.FromMinutes(15);
+
+        /// <summary>"Tự động Product Man" — TRẦN tổng bước Hiển thị bản nháp một shop.</summary>
+        internal static readonly TimeSpan SellerAppTranHienThiNhap = TimeSpan.FromHours(3);
+
         /// <summary>"Quản lý SP" — mỗi vòng chờ không dài hơn chừng này (rồi đối chiếu lại hạn im lặng / trần). Cũng là độ trễ tối đa để thấy cờ huỷ.</summary>
         internal static readonly TimeSpan SellerAppNhipCho = TimeSpan.FromSeconds(30);
 
@@ -453,6 +471,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
     private TaskCompletionSource<bool> _readyTcs = NewTcs<bool>();
     private TaskCompletionSource<bool> _atSellerTcs = NewTcs<bool>();          // bản sạch: SSO về trang chọn shop
     private TaskCompletionSource<string?> _shopListTcs = NewTcs<string?>();
+    private volatile bool _shopListComplete = true;                             // gói shopList gần nhất có quét đủ mọi trang không (false = lật trượt/cắt giữa chừng → KHÔNG xoá shop cũ)
     private TaskCompletionSource<string> _detailTcs = NewTcs<string>();        // "ok" | "captcha"
     private TaskCompletionSource<string?> _toShipTcs = NewTcs<string?>();
     private TaskCompletionSource<string?> _ordersTcs = NewTcs<string?>();      // GĐ3: JSON mảng đơn
@@ -526,9 +545,18 @@ internal sealed class OrdersBridgeChannel : IDisposable
     public TaskCompletionSource<string> Detail => _detailTcs;
     public TaskCompletionSource<string?> ToShip => _toShipTcs;
 
+    /// <summary>Gói <c>shopList</c> gần nhất có quét ĐẦY ĐỦ mọi trang picker hay không (<c>complete</c> từ
+    /// extension; mặc định <c>true</c> cho extension đời cũ / test mock không gửi trường này). Khi <c>false</c>
+    /// (lật trang trượt / không về được trang 1 / chạm trần trang) thì App KHÔNG được xoá shop cũ khỏi DB.</summary>
+    public bool ShopListComplete => _shopListComplete;
+
     // ── Arm: tạo chặng MỚI ngay trước khi gửi lệnh (trả về chính TCS đó để caller await) ────────────────
     public TaskCompletionSource<bool> ArmAtSeller() => _atSellerTcs = NewTcs<bool>();
-    public TaskCompletionSource<string?> ArmShopList() => _shopListTcs = NewTcs<string?>();
+    public TaskCompletionSource<string?> ArmShopList()
+    {
+        _shopListComplete = true;
+        return _shopListTcs = NewTcs<string?>();
+    }
     public TaskCompletionSource<string> ArmDetail() => _detailTcs = NewTcs<string>();
     public TaskCompletionSource<string?> ArmToShip() => _toShipTcs = NewTcs<string?>();
     public TaskCompletionSource<string?> ArmOrders() => _ordersTcs = NewTcs<string?>();
@@ -862,6 +890,7 @@ internal sealed class OrdersBridgeChannel : IDisposable
         _readyTcs = NewTcs<bool>();
         _atSellerTcs = NewTcs<bool>();
         _shopListTcs = NewTcs<string?>();
+        _shopListComplete = true;
         _detailTcs = NewTcs<string>();
         _toShipTcs = NewTcs<string?>();
         _ordersTcs = NewTcs<string?>();
@@ -920,6 +949,8 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     var data = ReadDataAsString(root);
                     if (kind == "shopList")
                     {
+                        _shopListComplete = !(root.TryGetProperty("complete", out var cmp)
+                            && cmp.ValueKind == JsonValueKind.False);
                         _shopListTcs.TrySetResult(data);
                     }
                     else if (kind == "toShip")

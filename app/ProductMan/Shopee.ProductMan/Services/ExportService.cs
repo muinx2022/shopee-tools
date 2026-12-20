@@ -60,6 +60,17 @@ public interface IExportService : IAsyncDisposable
 
     /// <summary>(v7) Xoá danh sách file của lượt (sau khi đã xử lý xoá file). Trả số dòng.</summary>
     Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default);
+
+    /// <summary>Đọc sẵn nhiều sheet từ cùng một file Excel nguồn (mở file 1 lần cho xuất hàng loạt). Mặc định trả rỗng để bản giả cũ không phải cài thêm.</summary>
+    Task<IReadOnlyDictionary<string, ExportSourceReadResult>> ReadSourcesBatchAsync(
+        string workbookPath, IReadOnlyList<string> sheets, int fromRow, int toRow, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<string, ExportSourceReadResult>>(
+            new Dictionary<string, ExportSourceReadResult>(StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Đọc sẵn nhiều sheet kèm cờ giữ dòng trùng link (<paramref name="allowDuplicateLinks"/>). Mặc định chuyển về bản 5 tham số để bản giả cũ không phải cài thêm.</summary>
+    Task<IReadOnlyDictionary<string, ExportSourceReadResult>> ReadSourcesBatchAsync(
+        string workbookPath, IReadOnlyList<string> sheets, int fromRow, int toRow, bool allowDuplicateLinks, CancellationToken ct = default) =>
+        ReadSourcesBatchAsync(workbookPath, sheets, fromRow, toRow, ct);
 }
 
 /// <summary>
@@ -91,7 +102,8 @@ public sealed class ExportService : IExportService
                 : throw new InvalidOperationException("Chưa nối Hub."), log: log, hubLinks: HubLinksAsync,
             shopeeExisting: async (shopId, skus, ct) => _hub() is { } client
                 ? await client.GetSellerShopBySkuAsync(shopId, skus, ct).ConfigureAwait(false)
-                : throw new InvalidOperationException("Chưa nối Hub."));
+                : throw new InvalidOperationException("Chưa nối Hub."),
+            hubLinksBatch: HubLinksBatchAsync);
     }
 
     /// <summary>Sổ <c>upload.db</c> của app (máy chủ video đọc sổ SKU đã xuất ở đây — GĐ11a).</summary>
@@ -152,6 +164,24 @@ public sealed class ExportService : IExportService
         return new HubImageLinks(urls, body.Missing);
     }
 
+    private async Task<IReadOnlyDictionary<string, HubImageLinks>> HubLinksBatchAsync(
+        IReadOnlyList<(string ShopKey, IReadOnlyList<string> Ids)> groups, CancellationToken ct)
+    {
+        var client = _hub() ?? throw new InvalidOperationException("Chưa nối Hub.");
+        var req = groups.Select(g => (g.ShopKey, (IEnumerable<string>)g.Ids)).ToList();
+        var (status, body, error) = await client.GetSourceImageLinksBatchAsync(req, ct).ConfigureAwait(false);
+        if (body is null)
+            throw new HttpRequestException($"Hub trả {(int)status}{(error is null ? "" : " " + error)} khi lấy link ảnh gốc theo lô");
+        var map = new Dictionary<string, HubImageLinks>(body.Groups.Count, StringComparer.Ordinal);
+        foreach (var g in body.Groups)
+        {
+            var urls = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var item in g.Items) urls[item.Id] = item.Url;
+            map[g.ShopKey] = new HubImageLinks(urls, g.Missing);
+        }
+        return map;
+    }
+
     public Task<SourceImageStatsResponse> GetHubStorageAsync(CancellationToken ct = default) =>
         (_hub() ?? throw new InvalidOperationException(HubProblem)).GetSourceImageStatsAsync(ct);
 
@@ -178,6 +208,14 @@ public sealed class ExportService : IExportService
         _store.ListExportFilesOfBatchAsync(batchId, ct);
 
     public Task<int> ForgetBatchFilesAsync(string batchId, CancellationToken ct = default) => _store.DeleteExportFilesOfBatchAsync(batchId, ct);
+
+    public Task<IReadOnlyDictionary<string, ExportSourceReadResult>> ReadSourcesBatchAsync(
+        string workbookPath, IReadOnlyList<string> sheets, int fromRow, int toRow, CancellationToken ct = default) =>
+        ExportSourceReader.ReadManyAsync(workbookPath, sheets, fromRow, toRow, ct, allowDuplicateLinks: true);
+
+    public Task<IReadOnlyDictionary<string, ExportSourceReadResult>> ReadSourcesBatchAsync(
+        string workbookPath, IReadOnlyList<string> sheets, int fromRow, int toRow, bool allowDuplicateLinks, CancellationToken ct = default) =>
+        ExportSourceReader.ReadManyAsync(workbookPath, sheets, fromRow, toRow, ct, allowDuplicateLinks: allowDuplicateLinks);
 
     public async ValueTask DisposeAsync()
     {

@@ -102,10 +102,10 @@ const dungDrive = ({ key = KEY, ops = {}, storage = memStore(), win = dungWin(),
     videoGet: async () => ({ active: false, report: null }),
     prepareDelete: async () => { calls.push("prepareDelete"); return { ok: true, empty: false, summary: { planId: "dp-1", count: 42, shopName: "Shop A", shopId: "777" } }; },
     liveDeletePlan: () => ({ planId: "dp-1", count: 42 }),
-    confirmDelete: async (typed, planId) => { calls.push(["confirmDelete", typed, planId]); return { ok: true, stopped: false, text: "✓ Đã xoá 42/42 bản nháp của Shop A (shop_id 777); còn 0 bản nháp." }; },
+    confirmDelete: async (planId) => { calls.push(["confirmDelete", planId]); return { ok: true, stopped: false, text: "Đã bắt đầu xoá bằng giao diện Seller Centre." }; },
     cancelDelete: () => { calls.push("cancelDelete"); return { ok: true }; },
     stopDelete: () => { calls.push("stopDelete"); return { ok: true, text: "Đã nhận lệnh dừng" }; },
-    deleteGet: () => ({ running: true, progress: "Đang xoá lô 2/5" }),
+    deleteGet: () => ({ running: false, hasRun: false, progress: null, removed: null }),
     prepareDeleteLive: async () => { calls.push("prepareDeleteLive"); return { ok: true, empty: false, summary: { planId: "lp-1", count: 30, shopId: "777", requestId: 9 } }; },
     liveDeleteLivePlan: () => ({ planId: "lp-1", count: 30, shopId: "777", requestId: 9, oneClick: true, confirmedCount: 30, oneClickWhy: null, autoDelete: true }),
     confirmDeleteLive: async (planId, typed) => { calls.push(["confirmDeleteLive", planId, typed]); return { ok: true, stopped: false, text: "✓ Đã xoá 30/30 SP của Shop A (shop_id 777); 0 còn trên Shopee." }; },
@@ -212,10 +212,13 @@ test("videoStart: lập kế hoạch rồi xác nhận với autoContinue:true (
   const r1 = traLoi(t.win, s1.id);
   assert.deepEqual([r1.running, r1.done, r1.phase, r1.batch, r1.text], [true, false, "working", 2, "SP 3/9"]);
 
-  bg = { active: false, report: { text: "Đã gắn 80 / lỗi 2", attached: 80, failed: 2, skipped: 5, unverified: 1 } };
+  bg = { active: false, report: { text: "Đã gắn 80 / lỗi 2", attached: 80, failed: 2, skipped: 5, unverified: 1, attachedItems: [{ kind: "live", productId: "1" }], failedItems: [{ kind: "live", productId: "2", reason: "lỗi" }], skippedItems: [{ kind: "live", productId: "3", reason: "đã có video" }] } };
   const s2 = lenh("videoStatus"); await t.win.ban(s2);
   const r2 = traLoi(t.win, s2.id);
   assert.deepEqual([r2.done, r2.success, r2.attached, r2.failed, r2.skipped, r2.unverified, r2.report], [true, true, 80, 2, 5, 1, "Đã gắn 80 / lỗi 2"]);
+  assert.deepEqual(r2.attachedItems, [{ kind: "live", productId: "1" }]);
+  assert.deepEqual(r2.failedItems, [{ kind: "live", productId: "2", reason: "lỗi" }]);
+  assert.deepEqual(r2.skippedItems, [{ kind: "live", productId: "3", reason: "đã có video" }]);
 });
 
 test("videoStart: kế hoạch RỖNG ⇒ nothing (không xác nhận); lỗi lập kế hoạch ⇒ failed kèm loai (no-app / rate-limit / login / captcha / other); xác nhận bị từ chối ⇒ failed", async () => {
@@ -224,6 +227,10 @@ test("videoStart: kế hoạch RỖNG ⇒ nothing (không xác nhận); lỗi l�
   const s = lenh("videoStatus"); await rong.win.ban(s);
   const r = traLoi(rong.win, s.id);
   assert.deepEqual([r.done, r.success, r.nothing, r.report], [true, true, true, "Không còn SP nào cần gắn video"]);
+  assert.deepEqual(r.attachedItems, []);
+  assert.deepEqual(r.failedItems, []);
+  assert.deepEqual(r.skippedItems, []);
+  assert.deepEqual(r.unverifiedItems, []);
   assert.ok(!rong.calls.some((c) => Array.isArray(c) && c[0] === "confirm"));
 
   for (const [error, loai] of [
@@ -420,6 +427,7 @@ test("M1 videoStatus: lượt xong mà báo cáo có interrupted / stopReason �
     [{ text: "x", attached: 3, failed: 0, skipped: 0, stopReason: "đã dừng theo yêu cầu" }, false, "đã dừng theo yêu cầu"],
     [{ text: "x", attached: 1, failed: 2, skipped: 0, interrupted: "tab bị đóng giữa lượt" }, false, "tab bị đóng giữa lượt"],
     [{ text: "x", attached: 5, failed: 0, skipped: 0, interrupted: null, stopReason: null }, true, null],
+    [{ text: "x", attached: 3, failed: 1, skipped: 0, interrupted: null, stopReason: null }, true, null],
   ]) {
     const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: rep }) } });
     await t.win.ban(lenh("videoStart"));
@@ -427,6 +435,15 @@ test("M1 videoStatus: lượt xong mà báo cáo có interrupted / stopReason �
     const x = traLoi(t.win, q.id);
     assert.deepEqual([x.done, x.success, x.reason, x.attached], [true, success, reason, rep.attached]);
     if (!success) assert.equal(x.loai, "other");
+  }
+  {
+    const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: { text: "x", attached: 3, failed: 1, skipped: 0, interrupted: null, stopReason: null } }) } });
+    await t.win.ban(lenh("videoStart", { itemIds: ["live:1"] }));
+    await settle();
+    const q = lenh("videoStatus"); await t.win.ban(q);
+    const x = traLoi(t.win, q.id);
+    assert.equal(x.success, false);
+    assert.equal(x.reason, "còn 1 SP gắn lỗi");
   }
   const t = dungDrive({ ops: { videoGet: async () => ({ active: false, report: { text: "x", attached: 0, failed: 1, stopReason: "Shopee đang giới hạn tần suất (HTTP 429)" } }) } });
   await t.win.ban(lenh("videoStart"));
@@ -439,11 +456,13 @@ test("M1 slimReport (video-run.js) mang interrupted / stopReason (null khi khôn
   const m = src.match(/const slimReport = [^\n]+/);
   assert.ok(m, "không thấy slimReport");
   assert.ok(m[0].includes("interrupted: rep.interrupted ?? null") && m[0].includes("stopReason: rep.stopReason ?? null"));
+  assert.ok(m[0].includes("attachedItems:") && m[0].includes("failedItems:") && m[0].includes("skippedItems:") && m[0].includes("unverifiedItems:"));
 });
 
 test("L4: videoStart gửi lại khi pipeline CÙNG instance đang started / confirming ⇒ trả current state, không chạy pipeline thứ hai, không ghi đè trạng thái", async () => {
   let thaConfirm; const cho = new Promise((r) => { thaConfirm = r; });
-  const t = dungDrive({ ops: { confirmVideo: async (id, o) => { t.calls.push(["confirm", id, o]); await cho; return { ok: true }; }, videoGet: async () => ({ active: true, phase: "working" }) } });
+  let bg = { active: false, report: null };
+  const t = dungDrive({ ops: { confirmVideo: async (id, o) => { t.calls.push(["confirm", id, o]); bg = { active: true, phase: "working" }; await cho; return { ok: true }; }, videoGet: async () => bg } });
   await t.win.ban(lenh("videoStart"));                       // đang confirming
   const b = lenh("videoStart"); await t.win.ban(b);
   assert.deepEqual([traLoi(t.win, b.id).ok, traLoi(t.win, b.id).already], [true, true]);
@@ -487,12 +506,19 @@ test("L2: cờ dừng-trước hết hạn sau 30 giây (videoStart muộn khôn
 
 const hoi = async (t, cmd, extra) => { const m = lenh(cmd, cmd === "deleteDraftsStart" || cmd === "deleteLiveStart" ? { shopId: "777", ...extra } : extra); await t.win.ban(m); return traLoi(t.win, m.id); };
 
-test("deleteDraftsStart: tái dùng prepareDelete + confirmDelete, tự xác nhận bằng CHÍNH số đếm + planId của kế hoạch (không ai gõ số); trả ngay started; status xong ⇒ success + số đếm", async () => {
+test("deleteDraftsStart: prepareDelete rồi confirmDelete(planId) — không gõ số, không POST; trả ngay started; kết quả cuối (content ghi) ⇒ success + số SP đã rời list", async () => {
   const t = dungDrive();
   const s = await hoi(t, "deleteDraftsStart");
   assert.deepEqual([s.ok, s.started], [true, true]);
   await settle();
-  assert.deepEqual(t.calls, ["prepareDelete", ["confirmDelete", "42", "dp-1"]]);       // typed = String(count), planId = planId của kế hoạch vừa lập
+  assert.deepEqual(t.calls, ["prepareDelete", ["confirmDelete", "dp-1"]]);
+  const mid = await hoi(t, "deleteDraftsStatus");
+  assert.equal(mid.running, true, "chưa có kết quả cuối thì vẫn đang chạy");
+  assert.equal(mid.done, false);
+  const st = JSON.parse(t.storage.get(Drive.DELETE_KEY));
+  t.storage.set(Drive.DELETE_RESULT_KEY, JSON.stringify({
+    done: true, ok: true, stopped: false, nothing: false, count: 42, text: "✓ Đã xoá 42/42 bản nháp của Shop A", at: (st.startedAt ?? 0) + 1,
+  }));
   const r = await hoi(t, "deleteDraftsStatus");
   assert.deepEqual([r.done, r.running, r.success, r.nothing, r.count], [true, false, true, false, 42]);
   assert.match(r.text, /Đã xoá 42\/42/);
@@ -538,8 +564,8 @@ test("deleteDraftsStart: shop KHÔNG có bản nháp ⇒ nothing (không gọi c
   assert.match(r.text, /không có bản nháp/);
 });
 
-test("deleteDraftsStart: kế hoạch bị thay / hết hạn giữa prepare và confirm (planId lệch hoặc không còn) ⇒ KHÔNG xoá, failed", async () => {
-  for (const live of [() => null, () => ({ planId: "dp-KHAC", count: 42 }), () => ({ planId: "dp-1", count: 0 })]) {
+test("deleteDraftsStart: kế hoạch bị thay / hết hạn giữa prepare và confirm (planId lệch hoặc không còn) ⇒ KHÔNG xoá, failed; count 0 nhưng đúng planId vẫn xác nhận", async () => {
+  for (const live of [() => null, () => ({ planId: "dp-KHAC", count: 42 }), () => ({})]) {
     const t = dungDrive({ ops: { liveDeletePlan: live } });
     await hoi(t, "deleteDraftsStart"); await settle();
     assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"));
@@ -547,6 +573,9 @@ test("deleteDraftsStart: kế hoạch bị thay / hết hạn giữa prepare và
     assert.deepEqual([r.done, r.success], [true, false]);
     assert.match(r.reason, /không còn hiệu lực/);
   }
+  const giu = dungDrive({ ops: { liveDeletePlan: () => ({ planId: "dp-1", count: 0 }) } });
+  await hoi(giu, "deleteDraftsStart"); await settle();
+  assert.deepEqual(giu.calls.filter((c) => Array.isArray(c)), [["confirmDelete", "dp-1"]]);
 });
 
 test("deleteDraftsStart: lỗi lập kế hoạch ⇒ failed + loai; confirmDelete từ chối / đã dừng ⇒ failed, KHÔNG thành công giả", async () => {
@@ -565,21 +594,28 @@ test("deleteDraftsStart: lỗi lập kế hoạch ⇒ failed + loai; confirmDele
   assert.equal((await hoi(td, "deleteDraftsStatus")).success, false);
 });
 
-test("deleteDraftsStatus: đang xoá ⇒ running + chữ tiến độ của content; sau khi trang tải lại giữa chừng (instance khác) ⇒ bị ngắt, không thành công giả", async () => {
+test("deleteDraftsStatus: đang xoá ⇒ running + chữ tiến độ của content; tải lại mà vòng giao diện còn sống ⇒ vẫn running; mất vòng và chưa có kết quả ⇒ ngắt, không thành công giả", async () => {
   let tha; const cho = new Promise((r) => { tha = r; });
-  const t = dungDrive({ ops: { confirmDelete: async () => { await cho; return { ok: true, text: "xong" }; } } });
+  let running = false;
+  const t = dungDrive({ ops: {
+    deleteGet: () => ({ running, hasRun: false, progress: "Đang xoá lô 2/5", removed: 10 }),
+    confirmDelete: async () => { running = true; await cho; return { ok: true, text: "xong" }; },
+  } });
   await hoi(t, "deleteDraftsStart"); await settle();
   const r = await hoi(t, "deleteDraftsStatus");
-  assert.deepEqual([r.running, r.done, r.phase, r.text, r.count], [true, false, "deleting", "Đang xoá lô 2/5", 42]);
-  // lệnh start gửi lại khi lượt của CHÍNH instance đang chạy ⇒ đã nhận, không chạy thêm đường ống
+  assert.deepEqual([r.running, r.done, r.phase, r.text, r.count], [true, false, "deleting", "Đang xoá lô 2/5", 10]);
   const lai = await hoi(t, "deleteDraftsStart");
   assert.deepEqual([lai.ok, lai.started, lai.already], [true, true, true]);
   assert.equal(t.calls.filter((c) => c === "prepareDelete").length, 1);
-  // trang tải lại: instance mới đọc cùng storage
+  const copy = memStore();
+  for (const [k, v] of t.storage.m) copy.set(k, v);
+  copy.set(Drive.DELETE_UI_RUN_KEY, JSON.stringify({ v: 1, active: true, updatedAt: Date.now() }));
+  const song = await hoi(dungDrive({ storage: copy }), "deleteDraftsStatus");
+  assert.deepEqual([song.running, song.done, song.phase], [true, false, "navigating"]);
   const sau = dungDrive({ storage: t.storage });
   const q = await hoi(sau, "deleteDraftsStatus");
   assert.deepEqual([q.done, q.success], [true, false]);
-  assert.match(q.reason, /tải lại giữa lúc xoá/);
+  assert.match(q.reason, /lượt xoá bản nháp bị ngắt giữa chừng/);
   tha(); await settle();
 });
 
@@ -606,7 +642,7 @@ test("deleteDraftsStop: lúc lập kế hoạch ⇒ cancelDelete + failed; lúc 
 test("content.js nối ops xoá bản nháp vào ĐÚNG hàm của nút bấm tay (prepareDelete / confirmDelete / cancelDelete / stopDelete), không lõi xoá mới", () => {
   const nho = CONTENT.slice(CONTENT.indexOf("__shopeeSellerAppDrive?.create"));
   assert.ok(nho.includes("prepareDelete: () => prepareDelete()"));
-  assert.ok(nho.includes("confirmDelete: (typed, planId) => confirmDelete(typed, planId)"));
+  assert.ok(nho.includes("confirmDelete: (planId) => confirmDelete(planId)"));
   assert.ok(nho.includes("cancelDelete: () => cancelDelete()"));
   assert.ok(nho.includes("stopDelete: () => stopDelete()"));
   assert.ok(!/postJson|deleteDrafts\(/.test(DRIVE), "app-drive.js không được tự gọi lõi xoá / POST");
@@ -708,19 +744,17 @@ test("lệnh `shopId`: trả id (URL ưu tiên, thiếu thì shop_info) + nguồ
   assert.deepEqual([n.shopId, n.nguon, n.mismatch], [null, null, false]);
 });
 
-test("deleteDraftsStart: kế hoạch (shop_info lúc đọc nháp) thuộc shop KHÁC lệnh ⇒ cancelDelete + failed 'sai shop', KHÔNG confirmDelete; kết quả empty thiếu / lệch shopId cũng bị từ chối", async () => {
-  for (const [ten, prep] of [
-    ["summary shop khác", { ok: true, empty: false, summary: { planId: "dp-1", count: 42, shopName: "Shop B", shopId: "888" } }],
-    ["empty shop khác", { ok: true, empty: true, shopId: "888", text: "Shop B không có bản nháp" }],
-    ["empty thiếu shopId", { ok: true, empty: true, text: "Shop không có bản nháp" }],
-  ]) {
-    const t = dungDrive({ ops: { prepareDelete: async () => prep } });
-    await hoi(t, "deleteDraftsStart", { shopId: "777" }); await settle();
-    assert.ok(!t.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"), ten);
-    assert.ok(t.calls.includes("cancelDelete"), ten);
-    const r = await hoi(t, "deleteDraftsStatus");
-    assert.deepEqual([r.done, r.success, r.reason?.includes("sai shop")], [true, false, true], ten);
-  }
+test("deleteDraftsStart: không đối chiếu shop của kế hoạch (cổng shop là shop của tab); summary.shopId khác vẫn confirm; empty thiếu shopId là nothing, không confirm", async () => {
+  const khac = dungDrive({ ops: { prepareDelete: async () => ({ ok: true, empty: false, summary: { planId: "dp-1", shopId: "888" } }) } });
+  await hoi(khac, "deleteDraftsStart", { shopId: "777" }); await settle();
+  assert.deepEqual(khac.calls.filter((c) => Array.isArray(c)), [["confirmDelete", "dp-1"]]);
+  assert.ok(!khac.calls.includes("cancelDelete"));
+  const empty = dungDrive({ ops: { prepareDelete: async () => ({ ok: true, empty: true, text: "Shop không có bản nháp nào để xoá." }) } });
+  await hoi(empty, "deleteDraftsStart", { shopId: "777" }); await settle();
+  assert.ok(!empty.calls.some((c) => Array.isArray(c) && c[0] === "confirmDelete"));
+  const r = await hoi(empty, "deleteDraftsStatus");
+  assert.deepEqual([r.done, r.success, r.nothing, r.count], [true, true, true, 0]);
+  assert.match(r.text, /không có bản nháp/);
 });
 
 test("tabShop KHÔNG nhớ kết quả: mỗi lần start đọc shop_info mới (shop đổi giữa hai lệnh ⇒ lệnh sau bị từ chối)", async () => {
@@ -998,4 +1032,333 @@ test("deleteLiveStart: lượt xong mà có SP bị Shopee khoá ⇒ status succ
   const r2 = await hoi(t2, "deleteLiveStatus");
   assert.equal("khoaIds" in r2, false);
   assert.equal("ghiChu" in r2, false);
+});
+
+test("publishStart / publishStatus / publishStop: gọi preparePublish + confirmPublish, sống qua tải lại trang qua PUBLISH_RESULT_KEY, và hỗ trợ empty/stop", async () => {
+  let running = false;
+  let hasRun = false;
+  const storage = memStore();
+  let tNow = 10_000;
+  const t = dungDrive({
+    storage,
+    now: () => tNow,
+    ops: {
+      preparePublish: async () => ({ ok: true, empty: false, summary: { planId: "pub-1" } }),
+      livePublishPlan: () => ({ planId: "pub-1" }),
+      confirmPublish: async (planId) => {
+        assert.equal(planId, "pub-1");
+        hasRun = true;
+        return { ok: true, navigating: true };
+      },
+      publishGet: () => ({ running, stopping: false, progress: running ? "Đang bấm Hiển thị vòng 1…" : null, hasRun }),
+      stopPublish: () => { running = false; hasRun = false; return { ok: true, text: "Đã dừng" }; },
+      cancelPublish: () => ({ ok: true }),
+    },
+  });
+
+  const s = await hoi(t, "publishStart");
+  assert.equal(s.ok, true);
+  assert.equal(s.started, true);
+  await settle();
+
+  // Đang chuyển sang trang Bản nháp (hasRun = true, chưa chạy trên trang mới)
+  const st1 = await hoi(t, "publishStatus");
+  assert.equal(st1.running, true);
+  assert.equal(st1.done, false);
+  assert.equal(st1.phase, "navigating");
+
+  // Giả lập tải lại trang (instance mới cùng sessionStorage) và lượt đang chạy
+  running = true;
+  const tReload = dungDrive({
+    storage,
+    now: () => tNow + 5_000,
+    ops: {
+      publishGet: () => ({ running, stopping: false, progress: "Đang bấm Hiển thị vòng 2…", hasRun }),
+      stopPublish: () => { running = false; hasRun = false; return { ok: true, text: "Đã dừng" }; },
+    },
+  });
+  const st2 = await hoi(tReload, "publishStatus");
+  assert.equal(st2.running, true);
+  assert.equal(st2.done, false);
+  assert.equal(st2.phase, "publishing");
+
+  // Lượt kết thúc (ghi PUBLISH_RESULT_KEY trước khi clear run)
+  tNow += 12_000;
+  storage.set(Drive.PUBLISH_RESULT_KEY, JSON.stringify({ done: true, ok: true, stopped: false, text: "✓ Xong: Hết bản nháp (5 SP).", at: tNow }));
+  running = false;
+  hasRun = false;
+  const st3 = await hoi(tReload, "publishStatus");
+  assert.equal(st3.done, true);
+  assert.equal(st3.success, true);
+  assert.match(st3.text, /5 SP/);
+
+  // Trường hợp shop hết suất (empty: true)
+  const tEmpty = dungDrive({
+    ops: {
+      preparePublish: async () => ({ ok: true, empty: true, text: "Shop đã hết suất (1000/1000)." }),
+      confirmPublish: async () => { throw new Error("không được gọi"); },
+      publishGet: () => ({ running: false, hasRun: false }),
+    },
+  });
+  await hoi(tEmpty, "publishStart");
+  await settle();
+  const stEmpty = await hoi(tEmpty, "publishStatus");
+  assert.equal(stEmpty.done, true);
+  assert.equal(stEmpty.success, true);
+  assert.equal(stEmpty.nothing, true);
+});
+
+test("publishStatus: đã có kết quả done thì trả done:true dù publishGet còn running hoặc hasRun", async () => {
+  const storage = memStore();
+  const startedAt = 50_000;
+  storage.set(Drive.PUBLISH_KEY, JSON.stringify({ state: "started", inst: "cu", startedAt, at: startedAt }));
+  storage.set(Drive.PUBLISH_RESULT_KEY, JSON.stringify({
+    done: true, ok: false, stopped: false, at: startedAt + 1_000,
+    reason: "2 vòng liền không SP nào rời danh sách bản nháp",
+    text: "Lỗi: 2 vòng liền không SP nào rời danh sách bản nháp",
+  }));
+  for (const g of [
+    { running: true, hasRun: true, progress: "Đang đồng bộ lại lên Hub…" },
+    { running: false, hasRun: true, progress: null },
+    { running: true, hasRun: false, progress: "Đang đồng bộ lại lên Hub…" },
+  ]) {
+    const t = dungDrive({ storage, ops: { publishGet: () => g } });
+    const st = await hoi(t, "publishStatus");
+    assert.equal(st.done, true, JSON.stringify(g));
+    assert.equal(st.running, false, JSON.stringify(g));
+    assert.equal(st.success, false, JSON.stringify(g));
+    assert.match(st.reason, /2 vòng/);
+  }
+
+  const storageXong = memStore();
+  storageXong.set(Drive.PUBLISH_KEY, JSON.stringify({ state: "started", inst: "xong", startedAt, at: startedAt }));
+  storageXong.set(Drive.PUBLISH_RESULT_KEY, JSON.stringify({
+    done: true, ok: true, stopped: false, at: startedAt + 2_000, text: "✓ Xong: đã hết bản nháp.",
+  }));
+  const tXong = dungDrive({
+    storage: storageXong,
+    ops: { publishGet: () => ({ running: true, hasRun: true, progress: "Đang đồng bộ lại lên Hub…" }) },
+  });
+  const stXong = await hoi(tXong, "publishStatus");
+  assert.equal(stXong.done, true);
+  assert.equal(stXong.success, true);
+  assert.match(stXong.text, /đã hết bản nháp/);
+
+  // Kết quả của lượt CŨ (at < startedAt) không được nuốt lượt đang chạy.
+  const storageCu = memStore();
+  storageCu.set(Drive.PUBLISH_KEY, JSON.stringify({ state: "started", inst: "moi", startedAt: 80_000, at: 80_000 }));
+  storageCu.set(Drive.PUBLISH_RESULT_KEY, JSON.stringify({ done: true, ok: true, stopped: false, at: 10_000, text: "cũ" }));
+  const tCu = dungDrive({
+    storage: storageCu,
+    ops: { publishGet: () => ({ running: true, hasRun: true, progress: "vòng 1" }) },
+  });
+  const stCu = await hoi(tCu, "publishStatus");
+  assert.equal(stCu.done, false);
+  assert.equal(stCu.running, true);
+  assert.equal(stCu.phase, "publishing");
+});
+
+test("videoStart gửi lại trên inst mới khi bg.active ⇒ already, không prepare lần 2, không ghi đè VIDEO_KEY thành failed; lượt thật xong ⇒ videoStatus success", async () => {
+  let bg = { active: false, report: null };
+  const storage = memStore();
+  const t1 = dungDrive({ storage, ops: { videoGet: async () => bg } });
+  const a = lenh("videoStart"); await t1.win.ban(a);
+  await settle();
+  assert.equal(t1.calls.filter((x) => x === "prepare").length, 1);
+  const sauStart = JSON.parse(storage.get(Drive.VIDEO_KEY));
+  assert.equal(sauStart.state, "started");
+
+  bg = { active: true, phase: "working", index: 0, total: 3, text: "SP 1/3" };
+  const t2 = dungDrive({
+    storage,
+    ops: {
+      videoGet: async () => bg,
+      prepareVideo: async () => { t2.calls.push("prepare"); return { ok: false, error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" }; },
+    },
+  });
+  const b = lenh("videoStart"); await t2.win.ban(b);
+  const r2 = traLoi(t2.win, b.id);
+  assert.deepEqual([r2.ok, r2.started, r2.already], [true, true, true]);
+  await settle();
+  assert.equal(t2.calls.filter((x) => x === "prepare").length, 0);
+  const sauRetry = JSON.parse(storage.get(Drive.VIDEO_KEY));
+  assert.equal(sauRetry.state, "started");
+  assert.equal(sauRetry.inst, sauStart.inst);
+  assert.notEqual(sauRetry.state, "failed");
+
+  bg = { active: false, report: { text: "Đã gắn 3", attached: 3, failed: 0, skipped: 0, unverified: 0, attachedItems: [], failedItems: [], skippedItems: [], unverifiedItems: [] } };
+  const q = lenh("videoStatus"); await t2.win.ban(q);
+  const rs = traLoi(t2.win, q.id);
+  assert.equal(rs.done, true);
+  assert.equal(rs.success, true);
+  assert.equal(rs.attached, 3);
+});
+
+test("videoPipeline: prepareVideo / confirmVideo thất bại khi bg.active hoặc VIDEO_KEY đã sang inst khác ⇒ không failVideo ghi đè", async () => {
+  let thaPrepare; const choPrepare = new Promise((r) => { thaPrepare = r; });
+  let bg = { active: false, report: null };
+  const storage = memStore();
+  const t = dungDrive({
+    storage,
+    ops: {
+      videoGet: async () => bg,
+      prepareVideo: async () => { await choPrepare; return { ok: false, error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" }; },
+    },
+  });
+  await t.win.ban(lenh("videoStart"));
+  const dang = JSON.parse(storage.get(Drive.VIDEO_KEY));
+  assert.equal(dang.state, "preparing");
+  bg = { active: true, phase: "working" };
+  thaPrepare(); await settle();
+  const sauBusy = JSON.parse(storage.get(Drive.VIDEO_KEY));
+  assert.equal(sauBusy.state, "preparing");
+  assert.equal(sauBusy.inst, dang.inst);
+
+  let thaConfirm; const choConfirm = new Promise((r) => { thaConfirm = r; });
+  const storage2 = memStore();
+  const tConfirm = dungDrive({
+    storage: storage2,
+    ops: {
+      videoGet: async () => ({ active: false, report: null }),
+      confirmVideo: async () => { await choConfirm; return { ok: false, error: "xác nhận bị từ chối" }; },
+    },
+  });
+  await tConfirm.win.ban(lenh("videoStart")); await settle();
+  const confirming = JSON.parse(storage2.get(Drive.VIDEO_KEY));
+  assert.equal(confirming.state, "confirming");
+  storage2.set(Drive.VIDEO_KEY, JSON.stringify({ state: "started", inst: "inst-khac", at: Date.now() }));
+  thaConfirm(); await settle();
+  const sauInst = JSON.parse(storage2.get(Drive.VIDEO_KEY));
+  assert.equal(sauInst.state, "started");
+  assert.equal(sauInst.inst, "inst-khac");
+});
+
+test("videoStart có itemIds thì prepareVideo nhận đúng danh sách; không có itemIds thì prepareVideo như cũ (không đối số)", async () => {
+  const nhan = [];
+  const t = dungDrive({
+    ops: {
+      prepareVideo: async (opts) => { nhan.push(opts ?? null); return { ok: true, empty: false, text: "kế hoạch", summary: { count: 2 } }; },
+    },
+  });
+  await t.win.ban(lenh("videoStart", { itemIds: ["live:1", "live:2"] }));
+  await settle();
+  assert.deepEqual(plain(nhan[0]), { itemIds: ["live:1", "live:2"] });
+
+  const t2 = dungDrive({
+    ops: {
+      prepareVideo: async (opts) => { nhan.push(opts ?? null); return { ok: true, empty: true, text: "rỗng" }; },
+    },
+  });
+  await t2.win.ban(lenh("videoStart"));
+  await settle();
+  assert.equal(nhan[1], null);
+});
+
+test("videoList: prepareVideo listAll chạy nền, videoListStatus trả items, remaining 0, không gắn", async () => {
+  let dang = "Đang kiểm SP đã có video chưa: 1/9…";
+  const t = dungDrive({
+    ops: {
+      text: () => dang,
+      prepareVideo: async (opts) => {
+        assert.equal(opts?.listAll, true);
+        dang = "Đang kiểm SP đã có video chưa: 3/9…";
+        return { ok: true, empty: false, text: "đếm", summary: { count: 2 }, items: [{ kind: "live", productId: "9" }, { kind: "live", productId: "8" }] };
+      },
+    },
+  });
+  const a = lenh("videoList");
+  await t.win.ban(a);
+  const bat = traLoi(t.win, a.id);
+  assert.equal(bat.ok, true);
+  assert.equal(bat.started, true);
+  await settle();
+  const b = lenh("videoListStatus");
+  await t.win.ban(b);
+  const r = traLoi(t.win, b.id);
+  assert.equal(r.ok, true);
+  assert.equal(r.done, true);
+  assert.equal(r.success, true);
+  assert.equal(r.remaining, 0);
+  assert.deepEqual(plain(r.items), [{ kind: "live", productId: "9" }, { kind: "live", productId: "8" }]);
+  assert.equal(t.calls.includes("prepare"), false);
+});
+
+test("videoListStatus lúc đang đếm trả chữ i/n từ trang", async () => {
+  let xong;
+  const cho = new Promise((r) => { xong = r; });
+  const t = dungDrive({
+    ops: {
+      text: () => "Đang kiểm SP đã có video chưa: 2/9…",
+      prepareVideo: async () => { await cho; return { ok: true, empty: true, text: "x", items: [] }; },
+    },
+  });
+  const a = lenh("videoList");
+  await t.win.ban(a);
+  const b = lenh("videoListStatus");
+  await t.win.ban(b);
+  const r = traLoi(t.win, b.id);
+  assert.equal(r.running, true);
+  assert.equal(r.done, false);
+  assert.match(String(r.text), /Đang kiểm SP đã có video chưa: 2\/9/);
+  xong();
+  await settle();
+});
+
+test("videoStart nothing: kế hoạch rỗng vẫn trả skippedItems kèm lý do, không list rỗng giả", async () => {
+  const t = dungDrive({
+    ops: {
+      prepareVideo: async () => ({
+        ok: true, empty: true, text: "Không còn SP nào cần gắn video",
+        skipped: [
+          { kind: "live", productId: "3", reason: "đã có video" },
+          { kind: "live", productId: "4", reason: "không đọc được thông tin SP (timeout)" },
+        ],
+      }),
+    },
+  });
+  await t.win.ban(lenh("videoStart"));
+  const s = lenh("videoStatus"); await t.win.ban(s);
+  const r = traLoi(t.win, s.id);
+  assert.equal(r.nothing, true);
+  assert.equal(r.success, true);
+  assert.deepEqual(plain(r.skippedItems), [
+    { kind: "live", productId: "3", reason: "đã có video" },
+    { kind: "live", productId: "4", reason: "không đọc được thông tin SP (timeout)" },
+  ]);
+  assert.deepEqual(r.unverifiedItems, []);
+});
+
+test("videoList: SP bỏ vì không đọc được thông tin ⇒ không Ok, kèm HTTP 403 khi có", async () => {
+  const t = dungDrive({
+    ops: {
+      prepareVideo: async () => ({
+        ok: true, empty: false, text: "đếm", summary: { count: 1 },
+        items: [{ kind: "live", productId: "9" }],
+        skipped: [{ kind: "live", productId: "8", reason: "không đọc được thông tin SP (HTTP 403)" }],
+      }),
+    },
+  });
+  const a = lenh("videoList");
+  await t.win.ban(a);
+  await settle();
+  const b = lenh("videoListStatus");
+  await t.win.ban(b);
+  const r = traLoi(t.win, b.id);
+  assert.equal(r.done, true);
+  assert.equal(r.success, false);
+  assert.match(String(r.reason), /không đọc được thông tin 1 SP/);
+  assert.match(String(r.reason), /403/);
+});
+
+test("videoList: prepareVideo không trả items ⇒ không Ok", async () => {
+  const t = dungDrive({
+    ops: { prepareVideo: async () => ({ ok: true, empty: true, text: "x" }) },
+  });
+  await t.win.ban(lenh("videoList"));
+  await settle();
+  const b = lenh("videoListStatus");
+  await t.win.ban(b);
+  const r = traLoi(t.win, b.id);
+  assert.equal(r.success, false);
+  assert.match(String(r.reason), /không trả danh sách|không đếm được/);
 });

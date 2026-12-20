@@ -167,7 +167,7 @@ const handle = async (msg, sender) => {
     }
     case "SELLER_VIDEO_START":
       if (!fromSeller(sender)) return { ok: false, error: "Không phải trang Seller Centre." };
-      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan, autoContinue: msg.autoContinue === true });
+      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan, autoContinue: msg.autoContinue === true, includeIds: Array.isArray(msg.includeIds) ? msg.includeIds : null, skipSync: msg.skipSync === true });
     case "SELLER_VIDEO_NEXT_PLAN":
       // Lượt tự chạy: kế hoạch đợt kế do content (trang danh sách) lập sau khi nghỉ giữa hai đợt; background tự chạy đợt kế hoặc kết thúc (không có bước xác nhận).
       if (!fromSeller(sender)) return { ok: false };

@@ -198,6 +198,61 @@ public sealed class SellerAccountStore
         }
     }
 
+    /// <summary>Kết quả cập nhật liên kết tài khoản Product Man cho các shop trên đĩa (<see cref="SyncPmAccountShops"/>).</summary>
+    public sealed record PmShopSyncPatch(
+        IReadOnlyList<(string Id, long PmAccountId, string? PmShopLogin, long? ShopeeShopId)> Linked,
+        IReadOnlyList<SellerAccount> Added);
+
+    /// <summary>
+    /// Đọc LẠI file từ đĩa, áp các cập nhật gắn tài khoản Product Man (<c>PmAccountId</c>, <c>PmShopLogin</c>, <c>ShopeeShopId</c> khi chưa có) và thêm các shop mới
+    /// do <paramref name="plan"/> tính trên dữ liệu vừa đọc, rồi ghi nguyên tử — KHÔNG đụng form đang sửa của người dùng.
+    /// </summary>
+    public PmShopSyncPatch SyncPmAccountShops(
+        Func<SellerAccountsData, (IReadOnlyList<(string AccountId, long PmAccountId, string? PmShopLogin, long? ShopeeShopId)> Links, IReadOnlyList<SellerAccount> NewShops)> plan)
+    {
+        lock (_lock)
+        {
+            var data = Load();
+            if (LastCorruptBackupPath is not null) return new([], []);
+            var (links, newShops) = plan(data);
+            var appliedLinks = new List<(string Id, long PmAccountId, string? PmShopLogin, long? ShopeeShopId)>();
+            foreach (var (id, pmAccId, pmLogin, shopeeId) in links)
+            {
+                var acc = data.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (acc is null) continue;
+                var changed = false;
+                if (acc.PmAccountId != pmAccId) { acc.PmAccountId = pmAccId; changed = true; }
+                if (!string.IsNullOrWhiteSpace(pmLogin) && !string.Equals(acc.PmShopLogin, pmLogin.Trim(), StringComparison.Ordinal))
+                {
+                    acc.PmShopLogin = pmLogin.Trim();
+                    changed = true;
+                }
+                if (acc.ShopeeShopId is null && shopeeId is > 0)
+                {
+                    acc.ShopeeShopId = shopeeId;
+                    changed = true;
+                }
+                if (changed) appliedLinks.Add((acc.Id, pmAccId, acc.PmShopLogin, acc.ShopeeShopId));
+            }
+
+            var added = new List<SellerAccount>();
+            foreach (var s in newShops)
+            {
+                s.ImageKey ??= SellerAccount.NewImageKey();
+                data.Accounts.Add(s);
+                added.Add(s);
+            }
+
+            if (appliedLinks.Count == 0 && added.Count == 0) return new([], []);
+            if (!JsonAtomicFile.Save(_path, data, JsonOpts, _log))
+            {
+                _log?.Invoke($"Không ghi được {Path.GetFileName(_path)} khi đồng bộ shop của tài khoản Product Man.");
+                return new([], []);
+            }
+            return new(appliedLinks, added);
+        }
+    }
+
     /// <summary>Kiểm rồi ghi nguyên tử. Có lỗi → KHÔNG ghi. <paramref name="browserChecks"/>: xem <see cref="Validate"/>.</summary>
     public SellerAccountsSaveResult Save(SellerAccountsData data, bool browserChecks = true)
     {

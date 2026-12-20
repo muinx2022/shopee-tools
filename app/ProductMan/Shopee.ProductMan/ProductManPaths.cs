@@ -25,6 +25,9 @@ public static class ProductManPaths
 
     public static string SellerAccountsFile => Shopee.Core.MassUpload.Seller.SellerAccountStore.DefaultPath();
 
+    /// <summary><c>&lt;Workspace&gt;\upload\pm-accounts.db</c> — kho tài khoản &amp; danh sách shop theo tài khoản RIÊNG của Product Man (độc lập Check Đơn).</summary>
+    public static string AccountsDb => Path.Combine(UploadDir, "pm-accounts.db");
+
     public static string UploadDb => Shopee.Core.MassUpload.Images.UploadStore.DefaultDbPath();
 
     public static string UiStateFile => Path.Combine(UploadDir, "ui-state.json");

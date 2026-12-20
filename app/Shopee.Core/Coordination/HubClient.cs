@@ -461,6 +461,118 @@ public sealed partial class HubClient : IDisposable
         return (HttpStatusCode.OK, new SourceImageLinksResponse(items, missing), null);
     }
 
+    /// <summary>Lấy link công khai ảnh ĐỔI MD5 theo nhiều <c>(shopKey, ids)</c> trong một/vài lần gọi
+    /// (<see cref="HubRoutes.SourceImagesLinksBatch"/>): tự chia lô theo <see cref="SourceImageLimits.MaxBatchGroups"/> /
+    /// <see cref="SourceImageLimits.MaxBatchTotalIds"/> và gộp kết quả theo từng <c>shopKey</c>. Dùng <c>_bulkHttp</c> (payload lớn).
+    /// Nếu Hub cũ chưa có route này (trả 404 hoặc 405 do khớp route <c>/api/source-images/{id}</c>), tự rơi về
+    /// <see cref="GetSourceImageLinksAsync"/> song song (tối đa 8 luồng) cho từng nhóm — vẫn ra đúng MD5 riêng.</summary>
+    public async Task<(HttpStatusCode Status, SourceImageLinksBatchResponse? Body, string? ErrorCode)> GetSourceImageLinksBatchAsync(
+        IReadOnlyList<(string ShopKey, IEnumerable<string> Ids)> requests, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        // Validate + gom các nhóm cùng shopKey (giữ thứ tự xuất hiện đầu tiên) + tách nhóm > MaxIdsPerCall thành lô con.
+        var order = new List<string>();
+        var byShop = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var seenByShop = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var (shopKey, ids) in requests)
+        {
+            if (string.IsNullOrEmpty(shopKey) || shopKey.Length > SourceImageLimits.MaxShopKeyLength)
+                throw new ArgumentException($"shopKey phải dài 1..{SourceImageLimits.MaxShopKeyLength} ký tự", nameof(requests));
+            var valid = DistinctValidSourceIds(ids);
+            if (!byShop.TryGetValue(shopKey, out var list))
+            {
+                order.Add(shopKey);
+                byShop[shopKey] = list = [];
+                seenByShop[shopKey] = new HashSet<string>(StringComparer.Ordinal);
+            }
+            var seen = seenByShop[shopKey];
+            foreach (var id in valid)
+                if (seen.Add(id)) list.Add(id);
+        }
+        if (order.Count == 0) return (HttpStatusCode.OK, new SourceImageLinksBatchResponse([]), null);
+
+        var subGroups = new List<SourceImageLinksRequest>();
+        foreach (var shop in order)
+        {
+            var ids = byShop[shop];
+            if (ids.Count == 0) continue;
+            foreach (var lo in ids.Chunk(SourceImageLimits.MaxIdsPerCall))
+                subGroups.Add(new SourceImageLinksRequest(shop, [.. lo]));
+        }
+        if (subGroups.Count == 0)
+            return (HttpStatusCode.OK, new SourceImageLinksBatchResponse(order.Select(s => new SourceImageLinksBatchGroup(s, [], [])).ToList()), null);
+
+        var mergedItems = order.ToDictionary(s => s, _ => new List<SourceImageLink>(), StringComparer.Ordinal);
+        var mergedMissing = order.ToDictionary(s => s, _ => new List<string>(), StringComparer.Ordinal);
+        var fallbackSingle = false;
+        var idx = 0;
+        while (idx < subGroups.Count && !fallbackSingle)
+        {
+            var chunk = new List<SourceImageLinksRequest>();
+            var count = 0;
+            while (idx < subGroups.Count
+                   && chunk.Count < SourceImageLimits.MaxBatchGroups
+                   && count + subGroups[idx].Ids!.Count <= SourceImageLimits.MaxBatchTotalIds)
+            {
+                chunk.Add(subGroups[idx]);
+                count += subGroups[idx].Ids!.Count;
+                idx++;
+            }
+            using var r = await _bulkHttp.PostAsJsonAsync(HubRoutes.SourceImagesLinksBatch, new SourceImageLinksBatchRequest(chunk), ct);
+            if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+            {
+                fallbackSingle = true;
+                break;
+            }
+            if (!r.IsSuccessStatusCode) return (r.StatusCode, null, await ReadErrorCodeAsync(r, ct));
+            SourceImageLinksBatchResponse? body;
+            try { body = await r.Content.ReadFromJsonAsync<SourceImageLinksBatchResponse>(ct); }
+            catch (JsonException) { body = null; }
+            catch (NotSupportedException) { body = null; }
+            if (body?.Groups is null || body.Groups.Count != chunk.Count)
+                return (HttpStatusCode.BadGateway, null, "bad-response");
+            for (var i = 0; i < body.Groups.Count; i++)
+            {
+                var g = body.Groups[i];
+                if (g?.Items is null || g.Missing is null || !string.Equals(g.ShopKey, chunk[i].ShopKey, StringComparison.Ordinal))
+                    return (HttpStatusCode.BadGateway, null, "bad-response");
+                if (g.Items.Any(x => !IsPublicHttpsUrl(x.Url)))
+                    return (HttpStatusCode.BadGateway, null, "url-not-public");
+                mergedItems[g.ShopKey].AddRange(g.Items);
+                mergedMissing[g.ShopKey].AddRange(g.Missing);
+            }
+        }
+
+        if (fallbackSingle)
+        {
+            foreach (var shop in order)
+            {
+                mergedItems[shop].Clear();
+                mergedMissing[shop].Clear();
+            }
+            using var gate = new SemaphoreSlim(8, 8);
+            var results = await Task.WhenAll(order.Select(async shop =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var res = await GetSourceImageLinksAsync(shop, byShop[shop], ct).ConfigureAwait(false);
+                    return (Shop: shop, res.Status, res.Body, res.ErrorCode);
+                }
+                finally { gate.Release(); }
+            })).ConfigureAwait(false);
+            foreach (var (shop, status, body, error) in results)
+            {
+                if (body is null) return (status, null, error);
+                mergedItems[shop].AddRange(body.Items);
+                mergedMissing[shop].AddRange(body.Missing);
+            }
+        }
+
+        return (HttpStatusCode.OK, new SourceImageLinksBatchResponse(
+            order.Select(s => new SourceImageLinksBatchGroup(s, mergedItems[s], mergedMissing[s])).ToList()), null);
+    }
+
     /// <summary>Xoá 1 ảnh gốc (DELETE <see cref="HubRoutes.SourceImages"/>/<paramref name="id"/>). true = đã xoá; false = Hub
     /// không có ảnh đó (404). id sai luật → ArgumentException; mã khác → HttpRequestException. Link đã phát của ảnh đó hỏng.
     /// Dùng _http.</summary>

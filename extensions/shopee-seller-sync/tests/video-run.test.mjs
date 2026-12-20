@@ -641,6 +641,8 @@ test("'chưa xác minh' (bản nháp đã bấm Hiển thị, chưa kiểm đư�
   assert.equal(lines[0], "✗ Đã gắn 0, lỗi 2, bỏ qua 1, chưa xác minh 6");
   assert.ok(lines.some((l) => l.startsWith("Chưa xác minh 6 SP")), done.report.text);
   assert.equal(done.report.unverified, 6);
+  assert.equal(Array.isArray(done.report.unverifiedItems), true);
+  assert.equal(done.report.unverifiedItems.length, 6);
   assert.equal((await runner.labels({ which: "unverified" })).lines.length, 6);
   assert.deepEqual((await runner.labels({ which: "unverified" })).lines.slice(0, 1), ["B1\tđã bấm Hiển thị, chưa xác minh được video"]);
   assert.equal((await runner.labels({ which: "errors" })).lines.length, 2);                                   // danh sách lỗi KHÔNG lẫn SP chưa xác minh
@@ -1374,4 +1376,18 @@ test("CHUỖI: BEAT {chain:true} chỉ nhận khi đang batchPause / planning đ
   assert.equal((await runner.beat({ tabId: 1, chain: true })).ok, true);                 // batchPause
   assert.equal((await runner.beat({ tabId: 2, chain: true })).ok, false);
   assert.equal((await env.make().beat({ tabId: 1, chain: true })).ok, true);              // runner khác (service worker mới) cùng store: vẫn nhận
+});
+
+test("skipSync:true (worker phụ gắn video đa tiến trình) → gắn xong kết thúc ngay, KHÔNG qua pha returning/syncing quét trùng bản nháp + vi phạm", async () => {
+  const env = mkEnv();
+  const jobs = [job(1)];
+  const runner = env.make();
+  assert.equal((await runner.start({ tabId: 1, plan: planOf(jobs), autoContinue: true, includeIds: ["live:1001"], skipSync: true })).ok, true);
+  await env.advance(400);
+  await runner.hello({ tabId: 1, url: urlOf(jobs[0]) });
+  await runner.result({ tabId: 1, index: 0, status: "attached", clicked: true });
+  const st = await runner.status();
+  assert.equal(st.active, false, `worker phụ có skipSync phải kết thúc ngay thay vì vào pha ${st.phase}`);
+  assert.equal(st.report.attached, 1);
+  assert.equal(await env.lock.status(), null);
 });

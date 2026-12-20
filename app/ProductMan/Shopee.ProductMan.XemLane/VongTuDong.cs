@@ -19,8 +19,8 @@ internal static class VongTuDong
     /// <summary>Tên tệp trạng thái vòng trong <see cref="IXemLaneServices.ThuMucTrangThai"/>.</summary>
     internal const string TenTep = "tu-dong-vong.json";
 
-    /// <summary>Các việc có vòng: Đồng bộ / Gắn video / Xoá bản nháp. <see cref="ViecQuanLySp.XoaSpDangBan"/> chạy theo bảng mục tiêu của yêu cầu xoá (đã có trạng thái bền riêng) nên KHÔNG có vòng.</summary>
-    internal static bool CoVong(ViecQuanLySp viec) => viec is ViecQuanLySp.DongBo or ViecQuanLySp.Video or ViecQuanLySp.XoaNhap;
+    /// <summary>Các việc có vòng: Đồng bộ / Gắn video / Xoá bản nháp / Upload sản phẩm. <see cref="ViecQuanLySp.XoaSpDangBan"/> chạy theo bảng mục tiêu của yêu cầu xoá (đã có trạng thái bền riêng) nên KHÔNG có vòng.</summary>
+    internal static bool CoVong(ViecQuanLySp viec) => viec is ViecQuanLySp.DongBo or ViecQuanLySp.Video or ViecQuanLySp.XoaNhap or ViecQuanLySp.UploadSp;
 
     /// <summary>
     /// Kết quả chọn shop cho lượt: danh sách chạy, có phải vòng MỚI không (không shop nào bị bỏ qua), số shop bỏ qua vì đã tới lượt trong vòng,

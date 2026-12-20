@@ -48,7 +48,7 @@ public sealed class MainViewModelTuXoaSpTests : IDisposable
         public IReadOnlyList<AutoAccount> ListAccounts() => [];
         public long? DefaultAccountId => null;
         public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default) => Task.FromResult(new AutoRunResult(false, ""));
-        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default) => Task.FromResult(new AutoRunResult(false, ""));
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null) => Task.FromResult(new AutoRunResult(false, ""));
         public void CloseListShop() { }
         public bool CoCuaSoListShop => false;
         public event Action? CuaSoListShopDoi { add { } remove { } }

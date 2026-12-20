@@ -139,10 +139,30 @@ public sealed partial class XemLaneHost
         return (MoShopMa.Busy, $"Đang mở cửa sổ xem '{_xemTenViec}' — đợi xong rồi thử lại.");
     }
 
+    private KetQuaTimTaiKhoan TimTaiKhoanChoYeuCau(MoShopYeuCau yeuCau)
+    {
+        if (yeuCau.PmAccountId is long pmId && pmId > 0)
+        {
+            var acc = _svc.GetAccount(pmId);
+            if (acc is null)
+            {
+                return new KetQuaTimTaiKhoan(MoShopMa.NotFound,
+                    "Tài khoản Product Man gắn với shop này không còn tồn tại — kiểm tra lại ở tab Tài khoản.",
+                    null, null, null, null);
+            }
+            var entry = acc.KieuDangNhap == KieuDangNhap.VaoThang ? MoShopLoiVao.TrucTiep : MoShopLoiVao.Subacc;
+            var login = !string.IsNullOrWhiteSpace(yeuCau.OrdersUsername) ? yeuCau.OrdersUsername.Trim()
+                : !string.IsNullOrWhiteSpace(yeuCau.OrdersName) ? yeuCau.OrdersName.Trim()
+                : acc.Email;
+            return new KetQuaTimTaiKhoan(MoShopMa.Ok, $"Tài khoản Product Man {acc.Email}.", acc.Id, acc.Email, entry, login);
+        }
+        return TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _svc.Results.LayShopChoMoShop());
+    }
+
     /// <summary><c>query</c>: S1 → rảnh/bận → cờ. KHÔNG đổi gì trên máy. Gọi trên UI thread. <c>stopsCheck</c> luôn false; <c>pendingRun</c>/<c>running</c> null.</summary>
     internal MoShopTraLoi HoiMoShop(MoShopYeuCau yeuCau)
     {
-        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _svc.Results.LayShopChoMoShop());
+        var tim = TimTaiKhoanChoYeuCau(yeuCau);
         if (tim.Code != MoShopMa.Ok)
         {
             return MoShopTraLoi.Tao(tim.Code, tim.Message);
@@ -165,7 +185,7 @@ public sealed partial class XemLaneHost
     /// <c>KILL_ON_JOB_CLOSE</c> giết Brave và khung tự dọn qua đường huỷ sẵn có (<see cref="DongCuaSoHoSoXem"/> / Dừng).</param>
     internal Task<MoShopTraLoi> MoMoShopAsync(MoShopYeuCau yeuCau, Action<string> tienDo, CancellationToken ct)
     {
-        var tim = TimTaiKhoanMoShop.Tim(yeuCau.SellerShopId, yeuCau.OrdersUsername, _svc.Results.LayShopChoMoShop());
+        var tim = TimTaiKhoanChoYeuCau(yeuCau);
         if (tim.Code != MoShopMa.Ok || tim.AccountId is not long accountId)
         {
             return Task.FromResult(MoShopTraLoi.Tao(tim.Code == MoShopMa.Ok ? MoShopMa.Error : tim.Code, tim.Message));
@@ -181,16 +201,18 @@ public sealed partial class XemLaneHost
         var tcs = new TaskCompletionSource<MoShopTraLoi>(TaskCreationOptions.RunContinuationsAsynchronously);
         MoShopTraLoi? ketQuaThan = null;
         var idShop = yeuCau.SellerShopId;
+        var nhanHienThi = idShop > 0
+            ? idShop.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : (tim.ShopLogin ?? "shop");
 
         var chay = MoTrenHoSoXemAsync(
             tenViec: TenViecMoShop,
-            cauBatDau: $"Mở shop {idShop}: mở Brave sạch + extension bằng hồ sơ RIÊNG cho xem của tài khoản {tim.Account} (Product Man nhờ; song song với check đơn, không dừng gì) → vào shop → để cửa sổ cho bạn thao tác.",
-            trangThaiBatDau: $"Đang mở shop {idShop} trên hồ sơ riêng — lần đầu phải đăng nhập, có thể vài phút...",
+            cauBatDau: $"Mở shop {nhanHienThi}: mở Brave bằng hồ sơ riêng của tài khoản {tim.Account} → vào shop → để cửa sổ cho bạn thao tác.",
+            trangThaiBatDau: $"Đang mở shop {nhanHienThi} trên hồ sơ riêng — lần đầu phải đăng nhập, có thể vài phút...",
             than: async (phien, login, c) =>
             {
-                // Tài khoản vào thẳng CHƯA lưu shop_id: ép "shop đã lưu" = shop được yêu cầu để phiên từ chối shop đăng nhập khác TRƯỚC khi ghi DB. Không thì
-                // một lần đăng nhập nhầm shop sẽ bị coi là "lần đầu" và GHIM shop sai làm shop của tài khoản (lần sau Mở shop sẽ tin nó).
-                var loginMo = login.KieuDangNhap == KieuDangNhap.VaoThang && string.IsNullOrWhiteSpace(login.ShopIdDaLuu)
+                // Tài khoản vào thẳng CHƯA lưu shop_id nhưng có idShop > 0: ép "shop đã lưu" = shop được yêu cầu để tránh ghim nhầm shop khác.
+                var loginMo = idShop > 0 && login.KieuDangNhap == KieuDangNhap.VaoThang && string.IsNullOrWhiteSpace(login.ShopIdDaLuu)
                     ? login with { ShopIdDaLuu = idShop.ToString(System.Globalization.CultureInfo.InvariantCulture) }
                     : login;
 
@@ -198,14 +220,26 @@ public sealed partial class XemLaneHost
                 // Tiến độ "Mở shop" (đăng nhập / chuyển shop...) vừa về Product Man vừa vào nhật ký + trạng thái của làn Xem.
                 Action<string> tienDoGhi = m =>
                 {
-                    Log(tim.Account, $"[Mở shop {idShop}] {m}");
-                    DatTrangThai($"Mở shop {idShop}: {m}");
+                    Log(tim.Account, $"[Mở shop {nhanHienThi}] {m}");
+                    DatTrangThai($"Mở shop {nhanHienThi}: {m}");
                     try { tienDo?.Invoke(m); } catch { /* tiến độ là phụ */ }
                 };
                 var kq = await ThanMoShop(phien, loginMo, idShop, tim.ShopLogin, tienDoGhi, c);
                 ketQuaThan = MoShopTraLoi.Tao(kq.Code, kq.Message, tim.Entry, tim.Account, stopsCheck: false, closes);
-                if (MoShopMa.LaThanhCong(kq.Code)) { _xemSellerShopId = idShop; }   // cửa sổ xem đang ở đúng shop này (Product Man mở link SP dựa vào đây)
-                return KetLuan.Chung($"Mở shop {idShop}: [{kq.Code}] {kq.Message}");
+                var resolvedShopId = kq.DiscoveredShopId is > 0 ? kq.DiscoveredShopId.Value : idShop;
+                if (MoShopMa.LaThanhCong(kq.Code) && resolvedShopId > 0)
+                {
+                    _xemSellerShopId = resolvedShopId;   // cửa sổ xem đang ở đúng shop này (Product Man mở link SP dựa vào đây)
+                    if (kq.DiscoveredShopId is > 0 && !string.IsNullOrWhiteSpace(tim.ShopLogin))
+                    {
+                        try
+                        {
+                            _svc.OnShopVerified(accountId, tim.ShopLogin!, resolvedShopId.ToString(System.Globalization.CultureInfo.InvariantCulture), kq.DiscoveredShopName);
+                        }
+                        catch { /* phụ */ }
+                    }
+                }
+                return KetLuan.Chung($"Mở shop {nhanHienThi}: [{kq.Code}] {kq.Message}");
             },
             accountIdChiDinh: accountId,
             // Z3: đo cửa sổ SAU khi khung đã dọn xong (callback này chạy CUỐI CÙNG): còn cửa sổ xem để lại ⇒ windowOpen=true.

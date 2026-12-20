@@ -74,6 +74,7 @@ import { doDumpFlashSale, doChayFlashSale } from "./flow-flashsale.js";
 import { doReadSyncShop } from "./flow-product-sync.js";
 import { doOpenProductList } from "./flow-product-list.js";
 import { doSellerApp, doSellerAppStop } from "./flow-seller-app.js";
+import { doUploadProducts, doUploadProductsStop, doDownloadMassTemplate, doDownloadMassTemplateStop } from "./flow-upload-products.js";
 
 // ---- Xử lý lệnh từ C# -----------------------------------------------------
 
@@ -126,6 +127,13 @@ async function handleCommand(cmd) {
     // lệnh chạy rất lâu (gắn video nhiều giờ) nên handler KHÔNG được chặn `sellerAppStop` — nhiều lệnh chạy chen nhau.
     case "sellerApp":          await doSellerApp(cmd); return;
     case "sellerAppStop":      await doSellerAppStop(cmd); return;
+    // "Upload sản phẩm" (Tự động Product Man): mở Đăng Hàng Loạt → tab Đăng lên → chọn từng file .xlsx (tối đa 5 file xử lý song song, chờ tất cả xong).
+    // Không chặn uploadProductsStop (cùng nguyên tắc sellerApp).
+    case "uploadProducts":           await doUploadProducts(cmd); return;
+    case "uploadProductsStop":       await doUploadProductsStop(cmd); return;
+    // "Tải bản mẫu nâng cao" (bước 1 của Auto Upload): vào /portal/product-mass/import/download → Bản mẫu nâng cao → chọn ngành cấp 1 → Tải về.
+    case "downloadMassTemplate":     await doDownloadMassTemplate(cmd); return;
+    case "downloadMassTemplateStop": await doDownloadMassTemplateStop(cmd); return;
 
     // ⚠ LƯỚI CHO MỌI LỆNH TƯƠNG LAI — ĐỪNG XOÁ, kể cả khi mọi lệnh hiện có đều đã đăng ký.
     //

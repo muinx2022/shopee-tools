@@ -40,6 +40,8 @@ internal static class OrdersBridgeLauncher
         // xóa session-restore + khóa Singleton TRƯỚC khi mở bản sạch: chống "single-instance handoff" vào tiến trình
         // Playwright login còn CDP (→ Chi tiết captcha) + orphan cùng nối cổng cố định 47821 cướp lệnh.
         BrowserProfileGuard.FreeProfile(userDataDir, lan, log);
+        // Tắt "Hỏi nơi lưu mỗi lần tải" của hồ sơ này trước khi Brave đọc Preferences. Không đụng cookie.
+        BrowserProfileGuard.TatHoiSaveTaiXuong(userDataDir);
 
         return PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt);
     }
@@ -64,10 +66,10 @@ internal static class OrdersBridgeLauncher
         }
 
         var productMan = ProductManExtension.ChepBanMoi(srcProductMan, hub, log, gocTam, lan.GocTamProductMan,
-            deleteCheck: lan == LanCauNoi.Xem,
-            appDriveKey: lan == LanCauNoi.Xem ? appDriveKey : null,
-            deleteLive: lan == LanCauNoi.Xem && deleteLive,   // cờ XOÁ SP ĐANG BÁN (tự xoá theo yêu cầu) — CŨNG chỉ cửa sổ xem mở RIÊNG cho lượt đó
-            deleteDrafts: lan == LanCauNoi.Xem && deleteDrafts);   // cờ XOÁ bản nháp CHỈ khi cửa sổ xem này mở RIÊNG cho lượt Xoá bản nháp;   // khoá "Quản lý SP" CHỈ làn Xem; // cờ tự hỏi yêu cầu xoá CHỈ cho cửa sổ xem; làn Chính (nếu có nạp Product Man) vẫn im lặng hoàn toàn
+            deleteCheck: LanCauNoi.LaCuaSoXem(lan),
+            appDriveKey: LanCauNoi.LaCuaSoXem(lan) ? appDriveKey : null,
+            deleteLive: LanCauNoi.LaCuaSoXem(lan) && deleteLive,   // cờ XOÁ SP ĐANG BÁN (tự xoá theo yêu cầu) — CŨNG chỉ cửa sổ xem mở RIÊNG cho lượt đó
+            deleteDrafts: LanCauNoi.LaCuaSoXem(lan) && deleteDrafts);   // cờ XOÁ bản nháp CHỈ khi cửa sổ xem này mở RIÊNG cho lượt Xoá bản nháp;   // khoá "Quản lý SP" cửa sổ xem + worker; // cờ tự hỏi yêu cầu xoá CHỈ cho cửa sổ xem; làn Chính (nếu có nạp Product Man) vẫn im lặng hoàn toàn
         if (productMan is not null)
         {
             ds.Add(productMan);

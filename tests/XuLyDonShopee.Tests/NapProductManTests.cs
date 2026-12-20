@@ -520,12 +520,12 @@ public class NapProductManTests : IDisposable
         var coreSrc = Directory.GetFiles(Path.Combine(goc, "XuLyDonShopee.Core"), "*.cs", SearchOption.AllDirectories).Where(KhongLaObjBin).ToList();
         var appSrc = Directory.GetFiles(Path.Combine(goc, "XuLyDonShopee.App"), "*.cs", SearchOption.AllDirectories).Where(KhongLaObjBin).ToList();
 
-        // Chỉ "Mở list shop" nạp Product Man ⇒ chỉ lối ĐÓ cần hook cấu hình Hub: vòng nền (AccountSession) KHÔNG truyền; TaoPhienCauNoi (lát cắt) truyền đúng MỘT lần
-        // (để "Mở list shop" dùng) — các lát cắt khác không bật cờ nạp nên không bao giờ gọi nó.
+        // Chỉ cửa sổ xem / worker nạp Product Man ⇒ chỉ lối ĐÓ cần hook cấu hình Hub: vòng nền (AccountSession) KHÔNG truyền.
         // Từ 10/12/2026 lối đó là XemLaneHost (Product Man), Orders.App không còn truyền hook này.
+        // Hai chỗ: TaoPhienCauNoi (cửa sổ xem chính) và TaoPhienWorker (lượt nhiều tiến trình).
         var xemSrc = Directory.GetFiles(Path.Combine(goc, "..", "ProductMan", "Shopee.ProductMan.XemLane"), "*.cs", SearchOption.AllDirectories).Where(KhongLaObjBin).ToList();
         var truyen = xemSrc.Sum(f => Regex.Matches(File.ReadAllText(f), @"layCauHinhHub:\s*\(\)\s*=>\s*_svc\.LayCauHinhHub\(\)").Count);
-        Assert.Equal(1, truyen);
+        Assert.Equal(2, truyen);
         // Orders.App (TaoPhienCauNoi, làn Chính) vẫn truyền hook đúng MỘT chỗ nhưng không bao giờ bật cờ nạp ⇒ không gọi tới nó.
         Assert.Equal(1, appSrc.Sum(f => Regex.Matches(File.ReadAllText(f), @"layCauHinhHub:\s*\(\)\s*=>\s*_services\.LayCauHinhHubChoExtension\?\.Invoke\(\)").Count));
         Assert.DoesNotContain("layCauHinhHub:", File.ReadAllText(Path.Combine(goc, "XuLyDonShopee.App", "Services", "AccountSession.cs")).Replace("KHÔNG truyền layCauHinhHub", ""));

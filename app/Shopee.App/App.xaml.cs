@@ -95,8 +95,9 @@ public partial class App : Application
         _shell = shell;
         var window = new MainWindow { DataContext = shell };
         MainWindow = window;
-        // Module đơn hàng dùng cửa sổ shell làm owner cho hộp thoại/chọn thư mục (ConfirmDialog…).
+        // Module đơn hàng & Marketing dùng cửa sổ shell làm owner cho hộp thoại/chọn thư mục (ConfirmDialog, KmDialog…).
         XuLyDonShopee.App.Services.DialogService.MainWindow = window;
+        Shopee.Marketing.MarketingDialogService.MainWindow = window;
 
         // Hook đóng app: WPF không có một event "sắp thoát" duy nhất → gắn cả 3 đường (đóng cửa sổ chính,
         // Application.Shutdown() từ AppRestart/Velopack, và Windows log-off/shutdown). RunShutdownHooks tự
@@ -174,6 +175,10 @@ public partial class App : Application
         // Cửa sổ list shop (làn Xem) thuộc Product Man: đóng Brave của nó + dọn bản chép tạm (check đơn không còn đóng hộ).
         try { _shell?.DongCuaSoXemKhiThoat(); }
         catch (Exception ex) { TryLog("XemLane.Dispose", ex); }
+
+        // Tab Marketing (làn riêng cổng 47823): dừng lượt đang chạy + đóng Brave + dọn timer.
+        try { _shell?.DongMarketingKhiThoat(); }
+        catch (Exception ex) { TryLog("Marketing.Dispose", ex); }
 
         // Product Man: dừng máy chủ video + việc nền, nhả mutex dữ liệu (đợi tối đa vài giây, không treo thoát).
         try { _shell?.ProductMan.Shutdown(); }

@@ -76,26 +76,39 @@ public sealed partial class MainViewModel : ObservableObject
         IExportService? export = null, IExportPrompts? exportPrompts = null, bool showBrowserFeatures = true,
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false, Func<string, int, string?>? typedConfirm = null,
-        Func<string, int, int, KetQuaGopXoa?>? mergeConfirm = null, Func<string, bool>? confirmMacDinhKhong = null)
+        Func<string, int, int, KetQuaGopXoa?>? mergeConfirm = null, Func<string, bool>? confirmMacDinhKhong = null,
+        bool? enableBackgroundSync = null, IPmAccountService? pmAccounts = null)
     {
         _confirmMacDinhKhong = confirmMacDinhKhong ?? confirm;
         _autoThemShopCheckDon = autoThemShopCheckDon;
+        _enableBackgroundSync = enableBackgroundSync ?? autoThemShopCheckDon;
         _typedConfirm = typedConfirm;
         _mergeConfirm = mergeConfirm;
         ShowBrowserFeatures = showBrowserFeatures;
         _moShop = moShop ?? DisabledMoShopClient.Instance;
-        Accounts.CollectionChanged += (_, _) => RebuildSyncRows();     // danh sách gộp ở màn Đồng bộ theo Accounts
+        Accounts.CollectionChanged += (_, _) =>
+        {
+            RebuildSyncRows();     // danh sách gộp ở màn Đồng bộ theo Accounts
+            RebuildExportAccounts();
+            RefreshPmAccountFilterOptions();
+            RefreshBulkSelectionSummary();
+        };
         _store = store;
         _ui = ui;
         _confirm = confirm;
-        _openerFactory = openerFactory ?? ((_, _) => throw new NotSupportedException("Product Man không còn đường mở Brave riêng (dùng cửa sổ Xem của check đơn)."));
+        _openerFactory = openerFactory ?? ((_, _) => throw new NotSupportedException("Product Man không còn đường mở Brave riêng (dùng cửa sổ Xem của Product Man)."));
         _prompts = prompts ?? new WpfImportPrompts();
         Settings = new SettingsForm();
         InitExport(export, exportPrompts);
         Load();
+        InitPmAccounts(pmAccounts);
         InitShopee(shopeeShops, uiState, now, delay);
+        YeuCauLamMoiUploadNhieuShop();
+        YeuCauLamMoiGanVideo();
         NoiTuXoaLive();
         NoiLogTuDong();
+        NoiUploadNhieuShop();
+        NoiGanVideo();
     }
 
     /// <summary>Hiện phần proxy / Brave / đăng nhập Shopee / nhập mật khẩu / nhịp chạy (GĐ5a–5d). App GĐ8: false
@@ -123,10 +136,14 @@ public sealed partial class MainViewModel : ObservableObject
     public bool LoadFailed { get; private set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedShop), nameof(ExportOpenShopEntryText))]
     [NotifyCanExecuteChangedFor(nameof(DeleteCommand), nameof(ToggleCommand), nameof(OpenBraveCommand), nameof(OpenAndLoginCommand),
         nameof(ExportCommand), nameof(PickWorkbookCommand), nameof(AddTemplatesCommand), nameof(RetryFailedImagesCommand),
-        nameof(GoToSyncScreenCommand))]
+        nameof(GoToSyncScreenCommand), nameof(OpenExportShopCommand))]
     private AccountForm? _selected;
+
+    /// <summary>Đang có shop được chọn trong danh sách Xuất Excel (cho binding WPF).</summary>
+    public bool HasSelectedShop => Selected is not null;
 
     [ObservableProperty] private bool _isDirty;
     [ObservableProperty] private string _saveStatus = "";
@@ -207,6 +224,7 @@ public sealed partial class MainViewModel : ObservableObject
         Settings.Edited += OnEdited;
         foreach (var a in _loaded.Accounts) AddForm(SellerFormMapper.ToForm(a));
         Selected = Accounts.FirstOrDefault();
+        OnSettingsLoadedForBulkExport();
         Revalidate();
         IsDirty = false;
         HasUserEdits = false;
@@ -215,6 +233,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void AddForm(AccountForm f)
     {
+        f.IsExcelExported = _exportedExcelShopIds.Contains(f.Id);
         f.Edited += OnEdited;
         f.PropertyChanged += OnAccountPropertyChanged;      // sửa shop_id → shop Hub của dòng đang chọn theo ngay
         Accounts.Add(f);
@@ -236,7 +255,11 @@ public sealed partial class MainViewModel : ObservableObject
     {
         try
         {
-            _secretSnapshot = SellerFormMapper.Secrets(Settings, Accounts).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToArray();
+            _secretSnapshot = SellerFormMapper.Secrets(Settings, Accounts)
+                .Concat(PmAccountSecrets())
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Select(s => s!)
+                .ToArray();
         }
         catch { /* giữ bản cũ: không để việc chụp làm hỏng thao tác sửa */ }
     }
@@ -389,6 +412,11 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var f = SellerFormMapper.NewAccountForm(NewAccountId());
         f.ThemTay = true;                                    // dấu "thêm tay": app không bao giờ tự xoá shop này
+        if (SelectedSyncAccountFilter is { AccountId: long pmAccId })
+        {
+            f.PmAccountId = pmAccId;
+            f.PmAccountName = _pmAccountNames.TryGetValue(pmAccId, out var name) ? name : "";
+        }
         AddForm(f);
         Selected = f;
         OnEdited();
@@ -707,6 +735,8 @@ public sealed partial class MainViewModel : ObservableObject
     public async Task ShutdownAsync()
     {
         _shuttingDown = true;   // Brave chế độ đăng nhập mở xong đúng lúc này → KHÔNG bắt đầu đăng nhập nữa
+        HuyUploadNhieuShopKhiThoat();
+        HuyGanVideoKhiThoat();
         CancelOpenShopWait();   // nút "Mở shop" đang chờ app check đơn: thôi chờ, không treo
         await ShutdownExportAsync();
         CancelOpen();
@@ -734,10 +764,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ─────────────── log ───────────────
 
-    private void LogFromWorker(string message) => _ui(() => Log(message));
+    private void LogFromWorker(string message) => GhiLogTuDong(message);
 
-    /// <summary>Che mọi key Kiot / mật khẩu proxy ĐANG có trên form khỏi một chuỗi sắp hiện ra màn hoặc log.</summary>
-    public string Redact(string text) => SecretText.Redact(text, SellerFormMapper.Secrets(Settings, Accounts));
+    /// <summary>Che mọi key Kiot / mật khẩu proxy / mật khẩu tài khoản Product Man ĐANG có khỏi một chuỗi sắp hiện ra màn hoặc log.</summary>
+    public string Redact(string text) => SecretText.Redact(text, SellerFormMapper.Secrets(Settings, Accounts).Concat(PmAccountSecrets()));
 
     /// <summary>Như <see cref="Redact"/> nhưng gọi được từ MỌI luồng (đọc bản chụp <see cref="_secretSnapshot"/>, không duyệt form) — dùng cho bộ che lỗi của app (<c>ErrorRedaction</c>).</summary>
     public string RedactAnyThread(string text) => SecretText.Redact(text, _secretSnapshot);

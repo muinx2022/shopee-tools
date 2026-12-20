@@ -206,19 +206,11 @@ public class ComboVongRigTests
         Assert.False(kq.Captcha);
         Assert.Null(kq.Loi);
 
-        // DỪNG SỚM PHẢI NÓI RA — cả trong nhật ký lượt chạy lẫn trong câu tổng kết người dùng đọc.
+        // DỪNG SỚM PHẢI NÓI RA trong nhật ký lượt chạy.
         Assert.True(rig.CoLog("CHẾ ĐỘ THỬ"), "nhật ký lượt chạy KHÔNG nói gì về việc dừng sớm");
         Assert.True(rig.CoLog($"trần {tran} shop"), "nhật ký lượt chạy không nêu con số trần");
-
-        var tongKet = AccountsViewModel.CauTongKetCombo(kq, coPhienChayLai: true);
-        Assert.Contains($"tạo {tran}/{SoShopMau} shop", tongKet);
-        Assert.Contains("CHẾ ĐỘ THỬ", tongKet);
-        Assert.Contains($"trần {tran} shop mỗi lượt", tongKet);
-        Assert.Contains($"còn {SoShopMau - tran} shop chưa chạy", tongKet);
-        // …và KHÔNG đội lốt hai lý do dừng sớm kia. So trên ĐÚNG mệnh đề của chúng, không so trên mỗi cụm
-        // "hết khung": chính câu chế độ thử có vế "cũng không phải do hết khung", và vế đó phải được giữ.
-        Assert.DoesNotContain("DỪNG vì hết khung", tongKet);
-        Assert.DoesNotContain("DỪNG GIỮA CHỪNG vì rơi captcha", tongKet);
+        Assert.Equal(tran, kq.TranThuDaCham);
+        Assert.Equal(SoShopMau - tran, kq.SoShopChuaChay);
     }
 
     /// <summary>
@@ -294,7 +286,6 @@ public class ComboVongRigTests
         Assert.Equal(SoShopMau, kq.SoTao);
         Assert.Equal(0, kq.SoShopChuaChay);
         Assert.Equal(0, kq.TranThuDaCham);
-        Assert.DoesNotContain("CHẾ ĐỘ THỬ", AccountsViewModel.CauTongKetCombo(kq, coPhienChayLai: true));
     }
 
     // ══════════ MỐC BẮT ĐẦU trôi qua GIỮA VÒNG (26/08/2026) ══════════
@@ -346,14 +337,6 @@ public class ComboVongRigTests
         Assert.True(rig.CoLog("MỐC BẮT ĐẦU của chương trình (19-08-2026 11:00) ĐÃ TRÔI QUA GIỮA VÒNG"));
         Assert.True(rig.CoLog("KHÔNG PHẢI LỖI SELECTOR"));
         Assert.Null(await ThuNhanThemLenhAsync(rig));
-
-        // Câu người dùng đọc cũng phải nói đúng tên, và LOẠI TRỪ ba lý do dừng sớm kia.
-        var tongKet = AccountsViewModel.CauTongKetCombo(kq, coPhienChayLai: true);
-        Assert.Contains("MỐC BẮT ĐẦU của chương trình (11:00) đã TRÔI QUA GIỮA VÒNG", tongKet);
-        Assert.Contains($"còn {SoShopMau - 2} shop chưa chạy", tongKet);
-        Assert.Contains("KHÔNG phải lỗi selector", tongKet);
-        Assert.DoesNotContain("DỪNG vì hết khung", tongKet);
-        Assert.DoesNotContain("CHẾ ĐỘ THỬ", tongKet);
     }
 
     /// <summary>

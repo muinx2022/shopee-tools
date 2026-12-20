@@ -452,7 +452,7 @@ public sealed class VideoServiceVong2Tests : IDisposable
     [Fact]
     public async Task V8_VideoServer_ToiDaHaiFileTrongBoNhoCungLuc()
     {
-        foreach (var id in new long[] { 1, 2, 3, 4, 5 }) _w.AddVideo(id);
+        foreach (var id in new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }) _w.AddVideo(id);
         using var srv = new VideoServer(_w.Service, () => "tok", FreePort());
         var inGate = 0;
         var max = 0;
@@ -467,35 +467,59 @@ public sealed class VideoServiceVong2Tests : IDisposable
         Assert.True(srv.Start().IsRunning);
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.Add("X-Api-Token", "tok");
-        var reqs = new[] { 1L, 2, 3, 4, 5 }.Select(id => http.GetAsync($"{srv.Prefix}api/video/file?shopId={VideoWorld.Shop}&itemId={id}")).ToList();
+        var reqs = new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }.Select(id => http.GetAsync($"{srv.Prefix}api/video/file?shopId={VideoWorld.Shop}&itemId={id}")).ToList();
 
-        for (var spin = 0; Volatile.Read(ref inGate) < 2 && spin < 500; spin++) await Task.Delay(10);
-        await Task.Delay(300);                                    // dư thời gian để yêu cầu thứ 3 (nếu lọt cổng) lộ ra
-        Assert.Equal(2, Volatile.Read(ref max));
+        for (var spin = 0; Volatile.Read(ref inGate) < 8 && spin < 500; spin++) await Task.Delay(10);
+        await Task.Delay(300);                                    // dư thời gian để yêu cầu thứ 9 (nếu lọt cổng) lộ ra
+        Assert.Equal(8, Volatile.Read(ref max));
         release.SetResult();
 
         foreach (var t in reqs) { using var res = await t; Assert.Equal(HttpStatusCode.OK, res.StatusCode); }
-        Assert.Equal(2, max);
+        Assert.Equal(8, max);
+        Assert.Equal(8, VideoServer.TranFileDongThoi);
+    }
+
+    [Fact]
+    public async Task VideoServer_BaFileChongNhau_KhongBiTuChoiViCong2()
+    {
+        foreach (var id in new long[] { 1, 2, 3 }) _w.AddVideo(id);
+        using var srv = new VideoServer(_w.Service, () => "tok", FreePort());
+        var inGate = 0;
+        var release = new TaskCompletionSource();
+        srv.AfterReadForTest = async () =>
+        {
+            Interlocked.Increment(ref inGate);
+            await release.Task;
+            Interlocked.Decrement(ref inGate);
+        };
+        Assert.True(srv.Start().IsRunning);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        http.DefaultRequestHeaders.Add("X-Api-Token", "tok");
+        var reqs = new[] { 1L, 2, 3 }.Select(id => http.GetAsync($"{srv.Prefix}api/video/file?shopId={VideoWorld.Shop}&itemId={id}")).ToList();
+        for (var spin = 0; Volatile.Read(ref inGate) < 3 && spin < 500; spin++) await Task.Delay(10);
+        Assert.Equal(3, Volatile.Read(ref inGate));
+        release.SetResult();
+        foreach (var t in reqs) { using var res = await t; Assert.Equal(HttpStatusCode.OK, res.StatusCode); }
     }
 
     [Fact]
     public async Task V7_VideoServer_ChoCongBoNhoQuaNganSach_409HubFetching()
     {
-        foreach (var id in new long[] { 1, 2, 3 }) _w.AddVideo(id);
+        foreach (var id in new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }) _w.AddVideo(id);
         var svc = Svc(fileBudget: TimeSpan.FromMilliseconds(800));
         using var srv = new VideoServer(svc, () => "tok", FreePort());
         var release = new TaskCompletionSource();
         var held = 0;
-        srv.AfterReadForTest = async () => { Interlocked.Increment(ref held); await release.Task; };   // hai yêu cầu đầu giữ cổng
+        srv.AfterReadForTest = async () => { Interlocked.Increment(ref held); await release.Task; };   // tám yêu cầu đầu giữ cổng
         Assert.True(srv.Start().IsRunning);
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.Add("X-Api-Token", "tok");
         string Url(long id) => $"{srv.Prefix}api/video/file?shopId={VideoWorld.Shop}&itemId={id}";
-        var first = new[] { http.GetAsync(Url(1)), http.GetAsync(Url(2)) };
-        for (var spin = 0; Volatile.Read(ref held) < 2 && spin < 500; spin++) await Task.Delay(10);
+        var first = new long[] { 1, 2, 3, 4, 5, 6, 7, 8 }.Select(id => http.GetAsync(Url(id))).ToArray();
+        for (var spin = 0; Volatile.Read(ref held) < 8 && spin < 500; spin++) await Task.Delay(10);
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        using var third = await http.GetAsync(Url(3));                    // chờ cổng bộ nhớ quá ngân sách 800 ms
+        using var third = await http.GetAsync(Url(9));                    // chờ cổng bộ nhớ quá ngân sách 800 ms
 
         Assert.Equal(HttpStatusCode.Conflict, third.StatusCode);
         Assert.Contains(VideoReasons.HubFetching, await third.Content.ReadAsStringAsync());

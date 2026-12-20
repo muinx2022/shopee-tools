@@ -44,7 +44,7 @@ const loadPopup = async (reply) => {
   };
 };
 const IDLE = { running: false, stopping: false, progress: null, pending: null, report: null, request: { state: "none" }, unconfirmed: null, queuedResults: 0 };
-const PLAN = { planId: "p1-x", count: 2, skippedCount: 3, text: "Sẽ gắn video cho 2 SP (1 đang bán, 1 bản nháp — bản nháp sẽ được HIỂN THỊ (đăng)) của shopA (shop_id 7); bỏ qua 3.\nBấm Xác nhận để gắn video." };
+const PLAN = { planId: "p1-x", count: 2, skippedCount: 3, text: "Sẽ gắn video cho 2 SP đang bán của shopA (shop_id 7); bỏ qua 3.\nBấm Xác nhận để gắn video." };
 
 test("đang có lượt: thấy tiến độ trong ô kết quả chung + nút 'Dừng gắn video'; mọi nút bắt đầu (kể cả Gắn video) bị khoá; panel xác nhận ẩn", async () => {
   const p = await loadPopup((type) => (type === "SELLER_VIDEO_STATUS" ? { ...IDLE, running: true, progress: "Gắn video: SP 2/5 — B2 (đang làm); đã gắn 1, lỗi 0, bỏ qua 3", pending: PLAN } : IDLE));

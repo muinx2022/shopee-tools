@@ -1123,38 +1123,53 @@ public class MoListShopTests
     [StaFact]
     public async Task PhienRoiLoi_NhaKhoaTRUOC_KhiDatStateError()
     {
-        using var temp = new TempDatabase();
-        var services = new AppServices(temp.Path);   // phiên THẬT, không stub
-        services.Accounts.Insert(new Account { Email = "loi-som@mail.com", Password = "p" });
-        var id = services.Accounts.GetAll().Single().Id;
-
-        // Chặn Directory.CreateDirectory bằng một FILE cùng tên thư mục hồ sơ.
-        var baseDir = System.IO.Path.GetDirectoryName(services.Database.Path)!;
-        var duongHoSo = System.IO.Path.Combine(baseDir, "profiles", $"{id}-brave");
-        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(baseDir, "profiles"));
-        System.IO.File.WriteAllText(duongHoSo, "chan-tao-thu-muc");
-
-        SessionState? trangThaiLucNha = null;
-        var daNha = false;
-        services.AcquireAccountLease = (login, ct) => Task.FromResult(new OrdersLeaseResult(true, null));
-        services.ReleaseAccountLease = login =>
+        // Đặt DB trong thư mục riêng để không đụng `%TEMP%\profiles\1-brave` của các test chạy song song khác.
+        var thuMucRieng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"xlds_loi_som_{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(thuMucRieng);
+        var dbPath = System.IO.Path.Combine(thuMucRieng, "test.db");
+        try
         {
-            trangThaiLucNha = services.Sessions.Get(id)?.State;
-            daNha = true;
-            return Task.CompletedTask;
-        };
+            var services = new AppServices(dbPath);   // phiên THẬT, không stub
+            services.Accounts.Insert(new Account { Email = "loi-som@mail.com", Password = "p" });
+            var id = services.Accounts.GetAll().Single().Id;
 
-        services.Sessions.Start(id);
+            // Chặn Directory.CreateDirectory bằng một FILE cùng tên thư mục hồ sơ.
+            var duongHoSo = System.IO.Path.Combine(thuMucRieng, "profiles", $"{id}-brave");
+            System.IO.Directory.CreateDirectory(System.IO.Path.Combine(thuMucRieng, "profiles"));
+            System.IO.File.WriteAllText(duongHoSo, "chan-tao-thu-muc");
 
-        var han = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (DateTime.UtcNow < han && !daNha)
-        {
-            await Task.Delay(50);
+            SessionState? trangThaiLucNha = null;
+            var daNha = false;
+            services.AcquireAccountLease = (login, ct) => Task.FromResult(new OrdersLeaseResult(true, null));
+            services.ReleaseAccountLease = login =>
+            {
+                trangThaiLucNha = services.Sessions.Get(id)?.State;
+                daNha = true;
+                return Task.CompletedTask;
+            };
+
+            services.Sessions.Start(id);
+
+            var han = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < han && !daNha)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(daNha, "Phiên lỗi mà KHÔNG nhả khoá — tài khoản kẹt tới khi tắt app.");
+            Assert.NotNull(trangThaiLucNha);
+            Assert.NotEqual(SessionState.Error, trangThaiLucNha);
         }
+        finally
+        {
+            using (var conn = new Microsoft.Data.Sqlite.SqliteConnection(
+                new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dbPath }.ToString()))
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearPool(conn);
+            }
 
-        Assert.True(daNha, "Phiên lỗi mà KHÔNG nhả khoá — tài khoản kẹt tới khi tắt app.");
-        Assert.NotNull(trangThaiLucNha);
-        Assert.NotEqual(SessionState.Error, trangThaiLucNha);
+            try { System.IO.Directory.Delete(thuMucRieng, recursive: true); } catch { /* dọn tạm */ }
+        }
     }
 
     // ══════════ 4. Nút còn trên XAML, bind đúng, nằm đúng tab ══════════

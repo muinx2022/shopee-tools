@@ -71,13 +71,6 @@ public interface IAccountSession
     /// <summary>
     /// <b>Mốc phiên này dự kiến BẮT ĐẦU VÒNG KẾ</b> — <c>non-null</c> ⇔ phiên đang NGHỈ giữa hai vòng check đơn.
     /// <c>null</c> = đang giữa một vòng (hoặc đã dừng / chưa chạy).
-    /// <para><b>Vì sao phơi ra ngoài</b> (01/09/2026): vòng Flash Sale nay chạy thành nhiều GÓI NHỎ, mỗi gói
-    /// chiếm đúng KHE NGHỈ giữa hai vòng check đơn thay vì CẮT NGANG một vòng đang chạy. Nhịp lịch flash cần
-    /// đúng hai thứ từ đây và không có nguồn nào khác cấp được: <i>"mọi phiên có đang nghỉ cả không"</i> (mọi
-    /// phiên Active đều non-null) và <i>"khe còn bao lâu"</i> (mốc sớm nhất trong các phiên đó).</para>
-    /// <para><b>⚠ Mốc ĐÃ QUA <c>HoanVongCheckDon</c></b>: nếu vòng kế bị dời để nhường khung KM/Combo thì giá
-    /// trị ở đây là mốc SAU khi dời. Đọc mốc trước khi dời là gói flash tưởng khe chỉ còn 20 phút trong khi
-    /// thật ra còn 4 tiếng — hoặc ngược lại, tràn qua đúng lúc check đơn tỉnh dậy.</para>
     /// </summary>
     DateTime? ThoiDiemVongKe { get; }
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using Shopee.ProductMan.XemLane;
+using Shopee.Upload.Services;
 using XuLyDonShopee.Core.Data;
 using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
@@ -65,11 +66,11 @@ internal sealed class DichVuGia : IXemLaneServices
     public IReadOnlyList<Account> GetAccounts() => Accounts.GetAll();
     public long? DefaultAccountId => MacDinh;
 
-    public void OnShopListRead(long accountId, IReadOnlyList<ShopListItem> shops)
+    public void OnShopListRead(long accountId, IReadOnlyList<ShopListItem> shops, bool danhSachDayDu = true)
     {
         DocShop.Add((accountId, shops));
         var kieu = Accounts.GetById(accountId)?.KieuDangNhap ?? KieuDangNhap.Subaccount;
-        Results.UpsertShopsTheoKieu(accountId, shops, kieu);
+        Results.UpsertShopsTheoKieu(accountId, shops, kieu, xoaShopKhongCon: danhSachDayDu);
     }
 
     public void OnProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp, Action<string>? log)
@@ -85,7 +86,19 @@ internal sealed class DichVuGia : IXemLaneServices
         return lyDo;
     }
 
+    public HashSet<long> DangChayMarketing { get; } = new();
+
     public HubExtensionConfig? LayCauHinhHub() { SoLanHoiHub++; return CauHinhHub; }
+
+    public bool TaiKhoanDangChayMarketing(long accountId) => DangChayMarketing.Contains(accountId);
+
+    public UploadCatalog? CauHinhUploadSp { get; set; }
+
+    public UploadCatalog? LayCauHinhUploadSp() => CauHinhUploadSp;
+
+    public Func<AutoUploadPlan, IAutoUploadRunner?>? TaoBoXuat { get; set; }
+
+    public IAutoUploadRunner? TaoBoXuatAutoUpload(AutoUploadPlan plan) => TaoBoXuat?.Invoke(plan);
 }
 
 /// <summary>Giàn giáo: host thật trên dịch vụ giả; chỗ nối test (thân việc, dọn tạm, đưa lên trước) đã rót bản giả.</summary>
@@ -99,14 +112,44 @@ internal sealed class XemRig : IDisposable
     public List<string> TrangThaiDaBao { get; } = new();
     public int SoLanDonTam;
 
+    /// <summary>Số lần Dừng/Đóng gọi <see cref="OrdersBridgeSession.DongTrinhDuyetSach"/> khi còn phiên (seam, không PowerShell).</summary>
+    public int SoLanDongTrinhDuyetSach;
+
+    /// <summary>Hồ sơ truyền vào lần gọi DongTrinhDuyetSach (đường <c>--user-data-dir</c> của phiên).</summary>
+    public List<string> HoSoDongTrinh { get; } = new();
+
+    /// <summary>Hồ sơ truyền vào <see cref="OrdersBridgeSession.GiaiPhongHoSoXem"/> khi phiên đã thả.</summary>
+    public List<string> HoSoGiaiPhong { get; } = new();
+
+    /// <summary>Token của thân đang chạy — seam đóng cửa sổ ghi lại đã huỷ chưa (huỷ phải xảy ra TRƯỚC khi dọn hồ sơ).</summary>
+    public CancellationToken TokenLucMo;
+
+    /// <summary>Lần DongTrinhDuyet gần nhất: token thân đã huỷ chưa. null = thân không gán <see cref="TokenLucMo"/>.</summary>
+    public bool? TokenDaHuyLucDongTrinh;
+
     public XemRig()
     {
         Svc = new DichVuGia(Temp);
         Host = new XemLaneHost(Svc);
         Host.DonTamLanXem = _ => { Interlocked.Increment(ref SoLanDonTam); };   // KHÔNG xoá %TEMP%\od-ho-so-xem-* thật từ test
+        Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        Host.ChoNguoiTienTrinhChoTest = (_, _) => Task.CompletedTask;
+        // Không gọi FreeProfile thật (PowerShell): đếm lần giải phóng hồ sơ xem. Vẫn giết handle giả nếu còn sống.
+        Host.DongTrinhDuyetCuaPhien = phien =>
+        {
+            SoLanDongTrinhDuyetSach++;
+            TokenDaHuyLucDongTrinh = TokenLucMo.CanBeCanceled ? TokenLucMo.IsCancellationRequested : null;
+            HoSoDongTrinh.Add(DuongHoSoPhien(phien));
+            try { if (phien.Process is { HasExited: false } p) p.Kill(entireProcessTree: true); } catch { /* bỏ qua */ }
+        };
+        Host.GiaiPhongHoSoXemCuaHost = dir => HoSoGiaiPhong.Add(dir);
         Host.NhatKyMoi += d => { lock (Nhat) { Nhat.Add(d); } };
         Host.TrangThaiDoi += d => { lock (TrangThaiDaBao) { TrangThaiDaBao.Add(d); } };
     }
+
+    /// <summary>Đường hồ sơ của phiên (cùng field production dùng khi giải phóng).</summary>
+    public static string DuongHoSoPhien(OrdersBridgeSession phien)
+        => (string)typeof(OrdersBridgeSession).GetField("_userDataDir", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(phien)!;
 
     public long ThemTaiKhoan(string email, KieuDangNhap kieu = KieuDangNhap.Subaccount)
         => Svc.Accounts.Insert(new Account { Email = email, Password = "p", KieuDangNhap = kieu });

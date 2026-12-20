@@ -131,6 +131,9 @@ public sealed partial class RibbonActionItem : ObservableObject
     /// <summary>Tooltip. Đổi được lúc chạy cùng <see cref="Title"/> (một nút, hai vai trò).</summary>
     [ObservableProperty] private string? _toolTip;
 
+    /// <summary>false → nút <c>Collapsed</c> (không nằm chình ình ở trạng thái tắt). Mặc định hiện — nút cũ không truyền gì vẫn hiện.</summary>
+    [ObservableProperty] private bool _isVisible = true;
+
     /// <summary>Tra khóa tài nguyên → Geometry. Không tìm thấy thì trả null thay vì ném: thiếu icon không
     /// đáng làm sập cả dải ribbon lúc khởi động.</summary>
     private static Geometry? LookupIcon(string key)
@@ -184,7 +187,10 @@ public sealed partial class RibbonToggleItem : ObservableObject
 }
 
 /// <summary>Một lựa chọn trong <see cref="RibbonComboItem"/>: nhãn hiện + giá trị gắn kèm (vd id tài khoản).</summary>
-public sealed record RibbonChoice(object? Value, string Label);
+public sealed record RibbonChoice(object? Value, string Label)
+{
+    public override string ToString() => Label;
+}
 
 /// <summary>
 /// Ô CHỌN (combo) trên ribbon: nhãn nhỏ phía trên + ô thả xuống. Chỉ là lớp trình bày — danh sách lựa chọn và lựa chọn hiện tại do ViewModel nguồn nạp (<see cref="SetOptions"/>) / đọc (<see cref="Selected"/>).

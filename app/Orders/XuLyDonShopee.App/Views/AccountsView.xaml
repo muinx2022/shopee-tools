@@ -691,65 +691,10 @@
                                         Style="{StaticResource secondary}"
                                         Command="{Binding DongCuaSoXemCommand}"
                                         IsEnabled="{Binding CoTheDongCuaSo}"
-                                        ToolTip="Đóng cửa sổ lát cắt của hồ sơ chính (Chạy thử...) hoặc huỷ lượt đang chạy trên hồ sơ chính. KHÔNG đóng cửa sổ list shop — cửa sổ đó thuộc Product Man: dùng 'Đóng list shop' ở ribbon Product Man.">
+                                        ToolTip="Đóng cửa sổ lát cắt của hồ sơ chính (Chạy thử...) hoặc huỷ lượt đang chạy trên hồ sơ chính. KHÔNG đóng cửa sổ list shop (Product Man) hay Marketing.">
                                     <StackPanel Orientation="Horizontal">
                                         <c:PathIcon Data="{DynamicResource IconClose}" />
                                         <TextBlock Text="Đóng cửa sổ" Style="{StaticResource btnLabel}" />
-                                    </StackPanel>
-                                </Button>
-                                <!-- 🔧 NÚT CHẨN ĐOÁN — ẨN mặc định, bật bằng biến môi trường SHOPEE_DEV_TOOLS=1.
-                                     GIỮ LẠI CÓ CHỦ ĐÍCH (người dùng chốt 19/08): Shopee đổi DOM là chuyện sẽ
-                                     xảy ra, và lượt dò này ghi nhật ký TỪNG BƯỚC kèm giá trị đọc lại nên chỉ
-                                     thẳng bước nào vỡ. ĐỪNG XOÁ.
-                                     ⚠ Nay nó chạy TRỌN luồng, tức CÓ TẠO chương trình thật ở bước 9. Không
-                                     phải tính năng cho người dùng. Đi qua CÙNG khung ChayLatCatAsync nên có
-                                     sẵn mượn/trả hồ sơ + khoá xuyên máy; mỗi lần bấm đi một shop khác (xem
-                                     _viTriShopKm).
-                                     Visibility bind HienNutDev (property instance của VM). Ràng buộc này được
-                                     khoá bằng test ĐO Visibility THẬT, không phải bằng test soi chuỗi XAML. -->
-                                <Button x:Name="DoDomKmButton" DockPanel.Dock="Right" Margin="8,0,0,0"
-                                        Visibility="{Binding HienNutDev, Converter={StaticResource BoolToVis}}"
-                                        Style="{StaticResource secondary}"
-                                        Command="{Binding DoDomKmCommand}"
-                                        IsEnabled="{Binding CanRun}"
-                                        ToolTip="CHẨN ĐOÁN (chỉ hiện khi SHOPEE_DEV_TOOLS=1): mở MỘT shop (lần bấm sau sang shop kế) và chạy TRỌN luồng tạo chương trình, ghi nhật ký từng bước kèm giá trị đọc lại ra file trong thư mục logs. ⚠ CÓ TẠO chương trình khuyến mãi THẬT. Dùng khi Shopee đổi DOM và cần biết bước nào vỡ.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
-                                        <TextBlock Text="Dò DOM KM (chẩn đoán)" Style="{StaticResource btnLabel}" />
-                                    </StackPanel>
-                                </Button>
-                                <!-- 🔧 NÚT CHẨN ĐOÁN THỨ HAI — cùng cửa HienNutDev, đặt ngay cạnh nút dò KM.
-                                     ⚠ KHÁC nút trên ở đúng chỗ quan trọng nhất: lượt này CHỈ ĐỌC, KHÔNG tạo
-                                     chương trình nào. Nút dò KM đi chung hàm với luồng thật nên nó bấm cả nút
-                                     tạo và đã để lại một chương trình rác `DO DOM KM …` phải xoá tay (27/08).
-                                     Lượt Flash Sale dừng ở "Hủy" modal sản phẩm — ràng buộc nằm trong
-                                     flow-flashsale.js, khoá bằng test đọc chính nguồn file đó.
-                                     Vẫn ẩn sau SHOPEE_DEV_TOOLS vì nó mở Brave + SSO + đụng shop thật. -->
-                                <Button x:Name="DoDomFlashButton" DockPanel.Dock="Right" Margin="8,0,0,0"
-                                        Visibility="{Binding HienNutDev, Converter={StaticResource BoolToVis}}"
-                                        Style="{StaticResource secondary}"
-                                        Command="{Binding DoDomFlashCommand}"
-                                        IsEnabled="{Binding CanRun}"
-                                        ToolTip="CHẨN ĐOÁN (chỉ hiện khi SHOPEE_DEV_TOOLS=1): mở MỘT shop (lần bấm sau sang shop kế) và dò cấu trúc trang 'Flash Sale Của Shop', ghi nhật ký từng bước + file dump JSON trong thư mục logs. ⚠ KHÔNG TẠO chương trình nào — lượt này CHỈ ĐỌC, kết thúc bằng Hủy modal sản phẩm.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
-                                        <TextBlock Text="Dò DOM Flash (chẩn đoán)" Style="{StaticResource btnLabel}" />
-                                    </StackPanel>
-                                </Button>
-                                <!-- 🔥 CHẠY FLASH SALE — LUỒNG THẬT, không phải chẩn đoán.
-                                     ⚠ Nút này TẠO CHƯƠNG TRÌNH THẬT: mỗi shop tới 8 chương trình Flash Sale
-                                     cho NGÀY HÔM SAU, trên ĐỦ danh sách shop (trần thử đã gỡ 01/09/2026).
-                                     Vẫn nấp sau HienNutDev: một cú bấm nhầm là hàng chục chương trình thật
-                                     phải xoá tay. Đưa ra khỏi cửa SHOPEE_DEV_TOOLS là việc của đợt sau. -->
-                                <Button x:Name="ChayFlashSaleButton" DockPanel.Dock="Right" Margin="8,0,0,0"
-                                        Visibility="{Binding HienNutDev, Converter={StaticResource BoolToVis}}"
-                                        Style="{StaticResource secondary}"
-                                        Command="{Binding ChayFlashSaleTayCommand}"
-                                        IsEnabled="{Binding CanRun}"
-                                        ToolTip="LUỒNG THẬT (chỉ hiện khi SHOPEE_DEV_TOOLS=1): mở Brave sạch → SSO → lặp shop, mỗi shop tạo Flash Sale cho MỌI khung giờ còn trống của NGÀY HÔM SAU (mỗi khung 10 sản phẩm bán chạy nhất của một trang). ⚠ TẠO CHƯƠNG TRÌNH THẬT trên ĐỦ danh sách shop. Không bắt đầu shop mới sau 22:15 — Shopee đóng đăng ký cho ngày hôm sau quanh 22:50.">
-                                    <StackPanel Orientation="Horizontal">
-                                        <c:PathIcon Data="{DynamicResource IconOpenExternal}" />
-                                        <TextBlock Text="Chạy Flash Sale (THẬT)" Style="{StaticResource btnLabel}" />
                                     </StackPanel>
                                 </Button>
                                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
@@ -879,75 +824,6 @@
                                                                VerticalAlignment="Center"
                                                                FontSize="11" Foreground="{StaticResource TextMuted}"
                                                                Visibility="{Binding IsChecking, Converter={StaticResource BoolToVis}}" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-                                    <!-- Ba cột chương trình: tick + số khi ngày lọc đã có dòng DB; "đang chạy…"
-                                         khi đúng loại đó đang xử shop này; "—" = chưa chạy loại này. -->
-                                    <DataGridTemplateColumn Header="KM" Width="96" MinWidth="96">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,0,14,0">
-                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                                                VerticalAlignment="Center"
-                                                                Visibility="{Binding KmDangChay, Converter={StaticResource InvBoolToVis}}">
-                                                        <c:PathIcon Data="{DynamicResource IconCheck}"
-                                                                    Width="9" Height="9" Margin="0,0,4,0"
-                                                                    Foreground="{StaticResource SuccessBrush}"
-                                                                    VerticalAlignment="Center"
-                                                                    Visibility="{Binding ShowTickKm, Converter={StaticResource BoolToVis}}" />
-                                                        <TextBlock Text="{Binding KmHienThi}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right"
-                                                               VerticalAlignment="Center"
-                                                               FontSize="11" Foreground="{StaticResource TextMuted}"
-                                                               Visibility="{Binding KmDangChay, Converter={StaticResource BoolToVis}}" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="Combo" Width="96" MinWidth="96">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,0,14,0">
-                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                                                VerticalAlignment="Center"
-                                                                Visibility="{Binding ComboDangChay, Converter={StaticResource InvBoolToVis}}">
-                                                        <c:PathIcon Data="{DynamicResource IconCheck}"
-                                                                    Width="9" Height="9" Margin="0,0,4,0"
-                                                                    Foreground="{StaticResource SuccessBrush}"
-                                                                    VerticalAlignment="Center"
-                                                                    Visibility="{Binding ShowTickCombo, Converter={StaticResource BoolToVis}}" />
-                                                        <TextBlock Text="{Binding ComboHienThi}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right"
-                                                               VerticalAlignment="Center"
-                                                               FontSize="11" Foreground="{StaticResource TextMuted}"
-                                                               Visibility="{Binding ComboDangChay, Converter={StaticResource BoolToVis}}" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-                                    <!-- Flash Sale: số = tổng sp các khung đêm đó. Tick khi đã có dòng ngày lọc. -->
-                                    <DataGridTemplateColumn Header="Flash Sale" Width="96" MinWidth="96">
-                                        <DataGridTemplateColumn.CellTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,0,14,0">
-                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                                                VerticalAlignment="Center"
-                                                                Visibility="{Binding FlashDangChay, Converter={StaticResource InvBoolToVis}}">
-                                                        <c:PathIcon Data="{DynamicResource IconCheck}"
-                                                                    Width="9" Height="9" Margin="0,0,4,0"
-                                                                    Foreground="{StaticResource SuccessBrush}"
-                                                                    VerticalAlignment="Center"
-                                                                    Visibility="{Binding ShowTickFlash, Converter={StaticResource BoolToVis}}" />
-                                                        <TextBlock Text="{Binding FlashHienThi}" VerticalAlignment="Center" />
-                                                    </StackPanel>
-                                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right"
-                                                               VerticalAlignment="Center"
-                                                               FontSize="11" Foreground="{StaticResource TextMuted}"
-                                                               Visibility="{Binding FlashDangChay, Converter={StaticResource BoolToVis}}" />
                                                 </Grid>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>

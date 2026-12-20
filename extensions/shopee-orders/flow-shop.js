@@ -338,9 +338,14 @@ export async function doReadShopList(direct) {
     await sleep(500);
   }
   if (firstArr.length === 0) {
-    send({ action: "pageData", kind: "shopList", data: "[]" });
+    send({ action: "pageData", kind: "shopList", data: "[]", complete: false });
     return;
   }
+
+  // Chỉ `true` khi quét trọn từ trang 1 tới trang cuối (nút Next disabled / không có pager).
+  // Nếu lật trang trượt, không về được trang 1, trùng dấu trang hoặc chạm trần trang → `false`
+  // để C# biết danh sách bị thiếu và KHÔNG xoá nhầm các shop nằm ở trang chưa đọc.
+  let duDanhSach = true;
 
   // Nếu picker đang đứng sẵn ở trang > 1 (vd: đọc lại list giữa chừng) → về trang 1 TRƯỚC để quét đủ 1 → cuối.
   const initState = await docTrangThaiPicker(ctx.listTabId);
@@ -348,11 +353,15 @@ export async function doReadShopList(direct) {
     const ve1 = await veTrangMotPicker(ctx.listTabId);
     if (ve1.verify) { send({ action: "captcha", message: ve1.url || "" }); return; }
     if (ve1.ok) {
+      let a1 = [];
       try {
         const j1 = (await execInTab(ctx.listTabId, pageScanShopList, [])) || "[]";
-        const a1 = JSON.parse(j1) || [];
-        if (a1.length > 0) firstArr = a1;
-      } catch (e) {}
+        a1 = JSON.parse(j1) || [];
+      } catch (e) { a1 = []; }
+      if (a1.length > 0) firstArr = a1;
+      else duDanhSach = false;
+    } else {
+      duDanhSach = false;
     }
   }
 
@@ -385,6 +394,7 @@ export async function doReadShopList(direct) {
     if (lat.verify) { send({ action: "captcha", message: lat.url || "" }); return; }
     if (lat.noButton) break; // không có pager hoặc nút trang sau đã disabled → hết trang THẬT
     if (!lat.ok) {
+      duDanhSach = false;
       let dump = "";
       try { dump = (await execInTab(ctx.listTabId, pageDumpShopPager, [600])) || ""; } catch (e) {}
       send({
@@ -396,6 +406,7 @@ export async function doReadShopList(direct) {
     daLatTrang = true;
     const sigMoi = lat.state && lat.state.rowSig ? lat.state.rowSig : "";
     if (sigMoi && visitedSigs.has(sigMoi)) {
+      duDanhSach = false;
       send({
         action: "progress",
         message: "đọc bảng shop: trang " + (pageNo + 1) + " trùng dấu trang đã quét — dừng ở " + pageNo + " trang.",
@@ -409,6 +420,7 @@ export async function doReadShopList(direct) {
       const j = (await execInTab(ctx.listTabId, pageScanShopList, [])) || "[]";
       arr = JSON.parse(j) || [];
     } catch (e) { arr = []; }
+    if (arr.length === 0) duDanhSach = false;
     ghiTrang(arr, pageNo);
   }
 
@@ -416,6 +428,7 @@ export async function doReadShopList(direct) {
     let conSau = null;
     try { conSau = await execInTab(ctx.listTabId, pageLocateShopPagerNext, []); } catch (e) { conSau = null; }
     if (conSau) {
+      duDanhSach = false;
       send({
         action: "progress",
         message: "đọc bảng shop: chạm trần " + MAX_SHOP_PAGES + " trang (" + all.length + " shop) mà vẫn còn trang sau — kiểm tra lại giới hạn.",
@@ -436,7 +449,7 @@ export async function doReadShopList(direct) {
     if (ve1.verify) { send({ action: "captcha", message: ve1.url || "" }); return; }
   }
 
-  send({ action: "pageData", kind: "shopList", data: JSON.stringify(all) });
+  send({ action: "pageData", kind: "shopList", data: JSON.stringify(all), complete: duDanhSach });
 }
 
 // Nút "Mở list shop" (C#): NHẢ chrome.debugger khỏi tab picker rồi thôi. Chạy ở nước cờ CUỐI của lượt đó —
@@ -956,7 +969,7 @@ async function doReadShopListDirect() {
     send({ action: "progress", message: "readShopList direct: shop_info chưa đọc được (" + info.reason + ")" });
   }
   const json = info.ok ? JSON.stringify([{ rowKey: info.shopId, name: info.name || "", login: "" }]) : "[]";
-  send({ action: "pageData", kind: "shopList", data: json });
+  send({ action: "pageData", kind: "shopList", data: json, complete: info.ok });
 }
 
 // openShopDetail direct: KHÔNG bấm gì. Tab đang đứng LÀ tab shop. Đảm bảo đứng ở trang chủ (dashboard — nơi readToShip

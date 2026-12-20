@@ -344,12 +344,25 @@ public sealed partial class XemLaneHost
                 return new AutoDeleteLiveAck(AutoDeleteLiveState.Queued, cau, nhan, Blocked: chan.Count > 0);
             }
             var choDong = userInitiated && dongCuaSoDangMo;
-            if (CuaSoHoSoXemDangMo && !choDong)
+            if ((CuaSoHoSoXemDangMo || ConWorkerSong()) && !choDong)
             {
                 // Cửa sổ list shop do NGƯỜI DÙNG mở: nhịp nền KHÔNG BAO GIỜ đóng nó; người dùng không đồng ý đóng ⇒ cũng vậy. Xếp hàng, chạy khi cửa sổ đóng (KhiCuaSoDoiXoaLive).
                 var cau = userInitiated
                     ? $"Đã xếp hàng xoá SP của {nhan.Count} shop — cửa sổ list shop đang mở nên chưa tự xoá; sẽ chạy ngay khi bạn đóng cửa sổ đó (hoặc bấm \"Chạy lại tự xoá\" rồi đồng ý đóng).{duoiChan}"
                     : $"Đã xếp hàng xoá SP của {nhan.Count} shop — cửa sổ list shop của bạn đang mở nên app KHÔNG tự đóng; sẽ tự xoá khi bạn đóng cửa sổ đó.{duoiChan}";
+                BaoTrangThaiXoaLive(cau, false);
+                return new AutoDeleteLiveAck(AutoDeleteLiveState.Queued, cau, nhan, Blocked: chan.Count > 0);
+            }
+
+            bool tatCaBanMarketing;
+            lock (_khoaHangXoaLive)
+            {
+                tatCaBanMarketing = _hangXoaLive.Count > 0
+                    && _hangXoaLive.All(m => _svc.TaiKhoanDangChayMarketing(m.AccountId));
+            }
+            if (tatCaBanMarketing)
+            {
+                var cau = $"Đã xếp hàng xoá SP của {nhan.Count} shop — tài khoản đang chạy Marketing (KM / Combo / Flash Sale), sẽ tự xoá ngay khi Marketing xong.{duoiChan}";
                 BaoTrangThaiXoaLive(cau, false);
                 return new AutoDeleteLiveAck(AutoDeleteLiveState.Queued, cau, nhan, Blocked: chan.Count > 0);
             }
@@ -372,13 +385,30 @@ public sealed partial class XemLaneHost
         }
     }
 
+    /// <summary>Tab Marketing vừa chạy xong cho <paramref name="accountId"/>: nếu hàng tự xoá SP đang có mục chờ tài khoản rảnh ⇒ đánh thức ngay.</summary>
+    public void KhiMarketingXongTaiKhoan(long accountId)
+    {
+        try
+        {
+            if (_xoaLiveDangChay || DangChayTuDong || DangMoHoSoXem || CuaSoHoSoXemDangMo || ConWorkerSong()) { return; }
+            lock (_khoaHangXoaLive)
+            {
+                if (!_hangXoaLive.Any(m => !_svc.TaiKhoanDangChayMarketing(m.AccountId))) { return; }
+            }
+            if (!ThuBatDauChay(choPhepDongCuaSo: false)) { return; }
+            BaoTrangThaiXoaLive("Marketing đã chạy xong — bắt đầu tự xoá SP đang bán đã xếp hàng...", false);
+            XemLaneUi.XepHang(() => { _ = ChayHangXoaLiveAsync(); });
+        }
+        catch (Exception ex) { Log(null, "[Tự xoá SP đang bán] lỗi: " + ex); }
+    }
+
     /// <summary>Cửa sổ list shop vừa đổi (đóng / mở): còn hàng chờ cửa sổ người dùng đóng và giờ không còn cửa sổ nào ⇒ chạy. Gọi từ luồng bất kỳ; không ném.</summary>
     private void KhiCuaSoDoiXoaLive()
     {
         try
         {
-            if (_xoaLiveDangChay || DangChayTuDong || DangMoHoSoXem || CuaSoHoSoXemDangMo) { return; }
-            lock (_khoaHangXoaLive) { if (_hangXoaLive.Count == 0) { return; } }
+            if (_xoaLiveDangChay || DangChayTuDong || DangMoHoSoXem || CuaSoHoSoXemDangMo || ConWorkerSong()) { return; }
+            lock (_khoaHangXoaLive) { if (!_hangXoaLive.Any(m => !_svc.TaiKhoanDangChayMarketing(m.AccountId))) { return; } }
             if (!ThuBatDauChay(choPhepDongCuaSo: false)) { return; }
             BaoTrangThaiXoaLive("Cửa sổ list shop đã đóng — bắt đầu tự xoá SP đang bán đã xếp hàng...", false);
             XemLaneUi.XepHang(() => { _ = ChayHangXoaLiveAsync(); });
@@ -392,6 +422,7 @@ public sealed partial class XemLaneHost
     {
         try
         {
+            if (!biDung && _giuCuaSoCaptcha && ConWorkerSong()) { return; }
             lock (_khoaHangXoaLive)
             {
                 if (_hangXoaLive.Count == 0) { return; }
@@ -422,20 +453,26 @@ public sealed partial class XemLaneHost
                 lock (_khoaHangXoaLive)
                 {
                     if (_hangXoaLive.Count == 0) { break; }
-                    var acc = _hangXoaLive[0].AccountId;
+                    var sanSang = _hangXoaLive.FirstOrDefault(m => !_svc.TaiKhoanDangChayMarketing(m.AccountId));
+                    if (sanSang is null)
+                    {
+                        cauCuoi = "Tài khoản đang chạy Marketing — tự xoá SP tạm chờ Marketing xong rồi chạy tiếp.";
+                        break;
+                    }
+                    var acc = sanSang.AccountId;
                     nhom = _hangXoaLive.Where(m => m.AccountId == acc).ToList();
                     _hangXoaLive.RemoveAll(m => m.AccountId == acc);
                 }
                 _xoaLiveChoPhepDongCuaSo = false;   // các tài khoản kế trong cùng đợt: cửa sổ còn lại (nếu có) KHÔNG phải của ta
                 var accountId = nhom[0].AccountId;
-                if (_luotTuDong is { DangChay: true })
+                if (DangChayTuDong)
                 {
-                    // Có việc khác vừa chạy xen vào: trả lại hàng, việc đó xong sẽ gọi tiếp.
+                    // Có việc khác đang chạy hoặc đang giữ chỗ (đọc Excel / mở list shop): trả lại hàng, việc đó xong sẽ gọi tiếp.
                     lock (_khoaHangXoaLive) { _hangXoaLive.InsertRange(0, nhom); }
                     cauCuoi = "Đang có việc tự động khác — tự xoá SP chạy ngay sau khi nó xong.";
                     break;
                 }
-                if (CuaSoHoSoXemDangMo && !choPhepDong)
+                if ((CuaSoHoSoXemDangMo || ConWorkerSong()) && !choPhepDong)
                 {
                     // Cửa sổ list shop của NGƯỜI DÙNG đang mở: không đóng — trả lại hàng, chạy khi nó đóng.
                     lock (_khoaHangXoaLive) { _hangXoaLive.InsertRange(0, nhom); }
@@ -535,7 +572,7 @@ public sealed partial class XemLaneHost
     private void DungCoChoXoaLive()
     {
         _nguoiDungDungLuot = true;
-        if (!DangXoaLiveGiuaChung) { HuyQuanLySp(); DongCuaSoHoSoXem(); return; }
+        if (!DangXoaLiveGiuaChung) { HuyQuanLySp(); DongMoiWorkerTienTrinh(); DongCuaSoHoSoXem(); return; }
         var tcs = _xemThoatTcs;
         try { _quanLySpCts?.Cancel(); } catch { /* bỏ qua */ }
         if (tcs is null || !_xemDangMo) { DongCuaSoHoSoXem(); return; }

@@ -88,7 +88,7 @@ setInterval(applyNoShop, 1000);
 
 showLast();
 
-// ── Xoá bản nháp (GĐ14). Mọi trạng thái (kế hoạch chờ xác nhận, tiến độ, Dừng) nằm ở content script — popup đóng / mở lại vẫn thấy. ──
+// ── Xoá bản nháp: lái giao diện trang Bản nháp (chọn list → bấm «Xóa» của Shopee). Không gõ số — chỉ bấm Xác nhận (kèm planId). Trạng thái nằm ở content script. ──
 const activeTab = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab?.url?.startsWith("https://banhang.shopee.vn/") ? tab : null;
@@ -103,10 +103,7 @@ const setDel = setStatus;
 let planId = null;   // planId của kế hoạch đang hiện — xác nhận gửi kèm đúng id này (khác kế hoạch hiện tại của trang thì bị từ chối)
 const showPlan = (s) => {
   planId = s.planId;
-  const NL = String.fromCharCode(10);
-  $("delSummary").textContent = [`Xoá ${s.count} bản nháp của ${s.shopName ?? ""} (shop_id ${s.shopId})?`, ...s.preview.map((n) => `• ${n}`),
-    ...(s.count > s.preview.length ? ["…"] : []), ...(s.unreadable > 0 ? [`${s.unreadable} dòng không đọc được id — sẽ KHÔNG bị xoá`] : []),
-    ...(s.excludedLive > 0 ? [`${s.excludedLive} bản nháp trùng id SP đang hoạt động — đã LOẠI khỏi kế hoạch`] : []), `KHÔNG hoàn tác được. Gõ ${s.count} để xác nhận:`].join(NL);
+  $("delSummary").textContent = s.text || "Sẽ tự chọn sản phẩm trên trang Bản nháp rồi bấm nút «Xóa» của Shopee. Bấm Xác nhận để bắt đầu.";
   $("delPanel").hidden = false;
 };
 
@@ -135,7 +132,7 @@ const refreshDelete = async () => {
   $("stopBtn").textContent = st.stopping ? "Đang dừng…" : "Dừng xoá";
   deleteRunning = Boolean(st.running);
   updateStartButtons();
-  if (st.running) { setDel(st.progress || "Đang xoá… Đừng đóng hay F5 tab Seller Centre."); $("delPanel").hidden = true; }
+  if (st.running) { setDel(st.progress || "Đang xoá… (trang Bản nháp sẽ tự tải lại nhiều lần — đừng đóng tab)"); $("delPanel").hidden = true; }
   else if (st.pending && (planId !== st.pending.planId || $("delPanel").hidden)) showPlan(st.pending);   // kế hoạch của trang đổi → panel đổi theo
   else if (!st.pending && !$("delPanel").hidden && planId) { $("delPanel").hidden = true; planId = null; }   // kế hoạch hết hạn / đã huỷ ở nơi khác
 };
@@ -144,7 +141,7 @@ refreshDelete();
 
 $("delBtn").addEventListener("click", async () => {
   $("delBtn").disabled = true;
-  setDel("Đang đọc toàn bộ bản nháp (mọi trang)…");
+  setDel("Đang chuẩn bị…");
   try {
     const r = await toTab({ type: "SELLER_DELETE_PREPARE" });
     if (!r?.ok) setDel(`✗ ${r?.error || "Không đọc được bản nháp."}`, false);
@@ -158,13 +155,12 @@ $("delBtn").addEventListener("click", async () => {
 });
 
 $("delGo").addEventListener("click", async () => {
-  const typed = $("delTyped").value;
   $("delGo").disabled = true;
-  setDel("Đang xoá… Đừng đóng hay F5 tab Seller Centre.");
+  setDel("Đang bắt đầu xoá… (trang Bản nháp sẽ tự tải lại nhiều lần — đừng đóng tab)");
   try {
-    const r = await toTab({ type: "SELLER_DELETE_CONFIRM", typed, planId });
+    const r = await toTab({ type: "SELLER_DELETE_CONFIRM", planId });
     setDel(resultText(r), Boolean(r?.ok));
-    if (!r?.typedMismatch) { $("delPanel").hidden = true; $("delTyped").value = ""; }
+    $("delPanel").hidden = true;
   } catch (e) {
     if (connLost(e)) setDel(LOST_MSG);
     else setDel(`Mất kết nối với trang (${e?.message || e}). Nếu đang xoá, lượt xoá vẫn chạy trong tab — mở lại popup để xem tiến độ.`, false);
@@ -177,7 +173,6 @@ $("delGo").addEventListener("click", async () => {
 $("delCancel").addEventListener("click", async () => {
   try { await toTab({ type: "SELLER_DELETE_CANCEL" }); } catch (_) {}
   $("delPanel").hidden = true;
-  $("delTyped").value = "";
   setDel("Đã huỷ — không xoá gì.");
 });
 
@@ -189,7 +184,7 @@ $("stopBtn").addEventListener("click", async () => {
   refreshDelete();
 });
 
-// ── Hiển thị bản nháp: cùng khuôn với xoá nhưng không gõ số — chỉ bấm Xác nhận (kèm planId của kế hoạch đang hiện). ──
+// ── Hiển thị bản nháp: cùng khuôn với xoá bản nháp — chỉ bấm Xác nhận (kèm planId của kế hoạch đang hiện). Lượt Hiển thị không bấm Xóa / Ẩn. ──
 const setPub = setStatus;
 
 let pubPlanId = null;
@@ -470,7 +465,7 @@ refreshVideo();
 
 $("vidBtn").addEventListener("click", async () => {
   $("vidBtn").disabled = true;
-  setVid("Đang đọc SP đang bán + bản nháp rồi hỏi app Shopee Upload về video…");
+  setVid("Đang đọc SP đang bán rồi hỏi app Shopee Upload về video…");
   try {
     const r = await toTab({ type: "SELLER_VIDEO_PREPARE" });
     if (!r?.ok) setVid(`✗ ${r?.error || "Không lập được kế hoạch gắn video."}`, false);

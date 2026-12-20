@@ -70,6 +70,14 @@ public sealed class SellerAccount
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ThemTay { get; set; }
 
+    /// <summary>Id tài khoản đăng nhập riêng của Product Man (bảng <c>accounts</c> trong <c>pm-accounts.db</c>). null = shop cũ / chưa gán tài khoản.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? PmAccountId { get; set; }
+
+    /// <summary>Khoá shop (<c>shop_login</c>) trong <c>account_shops</c> của tài khoản Product Man. null = chưa khớp từ picker.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PmShopLogin { get; set; }
+
     /// <summary>Khoá ảnh mới (GUID "N", 32 hex).</summary>
     public static string NewImageKey() => Guid.NewGuid().ToString("N");
 
@@ -110,11 +118,11 @@ public sealed class SellerProxyOverride
 
 /// <summary>
 /// Giá trị mặc định của tài khoản cho các cột JSON <c>get_pc</c> không có. Đơn vị theo kết quả GĐ0: cân nặng gram, kích thước cm,
-/// tồn kho tính cho MỖI phân loại. Số mặc định = số đã dùng ở GĐ0 (100 / 200 g / 10×10×10 cm).
+/// tồn kho tính cho MỖI phân loại. Số mặc định: 3369 / 200 g / 10×10×10 cm.
 /// </summary>
 public sealed class SellerDefaults
 {
-    public int StockPerVariation { get; set; } = 100;
+    public int StockPerVariation { get; set; } = 3369;
     public int WeightGrams { get; set; } = 200;
     public int LengthCm { get; set; } = 10;
     public int WidthCm { get; set; } = 10;
@@ -164,6 +172,15 @@ public sealed class SellerSource
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
+/// <summary>Cách chọn sheet trong file Excel gốc dùng chung khi xuất hàng loạt nhiều shop.</summary>
+public enum SharedSheetMode
+{
+    /// <summary>Tự khớp tên sheet trong file Excel gốc với tên shop (nhãn / tên shop Hub / tài khoản Shopee).</summary>
+    MatchByShopName,
+    /// <summary>Mọi shop dùng chung một sheet duy nhất.</summary>
+    SingleSheet,
+}
+
 /// <summary>Cấu hình chung của app đăng SP.</summary>
 public sealed class SellerUploadSettings
 {
@@ -180,6 +197,30 @@ public sealed class SellerUploadSettings
     /// <summary>(GĐ9) "Ảnh chưa có trên Hub": true = bỏ SP thiếu ảnh (không tải CDN); null / false = tải từ CDN (mặc định).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? SkipMissingHubImages { get; set; }
+
+    /// <summary>File Excel gốc dùng chung cho xuất hàng loạt nhiều shop. null = chưa chọn.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SharedWorkbookPath { get; set; }
+
+    /// <summary>Cách lấy sheet từ file Excel gốc dùng chung (null = <see cref="Seller.SharedSheetMode.MatchByShopName"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SharedSheetMode? SharedSheetMode { get; set; }
+
+    /// <summary>Tên sheet khi chọn <see cref="Seller.SharedSheetMode.SingleSheet"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SharedSheet { get; set; }
+
+    /// <summary>Từ dòng (Excel) cho nguồn dùng chung; null / ≤ 0 = từ đầu.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SharedFromRow { get; set; }
+
+    /// <summary>Đến dòng (Excel) cho nguồn dùng chung; null / ≤ 0 = tới hết sheet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SharedToRow { get; set; }
+
+    /// <summary>File mẫu Đăng Hàng Loạt dùng chung cho tất cả shop (bản nâng cao theo ngành cấp 1 hoặc basic).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? SharedTemplatePaths { get; set; }
 
     public SellerPacing Pacing { get; set; } = new();
 

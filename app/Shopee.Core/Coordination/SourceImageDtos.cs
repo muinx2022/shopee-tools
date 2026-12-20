@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Shopee.Core.Coordination;
@@ -18,8 +20,41 @@ public static class SourceImageLimits
     /// (đếm CẢ id trùng) — quá thì 400 <c>too-many-ids</c>; client tự chia lô.</summary>
     public const int MaxIdsPerCall = 200;
 
+    /// <summary>Số nhóm tối đa mỗi lần gọi <see cref="HubRoutes.SourceImagesLinksBatch"/>.</summary>
+    public const int MaxBatchGroups = 250;
+
+    /// <summary>Tổng số id tối đa (cộng mọi nhóm, đếm cả id trùng) mỗi lần gọi <see cref="HubRoutes.SourceImagesLinksBatch"/>.</summary>
+    public const int MaxBatchTotalIds = 2000;
+
     /// <summary>Độ dài tối đa của <see cref="SourceImageLinksRequest.ShopKey"/> (ký tự).</summary>
     public const int MaxShopKeyLength = 100;
+
+    /// <summary>Ký tự phân cách giữa khoá ảnh gốc của shop và biến thể theo SKU (đổi MD5 ảnh riêng cho từng dòng trùng link
+    /// trong cùng một shop). Khoá ảnh chuẩn là GUID 32 hex nên không bao giờ chứa ký tự này.</summary>
+    public const char VariantSeparator = '#';
+
+    /// <summary>Sinh khoá ảnh theo <c>(shopKey, sku)</c> tất định, luôn ≤ <see cref="MaxShopKeyLength"/> ký tự để Hub và
+    /// <c>ImageMd5Changer</c> tạo MD5 ảnh khác nhau cho các dòng trùng link trong cùng 1 shop.</summary>
+    public static string VariantShopKey(string shopKey, string? sku)
+    {
+        var norm = (sku ?? "").Trim().ToUpperInvariant();
+        if (norm.Length == 0) return shopKey;
+        var candidate = $"{shopKey}{VariantSeparator}{norm}";
+        if (candidate.Length <= MaxShopKeyLength) return candidate;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(norm)))[..16].ToLowerInvariant();
+        var maxPrefix = Math.Max(1, MaxShopKeyLength - 1 - hash.Length);
+        var prefix = shopKey.Length <= maxPrefix ? shopKey : shopKey[..maxPrefix];
+        return $"{prefix}{VariantSeparator}{hash}";
+    }
+
+    /// <summary><paramref name="candidate"/> có phải chính <paramref name="baseShopKey"/> hoặc biến thể
+    /// <c>baseShopKey#…</c> của nó không.</summary>
+    public static bool IsShopKeyOrVariant(string baseShopKey, string? candidate) =>
+        !string.IsNullOrEmpty(candidate)
+        && (string.Equals(candidate, baseShopKey, StringComparison.Ordinal)
+            || (candidate.Length > baseShopKey.Length + 1
+                && candidate[baseShopKey.Length] == VariantSeparator
+                && candidate.StartsWith(baseShopKey, StringComparison.Ordinal)));
 
     /// <summary>Chuỗi xác nhận BẮT BUỘC trong body của DELETE <see cref="HubRoutes.SourceImages"/> (xoá sạch kho gốc).</summary>
     public const string DeleteAllConfirm = "XOA-HET-ANH-GOC";
@@ -63,6 +98,16 @@ public sealed record SourceImageLink(string Id, string Url);
 /// trùng, KHÔNG gồm id thiếu); <see cref="Missing"/> = id kho gốc chưa có ảnh dùng được (như
 /// <see cref="HubRoutes.SourceImagesMissing"/>).</summary>
 public sealed record SourceImageLinksResponse(List<SourceImageLink> Items, List<string> Missing);
+
+/// <summary>Body của <see cref="HubRoutes.SourceImagesLinksBatch"/>: ≤ <see cref="SourceImageLimits.MaxBatchGroups"/> nhóm,
+/// tổng số id ≤ <see cref="SourceImageLimits.MaxBatchTotalIds"/>.</summary>
+public sealed record SourceImageLinksBatchRequest(List<SourceImageLinksRequest>? Groups);
+
+/// <summary>Kết quả một nhóm trong <see cref="SourceImageLinksBatchResponse"/>.</summary>
+public sealed record SourceImageLinksBatchGroup(string ShopKey, List<SourceImageLink> Items, List<string> Missing);
+
+/// <summary>Kết quả của <see cref="HubRoutes.SourceImagesLinksBatch"/>, giữ đúng thứ tự các nhóm gửi lên.</summary>
+public sealed record SourceImageLinksBatchResponse(List<SourceImageLinksBatchGroup> Groups);
 
 /// <summary>Kết quả của GET <see cref="HubRoutes.SourceImagesStats"/>. Ổ đĩa = ổ chứa thư mục dữ liệu Hub (-1 = không đo
 /// được). Kho gốc: số ảnh / tổng byte / trần. Kho ảnh tạm công khai: số file / tổng byte / trần (số đếm có thể trễ tới

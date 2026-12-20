@@ -75,6 +75,7 @@ public static partial class OrdersModuleHost
     {
         services.Sessions.Changed += () => _mirrorDirty = true;
         services.LatCatDoi = () => _mirrorDirty = true;
+        services.ShopListChanged += (_, _) => _mirrorDirty = true;
     }
 
     /// <summary>Một nhịp worker gương: có thay đổi → đẩy ngay; không thì chờ đủ <see cref="MirrorIdlePush"/>.</summary>
@@ -264,19 +265,21 @@ public static partial class OrdersModuleHost
 
             switch (cmd.Action)
             {
-                // Năm hành động của NGƯỜI DÙNG → MỘT cửa vào ở ViewModel (xem xmldoc). Cửa "đã chạy sẵn"
-                // (idempotent của `run`) nay nằm trong đó cùng luật ưu tiên flash — một chỗ, không hai.
+                // Hai hành động của NGƯỜI DÙNG trên Hub (▶ Chạy / ✖ Dừng) → cửa vào ở ViewModel.
                 case OrdersCommandActions.Run:
                 case OrdersCommandActions.StopAll:
-                case OrdersCommandActions.RunKm:
-                case OrdersCommandActions.RunCombo:
-                case OrdersCommandActions.RunFlash:
                     if (services.LenhTuHub is not { } thiHanh)
                     {
                         return (OrdersCommandStatuses.Failed,
                             "app chưa sẵn sàng (màn Tài khoản chưa dựng xong) — bấm lại sau ít giây");
                     }
                     return thiHanh(cmd.Action, acc.Id, string.IsNullOrWhiteSpace(acc.Email) ? login : acc.Email);
+
+                case OrdersCommandActions.RunKm:
+                case OrdersCommandActions.RunCombo:
+                case OrdersCommandActions.RunFlash:
+                    return (OrdersCommandStatuses.Failed,
+                        "KM / Combo / Flash Sale đã tách sang tab Marketing trên app — không còn chạy từ trang Giao việc Hub.");
 
                 case OrdersCommandActions.Stop:
                     if (!services.Sessions.IsRunning(acc.Id))

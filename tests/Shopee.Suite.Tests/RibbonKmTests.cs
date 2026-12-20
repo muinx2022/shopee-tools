@@ -6,57 +6,53 @@ using Shopee.Suite.ViewModels;
 namespace Shopee.Suite.Tests;
 
 /// <summary>
-/// Nhóm ribbon "Khuyến mãi" của tab Shopee (pha 2 "KM của Shop").
-/// <para><b>Vì sao test factory chứ không dựng <c>ShellViewModel</c></b>: ctor của shell khởi động TRỌN BỘ
-/// module + database THẬT của người dùng. Test không được đụng vào đó, nên phần dựng nhóm ribbon được tách ra
-/// thành <c>TaoNhomKhuyenMai</c> — chỉ cần một <c>ICommand</c> giả là kiểm được.</para>
+/// Nhóm ribbon "Khuyến mãi" của tab Marketing (sau khi tách khỏi tab Shopee).
 /// </summary>
 public class RibbonKmTests
 {
-    /// <summary>Command giả — chỉ để nhận diện, không chạy gì.</summary>
     private sealed class LenhGia : ICommand
     {
-        // ICommand đòi khai sự kiện này; lệnh giả không bao giờ phát nên add/remove để trống (khỏi CS0067).
         public event EventHandler? CanExecuteChanged { add { } remove { } }
         public bool CanExecute(object? parameter) => true;
         public void Execute(object? parameter) { }
     }
 
-    /// <summary>
-    /// Nhóm phải tên "Khuyến mãi", có ĐÚNG một item "KM của Shop", và item đó nối vào ĐÚNG command được truyền
-    /// vào (ở shell là <c>acc.MoFormKmCommand</c>).
-    /// </summary>
     [Fact]
-    public void TaoNhomKhuyenMai_DungTen_DungItem_DungCommand()
+    public void TaoNhomMarketing_DungTen_DungBaNut_VaTrangThai()
     {
-        var lenh = new LenhGia();
+        var moForm = new LenhGia();
+        var dung = new LenhGia();
+        var dong = new LenhGia();
+        var status = new RibbonTextItem("Trạng thái") { Text = "Sẵn sàng" };
 
-        var nhom = ShellViewModel.TaoNhomKhuyenMai(lenh);
+        var nhom = ShellViewModel.TaoNhomMarketing(moForm, dung, dong, status);
 
         Assert.Equal("Khuyến mãi", nhom.Title);
-        var item = Assert.IsType<RibbonActionItem>(Assert.Single(nhom.Items));
-        Assert.Equal("KM của Shop", item.Title);
-        Assert.Same(lenh, item.Command);
+        var actions = nhom.Items.OfType<RibbonActionItem>().ToList();
+        Assert.Equal(3, actions.Count);
+        Assert.Equal("KM của Shop", actions[0].Title);
+        Assert.Same(moForm, actions[0].Command);
+        Assert.Equal("Dừng", actions[1].Title);
+        Assert.Same(dung, actions[1].Command);
+        Assert.Equal("Đóng cửa sổ", actions[2].Title);
+        Assert.Same(dong, actions[2].Command);
+
+        var txt = Assert.Single(nhom.Items.OfType<RibbonTextItem>());
+        Assert.Same(status, txt);
     }
 
-    /// <summary>
-    /// Icon phải tra ra HÌNH THẬT từ bảng ánh xạ (<c>Themes/Icons.xaml</c>).
-    /// <para><c>RibbonActionItem</c> nuốt khoá sai và trả <c>Icon = null</c> (cố ý: thiếu icon không đáng làm
-    /// sập dải ribbon). Nghĩa là bịa một khoá không có thật thì nút hiện ra TRỐNG TRƠN mà không lỗi gì —
-    /// đúng loại hỏng chỉ phát hiện bằng mắt. Test này nạp đúng từ điển icon thật rồi kiểm.</para>
-    /// </summary>
     [StaFact]
-    public void TaoNhomKhuyenMai_IconTraRaHinhThat()
+    public void TaoNhomMarketing_MoiIconTraRaHinhThat()
     {
         NapTuDienIcon();
 
-        var item = (RibbonActionItem)ShellViewModel.TaoNhomKhuyenMai(new LenhGia()).Items.Single();
-
-        Assert.NotNull(item.Icon);
+        var nhom = ShellViewModel.TaoNhomMarketing(new LenhGia(), new LenhGia(), new LenhGia());
+        foreach (var item in nhom.Items.OfType<RibbonActionItem>())
+        {
+            Assert.NotNull(item.Icon);
+        }
     }
 
-    /// <summary>Nạp Themes/Icons.xaml vào Application hiện tại — `LookupIcon` tra qua
-    /// <c>Application.Current.TryFindResource</c>, không có Application thì mọi icon đều null.</summary>
     private static void NapTuDienIcon()
     {
         var app = System.Windows.Application.Current ?? new System.Windows.Application();

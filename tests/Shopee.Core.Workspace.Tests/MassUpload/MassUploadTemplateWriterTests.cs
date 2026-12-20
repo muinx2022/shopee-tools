@@ -409,4 +409,21 @@ public sealed class MassUploadTemplateWriterTests : IDisposable
                      + "<row r=\"6\" spans=\"1:2\"><c r=\"A6\"><v>6</v></c></row><row r=\"7\">N</row></sheetData><x r=\"9\"/></worksheet>",
             Encoding.UTF8.GetString(bytes));
     }
+
+    [Fact]
+    public void CungItemId_KhacParentSku_GhiDuBaSp_TrungParentSku_VanLoi()
+    {
+        var p1 = Product(100, 2) with { ParentSku = "12345X" };
+        var p2 = Product(100, 2) with { ParentSku = "12345XA" };
+        var p3 = Product(100, 2) with { ParentSku = "12345XB" };
+
+        var files = MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [p1, p2, p3], _dir, "dup-ok");
+        var f = Assert.Single(files);
+        Assert.Equal(3, f.Items.Count);
+        Assert.Equal(["12345X", "12345XA", "12345XB"], f.Items.Select(x => x.ParentSku));
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            MassUploadTemplateWriter.WriteFiles(TemplatePath(Advanced), AdvancedSchema, [p1, p1 with { ParentSku = "12345x" }], _dir, "dup-bad"));
+        Assert.Contains("12345X", ex.Message);
+    }
 }

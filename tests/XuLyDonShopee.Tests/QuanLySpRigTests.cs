@@ -173,6 +173,26 @@ public class QuanLySpRigTests
         Assert.Equal("Gắn video xong 3/3 shop", kq.CauTongKet(ViecQuanLySp.Video));
     }
 
+    [Fact]
+    public async Task Video_KhiDaGuiLenh_SauDangMoShop_VaSauSendAsync()
+    {
+        await using var b = await Ban.DungAsync();
+        b.TraLoi = (n, token, rig) => rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token, data = new { ok = true, viec = "video", tomTat = "Gắn video xong: gắn 1, lỗi 0, bỏ qua 0." } });
+        var thuTu = new List<string>();
+
+        var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(
+            Ban.Login(), ViecQuanLySp.Video, Khoa, p => thuTu.Add("td:" + p.Text),
+            khiDaGuiLenhGanVideo: () => thuTu.Add("gui")));
+
+        Assert.Null(kq.Loi);
+        var iMo = thuTu.FindIndex(t => t == "td:Đang mở shop...");
+        var iGui = thuTu.FindIndex(t => t == "gui");
+        Assert.True(iMo >= 0, "Core phải phát nhịp Đang mở shop...");
+        Assert.True(iGui > iMo, "callback gửi lệnh gắn phải SAU nhịp Đang mở shop...");
+        Assert.Equal(3, thuTu.Count(t => t == "gui"));
+        Assert.Equal(3, b.GoiSellerApp.Count);
+    }
+
     // ═════════════ 1b. Xoá bản nháp (plan 2026-12-10) ═════════════
 
     [Fact]
@@ -2026,5 +2046,84 @@ public class QuanLySpRigTests
         Assert.True(kq.Captcha);
         Assert.Empty(kq.Shops);
         Assert.Equal(0, b.Ext.Dem("openShopDetail"));
+    }
+
+    [Fact]
+    public async Task AutoUploadPipeline_ChayDu4BuocChoDungShopDaChon_VaNghi3Den5PhutGiuaShop()
+    {
+        Assert.Equal((TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5)), OrdersBridgeSession.KhoangNghiGiuaShop(ViecQuanLySp.UploadSp));
+
+        var tmpRoot = Path.Combine(Path.GetTempPath(), "shopee-auto-up-rig-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpRoot);
+        try
+        {
+            await using var b = await Ban.DungAsync();
+            DatNShop(b, 3); // s1, s2, s3
+
+            var actions = new List<string>();
+            var uploadedShops = new List<string>();
+            var chenCu = b.Ext.Chen;
+            b.Ext.Chen = async (a, lan, g) =>
+            {
+                if (a == "downloadMassTemplate")
+                {
+                    var tok = g.GetProperty("token").GetString()!;
+                    var cat = g.GetProperty("categoryName").GetString()!;
+                    var dlDir = g.GetProperty("downloadDir").GetString()!;
+                    actions.Add($"dl:{cat}");
+                    var tplFile = Path.Combine(dlDir, "tpl.xlsx");
+                    File.WriteAllText(tplFile, "dummy");
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppTienDo", token = tok, data = new { text = "nhan", nhan = true } });
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token = tok, data = new { ok = true, viec = "downloadMassTemplate", tomTat = "da tai", filePath = tplFile } });
+                    return true;
+                }
+                if (a == "uploadProducts")
+                {
+                    var tok = g.GetProperty("token").GetString()!;
+                    var cnt = g.GetProperty("files").GetArrayLength();
+                    actions.Add($"up:{cnt}");
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token = tok, data = new { ok = true, viec = "uploadProducts", tomTat = $"Upload xong {cnt}/{cnt} file." } });
+                    return true;
+                }
+                if (a == "sellerApp" && g.GetProperty("viec").GetString() == "publishDrafts")
+                {
+                    var tok = g.GetProperty("token").GetString()!;
+                    actions.Add("pub");
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token = tok, data = new { ok = true, viec = "publishDrafts", tomTat = "Đã hiển thị 10 bản nháp." } });
+                    return true;
+                }
+                return await chenCu!(a, lan, g);
+            };
+
+            var pipeline = new AutoUploadShopPipeline(
+                CategoryName: "Thời Trang Nữ",
+                TempTemplateRootDir: tmpRoot,
+                MatchSelectedShop: s => s.LoginName is "s1" or "s3",
+                ExportForShopAsync: (shop, tplPath, _, _, _) =>
+                {
+                    Assert.True(File.Exists(tplPath));
+                    actions.Add($"exp:{shop.LoginName}");
+                    return Task.FromResult(new AutoUploadExportOutcome(true, [Path.Combine(tmpRoot, $"{shop.LoginName}_1.xlsx")], "xuất 1 file"));
+                },
+                OnShopUploaded: s => uploadedShops.Add(s.LoginName!));
+
+            var kq = await ChoAsync(b.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.UploadSp, Khoa, null, uploadPipeline: pipeline), 30);
+
+            Assert.Null(kq.Loi);
+            Assert.Null(kq.LyDoDung);
+            Assert.Equal(2, kq.Shops.Count);
+            Assert.All(kq.Shops, s => Assert.True(s.Ok));
+            Assert.Equal(["s1", "s3"], uploadedShops);
+            Assert.Equal(
+                ["dl:Thời Trang Nữ", "exp:s1", "up:1", "pub", "dl:Thời Trang Nữ", "exp:s3", "up:1", "pub"],
+                actions);
+            // Nghỉ giữa s1 và s3 nằm trong 3–5 phút.
+            var nghi = Assert.Single(b.Phien.LanNghiGiuaShopQuanLySp);
+            Assert.InRange(nghi, TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5));
+        }
+        finally
+        {
+            try { if (Directory.Exists(tmpRoot)) Directory.Delete(tmpRoot, recursive: true); } catch { }
+        }
     }
 }

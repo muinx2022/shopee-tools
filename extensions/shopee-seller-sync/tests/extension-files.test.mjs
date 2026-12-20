@@ -77,6 +77,7 @@ test("không có token / URL Hub viết cứng trong code; API GHI chỉ là xo�
     "/api/v3/mpsku/list/v2/get_banned_product_list", "/api/v3/mpsku/list/v2/search_deboosted_product_list", "/api/v3/mpsku/list/v2/get_reviewing_product_list",   // ĐỌC (GET) vi phạm + chờ duyệt (tuỳ chọn)
     "/api/tool/mass_product/delete_product/", "/api/v3/product/delete_product/",
     "/api/v3/product/get_product_info",                                                  // GĐ11b: ĐỌC (GET) parent_sku + video_list của một SP
+    "/api/v3/opt/mpsku/list/v2/search_need_optimized_product_list",                      // lập kế hoạch gắn video: SP đang bán đã có video chưa (task 25)
     "/api/v3/opt/mpsku/list/get_product_count_limit",                                    // ĐỌC (GET) hạn mức đăng bán của shop (suất còn trống cho lượt hiển thị)
   ]);
   // Chỉ MỘT chỗ POST (makePostTo, dùng cho cả hai API ghi) trong sync-core; không có PUT / DELETE / PATCH ở bất kỳ file nào.
@@ -183,7 +184,7 @@ test("đợt 2c — tải lại trang: chỉ content.js gọi location.reload (m
 test("đợt 2c — MỌI nút nổi chạy thao tác đều đi qua floatAction (đường chung): không handler nào gọi thẳng run / confirm* / reconfirm* (trừ định nghĩa, tin nhắn popup qua respond, và chính floatAction); đủ 5 nút", () => {
   const content = readSrc(path.join(ROOT, "content.js"));
   const mountAt = content.indexOf("const mount = () => {");
-  const mountEnd = content.indexOf("const panelText");
+  const mountEnd = content.indexOf("const syncPanel");
   assert.ok(mountAt >= 0 && mountEnd > mountAt, "không thấy khối mount trong content.js");
   const mount = content.slice(mountAt, mountEnd);
   const handlers = [...mount.matchAll(/(\w+)\.addEventListener\("click", (async )?\(\) => \{([\s\S]*?)\n    \}\);|(\w+)\.addEventListener\("click", (async )?\(\) => \{([^\n]*?)\}\);/g)];
@@ -201,9 +202,11 @@ test("đợt 2c — MỌI nút nổi chạy thao tác đều đi qua floatAction
   // ngoài mount, floatAction / afterAction chỉ có ở các chỗ dự kiến; thao tác confirm* không được gọi thẳng ở đâu khác ngoài listener (respond) và floatAction
   const stray = content.split("\n").filter((l) => /(?<!core\.)\b(confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive)\(/.test(l) && !/const (confirmPublish|confirmDelete|confirmDeleteLive|reconfirmDeleteLive) =/.test(l) && !/floatAction\(|respond\(/.test(l) && !/^\s*(\/\/|\*|\/\*\*)/.test(l)
     // NGOẠI LỆ DUY NHẤT (plan 2026-12-10): ống nối "Xoá bản nháp tự động" của app (app-drive.js) — người dùng đã đồng ý MỘT lần ở hộp xác nhận phía app; ops.confirmDelete là dây nối, có test riêng ở app-drive.test.mjs
-    && !/^\s*confirmDelete: \(typed, planId\) => confirmDelete\(typed, planId\),\s*$/.test(l)
+    && !/^\s*confirmDelete: \(planId\) => confirmDelete\(planId\),\s*$/.test(l)
     // NGOẠI LỆ THỨ HAI (plan 2026-12-11): ống nối "Tự xoá SP đang bán theo yêu cầu" (app-drive.js deleteLiveStart) — yêu cầu ĐÃ có số xác nhận gõ ở Product Man (kế hoạch oneClick bắt buộc, kiểm lại ở app-drive.js), cờ deleteLive riêng; có test ở app-drive.test.mjs
-    && !/^\s*confirmDeleteLive: \(planId, typed\) => confirmDeleteLive\(planId, typed\),\s*$/.test(l));
+    && !/^\s*confirmDeleteLive: \(planId, typed\) => confirmDeleteLive\(planId, typed\),\s*$/.test(l)
+    // NGOẠI LỆ THỨ BA: ống nối "Hiển thị bản nháp" sau Auto Upload (app-drive.js publishStart) — tái dùng đúng preparePublish + confirmPublish, có test ở app-drive.test.mjs
+    && !/^\s*confirmPublish: \(planId\) => confirmPublish\(planId\),\s*$/.test(l));
   assert.deepEqual(stray, []);
 });
 
@@ -216,6 +219,7 @@ test("popup (09/12/2026): xoá SP theo yêu cầu app — nút 'Xoá các SP đ�
   const js = readSrc(path.join(ROOT, "popup.js"));
   assert.match(js, /\{ type: "SELLER_DELLIVE_CONFIRM", planId: dlPlanId, typed: \$\("dlTyped"\)\.value \}/);
   assert.match(js, /\$\("dlTyped"\)\.hidden = s\.oneClick === true/);
-  // xoá BẢN NHÁP vẫn gõ số (không đổi)
-  assert.match(html, /id="delTyped"/);
+  assert.match(html, /id="dlTyped"/);
+  assert.doesNotMatch(html, /id="delTyped"/);
+  assert.match(js, /\{ type: "SELLER_DELETE_CONFIRM", planId \}/);
 });

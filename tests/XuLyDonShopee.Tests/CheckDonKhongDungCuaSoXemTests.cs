@@ -301,6 +301,7 @@ public class CheckDonKhongDungCuaSoXemTests
         {
             BrowserProfilePaths.ForAccount(baseDir, a, BrowserLocator.LoaiHoSo),
             BrowserProfilePaths.ForAccountXem(baseDir, a, BrowserLocator.LoaiHoSo),
+            BrowserProfilePaths.ForAccountMarketing(baseDir, a, BrowserLocator.LoaiHoSo),
         }, daDon);
     }
 

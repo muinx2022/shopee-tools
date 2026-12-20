@@ -106,14 +106,14 @@ public sealed partial class MainViewModel
     private BatchRow? _selectedBatch;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ExportCommand), nameof(CancelExportCommand), nameof(ClearBatchCommand),
-        nameof(DeleteAllSourceImagesCommand), nameof(MarkBatchNotPushedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ExportCommand), nameof(ExportBulkCommand), nameof(CancelExportCommand), nameof(ClearBatchCommand),
+        nameof(ClearAllBatchesCommand), nameof(DeleteAllSourceImagesCommand), nameof(MarkBatchNotPushedCommand))]
     private bool _isExporting;
 
 
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ExportCommand), nameof(ClearBatchCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ExportCommand), nameof(ExportBulkCommand), nameof(ClearBatchCommand), nameof(ClearAllBatchesCommand))]
     private bool _isClearing;
 
     [ObservableProperty] private string _exportStatus = "Chọn shop, file Excel nguồn, sheet và file mẫu rồi bấm Xuất xlsx.";
@@ -122,9 +122,13 @@ public sealed partial class MainViewModel
     /// xuất và mỗi khi đổi shop; bấm Xuất lúc đang tick thì đếm trước số SP trùng rồi hỏi lại.</summary>
     [ObservableProperty] private bool _exportExistingOnShopee;
 
-    /// <summary>Ô "Bỏ SP / phân loại hết hàng" — mặc định BẬT (theo <c>has_stock</c> lúc cào). Không lưu; KHÔNG tự đổi sau mỗi lượt
-    /// xuất hay khi đổi shop (khác <see cref="ExportExistingOnShopee"/>).</summary>
-    [ObservableProperty] private bool _dropOutOfStock = true;
+    /// <summary>Ô "Bỏ SP / phân loại hết hàng" — mặc định TẮT. Không lưu; KHÔNG tự đổi sau mỗi lượt
+    /// xuất hay khi đổi shop (khác <see cref="ExportExistingOnShopee"/>). Bật khi cần bỏ SP / phân loại hết hàng theo <c>has_stock</c> lúc cào.</summary>
+    [ObservableProperty] private bool _dropOutOfStock;
+
+    /// <summary>Ô "Xuất dòng trùng link" — mặc định BẬT: giữ mọi dòng cùng link nguồn (nếu trùng SKU thì tự gắn thêm 1 chữ cái)
+    /// và đổi MD5 ảnh riêng từng dòng/SKU. Không lưu; KHÔNG tự đổi sau mỗi lượt xuất hay khi đổi shop.</summary>
+    [ObservableProperty] private bool _allowDuplicateLinks = true;
     [ObservableProperty] private string _exportStepText = "";
     [ObservableProperty] private double _exportPercent;
     [ObservableProperty] private string _exportResultText = "";
@@ -167,6 +171,7 @@ public sealed partial class MainViewModel
         RebuildTemplates();
         _ = LoadSheetsAsync();
         OnShopeeSelectedChanged();
+        RefreshBulkSelectionSummary();
         ExportExistingOnShopee = false;
         ExportCommand.NotifyCanExecuteChanged();
         PickWorkbookCommand.NotifyCanExecuteChanged();
@@ -312,7 +317,8 @@ public sealed partial class MainViewModel
             ShopeeShopId: account.ShopeeShopId, ExportExistingOnShopee: ExportExistingOnShopee, DropOutOfStock: DropOutOfStock,
             ShopKeysOfShopeeShop: account.ShopeeShopId is { } linked
                 ? Accounts.Where(a => LinkedShopId(a) == linked).Select(a => ShopKeyOf(a.ImageKey, a.Id)).ToList()
-                : null);
+                : null,
+            AllowDuplicateLinks: AllowDuplicateLinks);
 
         // GĐ10: tick "Xuất cả SP đã có trên Shopee" → đếm trước số SP sẽ trùng (Hub + sổ) rồi hỏi lại, mặc định "Không". Ô tự bỏ tick
         // NGAY tại đây — chỉ áp cho đúng lượt này, dù xuất hay không (lượt sau phải tick lại).
@@ -450,6 +456,7 @@ public sealed partial class MainViewModel
                 ExportStatus += " CẢNH BÁO: " + string.Join(" ", ledgerWarnings);
             if (result.Files.Count > 0)
             {
+                MarkShopExcelExported(f, true);
                 LastExportFolder = request.OutputDirectory;
                 if (!_shuttingDown) Prompts.OpenFolder(request.OutputDirectory);   // đang đóng: không bật Explorer
             }
@@ -558,22 +565,52 @@ public sealed partial class MainViewModel
         return sb.ToString();
     }
 
-    /// <summary>(v7) Xử lý <see cref="LedgerBlockedException"/>: hỏi (mặc định Không); Có → gỡ sổ SKU của từng lượt + xoá các file xlsx đã ghi danh của lượt
+    /// <summary>(v7) Xử lý <see cref="LedgerBlockedException"/>. Tab Xuất Excel hỏi «Xuất lại SP của lượt cũ?», mặc định Không, không nhận token.
+    /// Upload nhiều shop (<paramref name="tuChonCo"/>) không hỏi, tự chọn Có. Sau mỗi lần xem trước và trước mỗi lượt gỡ: token huỷ thì
+    /// không gỡ / không xoá thêm và ném (không xuất lại); chỉ app đang đóng thì giữ sổ và return. Cả hai thì coi như huỷ token.
+    /// Có → gỡ sổ SKU của từng lượt + xoá các file xlsx đã ghi danh của lượt
     /// (CHỈ đúng đường dẫn đã ghi, tồn tại, đuôi .xlsx; không quét thư mục). File không xoá được → log + <paramref name="warnings"/>, chạy tiếp.</summary>
-    private async Task ResolveLedgerBlockedAsync(LedgerBlockedException ledger, MassUploadExportRequest attempt, List<string> warnings, string batchId)
+    /// <param name="tuChonCo">true = đường upload nhiều shop: không mở hộp, tự đi nhánh Có. false = tab Xuất Excel hỏi, mặc định Không.</param>
+    /// <param name="ct">Token của lượt upload. Tab Xuất Excel không truyền — vòng gỡ của tab đó không thêm chỗ dừng.</param>
+    private async Task ResolveLedgerBlockedAsync(LedgerBlockedException ledger, MassUploadExportRequest attempt, List<string> warnings, string batchId, bool tuChonCo = false, CancellationToken ct = default)
     {
         var previews = new Dictionary<string, UnblockPreview?>(StringComparer.Ordinal);
         var keys = (attempt.ShopKeysOfShopeeShop ?? []).Append(attempt.ShopKey).Distinct(StringComparer.Ordinal).ToList();
         foreach (var b in ledger.Batches)
         {
-            try { previews[b.BatchId] = await _export.PreviewUnblockBatchAsync(b.BatchId, attempt.ShopeeShopId, keys); }
+            try
+            {
+                previews[b.BatchId] = tuChonCo
+                    ? await _export.PreviewUnblockBatchAsync(b.BatchId, attempt.ShopeeShopId, keys, ct)
+                    : await _export.PreviewUnblockBatchAsync(b.BatchId, attempt.ShopeeShopId, keys);
+            }
+            catch (OperationCanceledException) when (tuChonCo && ct.IsCancellationRequested)
+            {
+                NemViLuotDaDung(ct);
+            }
             catch (Exception ex)
             {
                 previews[b.BatchId] = null;
                 Log($"Không xem trước được việc gỡ sổ của lượt {b.BatchId}: {ex.Message}");
             }
+            if (DungTuChonCo(tuChonCo, ct, ledger))
+                return;
         }
-        if (!ConfirmUnlessShutdown(yesDefault: false, "Xuất lại SP của lượt cũ?", BuildLedgerBlockedMessage(ledger.Batches, previews)))
+        if (tuChonCo)
+        {
+            var soLuot = ledger.Batches.Count;
+            var soSp = ledger.Batches.Sum(b => b.BlockedItems);
+            Log($"[Auto Upload] Tự chọn Có, không hiện hộp: {soLuot} lượt cũ, {soSp} SP bị chặn — gỡ sổ SKU và xoá file Excel cũ rồi xuất lại.");
+            foreach (var b in ledger.Batches)
+            {
+                if (!previews.TryGetValue(b.BatchId, out var pv) || pv is null) continue;
+                if (pv.HubError is { } he)
+                    Log($"[Auto Upload] Lượt {b.BatchId}: không hỏi được Hub ({he}) — chưa biết SKU nào đã thấy trên Shopee.");
+                if (pv.NotSyncedSinceExport)
+                    Log($"[Auto Upload] Lượt {b.BatchId}: !!! CHƯA ĐỒNG BỘ SAU KHI XUẤT LƯỢT NÀY (hoặc chưa gắn / chưa đồng bộ shop) — nếu đã đẩy MỘT PHẦN file thì SP đã đẩy sẽ bị xuất lại (đăng trùng).");
+            }
+        }
+        else if (!ConfirmUnlessShutdown(yesDefault: false, "Xuất lại SP của lượt cũ?", BuildLedgerBlockedMessage(ledger.Batches, previews)))
         {
             Log($"Xuất {batchId}: giữ sổ SKU của {ledger.Batches.Count} lượt cũ, bỏ {ledger.Batches.Sum(b => b.BlockedItems)} SP đã xuất.");
             return;
@@ -581,6 +618,8 @@ public sealed partial class MainViewModel
         var lines = new List<string>();
         foreach (var b in ledger.Batches)
         {
+            if (DungTuChonCo(tuChonCo, ct, ledger, lines))
+                return;
             try
             {
                 var removed = await _export.DeleteBatchExportedSkusAsync(b.BatchId);
@@ -615,6 +654,25 @@ public sealed partial class MainViewModel
             }
         }
         Log(lines);
+    }
+
+    /// <summary>Đường tự chọn Có, sau một lần xem trước hoặc trước một lượt gỡ. Token đã huỷ (kể cả khi app cũng đang đóng) thì ghi log và ném —
+    /// runner không xuất lại. Chỉ <c>_shuttingDown</c> thì ghi dòng giữ sổ và trả true để caller return (runner bỏ SP còn trong sổ).</summary>
+    private bool DungTuChonCo(bool tuChonCo, CancellationToken ct, LedgerBlockedException ledger, List<string>? daGo = null)
+    {
+        if (!tuChonCo || (!ct.IsCancellationRequested && !_shuttingDown)) return false;
+        if (daGo is { Count: > 0 }) Log(daGo);
+        if (ct.IsCancellationRequested) NemViLuotDaDung(ct);
+        var soLuot = ledger.Batches.Count;
+        var soSp = ledger.Batches.Sum(b => b.BlockedItems);
+        Log($"[Auto Upload] Đang đóng app nên giữ sổ SKU của {soLuot} lượt cũ ({soSp} SP bị chặn) — không gỡ sổ, không xoá file.");
+        return true;
+    }
+
+    private void NemViLuotDaDung(CancellationToken ct)
+    {
+        Log("[Auto Upload] Lượt đã dừng nên giữ sổ phần còn lại — không gỡ sổ, không xoá file thêm.");
+        throw new OperationCanceledException(ct);
     }
 
     /// <summary>Số dòng chi tiết tối đa đưa vào ô log (ô kết quả xuất vẫn có đủ). Hàng nghìn dòng "Đã có trên Shopee" làm treo UI.</summary>
@@ -745,6 +803,7 @@ public sealed partial class MainViewModel
         Batches.Clear();
         foreach (var b in list) Batches.Add(new BatchRow(b));
         SelectedBatch = Batches.FirstOrDefault(b => b.BatchId == keep);
+        ClearAllBatchesCommand.NotifyCanExecuteChanged();
         return null;
     }
 
@@ -752,6 +811,8 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _batchStatus = "";
 
     private bool CanClearBatch() => SelectedBatch is not null && !IsExporting && !IsClearing;
+
+    private bool CanClearAllBatches() => !IsExporting && !IsClearing && Batches.Any(b => !b.Cleared);
 
     /// <summary>Khoá shop của lượt xuất / sổ ảnh / sổ SKU: <see cref="Shopee.Core.MassUpload.Seller.SellerAccount.ImageKey"/> (ổn định); thiếu hoặc
     /// rỗng (chỉ khoảng trắng) thì mã tài khoản. Một hàm cho mọi chỗ — tính hai cách là sổ ghi một khoá, tra một khoá khác.</summary>
@@ -839,6 +900,58 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>"Xoá tất cả ảnh tạm": xoá ảnh tạm của MỌI lượt chưa xoá trong danh sách (kể cả ảnh dùng chung giữa các lượt khi
+    /// lượt cuối cùng được đánh đã xoá). Đang xuất hoặc không còn lượt nào chưa xoá thì khoá nút.</summary>
+    [RelayCommand(CanExecute = nameof(CanClearAllBatches))]
+    private async Task ClearAllBatchesAsync()
+    {
+        if (IsExporting || IsClearing) return;
+        var targets = Batches.Where(b => !b.Cleared).ToList();
+        if (targets.Count == 0)
+        {
+            BatchStatus = "Không có lượt nào còn ảnh tạm chưa xoá.";
+            return;
+        }
+        var totalImages = targets.Sum(b => b.Images);
+        var head = $"Xoá ảnh tạm của TẤT CẢ {targets.Count} lượt chưa xoá (tổng {totalImages:N0} ảnh ghi nhận)?";
+        if (!Prompts.Confirm("Xoá tất cả ảnh tạm", head + Environment.NewLine + Environment.NewLine + ClearWarning)) return;
+        IsClearing = true;
+        try
+        {
+            int okBatches = 0, errorBatches = 0, totalDeleted = 0, totalSizeCharts = 0, totalFailed = 0;
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var b = targets[i];
+                BatchStatus = $"Đang xoá ảnh tạm ({i + 1}/{targets.Count}): {b.When} — {b.Shop}…";
+                try
+                {
+                    var r = await _export.ClearBatchAsync(b.BatchId);
+                    okBatches++;
+                    totalDeleted += r.Deleted;
+                    totalSizeCharts += r.SizeChartKept;
+                    totalFailed += r.Failed;
+                }
+                catch (Exception ex)
+                {
+                    errorBatches++;
+                    Log($"Không xoá được ảnh của lượt {b.BatchId}: {ex.Message}");
+                }
+            }
+            var text = $"Đã xoá tất cả ảnh tạm ({okBatches}/{targets.Count} lượt): xoá {totalDeleted:N0} ảnh" +
+                       (totalSizeCharts > 0 ? ", giữ ảnh bảng size dùng chung (Hub tự xoá khi hết hạn)" : "") +
+                       (totalFailed > 0 ? $", HỤT {totalFailed:N0} ảnh (Hub không trả lời) — bấm xoá lại sau" : "") +
+                       (errorBatches > 0 ? $", lỗi {errorBatches} lượt (xem log)" : "") + ".";
+            BatchStatus = text;
+            Log(text);
+        }
+        finally
+        {
+            IsClearing = false;
+            await LoadBatchesAsync();
+            _ = RefreshHubStorageAsync();
+        }
+    }
+
     // ─────────────── dung lượng Hub (GĐ9) ───────────────
 
     /// <summary>Câu xác nhận phải gõ để xoá sạch kho ảnh gốc.</summary>
@@ -852,7 +965,7 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _hubStorageStatus = "";
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(DeleteAllSourceImagesCommand), nameof(ExportCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DeleteAllSourceImagesCommand), nameof(ExportCommand), nameof(ExportBulkCommand))]
     private bool _isDeletingSources;
 
     /// <summary>Đọc dung lượng Hub (tự gọi một lần lúc mở app; nút Làm mới). Lỗi → báo dưới mục, số giữ "—".</summary>

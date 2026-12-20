@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XuLyDonShopee.Core.Data;
@@ -36,13 +37,6 @@ public readonly record struct OutboxPending(
 /// tên máy đang giữ (null khi hub không nói được là máy nào — vẫn là "máy khác").
 /// </summary>
 public sealed record OrdersLeaseResult(bool Ok, string? HolderMachine);
-
-/// <summary>
-/// Kết quả xin KHUNG cho một lượt KM. <paramref name="Trong"/> = true ⇒ khoá tài khoản đang trống (hoặc chính
-/// máy này giữ) ⇒ chạy được ngay. false ⇒ hub vừa ra lệnh Dừng cho <paramref name="DangDung"/> (tên máy, để ghi
-/// nhật ký cho người đọc biết đang chờ ai) và chỗ gọi phải chờ rồi hỏi lại.
-/// </summary>
-public sealed record KmKhungResult(bool Trong, string? DangDung);
 
 /// <summary>Một sub-acc Đơn hàng trong DANH BẠ GỘP toàn Hub (kéo về máy mới): <paramref name="Login"/> = email
 /// đăng nhập, <paramref name="Shops"/> = shop con (login + tên), kèm 3 ô đăng nhập gộp từ mọi máy (từ
@@ -83,19 +77,8 @@ public static class HanhDongLenhTuHub
     /// <summary>Mở phiên CHECK ĐƠN.</summary>
     public const string Chay = "run";
 
-    /// <summary>Dừng MỌI hoạt động của ĐÚNG MỘT tài khoản: check đơn + lượt KM/Combo/Flash đang chạy CỦA nó +
-    /// huỷ lượt hoãn của nó. KHÔNG đụng tài khoản khác trên cùng máy (người dùng chốt 04/09/2026). Chuỗi vẫn là
-    /// <c>stop-all</c> ("dừng tất cả CỦA acc này"), khác <c>stop</c> (chỉ dừng phiên, cho tự động hoá khung).</summary>
+    /// <summary>Dừng phiên check đơn của ĐÚNG MỘT tài khoản. KHÔNG đụng tài khoản khác trên cùng máy và KHÔNG đụng cửa sổ Product Man / Marketing.</summary>
     public const string DungTatCa = "stop-all";
-
-    /// <summary>Chạy vòng "KM của Shop" bằng cấu hình đã lưu.</summary>
-    public const string ChayKm = "run-km";
-
-    /// <summary>Chạy vòng "Combo Khuyến Mãi" bằng cấu hình đã lưu.</summary>
-    public const string ChayCombo = "run-combo";
-
-    /// <summary>Chạy một gói "Flash Sale Của Shop" bằng cấu hình đã lưu.</summary>
-    public const string ChayFlash = "run-flash";
 }
 
 /// <summary>Dòng thống kê dùng chung từ Hub cho tab "Thống kê".</summary>
@@ -207,16 +190,43 @@ public class AppServices
         DaySoSpShop.DayNen(shopLogin, tongSp, gioiHanSp, log);
     }
 
+    /// <summary>Câu log gọn khi dọn bớt các shop không còn trong tài khoản sau khi đọc đủ danh sách shop từ Shopee.</summary>
+    internal static string CauLogXoaShopKhongCon(IReadOnlyList<string> daXoa)
+    {
+        if (daXoa.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        const int toiDaHien = 5;
+        var preview = string.Join(", ", daXoa.Take(toiDaHien));
+        var duoi = daXoa.Count > toiDaHien ? $" và {daXoa.Count - toiDaHien} shop khác" : string.Empty;
+        return $"Đã xoá {daXoa.Count} shop không còn trong tài khoản: {preview}{duoi}.";
+    }
+
     /// <summary>
-    /// Lưu danh sách shop mà một lượt đọc picker vừa lấy được rồi báo tab "Shops" dựng lưới + báo danh shop lên Hub — thân chung của callback <c>onShopListRead</c> (vòng KM/Combo/Flash của check đơn VÀ
-    /// cửa sổ list shop của Product Man, <c>Shopee.ProductMan.XemLane</c>, qua <c>IXemLaneServices.OnShopListRead</c>). <paramref name="luotChayMoi"/> xem <see cref="RaiseShopListChanged"/>:
+    /// Lưu danh sách shop mà một lượt đọc picker vừa lấy được rồi báo tab "Shops" dựng lưới + báo danh shop lên Hub — thân chung của callback <c>onShopListRead</c> (lát cắt của check đơn,
+    /// cửa sổ list shop của Product Man, <c>Shopee.ProductMan.XemLane</c>, qua <c>IXemLaneServices.OnShopListRead</c>, và tab Marketing). <paramref name="luotChayMoi"/> xem <see cref="RaiseShopListChanged"/>:
     /// "chỉ xem" (Mở list shop) truyền <c>false</c> kẻo xoá tick tiến độ.
+    /// <para>Khi <paramref name="danhSachDayDu"/> = <c>true</c> (quét trọn mọi trang picker), các shop cũ trong <c>account_shops</c>
+    /// không còn trong <paramref name="shops"/> sẽ bị xoá khỏi tài khoản; khi <c>false</c> (lật trang trượt/cắt giữa chừng),
+    /// giữ nguyên shop cũ để không xoá oan.</para>
     /// </summary>
-    public void GhiDanhSachShopDocDuoc(long accountId, IReadOnlyList<ShopListItem> shops, bool luotChayMoi, Action<string>? log = null)
+    public void GhiDanhSachShopDocDuoc(
+        long accountId, IReadOnlyList<ShopListItem> shops, bool luotChayMoi, Action<string>? log = null,
+        bool danhSachDayDu = true)
     {
         // Tài khoản "vào thẳng banhang": shop đọc từ shop_info nên ShopId là shop_id THẬT → lưu luôn (xem UpsertShops).
         var kieu = Accounts.GetById(accountId)?.KieuDangNhap ?? KieuDangNhap.Subaccount;
-        Results.UpsertShopsTheoKieu(accountId, shops, kieu);
+        var daXoa = Results.UpsertShopsTheoKieu(accountId, shops, kieu, xoaShopKhongCon: danhSachDayDu);
+        if (!danhSachDayDu)
+        {
+            log?.Invoke("Danh sách shop đọc chưa đủ trang — giữ nguyên các shop đã lưu trước đó (không xoá bớt).");
+        }
+        else if (daXoa.Count > 0)
+        {
+            log?.Invoke(CauLogXoaShopKhongCon(daXoa));
+        }
         RaiseShopListChanged(accountId, luotChayMoi);
         // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được; chạy nền, mỗi nhãn một lần mỗi phiên app (BaoDanhShopHub).
         BaoDanhShop.BaoNen(accountId, shops, log);
@@ -227,6 +237,12 @@ public class AppServices
     /// Check đơn chỉ HỎI để từ chối đổi kiểu đăng nhập / quên shop / đổi tên đăng nhập; KHÔNG dừng hay đóng cửa sổ đó khi bấm Dừng.
     /// </summary>
     public ICuaSoXemGuard? CuaSoXemGuard { get; set; }
+
+    /// <summary>
+    /// Chốt hồ sơ với Tab Marketing (làn thứ 3, cổng 47823) — host (<c>MarketingHost</c>) cài, shell gắn.
+    /// Check đơn chỉ HỎI để từ chối đổi kiểu đăng nhập / quên shop / đổi tên đăng nhập khi Marketing đang giữ hồ sơ.
+    /// </summary>
+    public ICuaSoXemGuard? MarketingGuard { get; set; }
 
     /// <summary>Bộ báo danh shop lên Hub (nhớ "mỗi nhãn một lần mỗi phiên app") — xem <see cref="BaoDanhShopHub"/>.</summary>
     public BaoDanhShopHub BaoDanhShop { get; }
@@ -356,30 +372,6 @@ public class AppServices
     /// chạy được. Mặc định <c>null</c> = TẮT (app chạy độc lập / hub chưa cấu hình).
     /// </summary>
     public Func<string, Task>? ReleaseAccountLease { get; set; }
-
-    /// <summary>
-    /// HOOK <b>XIN KHUNG</b> cho một lượt KM — nhờ hub dừng phiên check đơn ở MÁY KHÁC đang giữ khoá tài khoản.
-    /// Tham số: <b>login subaccount THÔ</b>, <c>ct</c>. Do shell suite rót (module Đơn hàng không biết hub).
-    /// <para><b>Vì sao phải có, chứ khoá xuyên máy không đủ:</b> phiên check đơn xin khoá MỘT LẦN trước vòng lặp
-    /// và chỉ nhả khi dừng hẳn — kỳ nghỉ giữa hai vòng nằm TRONG vòng lặp và vẫn heartbeat. Nên máy chạy KM lúc
-    /// 2h sáng không bao giờ xin được khoá nếu máy khác đang chạy check đơn cho cùng tài khoản; và
-    /// <c>ReserveAccounts</c> thì TỪ CHỐI chứ không cướp. Phải có ai đó bảo máy kia dừng — đó là việc của hub.</para>
-    /// <para><see cref="KmKhungResult.Trong"/> = true ⇒ khoá đang trống (hoặc chính máy này giữ) ⇒ đi tiếp.
-    /// false ⇒ hub VỪA ra lệnh Dừng cho <see cref="KmKhungResult.DangDung"/>; chỗ gọi chờ rồi hỏi lại.
-    /// Hub chưa cấu hình / offline / hub cũ chưa có route ⇒ trả <c>Trong = true</c> (degrade như MỘT máy — mất
-    /// hub thì cũng chẳng phối hợp được với ai).</para>
-    /// Mặc định <c>null</c> = TẮT ⇒ lượt KM đi thẳng như trước.
-    /// </summary>
-    public Func<string, CancellationToken, Task<KmKhungResult>>? XinKhungKm { get; set; }
-
-    /// <summary>
-    /// HOOK <b>TRẢ KHUNG</b> — cặp với <see cref="XinKhungKm"/>. Hub ra lệnh Chạy lại cho ĐÚNG các máy đã bị
-    /// dừng vì lượt KM này.
-    /// <para><b>Phải gọi ở MỌI đường ra của lượt KM</b> (xong · lỗi · huỷ), y luật "mọi đường cửa sổ biến mất
-    /// phải đi qua <c>TraHoSo</c>". Quên một đường thì máy kia nằm im tới khi lượt quét quá hạn của hub bật lại
-    /// (mặc định 90 phút) — không mất hẳn, nhưng là 90 phút check đơn chết không vì cái gì.</para>
-    /// </summary>
-    public Func<string, Task>? TraKhungKm { get; set; }
 
     /// <summary>
     /// HOOK hỏi ID SUẤT ĐƠN HÀNG của máy này, do shell suite RÓT (module Đơn hàng KHÔNG tham chiếu
@@ -528,24 +520,6 @@ public class AppServices
     /// <summary>Phiên gọi khi vào/ra một shop để tab "Shops" vẽ vòng quay + tick đúng shop.</summary>
     public void RaiseShopCheckChanged(long accountId, string shopLabel, bool checking)
         => ShopCheckChanged?.Invoke(accountId, shopLabel, checking);
-
-    /// <summary>
-    /// Phát khi vòng KM/Combo BẮT ĐẦU / XONG việc tạo chương trình cho một shop — ba cột "KM | Combo | Flash Sale"
-    /// của tab "Shops" dùng để hiện chữ "đang chạy…" trong ĐÚNG ô của loại đang chạy, rồi thay bằng số sản phẩm
-    /// khi xong.
-    /// <para>Tham số: id tài khoản + <b>nhãn shop</b> (ĐÚNG khóa <c>km_program_daily</c>: <c>LoginName</c>, rỗng
-    /// thì <c>ShopName</c>) + <see cref="LoaiChuongTrinh"/> + đang-chạy hay không + số sản phẩm (0 lúc bắt đầu).</para>
-    /// <para><b>Tách khỏi <see cref="ShopCheckChanged"/> chứ không gộp:</b> sự kiện kia chỉ mang "shop nào" —
-    /// không nói được LOẠI nào, tức không biết điền vào ô nào trong ba ô. Vòng chương trình bắn CẢ HAI: sự kiện
-    /// kia lo vòng quay + dấu tick (ý nghĩa "phiên đang xử shop này" đúng cho cả hai luồng), sự kiện này lo phần
-    /// số. Y như <see cref="OrdersChanged"/>: CỐ Ý bắn từ THREAD NỀN của phiên → người nghe PHẢI marshal về UI.</para>
-    /// </summary>
-    public event Action<long, string, LoaiChuongTrinh, bool, int>? ShopProgramChanged;
-
-    /// <summary>Phiên gọi khi vào/ra một shop trong vòng KM/Combo — xem <see cref="ShopProgramChanged"/>.</summary>
-    public void RaiseShopProgramChanged(
-        long accountId, string shopLabel, LoaiChuongTrinh loai, bool dangChay, int soSanPham)
-        => ShopProgramChanged?.Invoke(accountId, shopLabel, loai, dangChay, soSanPham);
 
     /// <summary>
     /// Phát khi vừa ghi/đóng banner lỗi địa chỉ (upsert hoặc dismiss) — tab Shops nghe để nạp lại list.
