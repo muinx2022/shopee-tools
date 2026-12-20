@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Shopee.Core.MassUpload.Seller;
 using Shopee.Core.MassUpload.Seller.Login;
+using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Forms;
 using Shopee.Upload.Import;
 using Shopee.Upload.Services;
@@ -77,8 +78,9 @@ public sealed partial class MainViewModel : ObservableObject
         IShopeeShopsService? shopeeShops = null, UploadUiState? uiState = null, Func<DateTimeOffset>? now = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null, IMoShopClient? moShop = null, bool autoThemShopCheckDon = false, Func<string, int, string?>? typedConfirm = null,
         Func<string, int, int, KetQuaGopXoa?>? mergeConfirm = null, Func<string, bool>? confirmMacDinhKhong = null,
-        bool? enableBackgroundSync = null, IPmAccountService? pmAccounts = null)
+        bool? enableBackgroundSync = null, IPmAccountService? pmAccounts = null, VideoSourceProvider? videoSource = null)
     {
+        _videoSource = videoSource ?? new VideoSourceProvider();
         _confirmMacDinhKhong = confirmMacDinhKhong ?? confirm;
         _autoThemShopCheckDon = autoThemShopCheckDon;
         _enableBackgroundSync = enableBackgroundSync ?? autoThemShopCheckDon;

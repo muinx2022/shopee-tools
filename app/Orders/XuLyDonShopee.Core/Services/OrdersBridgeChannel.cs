@@ -550,6 +550,9 @@ internal sealed class OrdersBridgeChannel : IDisposable
     /// (lật trang trượt / không về được trang 1 / chạm trần trang) thì App KHÔNG được xoá shop cũ khỏi DB.</summary>
     public bool ShopListComplete => _shopListComplete;
 
+    /// <summary>Khôi phục cờ <c>ShopListComplete</c> (vd khi lần thử đọc lại bị lỗi sau khi <see cref="ArmShopList"/> đã tạm đặt lại <c>true</c>).</summary>
+    internal void KhoiPhucShopListComplete(bool complete) => _shopListComplete = complete;
+
     // ── Arm: tạo chặng MỚI ngay trước khi gửi lệnh (trả về chính TCS đó để caller await) ────────────────
     public TaskCompletionSource<bool> ArmAtSeller() => _atSellerTcs = NewTcs<bool>();
     public TaskCompletionSource<string?> ArmShopList()

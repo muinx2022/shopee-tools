@@ -1209,3 +1209,78 @@ test("shop_info HTTP 403 tạm thời khi tab vừa mở từ Subaccount → ch�
   assert.equal(failTries, 1 + core.LIMITS.shopInfoSettleWaitsMs.length);
   assert.match(bad.error, /HTTP 403 \[lệnh: \/api\/selleraccount\/shop_info\/\]/);
 });
+
+test("live và need_optimized 48 SP: trang 2 bỏ khoá data.products với cursor rỗng → lập kế hoạch thành công, không gọi fallback get_product_info", async () => {
+  const live = Array.from({ length: 48 }, (_, i) => ({ id: i + 1, sku: `A${i + 1}` }));
+  const infoCalls = [];
+  const fetchJson = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 77, name: "Shop 48" });
+    if (u.pathname.endsWith("/search_product_list")) {
+      const cur = u.searchParams.get("cursor") || "";
+      if (!cur) return ok({ products: live.map((l) => ({ id: l.id, name: `Live ${l.id}`, parent_sku: l.sku })), page_info: { cursor: "48", total: 48 } });
+      assert.equal(cur, "48");
+      return ok({ page_info: { cursor: "", total: 48 } });
+    }
+    if (u.pathname === NEED_PATH) {
+      const cur = u.searchParams.get("cursor") || "";
+      if (!cur) return ok({ products: live.map((l) => needRow(l.id, task25(false))), page_info: { cursor: "48", total: 48 } });
+      assert.equal(cur, "48");
+      return ok({ page_info: { cursor: "", total: 48 } });
+    }
+    if (u.pathname === "/api/v3/product/get_product_info") {
+      infoCalls.push(url);
+      throw new Error("không được gọi fallback get_product_info");
+    }
+    throw new Error("URL lạ " + url);
+  };
+  const r = await core.prepareAttachVideo({
+    fetchJson,
+    cds: "cds-abc",
+    sleep: async () => {},
+    random: () => 0,
+    log: () => {},
+    videoPlan: fakeApp(READY).videoPlan,
+    listAll: true,
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.plan.liveCount, 48);
+  assert.equal(r.plan.items.length, 48);
+  assert.equal(infoCalls.length, 0);
+});
+
+test("need_optimized trang 2 bỏ products và tăng total từ 48 lên 96 → tự rơi về get_product_info, không bỏ qua nhầm 'đã có video'", async () => {
+  const live = Array.from({ length: 49 }, (_, i) => ({ id: i + 1, sku: `A${i + 1}` }));
+  const infoCalls = [];
+  const fetchJson = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 77, name: "Shop 49" });
+    if (u.pathname.endsWith("/search_product_list")) {
+      return ok({ products: live.map((l) => ({ id: l.id, name: `Live ${l.id}`, parent_sku: l.sku })), page_info: { cursor: "", total: 49 } });
+    }
+    if (u.pathname === NEED_PATH) {
+      const cur = u.searchParams.get("cursor") || "";
+      if (!cur) return ok({ products: live.slice(0, 48).map((l) => needRow(l.id, task25(false))), page_info: { cursor: "48", total: 48 } });
+      return ok({ page_info: { cursor: "", total: 96 } });
+    }
+    if (u.pathname === "/api/v3/product/get_product_info") {
+      const id = Number(u.searchParams.get("product_id"));
+      infoCalls.push(id);
+      return ok({ product_info: { parent_sku: `A${id}`, video_list: [] } });
+    }
+    throw new Error("URL lạ " + url);
+  };
+  const r = await core.prepareAttachVideo({
+    fetchJson,
+    cds: "cds-abc",
+    sleep: async () => {},
+    random: () => 0,
+    log: () => {},
+    videoPlan: fakeApp(READY).videoPlan,
+    listAll: true,
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.plan.liveCount, 49);
+  assert.equal(r.plan.items.length, 49);
+  assert.equal(infoCalls.length, 49);
+});

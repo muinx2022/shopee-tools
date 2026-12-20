@@ -95,7 +95,7 @@ public sealed partial class OrdersBridgeSession
                 return (Array.Empty<ShopListItem>(), err, false);
             }
 
-            var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            var shops = await DocShopQuanLySpCoThuLaiAsync(login, ct).ConfigureAwait(false);
             if (_channel.CaptchaSeen)
             {
                 return (Array.Empty<ShopListItem>(), "Rơi vào trang verify/captcha khi đọc danh sách shop.", true);

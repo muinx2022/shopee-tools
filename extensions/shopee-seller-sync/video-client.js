@@ -73,18 +73,21 @@ export async function postVideoPlan(cfg, settings, shopId, items, { fetchImpl = 
 }
 
 /**
- * Tải mp4 của một SP gốc (đã đổi MD5 theo shop): GET /api/video/file?shopId=&itemId= → { ok:true, bytes: Uint8Array } | { ok:false, kind, status?, reason }
+ * Tải mp4 của một SP gốc (đã đổi MD5 theo shop, và theo productId trên shop nếu có): GET /api/video/file?shopId=&itemId=[&productId=]
+ * → { ok:true, bytes: Uint8Array } | { ok:false, kind, status?, reason }
  * (409 = app chạy lại các kiểm và không đạt: reason lấy từ thân phản hồi). Lớn hơn MAX_FILE_BYTES thì từ chối.
  */
-export async function fetchVideoFile(cfg, settings, shopId, itemId, { fetchImpl = globalThis.fetch, timeoutMs = FILE_TIMEOUT_MS } = {}) {
+export async function fetchVideoFile(cfg, settings, shopId, itemId, { productId = null, fetchImpl = globalThis.fetch, timeoutMs = FILE_TIMEOUT_MS } = {}) {
   const port = effectivePort(settings);
   if (!configured(cfg)) return { ok: false, kind: "nocfg", reason: "Chưa cấu hình token Hub (Cài đặt của extension)." };
+  const pid = productId === null || productId === undefined ? "" : String(productId).trim();
+  const url = `${base(port)}/api/video/file?shopId=${encodeURIComponent(shopId)}&itemId=${encodeURIComponent(itemId)}${pid ? `&productId=${encodeURIComponent(pid)}` : ""}`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     let res;
     try {
-      res = await fetchImpl(`${base(port)}/api/video/file?shopId=${encodeURIComponent(shopId)}&itemId=${encodeURIComponent(itemId)}`, {
+      res = await fetchImpl(url, {
         method: "GET", headers: { "X-Api-Token": cfg.token.trim() }, signal: ctrl.signal,
       });
     } catch (e) { return unreachable(port, e); }

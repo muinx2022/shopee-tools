@@ -598,3 +598,157 @@ test("đồng bộ lại SAU việc khác (rateLimitRetry:false): 429 ném NGAY 
   assert.equal(sleeps.filter((ms) => ms === 1000).length, 0);
   assert.deepEqual(tienDo, []);
 });
+
+// ── Trang đuôi rỗng khi tổng SP chia hết cho cỡ trang (48, 480...) ─────────────────────────────────────────────────────
+
+test("trang đuôi chia hết cỡ trang (48 / 480 SP): bỏ khoá products hoặc bỏ data khi đã đủ total → đồng bộ thành công", async () => {
+  // live 48 SP: trang 1 trả 48 SP kèm cursor "48", trang 2 bỏ khoá products với cursor "" và total 48.
+  const live48 = range(48).map((i) => draft(i, `L${i}`));
+  const logs48 = [];
+  const r48 = await core.runSync(deps(fakeShopee({
+    live: live48,
+    fail: (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("/search_product_list") && !u.searchParams.get("cursor")) {
+        return { json: ok({ products: live48, page_info: { cursor: "48", total: 48 } }) };
+      }
+      if (u.pathname.endsWith("/search_product_list") && u.searchParams.get("cursor") === "48") {
+        return { json: ok({ page_info: { cursor: "", total: 48 } }) };
+      }
+      return null;
+    },
+  }), { log: (l) => logs48.push(l) }));
+  assert.equal(r48.ok, true, r48.error);
+  assert.equal(r48.snapshot.stats.live, 48);
+  assert.ok(logs48.some((l) => l.includes("live_all trang 2: Shopee bỏ khoá products ở trang đuôi (đã đọc 48/48 SP)")));
+
+  // live 480 SP: trang 10 trả cursor "480", trang 11 bỏ khoá products với cursor "" và total 480.
+  const live480 = range(480).map((i) => draft(i, `L${i}`));
+  const r480 = await core.runSync(deps(fakeShopee({
+    live: live480,
+    fail: (url) => {
+      const u = new URL(url);
+      if (!u.pathname.endsWith("/search_product_list")) return null;
+      const cur = u.searchParams.get("cursor") || "";
+      if (cur === "432") {
+        return { json: ok({ products: live480.slice(432, 480), page_info: { cursor: "480", total: 480 } }) };
+      }
+      if (cur === "480") {
+        return { json: ok({ page_info: { cursor: "", total: 480 } }) };
+      }
+      return null;
+    },
+  })));
+  assert.equal(r480.ok, true, r480.error);
+  assert.equal(r480.snapshot.stats.live, 480);
+
+  // live 48 SP: trang 2 trả { code: 0 } không có data khi đã đọc đủ 48/48 SP → thành công.
+  const r48NoData = await core.runSync(deps(fakeShopee({
+    live: live48,
+    fail: (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("/search_product_list") && !u.searchParams.get("cursor")) {
+        return { json: ok({ products: live48, page_info: { cursor: "48", total: 48 } }) };
+      }
+      if (u.pathname.endsWith("/search_product_list") && u.searchParams.get("cursor") === "48") {
+        return { json: { code: 0, message: "succ" } };
+      }
+      return null;
+    },
+  })));
+  assert.equal(r48NoData.ok, true, r48NoData.error);
+  assert.equal(r48NoData.snapshot.stats.live, 48);
+
+  // Bản nháp 48 SP: trang 2 bỏ khoá products với page_info: { total: 48 } → thành công.
+  const drafts48 = range(48, 1000).map((i) => draft(i, `D${i}`));
+  const rDraft48 = await core.runSync(deps(fakeShopee({
+    drafts: drafts48,
+    fail: (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("/get_draft_product_list") && u.searchParams.get("page_number") === "2") {
+        return { json: ok({ page_info: { total: 48 } }) };
+      }
+      return null;
+    },
+  })));
+  assert.equal(rDraft48.ok, true, rDraft48.error);
+  assert.equal(rDraft48.snapshot.stats.draft, 48);
+});
+
+test("chốt an toàn trang >= 2 bỏ khoá products: thiếu total / đọc thiếu / còn cursor / có mảng khoá lạ → chặn, không push ảnh chụp", async () => {
+  const live48 = range(48).map((i) => draft(i, `L${i}`));
+  const patchLive = (page1Json, page2Json) => fakeShopee({
+    live: live48,
+    fail: (url) => {
+      const u = new URL(url);
+      if (!u.pathname.endsWith("/search_product_list")) return null;
+      const cur = u.searchParams.get("cursor") || "";
+      if (!cur) return { json: page1Json };
+      if (cur === "48") return { json: page2Json };
+      return null;
+    },
+  });
+
+  // 1) Trang 2 bỏ products, cursor "", total 96 khi mới đọc 48 SP → ShortReadError, tuyệt đối không có snapshot.
+  const shortRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 96 } }),
+    ok({ page_info: { cursor: "", total: 96 } }),
+  )));
+  assert.equal(shortRes.ok, false);
+  assert.equal(shortRes.snapshot, undefined);
+  assert.match(shortRes.error, /chỉ đọc được 48\/96 SP khác nhau/);
+
+  // 2) Trang 2 bỏ products nhưng vẫn còn cursor "96" → thất bại.
+  const cursorRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 48 } }),
+    ok({ page_info: { cursor: "96", total: 48 } }),
+  )));
+  assert.equal(cursorRes.ok, false);
+  assert.equal(cursorRes.snapshot, undefined);
+  assert.match(cursorRes.error, /không thấy danh sách SP \(data\.products\)/);
+
+  // 3) Trang 2 bỏ products nhưng có mảng tên khoá khác `list: [...]` → thất bại.
+  const listRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 48 } }),
+    ok({ list: [], page_info: { cursor: "", total: 48 } }),
+  )));
+  assert.equal(listRes.ok, false);
+  assert.equal(listRes.snapshot, undefined);
+  assert.match(listRes.error, /không thấy danh sách SP \(data\.products\)/);
+
+  // 4) Trang 2 bỏ products và cả trang 1 lẫn trang 2 đều không có total → thất bại.
+  const noTotalRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48" } }),
+    ok({ page_info: { cursor: "" } }),
+  )));
+  assert.equal(noTotalRes.ok, false);
+  assert.equal(noTotalRes.snapshot, undefined);
+  assert.match(noTotalRes.error, /không thấy danh sách SP \(data\.products\)/);
+
+  // 5) Trang 2 thiếu page_info (vd { msg: "busy" }) → bị chặn.
+  const noPageInfoRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 48 } }),
+    ok({ msg: "busy" }),
+  )));
+  assert.equal(noPageInfoRes.ok, false);
+  assert.equal(noPageInfoRes.snapshot, undefined);
+  assert.match(noPageInfoRes.error, /không thấy danh sách SP \(data\.products\)/);
+
+  // 6) Trang 2 có cursor kiểu số khác rỗng (96) → bị chặn.
+  const numCursorRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 48 } }),
+    ok({ page_info: { cursor: 96, total: 48 } }),
+  )));
+  assert.equal(numCursorRes.ok, false);
+  assert.equal(numCursorRes.snapshot, undefined);
+  assert.match(numCursorRes.error, /không thấy danh sách SP \(data\.products\)/);
+
+  // 7) Trang 1 báo total 48 (48 SP), trang 2 bỏ products, cursor "" nhưng tăng total lên 96 → ShortReadError, không có snapshot.
+  const raisedTotalRes = await core.runSync(deps(patchLive(
+    ok({ products: live48, page_info: { cursor: "48", total: 48 } }),
+    ok({ page_info: { cursor: "", total: 96 } }),
+  )));
+  assert.equal(raisedTotalRes.ok, false);
+  assert.equal(raisedTotalRes.snapshot, undefined);
+  assert.match(raisedTotalRes.error, /chỉ đọc được 48\/96 SP khác nhau/);
+});

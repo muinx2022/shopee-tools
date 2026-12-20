@@ -1302,4 +1302,127 @@ public class VongTuDongTests
         Assert.Empty(rig.DocTep());
         Assert.Equal(0, auto.XoaVongTuDong(id));
     }
+
+    [Fact]
+    public void DanhSachDayDuFalse_16Tren38ShopDaXong_KhongXoaVong_LuotSauChayTiep22ShopConLai()
+    {
+        var thu = Path.Combine(Path.GetTempPath(), "xlds_vong_thieu_" + Guid.NewGuid().ToString("N"));
+        var tep = Path.Combine(thu, VongTuDong.TenTep);
+        try
+        {
+            var kho = new KhoVongTuDong(() => thu, _ => { });
+            var baTamShop = Enumerable.Range(1, 38)
+                .Select(i => new ShopListItem(i.ToString(), $"Shop {i}", $"s{i}"))
+                .ToList();
+            var muoiSauShop = baTamShop.Take(16).ToList();
+
+            kho.BatDauVongMoi(9, ViecQuanLySp.Video, Rig.Gio0);
+            foreach (var s in muoiSauShop)
+                Assert.True(kho.GhiToiLuot(9, ViecQuanLySp.Video, s.LoginName, Rig.Gio0, s.ShopName, ok: true));
+
+            // Lượt đọc thiếu (chỉ 16 shop trang 1, danhSachDayDu: false): không reset vòng ở đầu lượt.
+            var chonThieu = VongTuDong.ChonVaGhiVong(kho, 9, ViecQuanLySp.Video, muoiSauShop, Rig.Gio0.AddMinutes(5), out var logDau, danhSachDayDu: false);
+            Assert.False(chonThieu.VongMoi);
+            Assert.Empty(chonThieu.Chay);
+            Assert.Equal(16, chonThieu.SoBoQua);
+            Assert.Contains("chưa đọc đủ các trang", logDau);
+            Assert.True(File.Exists(tep));
+            Assert.Equal(16, kho.Doc(9, ViecQuanLySp.Video)!.DaXong.Count);
+
+            // Cuối lượt thiếu trang (không có lỗi dừng sớm): không xoá tu-dong-vong.json và không tăng SoLanDungKhongTien.
+            var kqHetTrang1 = new KetQuaQuanLySp(Array.Empty<KetQuaQuanLySpMotShop>(), 0, false, null, null);
+            var logCuoi = VongTuDong.KetThucLuot(kho, 9, ViecQuanLySp.Video, muoiSauShop, ketThuc: true, shopGayDung: null, daDanhDauThem: false, kq: kqHetTrang1, nguoiDungHuy: false, danhSachDayDu: false);
+            Assert.Contains("chưa đọc đủ các trang", logCuoi);
+            Assert.True(File.Exists(tep));
+            var vongSau = new KhoVongTuDong(() => thu, _ => { }).Doc(9, ViecQuanLySp.Video);
+            Assert.NotNull(vongSau);
+            Assert.Equal(16, vongSau!.DaXong.Count);
+            Assert.Equal(0, vongSau.SoLanDungKhongTien);
+
+            // Nhưng nếu lượt thiếu trang thực sự dừng sớm do lỗi/captcha thì vẫn tăng SoLanDungKhongTien.
+            var kqLoi = new KetQuaQuanLySp(Array.Empty<KetQuaQuanLySpMotShop>(), 0, false, "mất mạng", null);
+            _ = VongTuDong.KetThucLuot(kho, 9, ViecQuanLySp.Video, muoiSauShop, ketThuc: false, shopGayDung: null, daDanhDauThem: false, kq: kqLoi, nguoiDungHuy: false, danhSachDayDu: false);
+            Assert.Equal(1, kho.Doc(9, ViecQuanLySp.Video)!.SoLanDungKhongTien);
+
+            // Lượt kế đọc đủ 38 shop (danhSachDayDu: true): chạy đúng 22 shop còn lại từ #17 đến #38.
+            var chonDu = VongTuDong.ChonVaGhiVong(kho, 9, ViecQuanLySp.Video, baTamShop, Rig.Gio0.AddMinutes(10), out _, danhSachDayDu: true);
+            Assert.False(chonDu.VongMoi);
+            Assert.Equal(16, chonDu.SoBoQua);
+            Assert.Equal(Enumerable.Range(17, 22).Select(i => $"s{i}").ToArray(), chonDu.Chay.Select(s => s.LoginName).ToArray());
+        }
+        finally
+        {
+            try { File.Delete(tep); } catch { }
+            try { File.Delete(tep + ".tmp"); } catch { }
+            try { if (Directory.Exists(thu)) Directory.Delete(thu, recursive: false); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DanhSachDayDuFalse_DaXongTrang2Va3_DocThieuTrang1_GiuNguyenDaXongVaChayTrang1()
+    {
+        var thu = Path.Combine(Path.GetTempPath(), "xlds_vong_n1_" + Guid.NewGuid().ToString("N"));
+        var tep = Path.Combine(thu, VongTuDong.TenTep);
+        try
+        {
+            var kho = new KhoVongTuDong(() => thu, _ => { });
+            var baTamShop = Enumerable.Range(1, 38).Select(Shop).ToList();
+            var trang1 = baTamShop.Take(16).ToList();
+            var trang23 = baTamShop.Skip(16).ToList();
+
+            kho.BatDauVongMoi(9, ViecQuanLySp.Video, Rig.Gio0);
+            foreach (var s in trang23)
+                Assert.True(kho.GhiToiLuot(9, ViecQuanLySp.Video, s.LoginName, Rig.Gio0, s.ShopName, ok: true));
+
+            var chon = VongTuDong.ChonVaGhiVong(kho, 9, ViecQuanLySp.Video, trang1, Rig.Gio0.AddMinutes(5), out var logDau, danhSachDayDu: false);
+            Assert.False(chon.VongMoi);
+            Assert.Equal(trang1.Select(s => s.LoginName).ToArray(), chon.Chay.Select(s => s.LoginName).ToArray());
+            Assert.Contains("chưa đọc đủ các trang", logDau);
+            Assert.Equal(trang23.Select(s => s.LoginName).OrderBy(x => x).ToArray(), kho.Doc(9, ViecQuanLySp.Video)!.DaXong.OrderBy(x => x).ToArray());
+
+            foreach (var s in chon.Chay)
+                Assert.True(kho.GhiToiLuot(9, ViecQuanLySp.Video, s.LoginName, Rig.Gio0.AddMinutes(6), s.ShopName, ok: true));
+            Assert.Equal(38, kho.Doc(9, ViecQuanLySp.Video)!.DaXong.Count);
+        }
+        finally
+        {
+            try { File.Delete(tep); } catch { }
+            try { File.Delete(tep + ".tmp"); } catch { }
+            try { if (Directory.Exists(thu)) Directory.Delete(thu, recursive: false); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task MotTienTrinh_CompleteFalse_ChonShopRongLap3Lan_KhongTangSoLanDung_GiuNguyenVong()
+    {
+        using var rig = new Rig();
+        var id = rig.TaiKhoan();
+        var haiShop = new List<ShopListItem> { Shop(1), Shop(2) };
+        rig.Shops = haiShop;
+        var kho = rig.Host.KhoVongChoTest;
+        kho.BatDauVongMoi(id, ViecQuanLySp.DongBo, Rig.Gio0);
+        Assert.True(kho.GhiToiLuot(id, ViecQuanLySp.DongBo, "s1", Rig.Gio0, "Shop 1", ok: true));
+        Assert.True(kho.GhiToiLuot(id, ViecQuanLySp.DongBo, "s2", Rig.Gio0, "Shop 2", ok: true));
+
+        rig.Host.ThanQuanLySpTheoVong = (phien, login, viec, khoa, tienDo, khiXong, khiXacMinh, chon, ct) =>
+        {
+            var kenh = new OrdersBridgeChannel(null);
+            kenh.KhoiPhucShopListComplete(false);
+            phien.DungChoTest(kenh, _ => null);
+            var chay = chon!(haiShop);
+            Assert.Empty(chay);
+            return Task.FromResult(new KetQuaQuanLySp(Array.Empty<KetQuaQuanLySpMotShop>(), 0, false, null, "Danh sách shop cần chạy (sau khi chọn theo vòng) rỗng — không mở shop nào."));
+        };
+
+        for (var lan = 1; lan <= VongTuDong.NguongKetVong; lan++)
+        {
+            var (daChay, cau) = await rig.Host.ChayTuDongAsync(id, ViecQuanLySp.DongBo, CancellationToken.None, null, soTienTrinh: 1);
+            Assert.True(daChay, cau);
+            Assert.Contains("chưa đọc đủ các trang", cau);
+            var vong = rig.Host.VongDangDo(id, ViecQuanLySp.DongBo);
+            Assert.NotNull(vong);
+            Assert.Equal(0, vong!.SoLanDungKhongTien);
+            Assert.Equal(["s1", "s2"], vong.DaXong.ToArray());
+        }
+    }
 }

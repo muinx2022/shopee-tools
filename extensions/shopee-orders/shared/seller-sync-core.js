@@ -335,6 +335,20 @@
     return Number.isFinite(t) ? t : null;
   };
 
+  /** Trang >= 2 khi tổng SP chia hết cỡ trang (48, 480...): Shopee bỏ khoá data.products và trả cursor rỗng.
+   * Chỉ hợp lệ khi không có khoá products, không còn cursor, không chứa mảng nào dưới tên khoá khác, và biết total > 0
+   * để checkComplete ngay sau đó chặn nếu đọc thiếu thật. */
+  const isEmptyTailPage = (data, knownTotal) => {
+    if (!isObj(data) || data.products !== undefined) return false;
+    if (!isObj(data.page_info)) return false;
+    const next = data.page_info.cursor;
+    if (next !== "" && next !== null && next !== undefined) return false;
+    if (Object.values(data).some(Array.isArray)) return false;
+    const pageTotal = totalOf(data);
+    const effTotal = pageTotal !== null && (knownTotal === null || pageTotal > knownTotal) ? pageTotal : knownTotal;
+    return effTotal !== null && effTotal > 0;
+  };
+
   /** Tab "Đang hoạt động" (live_all), phân trang theo data.page_info.cursor (rỗng = hết). Trả { products, total }. Trang rỗng mà total > 0
    * hoặc còn cursor → lỗi (không coi là hết). */
   const collectLive = async ({ fetchJson, cds, sleep, random = Math.random, log, maxPages = LIMITS.maxPages }) => {
@@ -343,7 +357,7 @@
     const first = await firstPage(fetchJson, base, LIMITS.pageSizes, "live_all trang 1", log);
     log?.(`live_all trang 1 page_info: ${pageInfoText(first.data)}`);   // giữ log này: biết dạng thật Shopee trả
     const all = [...productsOf(first.data, "live_all trang 1")];
-    const total = totalOf(first.data);
+    let total = totalOf(first.data);
     let cursor = isObj(first.data.page_info) ? first.data.page_info.cursor : "";
     if (all.length === 0 && ((total ?? 0) > 0 || (typeof cursor === "string" && cursor !== ""))) {
       throw new SyncError(`live_all trang 1: không có SP nào dù total=${total ?? "?"}, cursor=${JSON.stringify(cursor ?? "")} — dừng, không gửi`);
@@ -356,8 +370,21 @@
       if (++page > maxPages) throw new SyncError(`live_all: quá ${maxPages} trang — dừng, không gửi`);
       await pause(sleep, random);
       const what = `live_all trang ${page}`;
-      const data = checkOk(await fetchJson(`${base(first.size)}&cursor=${encodeURIComponent(cursor)}`), what);
-      const products = productsOf(data, what);
+      const json = await fetchJson(`${base(first.size)}&cursor=${encodeURIComponent(cursor)}`);
+      if (isObj(json) && json.code === 0 && !isObj(json.data) && total !== null && total > 0 && distinctIds(all) >= total) {
+        log?.(`${what}: Shopee trả không có data, đã đủ ${distinctIds(all)}/${total} SP — coi là hết trang`);
+        break;
+      }
+      const data = checkOk(json, what);
+      const pageTotal = totalOf(data);
+      if (pageTotal !== null && (total === null || pageTotal > total)) total = pageTotal;
+      let products;
+      if (isEmptyTailPage(data, total)) {
+        log?.(`${what}: Shopee bỏ khoá products ở trang đuôi (đã đọc ${distinctIds(all)}/${total} SP) — coi là hết trang`);
+        products = [];
+      } else {
+        products = productsOf(data, what);
+      }
       all.push(...products);
       const next = isObj(data.page_info) ? data.page_info.cursor : "";
       if (products.length === 0 && typeof next === "string" && next !== "") {
@@ -375,7 +402,7 @@
     const first = await firstPage(fetchJson, (size) => url(size, 1), LIMITS.draftPageSizes, "bản nháp trang 1", log);
     log?.(`bản nháp trang 1 page_info: ${pageInfoText(first.data)}`);
     const all = [...productsOf(first.data, "bản nháp trang 1")];
-    const total = totalOf(first.data);
+    let total = totalOf(first.data);
     if (all.length === 0 && (total ?? 0) > 0) throw new SyncError(`bản nháp trang 1: không có SP nào dù total=${total} — dừng, không gửi`);
     // Shopee có thể tự giảm page_size (xin 48, trả 20/trang): trang đầu ngắn mà total còn nhiều → cỡ trang thật = số SP của trang đầu.
     let pageSize = first.size;
@@ -388,7 +415,7 @@
       const what = `bản nháp trang ${page}`;
       const json = await fetchJson(url(first.size, page));
       // Số bản nháp chia hết cỡ trang: trang kế (quá cuối) Shopee trả code 0 mà không có data. Chỉ coi là hết khi đã đọc đủ total SP khác nhau.
-      if (isObj(json) && json.code === 0 && !isObj(json.data) && total !== null && distinctIds(all) >= total) {
+      if (isObj(json) && json.code === 0 && !isObj(json.data) && total !== null && total > 0 && distinctIds(all) >= total) {
         log?.(`${what}: Shopee trả không có data, đã đủ ${distinctIds(all)}/${total} SP — coi là hết trang`);
         break;
       }
@@ -397,7 +424,15 @@
         if (e instanceof SyncError && e.message === `${what}: thiếu data`) throw new SyncError(`${e.message} (phản hồi: ${trunc(json, 200)})`);
         throw e;
       }
-      const products = productsOf(data, what);
+      const pageTotal = totalOf(data);
+      if (pageTotal !== null && (total === null || pageTotal > total)) total = pageTotal;
+      let products;
+      if (isEmptyTailPage(data, total)) {
+        log?.(`${what}: Shopee bỏ khoá products ở trang đuôi (đã đọc ${distinctIds(all)}/${total} SP) — coi là hết trang`);
+        products = [];
+      } else {
+        products = productsOf(data, what);
+      }
       all.push(...products);
       last = products.length;
     }
@@ -3278,7 +3313,7 @@
     const firstData = checkOk(await fetchJson(base), "need_optimized trang 1");
     log?.(`need_optimized trang 1 page_info: ${pageInfoText(firstData)}`);
     const all = [...productsOf(firstData, "need_optimized trang 1")];
-    const total = totalOf(firstData);
+    let total = totalOf(firstData);
     let cursor = isObj(firstData.page_info) ? firstData.page_info.cursor : "";
     if (all.length === 0 && ((total ?? 0) > 0 || (typeof cursor === "string" && cursor !== ""))) {
       throw new SyncError(`need_optimized trang 1: không có SP nào dù total=${total ?? "?"}, cursor=${JSON.stringify(cursor ?? "")} — dừng`);
@@ -3294,8 +3329,21 @@
       huy();
       bao(page);
       const what = `need_optimized trang ${page}`;
-      const data = checkOk(await fetchJson(`${base}&cursor=${encodeURIComponent(cursor)}`), what);
-      const products = productsOf(data, what);
+      const json = await fetchJson(`${base}&cursor=${encodeURIComponent(cursor)}`);
+      if (isObj(json) && json.code === 0 && !isObj(json.data) && total !== null && total > 0 && distinctIds(all) >= total) {
+        log?.(`${what}: Shopee trả không có data, đã đủ ${distinctIds(all)}/${total} SP — coi là hết trang`);
+        break;
+      }
+      const data = checkOk(json, what);
+      const pageTotal = totalOf(data);
+      if (pageTotal !== null && (total === null || pageTotal > total)) total = pageTotal;
+      let products;
+      if (isEmptyTailPage(data, total)) {
+        log?.(`${what}: Shopee bỏ khoá products ở trang đuôi (đã đọc ${distinctIds(all)}/${total} SP) — coi là hết trang`);
+        products = [];
+      } else {
+        products = productsOf(data, what);
+      }
       all.push(...products);
       const next = isObj(data.page_info) ? data.page_info.cursor : "";
       if (products.length === 0 && typeof next === "string" && next !== "") {

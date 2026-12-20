@@ -61,7 +61,7 @@ const trim = (s, n) => (typeof s === "string" && s.length > n ? `${s.slice(0, n)
 
 /**
  * @param {{ store: { get(key): Promise<any>, set(key, value|null): Promise<void> }, lock: ReturnType<import("./lock.js").createLockManager>,
- *           app: { file(shopId, itemId): Promise<{ ok, bytes?, reason? }> }, navigate(tabId, url): Promise<void>,
+ *           app: { file(shopId, itemId, productId?): Promise<{ ok, bytes?, reason? }> }, navigate(tabId, url): Promise<void>,
  *           now?: () => number, random?: () => number, setTimer?, clearTimer?, log?: (line) => void,
  *           alarms?: { set(name, whenMs): Promise|void, clear(name): Promise|void } | null }} deps
  */
@@ -641,7 +641,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     let p = fileLoads.get(snap.key);
     if (!p) {
       p = (async () => {
-        const r = await app.file(snap.shopId, snap.job.itemIdGoc);
+        const r = await app.file(snap.shopId, snap.job.itemIdGoc, snap.job.productId);
         if (!r.ok) return { ok: false, reason: r.reason };
         if (r.bytes.length !== snap.job.bytes) return { ok: false, reason: `app trả ${r.bytes.length} byte, kế hoạch ${snap.job.bytes} byte` };
         return { ok: true, bytes: r.bytes };

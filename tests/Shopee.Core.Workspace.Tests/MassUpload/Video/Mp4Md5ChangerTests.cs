@@ -113,4 +113,25 @@ public sealed class Mp4Md5ChangerTests
         Assert.Equal(mp4.Length + 40, result.Length);
         Assert.True(result.AsSpan(0, mp4.Length).SequenceEqual(mp4));
     }
+
+    [Fact]
+    public void ProductId_KhacProductIdCungShopCungItemGoc_KhacMd5_KhongTruyenGiuNguyenByteCu()
+    {
+        var mp4 = Mp4Builder.Build(1200);
+        var legacy = Mp4Md5Changer.TryAppend(mp4, 777, 5001)!;
+        var nullPid = Mp4Md5Changer.TryAppend(mp4, 777, 5001, null)!;
+        var emptyPid = Mp4Md5Changer.TryAppend(mp4, 777, 5001, "   ")!;
+        var pid1 = Mp4Md5Changer.TryAppend(mp4, 777, 5001, "10001")!;
+        var pid1Again = Mp4Md5Changer.TryAppend(mp4, 777, 5001, " 10001 ")!;
+        var pid2 = Mp4Md5Changer.TryAppend(mp4, 777, 5001, "10002")!;
+
+        Assert.Equal(legacy, nullPid);
+        Assert.Equal(legacy, emptyPid);
+        Assert.Equal(mp4.Length + Mp4Md5Changer.TrailerBytes, pid1.Length);
+        Assert.Equal(mp4.Length + Mp4Md5Changer.TrailerBytes, pid2.Length);
+        Assert.Equal(pid1, pid1Again);
+        Assert.NotEqual(Md5(pid1), Md5(pid2));
+        Assert.NotEqual(Md5(legacy), Md5(pid1));
+        Assert.Equal(["ftyp", "mdat", "free"], Boxes(pid1)!.Select(b => b.Type));
+    }
 }

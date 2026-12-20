@@ -1,6 +1,13 @@
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ClosedXML.Excel;
 using Shopee.Core.Coordination;
+using Shopee.Core.Harvest;
+using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Services;
 
 namespace Shopee.Upload.Tests;
@@ -241,6 +248,123 @@ public sealed class ProductManModuleTests
             finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
         }
         finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public async Task OnHubChanged_VaRestartVideoServer_GiuNguyenCauHinhNguonSkuTrenTabMain_PhucVuDungPlanHttp()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "pm-video-src-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+
+        var uiFile = UploadUiState.DefaultPath();
+        var mediaFile = ProductManPaths.LocalMediaFile;
+        var uiBackup = File.Exists(uiFile) ? File.ReadAllBytes(uiFile) : null;
+        var mediaBackup = File.Exists(mediaFile) ? File.ReadAllBytes(mediaFile) : null;
+        try
+        {
+            var videosDir = Path.Combine(dir, "videos");
+            Directory.CreateDirectory(videosDir);
+            Directory.CreateDirectory(Path.GetDirectoryName(mediaFile)!);
+            new LocalMediaSettingsStore(mediaFile).Save(new LocalMediaSettings(Path.Combine(dir, "images"), videosDir));
+
+            // Ghi 2 meta cục bộ (withinShopeeLimits=false để CheckDisk trả ngay kết luận mà không cần nối Hub thật)
+            static void WriteMarkerMeta(string vDir, long itemId, string markerReason)
+            {
+                var meta = new VideoMeta(
+                    VideoMeta.CurrentVersion, itemId, "2026-12-20T00:00:00Z", "https://example.com/v.mp4",
+                    "vn-vid-" + itemId, 15, 1000, new string('a', 32), "video/mp4", false, markerReason);
+                File.WriteAllText(Path.Combine(vDir, $"{itemId}.json"), JsonSerializer.Serialize(meta, LocalMediaIo.JsonOptions));
+            }
+            WriteMarkerMeta(videosDir, 5001, "da-khop-5001");
+            WriteMarkerMeta(videosDir, 5002, "da-khop-5002");
+
+            static string MakeSheet(string folder, string fileName, string sku, long itemId)
+            {
+                var p = Path.Combine(folder, fileName);
+                using var wb = new XLWorkbook();
+                var ws = wb.Worksheets.Add("Tổng");
+                ws.Cell(1, 1).Value = "Link";
+                ws.Cell(1, 2).Value = "SKU";
+                ws.Cell(2, 1).Value = $"https://shopee.vn/sp-i.1.{itemId}";
+                ws.Cell(2, 2).Value = sku;
+                wb.SaveAs(p);
+                return p;
+            }
+            var wb1 = MakeSheet(dir, "nguon1.xlsx", "N0038", 5001);
+            var wb2 = MakeSheet(dir, "nguon2.xlsx", "N0099", 5002);
+
+            if (File.Exists(uiFile)) File.Delete(uiFile);
+            var settings = Path.Combine(dir, "video-server.json");
+            File.WriteAllText(settings, $"{{\"port\":{port}}}");
+
+            string? token = null;
+            var module = new ProductManModule(Opts(UniqueMutex(), video: true, videoSettings: settings, token: () => token));
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            try
+            {
+                // 1. Mở module khi chưa có token Hub → máy chủ video chưa chạy
+                module.Init();
+                Assert.False(module.VideoServerRunning);
+
+                // 2. Người dùng cấu hình nguồn SKU trên Tab.Main trước khi kết nối Hub
+                module.Tab.Main!.GanVideoNguonPath = wb1;
+                module.Tab.Main.GanVideoNguonSheet = "Tổng";
+
+                // 3. Cấp token Hub rồi gọi OnHubChanged() → máy chủ video mở và PHẢI đọc đúng nguồn wb1 trên Tab.Main
+                token = "tok-video-test";
+                module.OnHubChanged();
+                Assert.True(module.VideoServerRunning);
+
+                async Task<JsonArray> PostPlanAsync(params string[] skus)
+                {
+                    var payload = new JsonObject
+                    {
+                        ["shopId"] = 777,
+                        ["items"] = new JsonArray([.. skus.Select((s, i) => (JsonNode?)new JsonObject
+                        {
+                            ["productId"] = 1000 + i,
+                            ["sku"] = s,
+                            ["kind"] = "live",
+                        })]),
+                    }.ToJsonString();
+                    using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/api/video/plan")
+                    {
+                        Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+                    };
+                    req.Headers.TryAddWithoutValidation("X-Api-Token", token);
+                    using var res = await http.SendAsync(req);
+                    Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                    return JsonNode.Parse(await res.Content.ReadAsStringAsync())!["items"]!.AsArray();
+                }
+
+                var items1 = await PostPlanAsync("N0038-MELXB", "KHONG-CO");
+                Assert.Equal(5001L, (long)items1[0]!["itemIdGoc"]!);
+                Assert.Equal("da-khop-5001", (string)items1[0]!["reason"]!);
+                Assert.Null(items1[1]!["itemIdGoc"]);
+                Assert.Equal(VideoReasons.NotInConfiguredSource, (string)items1[1]!["reason"]!);
+
+                // 4. Bấm RestartVideoServer() rồi đổi nguồn trên Tab.Main sang wb2 → cầu nối _videoSource vẫn nguyên vẹn!
+                module.RestartVideoServer();
+                Assert.True(module.VideoServerRunning);
+                module.Tab.Main.GanVideoNguonPath = wb2;
+
+                var items2 = await PostPlanAsync("N0099-ABCDE", "N0038-MELXB");
+                Assert.Equal(5002L, (long)items2[0]!["itemIdGoc"]!);
+                Assert.Equal("da-khop-5002", (string)items2[0]!["reason"]!);
+                Assert.Equal(VideoReasons.NotInConfiguredSource, (string)items2[1]!["reason"]!);
+            }
+            finally { module.Shutdown(TimeSpan.FromSeconds(2)); }
+        }
+        finally
+        {
+            try { if (uiBackup is not null) File.WriteAllBytes(uiFile, uiBackup); else if (File.Exists(uiFile)) File.Delete(uiFile); } catch { }
+            try { if (mediaBackup is not null) File.WriteAllBytes(mediaFile, mediaBackup); else if (File.Exists(mediaFile)) File.Delete(mediaFile); } catch { }
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     [Fact]

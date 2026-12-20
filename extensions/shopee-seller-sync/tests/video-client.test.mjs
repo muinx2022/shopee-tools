@@ -92,4 +92,18 @@ test("fetchVideoFile: GET http://127.0.0.1:<cổng>/api/video/file?shopId=&itemI
   const server = await fetchVideoFile(CFG, {}, 7, 1, { fetchImpl: async () => res(503, { error: "bận" }) });
   assert.match(server.reason, /HTTP 503: bận/);
   assert.deepEqual((await fetchVideoFile({}, {}, 7, 1, { fetchImpl: async () => res(200, bytes.buffer) })).kind, "nocfg");
+
+  // Truyền productId → gắn thêm &productId=... đã encode/trim để mỗi SP trên cùng shop có MD5 riêng; rỗng / null → giữ nguyên URL cũ
+  const pidCalls = [];
+  const captureFetch = async (url, init) => { pidCalls.push(url); void init; return res(200, bytes.buffer); };
+  await fetchVideoFile(CFG, { port: 18000 }, 7, 46522336894, { productId: 99887766, fetchImpl: captureFetch });
+  await fetchVideoFile(CFG, { port: 18000 }, 7, 46522336894, { productId: " p/1 ", fetchImpl: captureFetch });
+  await fetchVideoFile(CFG, { port: 18000 }, 7, 46522336894, { productId: null, fetchImpl: captureFetch });
+  await fetchVideoFile(CFG, { port: 18000 }, 7, 46522336894, { productId: "   ", fetchImpl: captureFetch });
+  assert.deepEqual(pidCalls, [
+    "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894&productId=99887766",
+    "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894&productId=p%2F1",
+    "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894",
+    "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894",
+  ]);
 });

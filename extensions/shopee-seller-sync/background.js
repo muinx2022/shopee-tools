@@ -30,7 +30,7 @@ const sessionKv = chrome.storage?.session
 const appSettings = async () => (await chrome.storage.local.get(APP_SETTINGS_KEY))[APP_SETTINGS_KEY] || {};
 const videoRunner = createVideoRunner({
   store: sessionKv, lock,
-  app: { file: async (shopId, itemId) => fetchVideoFile(await hubSettings(), await appSettings(), shopId, itemId) },
+  app: { file: async (shopId, itemId, productId) => fetchVideoFile(await hubSettings(), await appSettings(), shopId, itemId, { productId }) },
   navigate: (tabId, url) => chrome.tabs.update(tabId, { url }),
   // SP gắn video xong → nhớ id theo shop ở chrome.storage.local (cùng khoá videoKnown:<shopId> mà content.js đọc khi lập kế hoạch).
   known: globalThis.__shopeeSellerSyncCore.makeVideoKnown({

@@ -97,11 +97,22 @@ internal static class VongTuDong
         => TinhLaDaToiLuot(mot) && kho.GhiToiLuot(accountId, viec, mot.ShopLogin, bayGioUtc, mot.ShopName, mot.Ok);
 
     /// <summary>Đầu lượt: đọc vòng, chọn shop (<see cref="ChonShopTheoVong"/>), mở (và ghi) vòng mới nếu cần; <paramref name="dongLog"/> = dòng log đầu lượt (chưa có tiền tố).</summary>
-    internal static KetQuaChon ChonVaGhiVong(KhoVongTuDong kho, long accountId, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shops, DateTime bayGioUtc, out string dongLog)
+    internal static KetQuaChon ChonVaGhiVong(KhoVongTuDong kho, long accountId, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shops, DateTime bayGioUtc, out string dongLog, bool danhSachDayDu = true)
     {
         var ten = viec.TenViec();
         var vong = kho.Doc(accountId, viec);
         var chon = ChonShopTheoVong(shops, vong?.DaXong ?? Array.Empty<string>());
+        if (!danhSachDayDu && chon.VongMoi && vong is not null && vong.DaXong.Count > 0)
+        {
+            if (chon.DaTungHetShopHienCo)
+            {
+                dongLog = $"{ten}: bảng chọn shop chưa đọc đủ các trang ({shops.Count} shop) và các shop đọc được đều đã chạy trong vòng — giữ nguyên vòng để lần chạy sau chạy tiếp các trang còn lại.";
+                return new KetQuaChon(Array.Empty<ShopListItem>(), VongMoi: false, SoBoQua: shops.Count, DaTungHetShopHienCo: true);
+            }
+            var luc = vong.BatDau.ToLocalTime().ToString("HH:mm dd/MM", System.Globalization.CultureInfo.InvariantCulture);
+            dongLog = $"{ten}: bảng chọn shop chưa đọc đủ các trang ({shops.Count} shop) — giữ nguyên vòng đang dở ({vong.DaXong.Count} shop đã chạy từ vòng bắt đầu {luc}) và chạy {chon.Chay.Count} shop chưa tới lượt ở các trang vừa đọc.";
+            return new KetQuaChon(chon.Chay, VongMoi: false, SoBoQua: chon.SoBoQua, DaTungHetShopHienCo: false);
+        }
         if (chon.VongMoi)
         {
             kho.BatDauVongMoi(accountId, viec, bayGioUtc);
@@ -122,10 +133,12 @@ internal static class VongTuDong
     /// <paramref name="ketThuc"/> (theo <see cref="QuyetDinhSauLuot"/>): hết vòng thì xoá trạng thái. Còn dở: số "còn N shop" lấy từ CHÍNH <see cref="ChonShopTheoVong"/> của lượt sau (luôn khớp dòng đầu lượt sau);
     /// nếu hàm đó cho "vòng mới" thì cũng xoá trạng thái (đúng như câu log). <paramref name="kq"/> null khi lượt bị huỷ.
     /// </summary>
-    internal static string KetThucLuot(KhoVongTuDong kho, long accountId, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shopHienCo, bool ketThuc, string? shopGayDung, bool daDanhDauThem, KetQuaQuanLySp? kq, bool nguoiDungHuy = false)
+    internal static string KetThucLuot(KhoVongTuDong kho, long accountId, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shopHienCo, bool ketThuc, string? shopGayDung, bool daDanhDauThem, KetQuaQuanLySp? kq, bool nguoiDungHuy = false, bool danhSachDayDu = true)
     {
         var ten = viec.TenViec();
-        var dungSom = !ketThuc && kq is not null && !nguoiDungHuy;   // dừng sớm = có kết quả mà không chạy hết (LyDoDung / Loi / captcha); huỷ (kq null hoặc người dùng Dừng) thì không
+        ketThuc = ketThuc && danhSachDayDu;
+        var coLoiDungSom = kq is not null && (kq.Captcha || kq.LyDoDung is not null || kq.Loi is not null);
+        var dungSom = !nguoiDungHuy && ((!ketThuc && danhSachDayDu && kq is not null) || (!danhSachDayDu && coLoiDungSom));   // dừng sớm = có kết quả mà không chạy hết (LyDoDung / Loi / captcha); khi thiếu trang chỉ tính khi thật sự có lỗi dừng sớm
         var coShopGay = !string.IsNullOrEmpty(shopGayDung);
         if (coShopGay) { kho.BoToiLuot(accountId, viec, shopGayDung!); }
         var vong = kho.Doc(accountId, viec);
@@ -149,6 +162,10 @@ internal static class VongTuDong
         if (!chon.VongMoi) { return $"{ten}: vòng còn dở {chon.Chay.Count} shop — lần chạy sau chạy tiếp." + Them(cauTuChoi); }
         if (vong is not null && vong.DaXong.Count > 0)
         {
+            if (!danhSachDayDu)
+            {
+                return $"{ten}: bảng chọn shop chưa đọc đủ các trang (mới thấy {shopHienCo.Count} shop) — giữ vòng để lần chạy sau chạy tiếp các trang còn lại." + Them(cauTuChoi);
+            }
             kho.Xoa(accountId, viec);   // trạng thái phải khớp câu log: lượt sau là vòng mới
             return (chon.DaTungHetShopHienCo
                 ? $"{ten}: không còn shop nào chưa tới lượt trong vòng — lần chạy sau bắt đầu vòng mới."

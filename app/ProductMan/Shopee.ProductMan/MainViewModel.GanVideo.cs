@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Services;
 
 namespace Shopee.Upload;
@@ -107,7 +109,9 @@ public sealed partial class MainViewModel
     public ObservableCollection<GanVideoShopItem> FilteredGanVideoShops { get; } = [];
     public ObservableCollection<GanVideoTienTrinhRow> GanVideoCacTienTrinh { get; } = [];
     public ObservableCollection<GanVideoTienDoShopRow> GanVideoBangTienDo { get; } = [];
+    public ObservableCollection<string> GanVideoNguonSheets { get; } = [];
 
+    private readonly VideoSourceProvider _videoSource;
     private readonly List<GanVideoShopItem> _allGanVideoShops = [];
 
     [ObservableProperty]
@@ -126,12 +130,37 @@ public sealed partial class MainViewModel
 
     [ObservableProperty] private string _ganVideoTomTatBang = "Chọn tài khoản và bấm Bắt đầu gắn video để xem tiến trình trực tiếp.";
 
+    [ObservableProperty] private string _ganVideoNguonPath = "";
+
+    [ObservableProperty] private string _ganVideoNguonSheet = "";
+
+    [ObservableProperty] private string _ganVideoNguonTomTat = "";
+
+    [ObservableProperty] private bool _ganVideoNguonBiLoi;
+
+    [ObservableProperty] private bool _ganVideoNguonDaNap;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CoTheSuaCauHinhGanVideo))]
-    [NotifyCanExecuteChangedFor(nameof(ChayGanVideoCommand), nameof(DungGanVideoCommand), nameof(ResetVongGanVideoCommand))]
+    [NotifyCanExecuteChangedFor(
+        nameof(ChayGanVideoCommand),
+        nameof(DungGanVideoCommand),
+        nameof(ResetVongGanVideoCommand),
+        nameof(ChonFileNguonGanVideoCommand),
+        nameof(KiemTraNguonGanVideoCommand))]
+    private bool _ganVideoDangTaiNguon;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CoTheSuaCauHinhGanVideo))]
+    [NotifyCanExecuteChangedFor(
+        nameof(ChayGanVideoCommand),
+        nameof(DungGanVideoCommand),
+        nameof(ResetVongGanVideoCommand),
+        nameof(ChonFileNguonGanVideoCommand),
+        nameof(KiemTraNguonGanVideoCommand))]
     private bool _ganVideoDangChay;
 
-    public bool CoTheSuaCauHinhGanVideo => !GanVideoDangChay && !HostDangChayTuDong;
+    public bool CoTheSuaCauHinhGanVideo => !GanVideoDangChay && !GanVideoDangTaiNguon && !HostDangChayTuDong;
 
     public bool CoGanVideoCacTienTrinh => GanVideoCacTienTrinh.Count > 0;
 
@@ -170,6 +199,7 @@ public sealed partial class MainViewModel
     }
 
     private bool _dangNapGanVideo;
+    private bool _dangNapNguonGanVideo;
     private bool _ganVideoNguoiChon;
     private bool _ganVideoChoLamMoi;
     private int _dangLamMoiGanVideo;
@@ -178,6 +208,7 @@ public sealed partial class MainViewModel
 
     private void NoiGanVideo()
     {
+        NapNguonGanVideoTuUiState();
         if (_moShop is not IAutoProductMan auto) return;
         try
         {
@@ -197,6 +228,8 @@ public sealed partial class MainViewModel
                     ChayGanVideoCommand.NotifyCanExecuteChanged();
                     DungGanVideoCommand.NotifyCanExecuteChanged();
                     ResetVongGanVideoCommand.NotifyCanExecuteChanged();
+                    ChonFileNguonGanVideoCommand.NotifyCanExecuteChanged();
+                    KiemTraNguonGanVideoCommand.NotifyCanExecuteChanged();
                 });
             }
             catch { /* UI đã tắt */ }
@@ -325,6 +358,141 @@ public sealed partial class MainViewModel
     }
 
     partial void OnGanVideoShopSearchTextChanged(string value) => LocDanhSachShopGanVideo();
+
+    private void NapNguonGanVideoTuUiState()
+    {
+        var (savedPath, savedSheet) = _uiState.LoadGanVideoSource();
+        _dangNapNguonGanVideo = true;
+        try
+        {
+            GanVideoNguonPath = savedPath ?? "";
+            GanVideoNguonSheet = savedSheet ?? "";
+        }
+        finally { _dangNapNguonGanVideo = false; }
+        _videoSource.Configure(GanVideoNguonPath, GanVideoNguonSheet);
+    }
+
+    partial void OnGanVideoNguonPathChanged(string value)
+    {
+        if (_dangNapNguonGanVideo) return;
+        _uiState.SaveGanVideoSource(GanVideoNguonPath, GanVideoNguonSheet);
+        _videoSource.Configure(GanVideoNguonPath, GanVideoNguonSheet);
+        GanVideoNguonTomTat = "";
+        GanVideoNguonBiLoi = false;
+        GanVideoNguonDaNap = false;
+        if (string.IsNullOrWhiteSpace(value))
+            GanVideoNguonSheets.Clear();
+    }
+
+    partial void OnGanVideoNguonSheetChanged(string value)
+    {
+        if (_dangNapNguonGanVideo) return;
+        _uiState.SaveGanVideoSource(GanVideoNguonPath, GanVideoNguonSheet);
+        _videoSource.Configure(GanVideoNguonPath, GanVideoNguonSheet);
+        GanVideoNguonTomTat = "";
+        GanVideoNguonBiLoi = false;
+        GanVideoNguonDaNap = false;
+    }
+
+    private bool CoTheThaoTacNguonGanVideo() => CoTheSuaCauHinhGanVideo;
+
+    [RelayCommand(CanExecute = nameof(CoTheThaoTacNguonGanVideo))]
+    private async Task ChonFileNguonGanVideoAsync()
+    {
+        if (!CoTheThaoTacNguonGanVideo()) return;
+        if (Prompts.PickWorkbook(GanVideoNguonPath) is not { } path) return;
+        GanVideoNguonPath = path;
+        await KiemTraNguonGanVideoAsync();
+    }
+
+    [RelayCommand(CanExecute = nameof(CoTheThaoTacNguonGanVideo))]
+    private async Task KiemTraNguonGanVideoAsync()
+    {
+        if (!CoTheThaoTacNguonGanVideo()) return;
+        var path = VideoSourceReader.NormalizeSourceText(GanVideoNguonPath);
+        if (path.Length == 0)
+        {
+            GanVideoNguonSheets.Clear();
+            GanVideoNguonBiLoi = false;
+            GanVideoNguonDaNap = false;
+            GanVideoNguonTomTat = "Đang để trống — Gắn video sẽ tra theo sổ SKU đã xuất cục bộ và Hub như cũ.";
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _ganVideoCts = cts;
+        GanVideoDangTaiNguon = true;
+        GanVideoNguonBiLoi = false;
+        GanVideoNguonDaNap = false;
+        GanVideoNguonTomTat = "Đang đọc nguồn SKU…";
+        try
+        {
+            var giuSheet = GanVideoNguonSheet;
+            var (sheets, map, sheetError) = await _videoSource.InspectAndReloadAsync(path, giuSheet, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+
+            _dangNapNguonGanVideo = true;
+            try
+            {
+                GanVideoNguonSheets.Clear();
+                foreach (var s in sheets) GanVideoNguonSheets.Add(s);
+
+                var wanted = VideoSourceReader.NormalizeSheetKey(giuSheet);
+                if (map is not null)
+                    GanVideoNguonSheet = map.ActualSheetName;
+                else if (wanted.Length == 0 && sheets.Count == 1)
+                    GanVideoNguonSheet = sheets[0];
+                else if (wanted.Length > 0
+                         && (sheets.FirstOrDefault(s => VideoSourceReader.SheetNameEquals(s, wanted, StringComparison.Ordinal))
+                             ?? sheets.FirstOrDefault(s => VideoSourceReader.SheetNameEquals(s, wanted, StringComparison.OrdinalIgnoreCase))) is { } matched)
+                    GanVideoNguonSheet = matched;
+                else
+                    GanVideoNguonSheet = (giuSheet ?? "").Normalize(NormalizationForm.FormC);
+            }
+            finally { _dangNapNguonGanVideo = false; }
+
+            _uiState.SaveGanVideoSource(GanVideoNguonPath, GanVideoNguonSheet);
+            _videoSource.Configure(GanVideoNguonPath, GanVideoNguonSheet);
+
+            if (sheetError is not null)
+            {
+                GanVideoNguonBiLoi = true;
+                GanVideoNguonDaNap = false;
+                GanVideoNguonTomTat = sheetError;
+                return;
+            }
+
+            if (map is null)
+            {
+                GanVideoNguonBiLoi = false;
+                GanVideoNguonDaNap = false;
+                GanVideoNguonTomTat = $"Đã tải {sheets.Count} sheet — hãy chọn Tên sheet bên cạnh.";
+                return;
+            }
+
+            GanVideoNguonBiLoi = false;
+            GanVideoNguonDaNap = true;
+            GanVideoNguonTomTat = "✓ " + map.SummaryText;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            GanVideoNguonBiLoi = false;
+            GanVideoNguonDaNap = false;
+            GanVideoNguonTomTat = "Đã dừng tải nguồn SKU.";
+        }
+        catch (Exception ex)
+        {
+            GanVideoNguonBiLoi = true;
+            GanVideoNguonDaNap = false;
+            GanVideoNguonTomTat = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_ganVideoCts, cts)) _ganVideoCts = null;
+            cts.Dispose();
+            GanVideoDangTaiNguon = false;
+        }
+    }
 
     private void ApDungTaiKhoanGanVideo(bool giuTickCu)
     {
@@ -544,6 +712,7 @@ public sealed partial class MainViewModel
 
     private bool CoTheResetVongGanVideo()
         => !GanVideoDangChay
+           && !GanVideoDangTaiNguon
            && !HostDangChayTuDong
            && SelectedGanVideoAccount is { LoginType: PmLoginType.Subaccount };
 
@@ -584,6 +753,7 @@ public sealed partial class MainViewModel
 
     private bool CoTheChayGanVideo()
         => !GanVideoDangChay
+           && !GanVideoDangTaiNguon
            && !HostDangChayTuDong
            && !_videoServerFailed
            && SelectedGanVideoAccount is { LoginType: PmLoginType.Subaccount }
@@ -603,6 +773,65 @@ public sealed partial class MainViewModel
             GanVideoTrangThai = loiO!;
             GhiLogTuDong("[Tự động] " + loiO);
             return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _ganVideoCts = cts;
+        var daQuaKiemTraNguon = false;
+        try
+        {
+            if (VideoSourceReader.NormalizeSourceText(GanVideoNguonPath).Length > 0)
+            {
+                GanVideoDangTaiNguon = true;
+                GanVideoTrangThai = "Đang kiểm tra nguồn SKU gắn video…";
+                try
+                {
+                    var map = await _videoSource.ReloadAsync(GanVideoNguonPath, GanVideoNguonSheet, cts.Token);
+                    cts.Token.ThrowIfCancellationRequested();
+                    if (!string.Equals(GanVideoNguonSheet.Trim(), map.ActualSheetName, StringComparison.Ordinal))
+                    {
+                        _dangNapNguonGanVideo = true;
+                        try { GanVideoNguonSheet = map.ActualSheetName; }
+                        finally { _dangNapNguonGanVideo = false; }
+                        _uiState.SaveGanVideoSource(GanVideoNguonPath, GanVideoNguonSheet);
+                        _videoSource.Configure(GanVideoNguonPath, GanVideoNguonSheet);
+                    }
+                    GanVideoNguonBiLoi = false;
+                    GanVideoNguonDaNap = true;
+                    GanVideoNguonTomTat = "✓ " + map.SummaryText;
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    GanVideoTrangThai = "Đã dừng.";
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    GanVideoNguonBiLoi = true;
+                    GanVideoNguonDaNap = false;
+                    GanVideoNguonTomTat = ex.Message;
+                    GanVideoTrangThai = "Lỗi nguồn SKU: " + ex.Message;
+                    GhiLogTuDong("[Tự động] Lỗi nguồn SKU gắn video: " + ex.Message);
+                    return;
+                }
+                finally
+                {
+                    GanVideoDangTaiNguon = false;
+                }
+            }
+            else
+            {
+                _videoSource.Configure("", GanVideoNguonSheet);
+            }
+            daQuaKiemTraNguon = true;
+        }
+        finally
+        {
+            if (!daQuaKiemTraNguon)
+            {
+                if (ReferenceEquals(_ganVideoCts, cts)) _ganVideoCts = null;
+                cts.Dispose();
+            }
         }
 
         try { auto.GhiNhoTienTrinh(n, k); } catch { /* nhớ là phụ */ }
@@ -635,8 +864,6 @@ public sealed partial class MainViewModel
         ThongBaoBangGanVideo();
         GanVideoTomTatBang = $"{acc.Email} — Đang mở list shop… ({n} tiến trình{(k is int kk ? $", {kk} SP/tiến trình" : ", chia đều")})";
 
-        var cts = new CancellationTokenSource();
-        _ganVideoCts = cts;
         try
         {
             var r = await auto.RunAutoVideoAsync(
@@ -686,7 +913,7 @@ public sealed partial class MainViewModel
         }
     }
 
-    private bool CoTheDungGanVideo() => GanVideoDangChay || HostDangChayTuDong || UploadNhieuShopXoaTuDongDangChay;
+    private bool CoTheDungGanVideo() => GanVideoDangChay || GanVideoDangTaiNguon || HostDangChayTuDong || UploadNhieuShopXoaTuDongDangChay;
 
     [RelayCommand(CanExecute = nameof(CoTheDungGanVideo))]
     private void DungGanVideo()

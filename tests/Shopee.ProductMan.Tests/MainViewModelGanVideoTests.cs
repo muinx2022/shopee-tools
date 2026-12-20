@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Http;
+using ClosedXML.Excel;
 using Shopee.Core.MassUpload.Seller;
+using Shopee.Core.MassUpload.Video;
 using Shopee.Upload.Services;
 
 namespace Shopee.Upload.Tests;
@@ -257,14 +261,212 @@ public sealed class MainViewModelGanVideoTests : IDisposable
         Assert.False(shopB.DaQuaVong);
     }
 
-    private MainViewModel TaoVm(UploadUiState? ui = null, FakePm? pm = null, IMoShopClient? mo = null)
+    [Fact]
+    public void UploadUiState_LuuVaDocBenNguonGanVideo_KhongLamMatCacTruongKhac()
+    {
+        var uiPath = Path.Combine(_dir, "ui-full.json");
+        var ui1 = new UploadUiState(uiPath);
+        ui1.SaveScreen(nameof(AppScreen.AttachVideo));
+        ui1.SavePageSize(200);
+        ui1.AddDeletedOrdersShopId(11);
+        ui1.AddAutoLinkedSellerShopIds([22, 23]);
+        ui1.AddPendingDeleteSellerShopIds([33]);
+        ui1.SetExportedExcelShopId("shop-1", true);
+        ui1.SaveAutoUploadCategory("Giày Dép Nam");
+        ui1.SaveGanVideoSource("  https://docs.google.com/spreadsheets/d/abc123/edit  ", "  Tổng  ");
+
+        var ui2 = new UploadUiState(uiPath);
+        Assert.Equal(nameof(AppScreen.AttachVideo), ui2.LoadScreen());
+        Assert.Equal(200, ui2.LoadPageSize());
+        Assert.Equal([11L], ui2.LoadDeletedOrdersShopIds());
+        Assert.Equal([22L, 23L], ui2.LoadAutoLinkedSellerShopIds().OrderBy(x => x).ToArray());
+        Assert.Equal([33L], ui2.LoadPendingDeleteSellerShopIds());
+        Assert.Equal(["shop-1"], ui2.LoadExportedExcelShopIds());
+        Assert.Equal("Giày Dép Nam", ui2.LoadAutoUploadCategory());
+        Assert.Equal(("https://docs.google.com/spreadsheets/d/abc123/edit", "Tổng"), ui2.LoadGanVideoSource());
+
+        var provider = new VideoSourceProvider();
+        var vm = TaoVm(ui: ui2, videoSource: provider);
+        Assert.Equal("https://docs.google.com/spreadsheets/d/abc123/edit", vm.GanVideoNguonPath);
+        Assert.Equal("Tổng", vm.GanVideoNguonSheet);
+        Assert.Equal(("https://docs.google.com/spreadsheets/d/abc123/edit", "Tổng"), provider.CurrentConfig);
+
+        // Xoá trắng nguồn trên VM → lưu về (null, null) nhưng vẫn bảo toàn các trường khác
+        vm.GanVideoNguonPath = "   ";
+        vm.GanVideoNguonSheet = "";
+        var ui3 = new UploadUiState(uiPath);
+        Assert.Equal((null, null), ui3.LoadGanVideoSource());
+        Assert.Equal("Giày Dép Nam", ui3.LoadAutoUploadCategory());
+        Assert.Equal(200, ui3.LoadPageSize());
+    }
+
+    [Fact]
+    public async Task NguonGanVideo_KiemTraVaChonFile_NapDanhSachSheetVaTomTat_ChayGanVideoChanSomKhiNguonLoi()
+    {
+        var wbPath = Path.Combine(_dir, "nguon-video.xlsx");
+        using (var wb = new XLWorkbook())
+        {
+            var ws1 = wb.Worksheets.Add("Nháp");
+            ws1.Cell(1, 1).Value = "Link";
+            ws1.Cell(1, 2).Value = "SKU";
+            ws1.Cell(2, 1).Value = "https://shopee.vn/sp-i.1.9001";
+            ws1.Cell(2, 2).Value = "D0001";
+
+            var ws2 = wb.Worksheets.Add("Tổng");
+            ws2.Cell(1, 1).Value = "Link";
+            ws2.Cell(1, 2).Value = "SKU";
+            ws2.Cell(2, 1).Value = "https://shopee.vn/sp-i.1.5001";
+            ws2.Cell(2, 2).Value = "N0001";
+            ws2.Cell(3, 1).Value = "https://shopee.vn/sp-i.1.5002";
+            ws2.Cell(3, 2).Value = "N0001";
+            ws2.Cell(4, 1).Value = "https://shopee.vn/sp-i.1.5003";
+            ws2.Cell(4, 2).Value = "N0038";
+            wb.SaveAs(wbPath);
+        }
+
+        var pm = new FakePm();
+        var sub = pm.Them("sub@x.com", PmLoginType.Subaccount);
+        pm.AddManualShop(sub, "shop.a", "Shop A", "101");
+        var mo = new MoVideoGia();
+        var provider = new VideoSourceProvider();
+        var prompts = new FakePrompts { PickedWorkbook = wbPath };
+        var ui = new UploadUiState(Path.Combine(_dir, "ui-src.json"));
+        var vm = TaoVm(ui: ui, pm: pm, mo: mo, videoSource: provider, prompts: prompts);
+
+        // 1. Khi để trống → báo dùng sổ / Hub như cũ
+        await vm.KiemTraNguonGanVideoCommand.ExecuteAsync(null);
+        Assert.False(vm.GanVideoNguonBiLoi);
+        Assert.Contains("Đang để trống", vm.GanVideoNguonTomTat);
+
+        // 2. Chọn file có 2 sheet nhưng chưa chọn tên sheet → nạp danh sách sheet, nhắc chọn sheet, và Bắt đầu gắn video PHẢI chặn sớm
+        await vm.ChonFileNguonGanVideoCommand.ExecuteAsync(null);
+        Assert.Equal(wbPath, vm.GanVideoNguonPath);
+        Assert.Equal(["Nháp", "Tổng"], vm.GanVideoNguonSheets);
+        Assert.False(vm.GanVideoNguonBiLoi);
+        Assert.Contains("Đã tải 2 sheet", vm.GanVideoNguonTomTat);
+
+        await vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Empty(mo.LuotVideo);   // TUYỆT ĐỐI không mở Brave khi chưa chọn sheet trên file nhiều sheet!
+        Assert.True(vm.GanVideoNguonBiLoi);
+        Assert.Contains("Lỗi nguồn SKU:", vm.GanVideoTrangThai);
+
+        // 3. Gõ tên sheet chữ thường "tổng" → Kiểm tra chuẩn hoá thành "Tổng", hiện tóm tắt và nạp sẵn cache
+        vm.GanVideoNguonSheet = "tổng";
+        await vm.KiemTraNguonGanVideoCommand.ExecuteAsync(null);
+        Assert.False(vm.GanVideoNguonBiLoi);
+        Assert.True(vm.GanVideoNguonDaNap);
+        Assert.Equal("Tổng", vm.GanVideoNguonSheet);
+        Assert.Contains("Sheet \"Tổng\": 2 mã SKU · 3 ID SP gốc (3 dòng)", vm.GanVideoNguonTomTat);
+
+        var state = await provider.GetStateAsync();
+        Assert.Equal(VideoSkuSourceKind.Active, state.Kind);
+        Assert.Equal("N0038", state.Map!.Resolve("N0038-MELXB")!.Value.GroupKey);
+
+        // 4. Bắt đầu gắn video khi nguồn hợp lệ → cho phép mở Brave chạy bình thường
+        await vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Single(mo.LuotVideo);
+        Assert.Equal("xong gắn video", vm.GanVideoTrangThai);
+
+        // 5. Đường dẫn nguồn hỏng → chặn sớm, không gọi RunAutoVideoAsync thêm lần nào
+        vm.GanVideoNguonPath = Path.Combine(_dir, "khong-co.xlsx");
+        await vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Single(mo.LuotVideo);
+        Assert.True(vm.GanVideoNguonBiLoi);
+        Assert.Contains("Không tìm thấy file nguồn", vm.GanVideoTrangThai);
+
+        // 6. Đổi tên sheet khi đã có thông báo cũ → xoá ngay dòng tóm tắt / cờ lỗi cũ; gõ tên sheet NFD vẫn khớp NFC
+        vm.GanVideoNguonPath = wbPath;
+        vm.GanVideoNguonSheet = "To\u0302\u0309ng";   // NFD
+        await vm.KiemTraNguonGanVideoCommand.ExecuteAsync(null);
+        Assert.True(vm.GanVideoNguonDaNap);
+        Assert.False(vm.GanVideoNguonBiLoi);
+        Assert.Equal("Tổng", vm.GanVideoNguonSheet);
+
+        vm.GanVideoNguonSheet = "Nháp";
+        Assert.Equal("", vm.GanVideoNguonTomTat);
+        Assert.False(vm.GanVideoNguonDaNap);
+        Assert.False(vm.GanVideoNguonBiLoi);
+    }
+
+    [Fact]
+    public async Task DangTaiGoogleSheet_KhoaCauHinhChongRace_VaBamDungHuyNgayBuocTaiNguon()
+    {
+        var batDauTai = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new TreoHttpHandler(async ct =>
+        {
+            batDauTai.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var provider = new VideoSourceProvider(new VideoSourceReader(handler));
+
+        var pm = new FakePm();
+        var sub = pm.Them("sub@x.com", PmLoginType.Subaccount);
+        pm.AddManualShop(sub, "shop.a", "Shop A", "101");
+        var mo = new MoVideoGia();
+        var vm = TaoVm(pm: pm, mo: mo, videoSource: provider);
+
+        vm.GanVideoNguonPath = "https://docs.google.com/spreadsheets/d/slow_sheet_123/edit";
+        vm.GanVideoNguonSheet = "Tổng";
+
+        var luot = vm.ChayGanVideoCommand.ExecuteAsync(null);
+        await batDauTai.Task;
+
+        // Trong lúc đang tải Google Sheet: toàn bộ cấu hình bị khoá, nút Chạy/Reset/Kiểm tra tắt, nút Dừng BẬT
+        Assert.True(vm.GanVideoDangTaiNguon);
+        Assert.False(vm.CoTheSuaCauHinhGanVideo);
+        Assert.False(vm.ChayGanVideoCommand.CanExecute(null));
+        Assert.False(vm.ResetVongGanVideoCommand.CanExecute(null));
+        Assert.False(vm.KiemTraNguonGanVideoCommand.CanExecute(null));
+        Assert.False(vm.ChonFileNguonGanVideoCommand.CanExecute(null));
+        Assert.True(vm.DungGanVideoCommand.CanExecute(null));
+
+        // Bấm Dừng → huỷ ngay bước tải Google Sheet, không báo lỗi nguồn, không mở Brave
+        vm.DungGanVideoCommand.Execute(null);
+        await luot;
+
+        Assert.False(vm.GanVideoDangTaiNguon);
+        Assert.False(vm.GanVideoDangChay);
+        Assert.True(vm.CoTheSuaCauHinhGanVideo);
+        Assert.False(vm.GanVideoNguonBiLoi);
+        Assert.Equal("Đã dừng.", vm.GanVideoTrangThai);
+        Assert.Empty(mo.LuotVideo);
+    }
+
+    private sealed class TreoHttpHandler(Func<CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            send(cancellationToken);
+    }
+
+    private MainViewModel TaoVm(
+        UploadUiState? ui = null,
+        FakePm? pm = null,
+        IMoShopClient? mo = null,
+        VideoSourceProvider? videoSource = null,
+        IExportPrompts? prompts = null)
     {
         var store = new SellerAccountStore(Path.Combine(_dir, "seller.json"), Path.Combine(_dir, "profiles"));
         return new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false,
             export: new MainViewModelExportTests.FakeExport(),
+            exportPrompts: prompts,
             uiState: ui ?? new UploadUiState(null),
             moShop: mo ?? new MoVideoGia(),
-            pmAccounts: pm);
+            pmAccounts: pm,
+            videoSource: videoSource);
+    }
+
+    private sealed class FakePrompts : IExportPrompts
+    {
+        public string? PickedWorkbook { get; set; }
+        public string? PickWorkbook(string? current) => PickedWorkbook;
+        public IReadOnlyList<string> PickTemplates() => [];
+        public string? PickImage(string? current) => null;
+        public string? PickFolder(string? current) => null;
+        public bool Confirm(string title, string message) => true;
+        public bool ConfirmDefaultYes(string title, string message) => true;
+        public bool ConfirmTyped(string title, string message, string requiredText) => true;
+        public void OpenFolder(string path) { }
     }
 
     private sealed class FakePm : IPmAccountService

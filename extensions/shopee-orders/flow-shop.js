@@ -390,9 +390,19 @@ export async function doReadShopList(direct) {
 
   let daLatTrang = false;
   while (pageNo < MAX_SHOP_PAGES) {
-    const lat = await bamNutPagerVaChoDoi(ctx.listTabId, pageLocateShopPagerNext, []);
+    let lat = await bamNutPagerVaChoDoi(ctx.listTabId, pageLocateShopPagerNext, []);
     if (lat.verify) { send({ action: "captcha", message: lat.url || "" }); return; }
     if (lat.noButton) break; // không có pager hoặc nút trang sau đã disabled → hết trang THẬT
+    if (!lat.ok) {
+      const uSau = await urlCuaTab(ctx.listTabId);
+      if (/\/verify/i.test(uSau)) { send({ action: "captcha", message: uSau }); return; }
+      const stSau = await docTrangThaiPicker(ctx.listTabId);
+      if (stSau && !stSau.loading && (!stSau.activePage || stSau.activePage === String(pageNo))) {
+        const latSo = await bamNutPagerVaChoDoi(ctx.listTabId, pageLocateShopPagerPage, [pageNo + 1]);
+        if (latSo.verify) { send({ action: "captcha", message: latSo.url || "" }); return; }
+        if (latSo.ok) lat = latSo;
+      }
+    }
     if (!lat.ok) {
       duDanhSach = false;
       let dump = "";

@@ -473,6 +473,169 @@ public class GanVideoTrenPhienRigTests
         Assert.Equal(4, b.Ext.Dem("closeShopTab"));
     }
 
+    [Fact]
+    public async Task DocShopQuanLySp_CompleteFalseLan1_TuDocLaiDuBonShop()
+    {
+        var cu = OrdersBridgeSession.ChoThuLaiDocShopThieu;
+        OrdersBridgeSession.ChoThuLaiDocShopThieu = TimeSpan.Zero;
+        try
+        {
+            const string haiShop =
+                """[{"rowKey":"1","name":"Shop 1","login":"s1"},{"rowKey":"2","name":"Shop 2","login":"s2"}]""";
+            const string bonShop =
+                """[{"rowKey":"1","name":"Shop 1","login":"s1"},{"rowKey":"2","name":"Shop 2","login":"s2"},{"rowKey":"3","name":"Shop 3","login":"s3"},{"rowKey":"4","name":"Shop 4","login":"s4"}]""";
+
+            await using var b1 = await Ban.DungAsync();
+            var lan1 = 0;
+            var cuChen1 = b1.Ext.Chen!;
+            b1.Ext.Chen = async (a, n, g) =>
+            {
+                if (a == "readShopList")
+                {
+                    var thu = ++lan1;
+                    await b1.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "shopList",
+                        data = thu == 1 ? haiShop : bonShop,
+                        complete = thu >= 2,
+                    });
+                    return true;
+                }
+                return await cuChen1(a, n, g);
+            };
+            var (shops1, err1, cap1) = await ChoAsync(b1.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+            Assert.Null(err1);
+            Assert.False(cap1);
+            Assert.Equal(2, lan1);
+            Assert.True(b1.Phien.DanhSachShopDayDu);
+            Assert.Equal(["1", "2", "3", "4"], shops1.Select(s => s.ShopId).ToArray());
+
+            await using var b2 = await Ban.DungAsync();
+            var lan2 = 0;
+            var cuChen2 = b2.Ext.Chen!;
+            b2.Ext.Chen = async (a, n, g) =>
+            {
+                if (a == "readShopList")
+                {
+                    var thu = ++lan2;
+                    await b2.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "shopList",
+                        data = thu == 1 ? haiShop : bonShop,
+                        complete = thu >= 2,
+                    });
+                    return true;
+                }
+                return await cuChen2(a, n, g);
+            };
+            var kq = await ChoAsync(b2.Phien.ChayQuanLySpMoiShopAsync(Ban.Login(), ViecQuanLySp.DongBo, Khoa, null));
+            Assert.Equal(2, lan2);
+            Assert.True(b2.Phien.DanhSachShopDayDu);
+            Assert.Equal(4, kq.TongShop);
+            Assert.Equal(["s1", "s2", "s3", "s4"], kq.Shops.Select(s => s.ShopLogin).ToArray());
+        }
+        finally
+        {
+            OrdersBridgeSession.ChoThuLaiDocShopThieu = cu;
+        }
+    }
+
+    [Fact]
+    public async Task DocShopQuanLySp_CaBaLanCompleteFalse_GopKhongTrung_GiuCompleteFalse()
+    {
+        var cu = OrdersBridgeSession.ChoThuLaiDocShopThieu;
+        OrdersBridgeSession.ChoThuLaiDocShopThieu = TimeSpan.Zero;
+        try
+        {
+            var cacTrang = new[]
+            {
+                """[{"rowKey":"1","name":"Shop 1","login":"s1"},{"rowKey":"2","name":"Shop 2","login":"s2"}]""",
+                """[{"rowKey":"2","name":"Shop 2","login":"s2"},{"rowKey":"3","name":"Shop 3","login":"s3"}]""",
+                """[{"rowKey":"1","name":"Shop 1","login":"s1"},{"rowKey":"3","name":"Shop 3","login":"s3"}]""",
+            };
+            await using var b = await Ban.DungAsync();
+            var lan = 0;
+            var cuChen = b.Ext.Chen!;
+            b.Ext.Chen = async (a, n, g) =>
+            {
+                if (a == "readShopList")
+                {
+                    var idx = Math.Min(lan++, cacTrang.Length - 1);
+                    await b.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "shopList",
+                        data = cacTrang[idx],
+                        complete = false,
+                    });
+                    return true;
+                }
+                return await cuChen(a, n, g);
+            };
+
+            var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+            Assert.Null(err);
+            Assert.False(cap);
+            Assert.Equal(3, lan);
+            Assert.False(b.Phien.DanhSachShopDayDu);
+            Assert.Equal(["1", "2", "3"], shops.Select(s => s.ShopId).ToArray());
+        }
+        finally
+        {
+            OrdersBridgeSession.ChoThuLaiDocShopThieu = cu;
+        }
+    }
+
+    [Fact]
+    public async Task DocShopQuanLySp_Lan1CompleteFalse_Lan2LoiFault_Giu2ShopVaCompleteFalse()
+    {
+        var cu = OrdersBridgeSession.ChoThuLaiDocShopThieu;
+        OrdersBridgeSession.ChoThuLaiDocShopThieu = TimeSpan.Zero;
+        try
+        {
+            const string haiShop =
+                """[{"rowKey":"1","name":"Shop 1","login":"s1"},{"rowKey":"2","name":"Shop 2","login":"s2"}]""";
+            await using var b = await Ban.DungAsync();
+            var lan = 0;
+            var cuChen = b.Ext.Chen!;
+            b.Ext.Chen = async (a, n, g) =>
+            {
+                if (a == "readShopList")
+                {
+                    if (++lan == 1)
+                    {
+                        await b.Rig.GuiAsync(new
+                        {
+                            action = "pageData",
+                            kind = "shopList",
+                            data = haiShop,
+                            complete = false,
+                        });
+                    }
+                    else
+                    {
+                        await b.Rig.GuiAsync(new { action = "error", message = "tab picker bị đóng" });
+                    }
+                    return true;
+                }
+                return await cuChen(a, n, g);
+            };
+
+            var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+            Assert.Null(err);
+            Assert.False(cap);
+            Assert.Equal(2, lan);
+            Assert.False(b.Phien.DanhSachShopDayDu);
+            Assert.Equal(["1", "2"], shops.Select(s => s.ShopId).ToArray());
+        }
+        finally
+        {
+            OrdersBridgeSession.ChoThuLaiDocShopThieu = cu;
+        }
+    }
+
     private static async Task<T> ChoAsync<T>(Task<T> t, int giay = 20)
     {
         var xong = await Task.WhenAny(t, Task.Delay(TimeSpan.FromSeconds(giay)));

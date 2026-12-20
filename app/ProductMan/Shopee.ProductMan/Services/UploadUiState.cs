@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using Shopee.Core.MassUpload.Video;
 
 namespace Shopee.Upload.Services;
 
@@ -14,6 +16,8 @@ public sealed class UploadUiState(string? path)
     private readonly HashSet<long> _pendingDeleteSellerShopIds = [];
     private readonly HashSet<string> _exportedExcelShopIds = new(StringComparer.OrdinalIgnoreCase);
     private string? _autoUploadCategory;
+    private string? _ganVideoSourcePath;
+    private string? _ganVideoSourceSheet;
     private bool _loaded;
     private int? _pageSize;
 
@@ -48,6 +52,10 @@ public sealed class UploadUiState(string? path)
                     if (e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } id) _exportedExcelShopIds.Add(id);
             if (doc.RootElement.TryGetProperty("autoUploadCategory", out var cat) && cat.ValueKind == JsonValueKind.String)
                 _autoUploadCategory = cat.GetString();
+            if (doc.RootElement.TryGetProperty("ganVideoSourcePath", out var gvp) && gvp.ValueKind == JsonValueKind.String)
+                _ganVideoSourcePath = VideoSourceReader.NormalizeSourceText(gvp.GetString()) is { Length: > 0 } np ? np : null;
+            if (doc.RootElement.TryGetProperty("ganVideoSourceSheet", out var gvs) && gvs.ValueKind == JsonValueKind.String)
+                _ganVideoSourceSheet = VideoSourceReader.NormalizeSheetKey(gvs.GetString()) is { Length: > 0 } ns ? ns : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { /* coi như trống */ }
     }
@@ -220,6 +228,34 @@ public sealed class UploadUiState(string? path)
         }
     }
 
+    /// <summary>Nguồn SKU gắn video đã lưu (link Google Sheet hoặc đường dẫn <c>.xlsx</c> + tên sheet); chưa lưu → <c>(null, null)</c>.</summary>
+    public (string? SourcePath, string? SheetName) LoadGanVideoSource()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return (_ganVideoSourcePath, _ganVideoSourceSheet);
+        }
+    }
+
+    public void SaveGanVideoSource(string? sourcePath, string? sheetName)
+    {
+        var normPath = VideoSourceReader.NormalizeSourceText(sourcePath);
+        var normSheet = VideoSourceReader.NormalizeSheetKey(sheetName);
+        var nextPath = normPath.Length == 0 ? null : normPath;
+        var nextSheet = normSheet.Length == 0 ? null : normSheet;
+        lock (_lock)
+        {
+            EnsureLoaded();
+            if (string.Equals(_ganVideoSourcePath, nextPath, StringComparison.Ordinal)
+                && string.Equals(_ganVideoSourceSheet, nextSheet, StringComparison.Ordinal))
+                return;
+            _ganVideoSourcePath = nextPath;
+            _ganVideoSourceSheet = nextSheet;
+            Write();
+        }
+    }
+
     private void Write()
     {
         if (path is null) return;
@@ -235,6 +271,8 @@ public sealed class UploadUiState(string? path)
                 pendingDeleteSellerShopIds = _pendingDeleteSellerShopIds.Order().ToArray(),
                 exportedExcelShopIds = _exportedExcelShopIds.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                 autoUploadCategory = _autoUploadCategory,
+                ganVideoSourcePath = _ganVideoSourcePath,
+                ganVideoSourceSheet = _ganVideoSourceSheet,
             }));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* không lưu được thì lần sau mở màn mặc định */ }

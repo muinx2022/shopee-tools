@@ -235,6 +235,25 @@ public sealed class VideoServerTests(Xunit.Abstractions.ITestOutputHelper output
         var md5Other = Convert.ToHexString(MD5.HashData(await other.Content.ReadAsByteArrayAsync()));
         Assert.Equal(Convert.ToHexString(MD5.HashData(bytes1)), md5Again);
         Assert.NotEqual(md5Again, md5Other);
+
+        // Hai SP khác productId trên cùng shop dùng chung itemId gốc → MD5 khác nhau, cùng kích thước orig + 40;
+        // gọi lại cùng productId → cùng byte; productId rỗng → y hệt bản cũ không truyền productId.
+        using var pidA1 = await _http.SendAsync(Req(s, HttpMethod.Get, $"/api/video/file?shopId={VideoWorld.Shop}&itemId=5001&productId=90001"));
+        using var pidA2 = await _http.SendAsync(Req(s, HttpMethod.Get, $"/api/video/file?shopId={VideoWorld.Shop}&itemId=5001&productId=90001"));
+        using var pidB = await _http.SendAsync(Req(s, HttpMethod.Get, $"/api/video/file?shopId={VideoWorld.Shop}&itemId=5001&productId=90002"));
+        using var pidBlank = await _http.SendAsync(Req(s, HttpMethod.Get, $"/api/video/file?shopId={VideoWorld.Shop}&itemId=5001&productId=%20%20"));
+
+        var bytesA1 = await pidA1.Content.ReadAsByteArrayAsync();
+        var bytesA2 = await pidA2.Content.ReadAsByteArrayAsync();
+        var bytesB = await pidB.Content.ReadAsByteArrayAsync();
+        var bytesBlank = await pidBlank.Content.ReadAsByteArrayAsync();
+
+        Assert.Equal(mp4.Length + 40, bytesA1.Length);
+        Assert.Equal(mp4.Length + 40, bytesB.Length);
+        Assert.Equal(bytesA1, bytesA2);
+        Assert.Equal(bytes1, bytesBlank);
+        Assert.NotEqual(Convert.ToHexString(MD5.HashData(bytesA1)), Convert.ToHexString(MD5.HashData(bytesB)));
+        Assert.NotEqual(Convert.ToHexString(MD5.HashData(bytes1)), Convert.ToHexString(MD5.HashData(bytesA1)));
     }
 
     [Fact]

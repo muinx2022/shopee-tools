@@ -13,6 +13,8 @@ public static class VideoReasons
 {
     public const string NoSku = "không có SKU";
     public const string NotInLedger = "SKU không có trong sổ đã xuất lẫn dữ liệu SP trên Hub";
+    public const string NotInConfiguredSource = "SKU không có trong nguồn gắn video đã chọn";
+    public const string SourceUnreadable = "không đọc được nguồn SKU gắn video";
     public const string MultipleSources = "SKU ứng với nhiều SP gốc";
     public const string NotOnDisk = "chưa có video trên ổ";
     public const string OutOfLimits = "video ngoài giới hạn Shopee";
@@ -115,6 +117,7 @@ public sealed class VideoService
     private readonly Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> _fetchHub;
     private readonly Action<string>? _log;
     private readonly Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>>? _hubSkuLookup;
+    private readonly Func<CancellationToken, Task<VideoSkuSourceState>>? _configuredSource;
     private readonly IHubVideoSource? _hubVideos;
     private readonly string? _cacheDir;
     private readonly Func<DateTimeOffset> _now;
@@ -136,13 +139,16 @@ public sealed class VideoService
     /// <param name="fileBudget">Ngân sách thời gian một lần lấy file (mặc định <see cref="DefaultFileBudget"/>).</param>
     /// <param name="cacheMaxBytes">Trần kho đệm (mặc định <see cref="CacheMaxBytes"/>).</param>
     /// <param name="hubSkuLookup">Tra SKU → dòng Product Man trên Hub (app thật: <see cref="HubClient.FindProductsBySkusAsync"/>), CHỈ cho SKU không có trong sổ đã xuất cục bộ (sổ luôn thắng). Null = chỉ sổ như trước. Ném khi Hub lỗi.</param>
+    /// <param name="configuredSource">Nguồn SKU cấu hình riêng trên màn Gắn video (Google Sheet / file .xlsx). Null hoặc trả <see cref="VideoSkuSourceState.Disabled"/> = giữ nguyên đường cũ 100%.</param>
     public VideoService(UploadStore store, Func<LocalMediaSettings> settings,
         Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<HarvestedItemData>>> fetchHub, Action<string>? log = null,
         IHubVideoSource? hubVideos = null, string? cacheDir = null, Func<DateTimeOffset>? now = null, TimeSpan? planBudget = null,
         TimeSpan? fileBudget = null, long? cacheMaxBytes = null,
-        Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>>? hubSkuLookup = null)
+        Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<ProductSkuRow>>>? hubSkuLookup = null,
+        Func<CancellationToken, Task<VideoSkuSourceState>>? configuredSource = null)
     {
         _hubSkuLookup = hubSkuLookup;
+        _configuredSource = configuredSource;
         _store = store;
         _settings = settings;
         _fetchHub = fetchHub;
@@ -177,6 +183,15 @@ public sealed class VideoService
 
     public async Task<IReadOnlyList<VideoPlanRow>> PlanAsync(long shopId, IReadOnlyList<VideoPlanInput> inputs, CancellationToken ct)
     {
+        if (_configuredSource is not null)
+        {
+            var sourceState = await _configuredSource(ct).ConfigureAwait(false);
+            if (sourceState.Kind == VideoSkuSourceKind.Failed)
+                return PlanWhenSourceFailed(inputs);
+            if (sourceState is { Kind: VideoSkuSourceKind.Active, Map: { } map })
+                return await PlanWithConfiguredSourceAsync(shopId, inputs, map, ct).ConfigureAwait(false);
+        }
+
         var cfg = _settings();
 
         // (1) SKU → itemId gốc. Sổ trước (chỉ dòng có shopee_shop_id = shopId, không ghép theo khoá shop của app); SKU trượt sổ thì tra Product Man trên Hub (mọi shop).
@@ -218,6 +233,145 @@ public sealed class VideoService
                 : Skip(inputs[i], sku, itemId, reason ?? VideoReasons.Partial);
         }
         return rows!;
+    }
+
+    private static IReadOnlyList<VideoPlanRow> PlanWhenSourceFailed(IReadOnlyList<VideoPlanInput> inputs)
+    {
+        var rows = new VideoPlanRow[inputs.Count];
+        for (var i = 0; i < inputs.Count; i++)
+        {
+            var sku = inputs[i].Sku?.Trim() ?? "";
+            rows[i] = sku.Length == 0
+                ? Skip(inputs[i], sku, null, VideoReasons.NoSku)
+                : Skip(inputs[i], sku, null, VideoReasons.SourceUnreadable);
+        }
+        return rows;
+    }
+
+    private async Task<IReadOnlyList<VideoPlanRow>> PlanWithConfiguredSourceAsync(
+        long shopId, IReadOnlyList<VideoPlanInput> inputs, VideoSourceMap map, CancellationToken ct)
+    {
+        var cfg = _settings();
+        var rows = new VideoPlanRow?[inputs.Count];
+        var groups = new Dictionary<string, (IReadOnlyList<long> Candidates, List<int> Indices)>(StringComparer.Ordinal);
+        var allItemIds = new List<long>();
+        var seenItemIds = new HashSet<long>();
+
+        for (var i = 0; i < inputs.Count; i++)
+        {
+            var sku = inputs[i].Sku?.Trim() ?? "";
+            if (sku.Length == 0)
+            {
+                rows[i] = Skip(inputs[i], sku, null, VideoReasons.NoSku);
+                continue;
+            }
+            if (map.Resolve(sku) is not var (groupKey, candidateIds) || candidateIds.Count == 0)
+            {
+                rows[i] = Skip(inputs[i], sku, null, VideoReasons.NotInConfiguredSource);
+                continue;
+            }
+            if (!groups.TryGetValue(groupKey, out var grp))
+                groups[groupKey] = grp = (candidateIds, []);
+            foreach (var id in candidateIds)
+            {
+                if (seenItemIds.Add(id))
+                    allItemIds.Add(id);
+            }
+            grp.Indices.Add(i);
+        }
+
+        var verdicts = await EvaluateAsync(cfg, allItemIds, ct).ConfigureAwait(false);
+
+        foreach (var (groupKey, (candidates, indices)) in groups)
+        {
+            var validIds = candidates.Where(id => verdicts[id] is { Reason: null, Meta: not null }).ToList();
+            if (validIds.Count == 0)
+            {
+                long? chosenFailId;
+                string failReason;
+                if (candidates.Any(id => verdicts[id].Reason == VideoReasons.HubFetching))
+                    (chosenFailId, failReason) = (null, VideoReasons.HubFetching);
+                else if (candidates.Any(id => verdicts[id].Reason == VideoReasons.HubUnreadable))
+                    (chosenFailId, failReason) = (null, VideoReasons.HubUnreadable);
+                else
+                {
+                    var firstId = candidates[0];
+                    (chosenFailId, failReason) = (firstId, verdicts[firstId].Reason ?? VideoReasons.Partial);
+                }
+
+                foreach (var idx in indices)
+                    rows[idx] = Skip(inputs[idx], inputs[idx].Sku!.Trim(), chosenFailId, failReason);
+                continue;
+            }
+
+            var orderedIndices = indices
+                .OrderBy(idx => SkuKey(inputs[idx].Sku!), StringComparer.Ordinal)
+                .ThenBy(idx => ProductIdSortKey(inputs[idx].ProductId), StringComparer.Ordinal)
+                .ThenBy(idx => idx)
+                .ToList();
+
+            if (orderedIndices.Count == 1)
+            {
+                var idx = orderedIndices[0];
+                var sku = inputs[idx].Sku!.Trim();
+                var hashKey = string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $"{shopId}:{groupKey}:{SkuKey(sku)}:{ProductIdSortKey(inputs[idx].ProductId)}");
+                var pickIdx = (int)(StableHash32(hashKey) % (uint)validIds.Count);
+                var chosenId = validIds[pickIdx];
+                var meta = verdicts[chosenId].Meta!;
+                rows[idx] = new VideoPlanRow(
+                    inputs[idx].ProductId?.DeepClone(), sku, VideoPlanRow.Ready, null, chosenId,
+                    meta.Bytes + Mp4Md5Changer.TrailerBytes, meta.DurationSec);
+            }
+            else
+            {
+                var offsetKey = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{shopId}:{groupKey}");
+                var offset = (int)(StableHash32(offsetKey) % (uint)validIds.Count);
+                for (var rank = 0; rank < orderedIndices.Count; rank++)
+                {
+                    var idx = orderedIndices[rank];
+                    var sku = inputs[idx].Sku!.Trim();
+                    var chosenId = validIds[(offset + rank) % validIds.Count];
+                    var meta = verdicts[chosenId].Meta!;
+                    rows[idx] = new VideoPlanRow(
+                        inputs[idx].ProductId?.DeepClone(), sku, VideoPlanRow.Ready, null, chosenId,
+                        meta.Bytes + Mp4Md5Changer.TrailerBytes, meta.DurationSec);
+                }
+            }
+        }
+
+        return rows!;
+    }
+
+    internal static string ProductIdSortKey(JsonNode? node)
+    {
+        if (node is null) return "";
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<string>(out var s)) return s.Trim();
+            if (v.TryGetValue<long>(out var l)) return l.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (v.TryGetValue<int>(out var i)) return i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (v.TryGetValue<ulong>(out var ul)) return ul.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (v.TryGetValue<uint>(out var ui)) return ui.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (v.TryGetValue<decimal>(out var dec)) return dec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (v.TryGetValue<double>(out var d)) return d.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return node.ToJsonString().Trim('"').Trim();
+    }
+
+    /// <summary>Băm FNV-1a 32-bit trên UTF-8 (tất định xuyên tiến trình — không phụ thuộc seed ngẫu nhiên của <see cref="string.GetHashCode()"/>).</summary>
+    internal static uint StableHash32(string text)
+    {
+        const uint offsetBasis = 2166136261u;
+        const uint prime = 16777619u;
+        var hash = offsetBasis;
+        foreach (var b in Encoding.UTF8.GetBytes(text))
+        {
+            hash ^= b;
+            hash *= prime;
+        }
+        return hash;
     }
 
     /// <summary>SKU trượt sổ → tra Product Man trên Hub MỘT lần (mọi shop, mọi sheet: cùng catalog nên cùng SKU = cùng SP gốc). Trả theo khoá SKU: các itemId gốc khác nhau của SKU
@@ -264,10 +418,10 @@ public sealed class VideoService
     /// <summary>Chạy lại các kiểm (2)–(6) cho <paramref name="itemId"/>; đạt thì đọc mp4 vào bộ nhớ (≤ 30 MB), kiểm lại cỡ + MD5 của CHÍNH bộ đệm đó
     /// (file có thể bị thay giữa hai lần đọc) rồi thêm hộp <c>free</c> của (<paramref name="shopId"/>, <paramref name="itemId"/>). Không giữ file tạm.
     /// Gộp <see cref="ResolveFileAsync"/> + <see cref="ReadFileAsync"/> (VideoServer gọi riêng hai bước để chỉ giữ cổng bộ nhớ ở bước đọc).</summary>
-    public async Task<VideoFileResult> PrepareFileAsync(long shopId, long itemId, CancellationToken ct)
+    public async Task<VideoFileResult> PrepareFileAsync(long shopId, long itemId, CancellationToken ct, string? productId = null)
     {
         var ticket = await ResolveFileAsync(itemId, ct).ConfigureAwait(false);
-        return await ReadFileAsync(ticket, shopId, itemId, ct).ConfigureAwait(false);
+        return await ReadFileAsync(ticket, shopId, itemId, ct, productId).ConfigureAwait(false);
     }
 
     /// <summary>Bước 1 (KHÔNG giữ cổng bộ nhớ của máy chủ): các kiểm (2)–(6); SP lấy từ Hub thì tải mp4 về kho đệm (có trần + hạn không byte mới + hạn tổng — một lượt tải Hub treo
@@ -295,8 +449,8 @@ public sealed class VideoService
         }
     }
 
-    /// <summary>Bước 2 (VideoServer giữ cổng bộ nhớ): đọc mp4 của <paramref name="ticket"/> vào bộ nhớ, kiểm lại cỡ + MD5 của CHÍNH bộ đệm đó rồi thêm hộp đổi MD5 theo shop.</summary>
-    public async Task<VideoFileResult> ReadFileAsync(VideoFileTicket ticket, long shopId, long itemId, CancellationToken ct)
+    /// <summary>Bước 2 (VideoServer giữ cổng bộ nhớ): đọc mp4 của <paramref name="ticket"/> vào bộ nhớ, kiểm lại cỡ + MD5 của CHÍNH bộ đệm đó rồi thêm hộp đổi MD5 theo shop (+ <paramref name="productId"/> nếu có).</summary>
+    public async Task<VideoFileResult> ReadFileAsync(VideoFileTicket ticket, long shopId, long itemId, CancellationToken ct, string? productId = null)
     {
         if (!ticket.Ready) return new VideoFileResult(ticket.Reason ?? VideoReasons.Partial, null);
         var meta = ticket.Meta!;
@@ -310,7 +464,7 @@ public sealed class VideoService
         }
         if (ticket.FromHub) TryTouch(ticket.Path!);
 
-        var content = Mp4Md5Changer.TryAppend(bytes, shopId, itemId);
+        var content = Mp4Md5Changer.TryAppend(bytes, shopId, itemId, productId);
         return content is null ? new VideoFileResult(VideoReasons.OddMp4, null) : new VideoFileResult(null, content);
     }
 

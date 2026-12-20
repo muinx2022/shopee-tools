@@ -1781,6 +1781,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -1827,8 +1828,72 @@
                         Content="Reset vòng" />
             </Grid>
 
-            <!-- Hàng 1: Banner cảnh báo / chặn (tài khoản vào thẳng hoặc máy chủ video chưa chạy) -->
-            <Border Grid.Row="1" Padding="10,7" CornerRadius="5" Margin="0,0,0,10"
+            <!-- Hàng 1: Nguồn SKU gắn video (Google Sheet hoặc file .xlsx + Tên sheet) -->
+            <StackPanel Grid.Row="1" Margin="0,0,0,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MinWidth="260" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="210" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Style="{StaticResource fieldLabel}"
+                                   Text="Nguồn SKU (link Google Sheet hoặc file .xlsx — trống = sổ đã xuất / Hub)" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0" Style="{StaticResource mono}"
+                                     Text="{Binding GanVideoNguonPath, UpdateSourceTrigger=PropertyChanged}"
+                                     IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
+                                     ToolTip="Dán link Google Sheet công khai (https://docs.google.com/spreadsheets/d/…) hoặc chọn file .xlsx trên máy; để trống sẽ tra theo sổ đã xuất cục bộ và Hub như cũ"
+                                     AutomationProperties.Name="Nguồn SKU Gắn video" />
+                            <Button Grid.Column="1" Margin="6,0,0,0" Padding="10,5"
+                                    Content="Chọn file…"
+                                    Command="{Binding ChonFileNguonGanVideoCommand}"
+                                    AutomationProperties.Name="Chọn file nguồn SKU Gắn video" />
+                        </Grid>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Style="{StaticResource fieldLabel}" Text="Tên sheet" />
+                        <ComboBox IsEditable="True"
+                                  ItemsSource="{Binding GanVideoNguonSheets}"
+                                  Text="{Binding GanVideoNguonSheet, UpdateSourceTrigger=PropertyChanged}"
+                                  IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
+                                  ToolTip="Tên sheet chứa cột SKU và link / ID sản phẩm gốc (VD: Tổng)"
+                                  AutomationProperties.Name="Tên sheet nguồn SKU Gắn video" />
+                    </StackPanel>
+                    <Button Grid.Column="4" VerticalAlignment="Bottom" Padding="12,5"
+                            Content="Tải sheet / Kiểm tra"
+                            Command="{Binding KiemTraNguonGanVideoCommand}"
+                            ToolTip="Tải danh sách sheet và kiểm tra bảng ánh xạ SKU → ID sản phẩm gốc"
+                            AutomationProperties.Name="Kiểm tra nguồn SKU Gắn video" />
+                </Grid>
+                <TextBlock Margin="0,4,0,0" FontSize="11.5" TextWrapping="Wrap"
+                           Text="{Binding GanVideoNguonTomTat}"
+                           AutomationProperties.Name="Tóm tắt nguồn SKU Gắn video"
+                           Visibility="{Binding GanVideoNguonTomTat, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}">
+                    <TextBlock.Style>
+                        <Style TargetType="{x:Type TextBlock}">
+                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding GanVideoNguonDaNap}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding GanVideoNguonBiLoi}" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </StackPanel>
+
+            <!-- Hàng 2: Banner cảnh báo / chặn (tài khoản vào thẳng hoặc máy chủ video chưa chạy) -->
+            <Border Grid.Row="2" Padding="10,7" CornerRadius="5" Margin="0,0,0,10"
                     Background="{StaticResource WarningBgBrush}"
                     BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
                     Visibility="{Binding GanVideoChan, Converter={x:Static local:NullToVisibility.WhenNotEmpty}}">
@@ -1837,8 +1902,8 @@
                            AutomationProperties.Name="Lý do chặn Gắn video" />
             </Border>
 
-            <!-- Hàng 2: 2 cột — Trái: Danh sách shop tick chọn | Phải: Trạng thái các tiến trình + Bảng tiến độ từng shop -->
-            <Grid Grid.Row="2">
+            <!-- Hàng 3: 2 cột — Trái: Danh sách shop tick chọn | Phải: Trạng thái các tiến trình + Bảng tiến độ từng shop -->
+            <Grid Grid.Row="3">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="350" MinWidth="270" />
                     <ColumnDefinition Width="14" />
@@ -2067,8 +2132,8 @@
                 </Grid>
             </Grid>
 
-            <!-- Hàng 3: Nút Bắt đầu gắn video / Dừng + dòng trạng thái -->
-            <Grid Grid.Row="3" Margin="0,10,0,0">
+            <!-- Hàng 4: Nút Bắt đầu gắn video / Dừng + dòng trạng thái -->
+            <Grid Grid.Row="4" Margin="0,10,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

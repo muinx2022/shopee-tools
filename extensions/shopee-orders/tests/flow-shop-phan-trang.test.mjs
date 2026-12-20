@@ -51,6 +51,7 @@ function dungPickerPhanTrang(pages, opts = {}) {
     loading: false,
     clickLog: [],                         // danh sách sự kiện click: "next" | "prev" | "page:N" | "detail:<rowKey>"
     truotConLai: opts.truotDau || 0,      // số cú bấm pager đầu bị trượt (không đổi gì)
+    truotNextOnly: opts.truotNextOnly === true, // true = chỉ làm trượt nút mũi tên Next, còn bấm số trang vẫn ăn
     treHangMs: opts.treHangMs || 0,       // trễ đổi dòng sau khi `activePage` đã nhảy (mô phỏng API chậm)
     verifyKhiLatSang: opts.verifyKhiLatSang || null, // số trang mà khi lật sang thì tab nhảy sang /verify
     khiBamChiTiet: opts.khiBamChiTiet || null,
@@ -119,9 +120,9 @@ function dungPickerPhanTrang(pages, opts = {}) {
     return { prev, next, pageLis };
   }
 
-  function chuyenTrang(moi) {
+  function chuyenTrang(moi, via) {
     if (moi < 1 || moi > model.pages.length || moi === model.cur) return;
-    if (model.truotConLai > 0) { model.truotConLai--; return; }
+    if (model.truotConLai > 0 && (!model.truotNextOnly || via === "next")) { model.truotConLai--; return; }
     if (model.verifyKhiLatSang === moi) {
       st.tabs[1].url = "https://banhang.shopee.vn/verify/traffic";
       return;
@@ -179,14 +180,14 @@ function dungPickerPhanTrang(pages, opts = {}) {
       const y = params.y;
       if (Math.abs(y - 500) <= 5) {
         model.clickLog.push("prev");
-        chuyenTrang(model.cur - 1);
+        chuyenTrang(model.cur - 1, "prev");
       } else if (Math.abs(y - 600) <= 5) {
         model.clickLog.push("next");
-        chuyenTrang(model.cur + 1);
+        chuyenTrang(model.cur + 1, "next");
       } else if (y >= 710) {
         const p = Math.round((y - 700) / 20);
         model.clickLog.push("page:" + p);
-        chuyenTrang(p);
+        chuyenTrang(p, "page");
       } else if (y >= 95 && y < 400) {
         const idx = Math.round((y - 100) / 20);
         const row = (model.pages[model.renderRowsOfPage - 1] || [])[idx];
@@ -478,4 +479,51 @@ test("T16 — doReadShopList gặp trang lặp dấu (rowSig trùng) → complet
   const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
   assert.ok(pd);
   assert.equal(pd.complete, false, "trùng dấu trang phải báo complete: false");
+});
+
+test("T17 — doReadShopList: nút Next trượt hẳn nhưng ô số trang vẫn bấm được → tự rơi sang bấm số trang 2, 3 và trả complete: true", async () => {
+  await datLai();
+  const p = dungPickerPhanTrang(BA_TRANG, { truotDau: 99, truotNextOnly: true });
+  try {
+    await shop.doReadShopList();
+  } finally { p.tra(); }
+
+  const pd = b.lay().find((m) => m.action === "pageData" && m.kind === "shopList");
+  assert.ok(pd, "phải gửi pageData shopList");
+  assert.equal(pd.complete, true, "rơi sang bấm ô số trang thành công phải báo complete: true");
+  assert.deepEqual(JSON.parse(pd.data).map((s) => s.rowKey), ["101", "102", "201", "202", "301"]);
+  assert.ok(p.model.clickLog.includes("page:2"));
+  assert.ok(p.model.clickLog.includes("page:3"));
+  assert.equal(p.model.cur, 1);
+});
+
+test("T18 — doReadShopList: tab chuyển sang /verify ngay sau khi Next trượt → phát captcha, KHÔNG fallback bấm ô số trang hay gửi shopList thiếu", async () => {
+  await datLai();
+  const cuCho = shop.NHIP_PHAN_TRANG_SHOP.choDoiTrangMs;
+  const cuLai = shop.NHIP_PHAN_TRANG_SHOP.soLanBamLai;
+  shop.NHIP_PHAN_TRANG_SHOP.choDoiTrangMs = 0;
+  shop.NHIP_PHAN_TRANG_SHOP.soLanBamLai = 0;
+  const p = dungPickerPhanTrang(BA_TRANG, { truotDau: 99, truotNextOnly: true });
+  const origExec = chrome.scripting.executeScript;
+  let daBatVerify = false;
+  chrome.scripting.executeScript = async (arg) => {
+    const res = await origExec(arg);
+    if (!daBatVerify && arg.func?.name === "pageShopPickerState" && p.model.clickLog.includes("next")) {
+      daBatVerify = true;
+      st.tabs[1].url = "https://banhang.shopee.vn/verify/traffic";
+    }
+    return res;
+  };
+  try {
+    await shop.doReadShopList();
+  } finally {
+    chrome.scripting.executeScript = origExec;
+    p.tra();
+    shop.NHIP_PHAN_TRANG_SHOP.choDoiTrangMs = cuCho;
+    shop.NHIP_PHAN_TRANG_SHOP.soLanBamLai = cuLai;
+  }
+
+  assert.ok(daBatVerify, "phải giả lập tab sang /verify ngay sau khi Next trượt");
+  assert.deepEqual(b.actions(), ["captcha"]);
+  assert.ok(!p.model.clickLog.some((c) => c.startsWith("page:")), "không được bấm ô số trang sau khi gặp /verify");
 });

@@ -1391,3 +1391,39 @@ test("skipSync:true (worker phụ gắn video đa tiến trình) → gắn xong 
   assert.equal(st.report.attached, 1);
   assert.equal(await env.lock.status(), null);
 });
+
+test("tải video truyền kèm job.productId sang app.file(shopId, itemIdGoc, productId) để hai SP cùng shop dùng chung itemIdGoc có MD5 riêng", async () => {
+  const env = mkEnv();
+  const fullCalls = [];
+  const runner = createVideoRunner({
+    store: env.store,
+    lock: env.lock,
+    app: {
+      file: async (shopId, itemId, productId) => {
+        fullCalls.push([shopId, itemId, productId]);
+        return { ok: true, bytes: new Uint8Array(10).fill(9) };
+      },
+    },
+    navigate: async (tabId, url) => { env.navs.push([tabId, url]); },
+    now: () => env.clock.t,
+    random: () => 0,
+    setTimer: (fn, ms) => { const h = { fn, due: env.clock.t + ms, done: false }; env.timers.push(h); return h; },
+    clearTimer: (h) => { if (h) h.done = true; },
+  });
+  const jobs = [
+    { productId: 1001, sku: "N0038-AAAAA", kind: "live", name: "SP 1", itemIdGoc: 5001, bytes: 10, durationSec: 12 },
+    { productId: 1002, sku: "N0038-BBBBB", kind: "live", name: "SP 2", itemIdGoc: 5001, bytes: 10, durationSec: 12 },
+  ];
+  assert.equal((await runner.start({ tabId: 1, plan: planOf(jobs) })).ok, true);
+  await env.advance(400);
+  await runner.hello({ tabId: 1, url: urlOf(jobs[0]) });
+  assert.equal((await runner.fileInfo({ tabId: 1, index: 0 })).ok, true);
+  await runner.result({ tabId: 1, index: 0, status: "attached" });
+  await env.advance(20_400);
+  await runner.hello({ tabId: 1, url: urlOf(jobs[1]) });
+  assert.equal((await runner.fileInfo({ tabId: 1, index: 1 })).ok, true);
+  assert.deepEqual(fullCalls, [
+    [7, 5001, 1001],
+    [7, 5001, 1002],
+  ]);
+});

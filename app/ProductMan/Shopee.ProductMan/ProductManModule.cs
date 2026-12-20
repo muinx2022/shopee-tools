@@ -70,6 +70,7 @@ public sealed class ProductManModule
     private Mutex? _mutex;
     private IExportService? _export;
     private ExportService? _exportReal;
+    private VideoSourceProvider? _videoSource;
     private VideoServer? _videoServer;
     private DispatcherTimer? _syncTimer;
     private bool _shutdown;
@@ -123,6 +124,7 @@ public sealed class ProductManModule
         _syncTimer = null;
         try { _videoServer?.Dispose(); } catch { /* bỏ qua */ }
         _videoServer = null;
+        _videoSource = null;
         try { ErrorRedaction.Remove(RedactorKey); } catch { /* bỏ qua */ }
         var half = _export;
         _export = null;
@@ -159,6 +161,10 @@ public sealed class ProductManModule
         else { var real = new ExportService(log: log, hub: _o.Hub); _exportReal = real; export = real; }
         _export = export;
         var xem = _o.MoCuaSoXem;
+        var uiState = new UploadUiState(UploadUiState.DefaultPath());
+        var (savedVideoPath, savedVideoSheet) = uiState.LoadGanVideoSource();
+        _videoSource = new VideoSourceProvider(log: log);
+        _videoSource.Configure(savedVideoPath, savedVideoSheet);
         var vm = new MainViewModel(
             store,
             ui: action => _dispatcher.BeginInvoke(action),
@@ -167,13 +173,14 @@ public sealed class ProductManModule
             export: export,
             showBrowserFeatures: false,
             shopeeShops: new ShopeeShopsService(_o.Hub, xem, log),
-            uiState: new UploadUiState(UploadUiState.DefaultPath()),
+            uiState: uiState,
             moShop: xem ?? (IMoShopClient)DisabledMoShopClient.Instance,
             autoThemShopCheckDon: false,
             enableBackgroundSync: true,
             pmAccounts: _o.PmAccounts,
             typedConfirm: (question, count) => TypedCountDialog.Ask(question, count, Owner()),
-            mergeConfirm: (question, moi, conLai) => MergeDeleteDialog.Ask(question, moi, conLai, Owner()));
+            mergeConfirm: (question, moi, conLai) => MergeDeleteDialog.Ask(question, moi, conLai, Owner()),
+            videoSource: _videoSource);
         Tab.Main = vm;
         ErrorRedaction.Set(RedactorKey, vm.RedactAnyThread);   // lỗi Product Man hiện ở hộp thoại / ghi crash log của Suite vẫn che key Kiot + mật khẩu proxy như exe cũ; dùng bản chụp bí mật (không duyệt form) → gọi từ luồng nền không ném / bỏ sót
 
@@ -226,9 +233,12 @@ public sealed class ProductManModule
             // Máy xuất không có ổ video của máy cào: SP không có bản cục bộ thì lấy video từ Hub (kho đệm riêng upload\video-cache).
             var media = new LocalMediaSettingsStore(ProductManPaths.LocalMediaFile);   // shared\local-media.json CŨ (Workspace), chung với Harvest
             if (_exportReal is null) return;   // bản giả của test: không có UploadStore → không dựng máy chủ video
+            var videoSource = _videoSource;
             var service = new VideoService(_exportReal.Store, () => media.Load(),
                 (ids, ct) => FetchFromHubAsync(hub, ids, ct), log,
-                hubVideos: new HubVideoSource(hub), hubSkuLookup: (skus, ct) => LookupSkusOnHubAsync(hub, skus, ct));
+                hubVideos: new HubVideoSource(hub),
+                hubSkuLookup: (skus, ct) => LookupSkusOnHubAsync(hub, skus, ct),
+                configuredSource: videoSource is null ? null : ct => videoSource.GetStateAsync(ct));
             _ = Task.Run(() => { try { service.CleanCache(); } catch { /* dọn kho đệm là việc phụ */ } });
             (_videoServer, status) = VideoServerStarter.TryStart(service, token, port,
                 $"chưa cấu hình Hub nên không mở — cấu hình Hub ở Cài đặt của app rồi bấm \"Thử lại máy chủ video\" (file {HubClientConfigStore.Shared.FilePath}).", log);
@@ -347,6 +357,7 @@ public sealed class ProductManModule
         _syncTimer = null;
         try { _videoServer?.Dispose(); } catch { /* đang thoát */ }
         _videoServer = null;
+        _videoSource = null;
         try
         {
             if (Tab.Main is { } vm)

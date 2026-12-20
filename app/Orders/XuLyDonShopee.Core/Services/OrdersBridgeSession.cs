@@ -2636,6 +2636,90 @@ public sealed partial class OrdersBridgeSession : IDisposable
         return shops;
     }
 
+    /// <summary>Số lần tối đa tự đọc lại danh sách shop trên picker khi extension báo chưa quét đủ các trang (<c>complete: false</c>).</summary>
+    internal const int SoLanThuLaiDocShopThieu = 2;
+
+    /// <summary>Nhịp chờ trước mỗi lần tự đọc lại danh sách shop khi <c>complete: false</c> (dùng <see cref="AsyncLocal{T}"/> để test đặt <see cref="TimeSpan.Zero"/> không rò sang test chạy song song).</summary>
+    private static readonly AsyncLocal<TimeSpan?> ChoThuLaiDocShopThieuAsyncLocal = new();
+    internal static TimeSpan ChoThuLaiDocShopThieu
+    {
+        get => ChoThuLaiDocShopThieuAsyncLocal.Value ?? TimeSpan.FromSeconds(1.5);
+        set => ChoThuLaiDocShopThieuAsyncLocal.Value = value;
+    }
+
+    /// <summary>PURE — gộp hai lần đọc bảng chọn shop giữ nguyên thứ tự của <paramref name="truoc"/>, nối thêm shop từ <paramref name="sau"/> chưa xuất hiện (so khoá <c>ShopId</c>, thiếu thì <see cref="KhoaShop"/>).</summary>
+    public static IReadOnlyList<ShopListItem> GopDanhSachShopPicker(IReadOnlyList<ShopListItem> truoc, IReadOnlyList<ShopListItem> sau)
+    {
+        var ket = new List<ShopListItem>(truoc.Count + sau.Count);
+        var daCo = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static string Khoa(ShopListItem s) => !string.IsNullOrWhiteSpace(s.ShopId) ? s.ShopId.Trim() : KhoaShop(s);
+        foreach (var s in truoc)
+        {
+            var k = Khoa(s);
+            if (string.IsNullOrEmpty(k) || !daCo.Add(k)) continue;
+            ket.Add(s);
+        }
+        foreach (var s in sau)
+        {
+            var k = Khoa(s);
+            if (string.IsNullOrEmpty(k) || !daCo.Add(k)) continue;
+            ket.Add(s);
+        }
+        return ket;
+    }
+
+    /// <summary>Đọc danh sách shop cho Quản lý SP; nếu là Subaccount, chưa captcha và picker báo chưa quét đủ (<c>complete: false</c>) thì nghỉ ngắn và tự đọc lại tối đa <see cref="SoLanThuLaiDocShopThieu"/> lần.</summary>
+    internal async Task<IReadOnlyList<ShopListItem>> DocShopQuanLySpCoThuLaiAsync(OrdersLoginParams login, CancellationToken ct)
+    {
+        var best = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+        if (login.KieuDangNhap == KieuDangNhap.VaoThang || _channel.CaptchaSeen || DanhSachShopDayDu)
+        {
+            return best;
+        }
+
+        for (var lan = 1; lan <= SoLanThuLaiDocShopThieu; lan++)
+        {
+            L($"Bảng chọn shop chưa đọc đủ các trang ({best.Count} shop) — chờ ngắn rồi đọc lại (lần {lan}/{SoLanThuLaiDocShopThieu})...");
+            if (ChoThuLaiDocShopThieu > TimeSpan.Zero)
+            {
+                await Task.Delay(ChoThuLaiDocShopThieu, ct).ConfigureAwait(false);
+            }
+            IReadOnlyList<ShopListItem> lai;
+            try
+            {
+                lai = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (_channel.CaptchaSeen)
+                {
+                    return Array.Empty<ShopListItem>();
+                }
+                _channel.KhoiPhucShopListComplete(false);
+                if (best.Count > 0)
+                {
+                    L($"Đọc lại bảng chọn shop lần {lan}/{SoLanThuLaiDocShopThieu} lỗi ({ex.Message}) — giữ lại {best.Count} shop đã đọc (chưa đủ trang).");
+                    return best;
+                }
+                throw;
+            }
+            if (_channel.CaptchaSeen)
+            {
+                return Array.Empty<ShopListItem>();
+            }
+            if (DanhSachShopDayDu)
+            {
+                return lai;
+            }
+            best = GopDanhSachShopPicker(best, lai);
+        }
+        return best;
+    }
+
     /// <summary>
     /// Mở "Chi tiết" một shop: <c>ArmDetail</c> → <c>openShopDetail</c> → chờ <see cref="OrdersBridgeChannel.ChoChang.Detail"/>.
     /// Trả <c>"ok"</c> | <c>"captcha"</c>. Ở chế độ vào thẳng gói mang <c>direct:true</c> (extension không bấm gì, chỉ kiểm

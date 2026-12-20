@@ -2947,6 +2947,105 @@ public class TienTrinhHostTests
         }
     }
 
+    [Fact]
+    public async Task GanVideo_N2_ChuanBiThieu16Shop_TienTrinh1DocDu38Shop_CapNhatBangVaChayDu38Shop()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var baTamShop = Enumerable.Range(1, 38)
+            .Select(i => new ShopListItem(i.ToString(), $"Shop {i}", $"shop.{i}"))
+            .ToList();
+        var muoiSauShop = baTamShop.Take(16).ToList();
+        var khoaTick = baTamShop.Select(s => s.LoginName).ToArray();
+
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(muoiSauShop, muoiSauShop, Array.Empty<SpCanGan>(), null, false, 0, DanhSachDayDu: false));
+        rig.Host.DocLaiShopTienTrinh1ChoTest = () =>
+            Task.FromResult<(IReadOnlyList<ShopListItem> Shops, bool DanhSachDayDu)>((baTamShop, true));
+
+        var shopDaDem = new List<string>();
+        var shopDaGan = new HashSet<string>(StringComparer.Ordinal);
+        rig.Host.ThanDemSpMotShopTienTrinh = (shop, _, _, _) =>
+        {
+            lock (shopDaDem) shopDaDem.Add(shop.LoginName);
+            return Task.FromResult(new KetQuaDemSpGanVideo(true, [new SpCanGanVideo("live", shop.ShopId)], null, null, false));
+        };
+        rig.Host.ThanWorkerTienTrinh = (_, v, _, _) =>
+        {
+            lock (shopDaGan) shopDaGan.Add(v.SpConLai[0].KhoaShop);
+            return Task.FromResult(KetCucViecTienTrinh.Xong);
+        };
+
+        TienDoVongTuDong? banMax = null;
+        rig.Host.TienDoVongDoi += b =>
+        {
+            if (b.Dong.Count >= (banMax?.Dong.Count ?? 0)) banMax = b;
+        };
+
+        var (daChay, cau) = await rig.Host.ChayTuDongAsync(
+            id, ViecQuanLySp.Video, CancellationToken.None, null, soTienTrinh: 2, soSpMoiTienTrinh: null, chiChayKhoaShopVideo: khoaTick);
+
+        Assert.True(daChay, cau);
+        Assert.NotNull(banMax);
+        Assert.Equal(38, banMax!.Dong.Count);
+        Assert.Equal(baTamShop.Select(s => s.LoginName).ToArray(), shopDaDem.ToArray());
+        Assert.Equal(38, shopDaGan.Count);
+    }
+
+    [Fact]
+    public async Task GanVideo_N2_TheoVongKhongTick_Co5ShopDaXong_ChuanBiThieu16_TienTrinh1DocDu38_ChayDung33ShopConLai()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        var baTamShop = Enumerable.Range(1, 38)
+            .Select(i => new ShopListItem(i.ToString(), $"Shop {i}", $"shop.{i}"))
+            .ToList();
+        var muoiSauShop = baTamShop.Take(16).ToList();
+
+        var kho = rig.Host.KhoVongChoTest;
+        kho.BatDauVongMoi(id, ViecQuanLySp.Video, DateTime.UtcNow);
+        for (var i = 1; i <= 5; i++)
+            Assert.True(kho.GhiToiLuot(id, ViecQuanLySp.Video, $"shop.{i}", DateTime.UtcNow, $"Shop {i}", ok: true));
+
+        // Chuẩn bị trả 16 shop trang 1 sau khi lọc vòng (còn 11 shop: #6..#16), DanhSachDayDu: false.
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(muoiSauShop.Skip(5).ToList(), muoiSauShop, Array.Empty<SpCanGan>(), null, false, 5, DanhSachDayDu: false));
+        rig.Host.DocLaiShopTienTrinh1ChoTest = () =>
+            Task.FromResult<(IReadOnlyList<ShopListItem> Shops, bool DanhSachDayDu)>((baTamShop, true));
+
+        var shopDaDem = new List<string>();
+        var shopDaGan = new HashSet<string>(StringComparer.Ordinal);
+        rig.Host.ThanDemSpMotShopTienTrinh = (shop, _, _, _) =>
+        {
+            lock (shopDaDem) shopDaDem.Add(shop.LoginName);
+            return Task.FromResult(new KetQuaDemSpGanVideo(true, [new SpCanGanVideo("live", shop.ShopId)], null, null, false));
+        };
+        rig.Host.ThanWorkerTienTrinh = (_, v, _, _) =>
+        {
+            lock (shopDaGan) shopDaGan.Add(v.SpConLai[0].KhoaShop);
+            return Task.FromResult(KetCucViecTienTrinh.Xong);
+        };
+
+        TienDoVongTuDong? banMax = null;
+        rig.Host.TienDoVongDoi += b =>
+        {
+            if (b.Dong.Count >= (banMax?.Dong.Count ?? 0)) banMax = b;
+        };
+
+        var (daChay, cau) = await rig.Host.ChayTuDongAsync(
+            id, ViecQuanLySp.Video, CancellationToken.None, null, soTienTrinh: 2, soSpMoiTienTrinh: null, chiChayKhoaShopVideo: null);
+
+        Assert.True(daChay, cau);
+        Assert.NotNull(banMax);
+        Assert.Equal(38, banMax!.Dong.Count);
+        var kyVong33 = baTamShop.Skip(5).Select(s => s.LoginName).ToArray();
+        Assert.Equal(kyVong33, shopDaDem.ToArray());
+        Assert.Equal(33, shopDaGan.Count);
+        Assert.Equal(kyVong33.OrderBy(x => x).ToArray(), shopDaGan.OrderBy(x => x).ToArray());
+    }
+
     private static void TaoHoSoXemGia(XemRig rig, long id)
     {
         var hoSo = BrowserProfilePaths.ForAccountXem(rig.Svc.BaseDir, id, BrowserLocator.LoaiHoSo);

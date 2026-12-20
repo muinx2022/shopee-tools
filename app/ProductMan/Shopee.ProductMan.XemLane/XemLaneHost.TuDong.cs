@@ -92,9 +92,9 @@ public sealed partial class XemLaneHost
     }
 
     /// <summary>Hàm chọn shop của lượt (truyền xuống Core): đọc vòng, bỏ shop đã tới lượt, ghi dòng log đầu lượt, mở (và ghi) vòng mới nếu cần.</summary>
-    private VongTuDong.KetQuaChon ChonShopChoVong(long accountId, string email, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shops)
+    private VongTuDong.KetQuaChon ChonShopChoVong(long accountId, string email, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shops, bool danhSachDayDu = true)
     {
-        var chon = VongTuDong.ChonVaGhiVong(KhoVong, accountId, viec, shops, GioVongTuDong(), out var dong);
+        var chon = VongTuDong.ChonVaGhiVong(KhoVong, accountId, viec, shops, GioVongTuDong(), out var dong, danhSachDayDu);
         Log(email, "[Tự động Product Man] " + dong);
         return chon;
     }
@@ -111,8 +111,8 @@ public sealed partial class XemLaneHost
     /// <paramref name="ketThuc"/> (theo <see cref="VongTuDong.QuyetDinhSauLuot"/>): hết vòng thì xoá trạng thái. Còn dở: số "còn N shop" lấy từ CHÍNH hàm chọn shop của lượt sau (<see cref="VongTuDong.ChonShopTheoVong"/>),
     /// nên luôn khớp dòng đầu lượt sau; nếu hàm đó cho "vòng mới" thì cũng xoá trạng thái (đúng như câu log). <paramref name="kq"/> null khi lượt bị huỷ.
     /// </summary>
-    private void KetThucLuotVong(long accountId, string email, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shopHienCo, bool ketThuc, string? shopGayDung, bool daDanhDauThem, KetQuaQuanLySp? kq, bool nguoiDungHuy = false)
-        => Log(email, "[Tự động Product Man] " + VongTuDong.KetThucLuot(KhoVong, accountId, viec, shopHienCo, ketThuc, shopGayDung, daDanhDauThem, kq, nguoiDungHuy));
+    private void KetThucLuotVong(long accountId, string email, ViecQuanLySp viec, IReadOnlyList<ShopListItem> shopHienCo, bool ketThuc, string? shopGayDung, bool daDanhDauThem, KetQuaQuanLySp? kq, bool nguoiDungHuy = false, bool danhSachDayDu = true)
+        => Log(email, "[Tự động Product Man] " + VongTuDong.KetThucLuot(KhoVong, accountId, viec, shopHienCo, ketThuc, shopGayDung, daDanhDauThem, kq, nguoiDungHuy, danhSachDayDu));
 
 
     /// <summary>
@@ -697,6 +697,7 @@ public sealed partial class XemLaneHost
                     var coVong = VongTuDong.CoVong(viec) && !dungPipelineAutoUpload;
                     var tapChonVideo = viec == ViecQuanLySp.Video ? _chiChayKhoaShopVideoLuot : null;
                     var daLocTheoTick = false;
+                    var rongDoChonShop = false;
                     IReadOnlyList<ShopListItem>? shopHienCo = null;
                     var soBoQuaLuot = 0;
                     var daDanhDauLuot = new HashSet<string>(StringComparer.Ordinal);   // khoá shop MỚI được đánh dấu ở lượt này (chốt chống kẹt)
@@ -713,13 +714,15 @@ public sealed partial class XemLaneHost
                             var tenTrung = TimTenShopTrungTrenPicker(shops);
                             var chay = shops.Where(s => KhopKhoaShopChon(s, tapChonVideo, spShopIdsChon, tenTrung)).ToList();
                             daLocTheoTick = shops.Any(s => !KhopKhoaShopChon(s, tapChonVideo, spShopIdsChon, tenTrung) && !daXongSet.Contains(OrdersBridgeSession.KhoaShop(s)));
+                            rongDoChonShop = chay.Count == 0;
                             soBoQuaLuot = 0;
                             Log(email, $"[Tự động Product Man] {ten}: chạy {chay.Count}/{shops.Count} shop đã chọn trên màn Gắn video.");
                             if (LaViecCoBangTienDo(viec))
                                 GanDanhSachTienDo(chay, null, null, chay);
                             return chay;
                         }
-                        var chon = ChonShopChoVong(accountId, email, viec, shops);
+                        var chon = ChonShopChoVong(accountId, email, viec, shops, phien.DanhSachShopDayDu);
+                        rongDoChonShop = chon.Chay.Count == 0;
                         soBoQuaLuot = chon.SoBoQua;
                         if (LaViecCoBangTienDo(viec))
                         {
@@ -833,17 +836,26 @@ public sealed partial class XemLaneHost
                     {
                         // Dừng / huỷ giữa vòng: GIỮ những gì đã ghi; chỉ shop gây dừng (từ <c>phien.ShopGayDungLuotNay</c>, nếu có) bị bỏ dấu; huỷ không tăng bộ đếm chống kẹt; ghi dòng cho người dùng.
                         var gay = phien.ShopGayDungLuotNay;   // huỷ giữa bước đóng tab sau kết quả gây dừng: không có KetQuaQuanLySp nhưng Core đã ghi shop gây dừng
-                        KetThucLuotVong(accountId, email, viec, shopHienCo, false, gay, DaDanhDauThem(daDanhDauLuot, gay), null);
+                        KetThucLuotVong(accountId, email, viec, shopHienCo, false, gay, DaDanhDauThem(daDanhDauLuot, gay), null, danhSachDayDu: phien.DanhSachShopDayDu);
                         throw;
                     }
                     if (coVong && shopHienCo is not null)
                     {
-                        var ketThucVong = !daLocTheoTick && VongTuDong.QuyetDinhSauLuot(ct.IsCancellationRequested, kq);
-                        var khongTinhDungSom = ct.IsCancellationRequested || (daLocTheoTick && VongTuDong.QuyetDinhSauLuot(ct.IsCancellationRequested, kq));
-                        KetThucLuotVong(accountId, email, viec, shopHienCo, ketThucVong, kq.ShopGayDung, DaDanhDauThem(daDanhDauLuot, kq.ShopGayDung), kq, khongTinhDungSom);
+                        var ketThucVong = !daLocTheoTick && !rongDoChonShop && VongTuDong.QuyetDinhSauLuot(ct.IsCancellationRequested, kq);
+                        var khongTinhDungSom = ct.IsCancellationRequested
+                            || rongDoChonShop
+                            || (daLocTheoTick && VongTuDong.QuyetDinhSauLuot(ct.IsCancellationRequested, kq));
+                        KetThucLuotVong(accountId, email, viec, shopHienCo, ketThucVong, kq.ShopGayDung, DaDanhDauThem(daDanhDauLuot, kq.ShopGayDung), kq, khongTinhDungSom, phien.DanhSachShopDayDu);
                     }
-                    cauCuoi = kq.CauTongKet(viec);
-                    if (soBoQuaLuot > 0) { cauCuoi += $" (chạy tiếp vòng dở: bỏ qua {soBoQuaLuot} shop đã chạy từ lượt trước)"; }
+                    if (rongDoChonShop && !phien.DanhSachShopDayDu)
+                    {
+                        cauCuoi = $"{ten}: bảng chọn shop chưa đọc đủ các trang ({shopHienCo?.Count ?? 0} shop) và chưa thấy shop cần chạy ở các trang vừa đọc — thử chạy lại.";
+                    }
+                    else
+                    {
+                        cauCuoi = kq.CauTongKet(viec);
+                        if (soBoQuaLuot > 0) { cauCuoi += $" (chạy tiếp vòng dở: bỏ qua {soBoQuaLuot} shop đã chạy từ lượt trước)"; }
+                    }
                     return KetLuan.Chung("[Tự động Product Man] " + cauCuoi + (kq.Captcha ? " Xác minh xong thì chạy lại." : string.Empty));
                 },
                 accountIdChiDinh: accountId,

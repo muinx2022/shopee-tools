@@ -207,7 +207,7 @@ public sealed partial class OrdersBridgeSession
                 return new KetQuaQuanLySp(ketQua, 0, false, null, err);
             }
 
-            var shops = await DocShopCuaPhienAsync(login, ct).ConfigureAwait(false);
+            var shops = await DocShopQuanLySpCoThuLaiAsync(login, ct).ConfigureAwait(false);
             if (_channel.CaptchaSeen)
             {
                 return new KetQuaQuanLySp(ketQua, 0, true, null, "Rơi vào trang verify/captcha khi đọc danh sách shop.");

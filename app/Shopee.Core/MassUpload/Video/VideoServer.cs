@@ -237,6 +237,8 @@ public sealed class VideoServer : IDisposable
             await WriteJsonAsync(ctx, 400, new { error = "thiếu hoặc sai shopId / itemId" }).ConfigureAwait(false);
             return;
         }
+        var productId = query["productId"]?.Trim();
+        if (string.IsNullOrEmpty(productId)) productId = null;
 
         // Cả lần lấy file (meta + chờ khe tải + tải mp4 + chờ cổng bộ nhớ + đọc) chung MỘT ngân sách < 120 giây extension chờ: quá thì trả lý do thử lại thay vì để extension hết giờ.
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
@@ -267,7 +269,7 @@ public sealed class VideoServer : IDisposable
         try
         {
             VideoFileResult result;
-            try { result = await _service.ReadFileAsync(ticket, shopId, itemId, budget.Token).ConfigureAwait(false); }
+            try { result = await _service.ReadFileAsync(ticket, shopId, itemId, budget.Token, productId).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!_cts.IsCancellationRequested)
             {
                 await WriteJsonAsync(ctx, 409, new { reason = VideoReasons.HubFetching }).ConfigureAwait(false);
