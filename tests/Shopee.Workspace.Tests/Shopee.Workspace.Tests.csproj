@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <!-- Cách ly kho dữ liệu như Shopee.Core.Tests: SuitePaths đọc data-dir.txt cạnh .exe → Root của test trỏ vào bin\...\test-data thay vì %AppData%.
+       Test Harvest dùng store `Shared` (HarvestSettingsStore, kho tài khoản…) mà KHÔNG đọc / ghi dữ liệu thật của máy đang chạy. -->
+  <ItemGroup>
+    <None Update="data-dir.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\app\Shopee.Core\Shopee.Core.csproj" />
+    <ProjectReference Include="..\..\app\Harvest\Shopee.Workspace\Shopee.Workspace.csproj" />
+    <!-- Theme + App.xaml của Suite: test giao diện chạy trên Application THẬT của Suite (bản lỗi key thiếu lọt vì trước đó test dùng theme riêng của Harvest). -->
+    <ProjectReference Include="..\..\app\Shopee.App\Shopee.App.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+</Project>

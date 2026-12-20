@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Tab Marketing (KM · Combo · Flash Sale, làn cầu nối thứ 3 cổng 47823, hồ sơ profiles/marketing/<id>-<kind>).
+         Ref XuLyDonShopee.Core (cầu nối + hồ sơ Brave + DB repo). KHÔNG ref XuLyDonShopee.App hay Shopee.ProductMan. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Orders\XuLyDonShopee.Core\XuLyDonShopee.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Shopee.Marketing.Tests" />
+    <InternalsVisibleTo Include="Shopee.Suite.Tests" />
+  </ItemGroup>
+</Project>

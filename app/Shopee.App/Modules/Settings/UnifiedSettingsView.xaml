@@ -1,0 +1,331 @@
+﻿<UserControl x:Class="Shopee.Suite.Modules.Settings.UnifiedSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:Shopee.Suite.Controls"
+             xmlns:b="clr-namespace:Shopee.Suite.Behaviors">
+
+    <!-- Màn "Cài đặt" DUY NHẤT của app: MỘT tiêu đề, MỘT hệ style (Theme của suite), MỖI PHẦN MỘT TAB.
+         4 tab THEO THỨ TỰ: Giao diện · Đơn hàng · Đồng bộ Hub · Phiên bản & cập nhật.
+         Dải tab dùng bộ tab con DÙNG CHUNG của theme (`subtabs` — segmented control: viên trắng nổi trong khay xám),
+         KHÔNG phải TabItem gạch-chân mặc định.
+         DataContext = UnifiedSettingsViewModel ⇒ MỌI binding phải prefix `Suite.` (VM cài đặt suite) hoặc
+         `Orders.` (VM cài đặt module Đơn hàng). `Orders` CÓ THỂ NULL (module đơn hàng không khởi tạo được) nên
+         cả tab "Đơn hàng" nằm trong Visibility gate `HasOrders`. Tab đầu (Giao diện) LUÔN hiện ⇒ tab mặc định
+         không bao giờ rơi vào tab Collapsed.
+         Cấu hình AI + prompt KHÔNG còn ở client: đó là cấu hình HUB-OWNED, đặt trên trang Cài đặt của Hub
+         web. Backend (SettingsRepository/OrderNotifyService) giữ nguyên. -->
+
+    <!-- (Style CỤC BỘ `sectionLabel` đã BỎ ở đợt G: nó chồng đúng vai với `section` của Themes/Theme.xaml —
+         nhãn nhóm nhỏ trên form. Hai chỗ dùng chuyển sang `section` + override Margin tại chỗ.) -->
+
+    <Grid Margin="28,22,28,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ══════════ HEADER (DUY NHẤT một lần cho cả màn) ══════════ -->
+        <!-- 2 cột (KHÔNG chồng lớp): cửa sổ hẹp thì mô tả tự xuống dòng chứ không chui xuống dưới chip. -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                <TextBlock Text="Cài đặt" Style="{StaticResource h1}" />
+                <TextBlock Style="{StaticResource caption}" Margin="0,3,0,0"
+                           Text="Giao diện · Đơn hàng · đồng bộ Hub · cập nhật. Cấu hình AI và prompt đặt trên Hub." />
+            </StackPanel>
+            <!-- Chip trạng thái của các thao tác cài đặt suite (tên máy / kết nối Hub).
+                 Mẫu này là NGUỒN của style dùng chung `headerStatusChip` (Themes/Theme.xaml) — 4 màn kia đã
+                 theo, màn này dùng luôn style đó để chỉ còn MỘT bản. -->
+            <ContentControl Grid.Column="1" Style="{StaticResource headerStatusChip}"
+                            Content="{Binding Suite.Status}" />
+        </Grid>
+
+        <!-- Dải tab = segmented control DÙNG CHUNG của theme (style `subtabs` trong Themes/Theme.xaml:
+             khay xám bo tròn ở trên, ô đang chọn là "viên" trắng nổi + viền mảnh). Nội dung mỗi tab tự chừa
+             khoảng cách với dải tab bằng Margin="0,12,0,0" như trước. -->
+        <TabControl Grid.Row="1" Style="{StaticResource subtabs}">
+
+            <!-- ══════════ TAB 1: GIAO DIỆN (LUÔN hiện) ══════════ -->
+            <TabItem Header="Giao diện">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
+                        <Border Style="{StaticResource card}" Padding="18">
+                            <StackPanel>
+                                <!-- Cỡ giao diện (thu phóng): áp NGAY, không cần khởi động lại. Cùng dải nấc với
+                                     phím tắt Ctrl + / Ctrl − / Ctrl 0 nên hai đường đổi không lệch nhau. -->
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Cỡ giao diện:" VerticalAlignment="Center" Style="{StaticResource caption}" />
+                                    <ComboBox MinWidth="180" VerticalAlignment="Center" Margin="10,0,0,0"
+                                              ItemsSource="{Binding Zooms}"
+                                              SelectedItem="{Binding SelectedZoom, Mode=TwoWay}"
+                                              ToolTip="Phóng to / thu nhỏ toàn bộ chữ và khung của app" />
+                                </StackPanel>
+                                <TextBlock Text="Phóng to hoặc thu nhỏ toàn bộ giao diện (chữ, nút, bảng). Áp dụng ngay. Phím tắt: Ctrl + để phóng to, Ctrl − để thu nhỏ, Ctrl 0 về 100%."
+                                           Style="{StaticResource caption}" MaxWidth="640" HorizontalAlignment="Left"
+                                           Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ══════════ TAB 2: ĐƠN HÀNG (ẩn khi module không chạy — Orders có thể NULL) ══════════ -->
+            <!-- Binding CLASSIC + gate Visibility theo HasOrders (Orders có thể null khi module không chạy).
+                 Đường bind giữ nguyên prefix `Orders.` như bản Avalonia; đã ĐO thực tế: Orders=null KHÔNG
+                 đổ dòng "System.Windows.Data Error" nào (WPF coi mắt xích null trong PropertyPath là giá
+                 trị chưa có, không phải lỗi thiếu property) — xem báo cáo đợt 5. Thêm nữa: TabControl chỉ
+                 dựng nội dung của tab ĐANG CHỌN, mà tab này Collapsed khi không có module đơn hàng nên cây bind
+                 `Orders.*` thậm chí không được tạo. -->
+            <TabItem Header="Đơn hàng"
+                     Visibility="{Binding HasOrders, Converter={StaticResource BoolToVis}}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Grid MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- ── Cột trái: tự động hoá + trình duyệt ── -->
+                        <StackPanel Grid.Column="0">
+
+                            <Border Style="{StaticResource card}" Padding="18">
+                                <StackPanel>
+                                    <TextBlock Text="Tự động hóa" Style="{StaticResource h2}" />
+
+                                    <!-- Thư mục lưu hóa đơn -->
+                                    <StackPanel Margin="0,14,0,0">
+                                        <TextBlock Text="Thư mục lưu hóa đơn" Style="{StaticResource caption}" />
+                                        <Grid Margin="0,4,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="8" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding Orders.InvoiceFolder}"
+                                                       FontFamily="{StaticResource MonoFont}" FontSize="12.5"
+                                                       Foreground="{StaticResource TextBodyBrush}"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            <Button Grid.Column="2" Command="{Binding Orders.ChooseInvoiceFolderCommand}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <c:PathIcon Data="{StaticResource IconFolder}" />
+                                                    <TextBlock Text="Chọn…" Style="{StaticResource btnLabel}" />
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+                                        <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0"
+                                                   Text="Phiếu giao (PDF) khi Xử lý đơn được lưu vào đây; link &quot;In phiếu&quot; ở màn Đơn hàng cũng mở từ đây. Bỏ trống ⇒ dùng thư mục mặc định cạnh dữ liệu app." />
+                                    </StackPanel>
+
+                                    <!-- Chu kỳ theo dõi đơn — QĐ 15: WPF không có NumericUpDown → TextBox,
+                                         giá trị được VM kẹp [1,1440] khi bấm Lưu (SettingsRepository). -->
+                                    <StackPanel Margin="0,14,0,0">
+                                        <TextBlock Text="Chu kỳ theo dõi đơn (phút)" Style="{StaticResource caption}" />
+                                        <TextBox Width="180" HorizontalAlignment="Left" Margin="0,4,0,0"
+                                                 Text="{Binding Orders.OrderIntervalMinutes}"
+                                                 ToolTip="Số nguyên phút, tự kẹp về khoảng 1–1440 khi bấm Lưu" />
+                                        <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0"
+                                                   Text="Số phút giữa các lần tự đọc số &quot;Chờ Lấy Hàng&quot;. Áp dụng cho các phiên mở SAU khi lưu (giá trị ngoài khoảng 1–1440 sẽ tự kẹp lại)." />
+                                    </StackPanel>
+
+                                    <CheckBox Margin="0,14,0,0"
+                                              IsChecked="{Binding Orders.ChoPhepChayTatCaAccQuaIpMay}"
+                                              Content="Cho phép mọi tài khoản chạy qua IP máy này" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                               Text="Bật: bỏ qua kiểm tra proxy — mọi acc không cấu hình proxy dùng chung IP của máy này khi chạy cùng lúc. Tắt (mặc định): chỉ một acc được dùng IP máy; acc khác phải có proxy riêng không trùng." />
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <Button Style="{StaticResource primary}" Command="{Binding Orders.SaveIntervalCommand}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <c:PathIcon Data="{StaticResource IconSave}" />
+                                                <TextBlock Text="Lưu" Style="{StaticResource btnLabel}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <TextBlock Text="{Binding Orders.SavedMessage}" Margin="12,0,0,0"
+                                                   Foreground="{StaticResource SuccessBrush}"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap"
+                                                   Visibility="{Binding Orders.SavedMessage, Converter={StaticResource StringToVis}}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card "Trình duyệt" (ComboBox Auto/Chrome/Edge/Brave/Chromium đóng gói) đã BỎ
+                                 11/08/2026: app chỉ chạy được bằng Brave nên không còn gì để chọn. Thiếu Brave
+                                 thì app chặn ngay lúc khởi động kèm hướng dẫn cài, chứ không lặng lẽ mở trình
+                                 duyệt khác rồi treo cầu nối. -->
+                        </StackPanel>
+
+                        <!-- ── Cột phải: đồng bộ Google Sheet ── -->
+                        <Border Grid.Column="2" Style="{StaticResource card}" Padding="18" VerticalAlignment="Top">
+                            <StackPanel>
+                                <TextBlock Text="Đồng bộ Google Sheet" Style="{StaticResource h2}" />
+
+                                <StackPanel Margin="0,14,0,0">
+                                    <TextBlock Text="Link Web App Google Sheet" Style="{StaticResource caption}" />
+                                    <TextBox Margin="0,4,0,0" Text="{Binding Orders.GsheetWebAppUrl}"
+                                             FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                             b:WatermarkAssist.Watermark="https://script.google.com/macros/s/…/exec" />
+                                </StackPanel>
+
+                                <StackPanel Margin="0,14,0,0">
+                                    <TextBlock Text="Tab ghi vào" Style="{StaticResource caption}" />
+                                    <TextBox Margin="0,4,0,0" Text="{Binding Orders.GsheetTabName}" Width="260"
+                                             HorizontalAlignment="Left"
+                                             b:WatermarkAssist.Watermark="để trống = tự động Tháng MM-yyyy" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0"
+                                               Text="Sau mỗi lần Sync đơn hàng, app tự ghi đơn + link phiếu vào Google Sheet. Để trống = tự ghi vào tab &quot;Tháng MM-yyyy&quot; theo tháng hiện tại (script tự tạo tab); điền tên = ghi cố định vào tab đó. Cách lấy link: docs/gsheet-huong-dan-cai-dat.md" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0"
+                                               Text="Lưu ý: cấu hình này DÙNG CHUNG toàn hệ thống qua Hub — bấm Lưu là đẩy lên Hub và các máy khác nhận theo trong ~1 phút. Ngược lại, sửa trên Hub thì máy này cũng tự nhận (không cần khởi động lại)." />
+                                </StackPanel>
+
+                                <StackPanel Margin="0,14,0,0">
+                                    <TextBlock Text="Link Google Sheet 2 (tuỳ chọn)" Style="{StaticResource caption}" />
+                                    <TextBox Margin="0,4,0,0" Text="{Binding Orders.GsheetSheet2}"
+                                             FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                             b:WatermarkAssist.Watermark="https://docs.google.com/spreadsheets/d/…" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,4,0,0"
+                                               Text="File phụ nhận thêm cột A–E (mã đơn, mã vận đơn, ảnh vận đơn, đơn trả hàng) — để trống = không ghi file phụ. Dán link bảng tính hoặc ID; KHÁC ô Web App ở trên." />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                    <Button Style="{StaticResource primary}" Command="{Binding Orders.SaveGsheetUrlCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <c:PathIcon Data="{StaticResource IconSave}" />
+                                            <TextBlock Text="Lưu" Style="{StaticResource btnLabel}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock Text="{Binding Orders.GsheetSavedMessage}" Margin="12,0,0,0"
+                                               Foreground="{StaticResource SuccessBrush}"
+                                               VerticalAlignment="Center" TextWrapping="Wrap"
+                                               Visibility="{Binding Orders.GsheetSavedMessage, Converter={StaticResource StringToVis}}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ══════════ TAB 3: ĐỒNG BỘ HUB (tên máy + kết nối Hub) ══════════ -->
+            <TabItem Header="Đồng bộ Hub">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Grid MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" MinWidth="520" MaxWidth="640">
+                            <Border Style="{StaticResource card}" Padding="18" VerticalAlignment="Top">
+                                <StackPanel>
+                                    <TextBlock Text="Máy này" Style="{StaticResource h2}" Margin="0,0,0,8" />
+                                    <TextBlock Text="{Binding Suite.MachineLabel}" FontSize="14.5"
+                                               FontFamily="{StaticResource MonoFont}" TextWrapping="Wrap" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,6,0,0"
+                                               Text="Tên này nhận diện máy trên bảng trạng thái và khi giành/khoá việc giữa các máy." />
+
+                                    <TextBlock Text="Tên hiển thị (đặt tuỳ ý, vd: Máy của ABC):"
+                                               Style="{StaticResource caption}" Margin="0,12,0,4" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" Text="{Binding Suite.MachineDisplayName}" />
+                                        <Button Grid.Column="1" Margin="8,0,0,0" Command="{Binding Suite.SaveMachineNameCommand}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <c:PathIcon Data="{StaticResource IconSave}" />
+                                                <TextBlock Text="Lưu tên" Style="{StaticResource btnLabel}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- App là CLIENT-only (Hub đã tách sang server web riêng) → luôn hiện phần Kết nối. -->
+                            <Border Style="{StaticResource card}" Padding="18" Margin="0,14,0,0" VerticalAlignment="Top">
+                                <StackPanel>
+                                    <TextBlock Text="Kết nối tới Hub (server đồng bộ + điều phối)"
+                                               Style="{StaticResource h2}" Margin="0,0,0,6" TextWrapping="Wrap" />
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,0,0,12"
+                                               Text="Dán URL + API token của Hub (server đồng bộ chạy riêng qua Cloudflare Tunnel). Khi bật, các máy chia sẻ cấu hình + tránh làm trùng tài khoản. Để trống = chạy độc lập như cũ." />
+
+                                    <CheckBox Content="Bật đồng bộ với Hub" IsChecked="{Binding Suite.HubEnabled}" Margin="0,0,0,12" />
+
+                                    <TextBlock Text="URL Hub" Style="{StaticResource caption}" />
+                                    <TextBox Margin="0,3,0,10" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                             Text="{Binding Suite.HubBaseUrl}" />
+
+                                    <TextBlock Text="API token" Style="{StaticResource caption}" />
+                                    <TextBox Margin="0,3,0,0" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                             Text="{Binding Suite.HubApiToken}" />
+
+                                    <TextBlock Style="{StaticResource caption}" Margin="0,10,0,0"
+                                               Text="Bấm &quot;Kiểm tra&quot; để thử URL/token trước; &quot;Kết nối ngay&quot; lưu + áp dụng liền (khỏi khởi động lại)." />
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <Button Style="{StaticResource primary}" MinWidth="150"
+                                                Command="{Binding Suite.ConnectToggleCommand}"
+                                                ToolTip="Chưa nối → kết nối; đang nối → ngắt. Áp dụng ngay, không cần khởi động lại.">
+                                            <StackPanel Orientation="Horizontal">
+                                                <c:PathIcon Data="{StaticResource IconSync}" />
+                                                <TextBlock Text="{Binding Suite.ConnectToggleText}" Style="{StaticResource btnLabel}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <!-- "Kiểm tra" = ping thử, không có mục riêng trong bảng ánh xạ → để CHỮ THUẦN
+                                             (luật nút: icon chỉ thêm khi cần thiết) thay vì bịa icon mới. -->
+                                        <Button Content="Kiểm tra" Margin="10,0,0,0" Command="{Binding Suite.TestHubClientCommand}"
+                                                ToolTip="Ping thử Hub bằng URL/token đang nhập để biết có nối được không." />
+                                        <Button Margin="10,0,0,0" Command="{Binding Suite.SaveHubClientCommand}"
+                                                ToolTip="Lưu cấu hình, áp dụng ở lần khởi động app kế tiếp.">
+                                            <StackPanel Orientation="Horizontal">
+                                                <c:PathIcon Data="{StaticResource IconSave}" />
+                                                <TextBlock Text="Chỉ lưu" Style="{StaticResource btnLabel}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+
+                                    <TextBlock Text="{Binding Suite.HubClientStatus}" Margin="0,10,0,0"
+                                               TextWrapping="Wrap"
+                                               Visibility="{Binding Suite.HubClientStatus, Converter={StaticResource StringToVis}}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ══════════ TAB 4: PHIÊN BẢN & CẬP NHẬT (LUÔN hiện) ══════════ -->
+            <!-- IsSelected bind HAI CHIỀU: nút "Kiểm tra cập nhật" trên ribbon bật cờ này để nhảy sang đây.
+                 KHÔNG dùng SelectedIndex trên TabControl — tab "Đơn hàng" bị ẩn khi module không chạy
+                 nên chỉ số của tab này KHÔNG cố định. -->
+            <TabItem Header="Phiên bản &amp; cập nhật"
+                     IsSelected="{Binding Suite.ChonTabPhienBan, Mode=TwoWay}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel MaxWidth="1180" HorizontalAlignment="Left" Margin="0,12,0,0">
+                        <Border Style="{StaticResource card}" Padding="18" HorizontalAlignment="Left" MaxWidth="560">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Suite.AppVersionText}" FontSize="14.5"
+                                           FontFamily="{StaticResource MonoFont}" />
+
+                                <TextBlock Text="{Binding Suite.UpdateStatus}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           Visibility="{Binding Suite.UpdateStatus, Converter={StaticResource StringToVis}}" />
+
+                                <!-- Hai nút cũ trong tab (một nút kiểm tra, một nút áp dụng bản đã tải) đã BỎ:
+                                     mọi thao tác cập nhật gom về MỘT nút trên ribbon (chốt 08/08/2026). -->
+                                <TextBlock Style="{StaticResource caption}" Margin="0,10,0,0"
+                                           Text="Dùng nút &quot;Kiểm tra cập nhật&quot; trên thanh ribbon phía trên. Có bản mới thì nút đổi thành &quot;Cập nhật&quot;." />
+
+                                <TextBlock Style="{StaticResource caption}" Margin="0,10,0,0"
+                                           Visibility="{Binding Suite.UpdateNotSupported, Converter={StaticResource BoolToVis}}"
+                                           Text="ℹ Tự cập nhật chỉ hoạt động khi app được cài qua bộ cài Velopack (Setup.exe trên Windows). Bản chạy trực tiếp từ thư mục build không tự cập nhật." />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</UserControl>

@@ -1,0 +1,217 @@
+<UserControl x:Class="Shopee.Marketing.MarketingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Shopee.Marketing"
+             Background="{DynamicResource WindowBackgroundBrush}"
+             FontFamily="{DynamicResource UiFont}">
+
+    <UserControl.Resources>
+        <local:BoolToVisConverter x:Key="BoolToVis" />
+        <local:BoolToVisConverter x:Key="InvBoolToVis" Invert="True" />
+        <local:NullToVisConverter x:Key="NullToVis" VisibleWhenNull="True" />
+        <local:NullToVisConverter x:Key="NotNullToVis" VisibleWhenNull="False" />
+        <local:DateOffsetConverter x:Key="DateOffset" />
+
+        <Style x:Key="mktLogBox" TargetType="{x:Type TextBox}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="AcceptsReturn" Value="True" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="FontFamily" Value="Consolas, Cascadia Mono" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="#EDEDED" />
+            <Setter Property="SelectionBrush" Value="#37507A" />
+            <Setter Property="CaretBrush" Value="#EDEDED" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        </Style>
+
+        <Style x:Key="mktLogBtn" TargetType="{x:Type Button}">
+            <Setter Property="Background" Value="#1E2126" />
+            <Setter Property="Foreground" Value="#D8D8D8" />
+            <Setter Property="BorderBrush" Value="#3A3E46" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="8,2" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="260" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="420" />
+        </Grid.ColumnDefinitions>
+
+        <!-- CỘT 1: Danh sách tài khoản -->
+        <Border Grid.Column="0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0"
+                Background="{DynamicResource CardBackgroundBrush}">
+            <DockPanel Margin="14,16,12,14">
+                <TextBlock DockPanel.Dock="Top" Text="Tài khoản Marketing" FontSize="15" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,10" />
+
+                <TextBox DockPanel.Dock="Top" Margin="0,0,0,10" Padding="8,5"
+                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="Tìm tài khoản theo email/login" />
+
+                <ListBox ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedRow}"
+                         BorderThickness="0" Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="8,6" />
+                            <Setter Property="Cursor" Value="Hand" />
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center"
+                                             Fill="#2E8B57"
+                                             Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
+                                    <TextBlock Text="{Binding Email}" FontSize="12.5" FontWeight="Medium"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding ActiveSummary}" FontSize="10.5" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource TextMutedBrush}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Border>
+
+        <!-- CỘT 2: Cấu hình tóm tắt + Bảng 4 cột Tên shop | KM | Combo | Flash Sale -->
+        <DockPanel Grid.Column="1" Margin="16,16,8,16">
+            <Border DockPanel.Dock="Top" Padding="14,10" Margin="0,0,0,12" CornerRadius="6"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Margin="12,0,0,0" Padding="14,6" VerticalAlignment="Center"
+                            Command="{Binding MoFormKmCommand}"
+                            Background="{DynamicResource AccentBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
+                            Content="⚙ Cấu hình &amp; Chạy"
+                            ToolTip="Mở form KM của Shop (chỉnh lịch tự động &amp; chạy tay KM / Combo / Flash Sale)" />
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding SelectedRow.Email, FallbackValue='Chưa chọn tài khoản'}"
+                                   FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock Text="{Binding ConfigSummaryText}" FontSize="11.5" Margin="0,4,0,0"
+                                   TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Ngày:" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                    <DatePicker Margin="8,0,0,0" SelectedDateFormat="Short"
+                                SelectedDate="{Binding ResultDate, Converter={StaticResource DateOffset}}" />
+                    <TextBlock Text="{Binding ShopRows.Count, StringFormat='  ·  {0} shop'}"
+                               FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                </StackPanel>
+            </DockPanel>
+
+            <DataGrid ItemsSource="{Binding ShopRows}" IsReadOnly="True" AutoGenerateColumns="False"
+                      CanUserResizeColumns="True" CanUserSortColumns="False"
+                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                      Background="{DynamicResource CardBackgroundBrush}"
+                      BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Tên shop" Binding="{Binding ShopName}" Width="*" MinWidth="180" />
+                    <DataGridTemplateColumn Header="KM" Width="100" MinWidth="90">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                Visibility="{Binding KmDangChay, Converter={StaticResource InvBoolToVis}}">
+                                        <TextBlock Text="✓ " Foreground="#2E8B57" FontWeight="Bold"
+                                                   Visibility="{Binding ShowTickKm, Converter={StaticResource BoolToVis}}" />
+                                        <TextBlock Text="{Binding KmHienThi}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}"
+                                               Visibility="{Binding KmDangChay, Converter={StaticResource BoolToVis}}" />
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn Header="Combo" Width="100" MinWidth="90">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                Visibility="{Binding ComboDangChay, Converter={StaticResource InvBoolToVis}}">
+                                        <TextBlock Text="✓ " Foreground="#2E8B57" FontWeight="Bold"
+                                                   Visibility="{Binding ShowTickCombo, Converter={StaticResource BoolToVis}}" />
+                                        <TextBlock Text="{Binding ComboHienThi}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}"
+                                               Visibility="{Binding ComboDangChay, Converter={StaticResource BoolToVis}}" />
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn Header="Flash Sale" Width="100" MinWidth="90">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,12,0">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                Visibility="{Binding FlashDangChay, Converter={StaticResource InvBoolToVis}}">
+                                        <TextBlock Text="✓ " Foreground="#2E8B57" FontWeight="Bold"
+                                                   Visibility="{Binding ShowTickFlash, Converter={StaticResource BoolToVis}}" />
+                                        <TextBlock Text="{Binding FlashHienThi}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <TextBlock Text="đang chạy…" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                               FontSize="11" Foreground="{DynamicResource TextMutedBrush}"
+                                               Visibility="{Binding FlashDangChay, Converter={StaticResource BoolToVis}}" />
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+        </DockPanel>
+
+        <!-- CỘT 3: Ô Nhật ký Marketing -->
+        <Border Grid.Column="2" Margin="8,16,16,16" CornerRadius="6" ClipToBounds="True"
+                Background="#0F1113" BorderBrush="#2A2A2A" BorderThickness="1">
+            <DockPanel Margin="12,8,12,8">
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Text="Nhật ký Marketing" FontSize="12" Foreground="#E8E8E8" VerticalAlignment="Center"
+                                   Visibility="{Binding SelectedRow, Converter={StaticResource NullToVis}}" />
+                        <TextBlock Text="{Binding SelectedRow.Email, StringFormat='Nhật ký — {0}'}"
+                                   FontSize="12" Foreground="#E8E8E8" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding SelectedRow, Converter={StaticResource NotNullToVis}}" />
+                    </Grid>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Style="{StaticResource mktLogBtn}" Content="Copy" Click="CopyLog_Click"
+                                ToolTip="Chép toàn bộ nhật ký Marketing đang hiển thị" />
+                        <Button Style="{StaticResource mktLogBtn}" Margin="6,0,0,0" Content="Xóa"
+                                Command="{Binding ClearLogCommand}"
+                                ToolTip="Xóa hiển thị (không xóa file log trên đĩa)" />
+                    </StackPanel>
+                </Grid>
+
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding LogPath}" FontSize="10" Foreground="#8A8A8A"
+                           TextTrimming="CharacterEllipsis" Margin="0,6,0,0" />
+
+                <TextBox x:Name="LogBox" Style="{StaticResource mktLogBox}" Text="{Binding LogText, Mode=OneWay}" />
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

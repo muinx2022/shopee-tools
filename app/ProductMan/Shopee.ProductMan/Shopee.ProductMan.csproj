@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- GĐ3: Product Man là THƯ VIỆN (tab "Product Man" trong ShopeeSuite). Exe ShopeeProductMan đã bỏ — bản cũ ở workspace\publish\ShopeeUpload
+       là đường lui. Dữ liệu vẫn ở %AppData%\ShopeeBackend\Workspace (SuitePaths.WorkspaceRoot), KHÔNG cần knob Shopee.DataRoot. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Shopee.Upload</RootNamespace>
+    <AssemblyName>Shopee.ProductMan</AssemblyName>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <!-- SDK desktop không có sẵn System.IO + System.Net.Http trong implicit using. -->
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <!-- CHỈ tham chiếu Shopee.Core: không kéo Orders/Harvest vào. "Mở shop" đi qua IMoCuaSoXem do shell (Shopee.App) cài. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\Shopee.Core\Shopee.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Shopee.ProductMan.Tests" />
+    <InternalsVisibleTo Include="Shopee.Suite.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+@page "/dispatch"
+@* Trang GIAO VIỆC (check đơn): trục MÁY → TÀI KHOẢN, chỉ còn tab Đơn hàng. Chọn một máy client (suất đơn hàng) rồi
+   bấm Chạy / Dừng / KM / Combo / Flash ở từng tài khoản — một click = một lệnh tới đúng máy đó.
+   Toàn bộ bảng + nút nằm trong DispatchOrdersTab (component riêng); trang chỉ giữ view-state nằm trong URL
+   (?omach=&oacc=) để F5 / chia sẻ link giữ nguyên, và truyền Snap (snapshot fleet mỗi 2s) xuống làm nhịp làm tươi. *@
+@attribute [Authorize(Policy = "Web")]
+@inherits FleetPageBase
+@inject NavigationManager Nav
+
+<div class="dispatch">
+    <DispatchOrdersTab Snap="Snap"
+                       SelectedMachine="@_oMach" SelectedMachineChanged="OnOrdersMachineChanged"
+                       OpenAccount="@_oOpen" OpenAccountChanged="OnOrdersAccountChanged" />
+</div>

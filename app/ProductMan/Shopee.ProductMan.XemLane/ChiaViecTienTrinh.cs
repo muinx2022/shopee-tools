@@ -1,0 +1,143 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using XuLyDonShopee.Core.Models;
+using XuLyDonShopee.Core.Services;
+
+namespace Shopee.ProductMan.XemLane;
+
+/// <summary>Một SP cần gắn video: shop chứa nó + khoá <c>kind:productId</c>.</summary>
+internal readonly record struct SpCanGan(string KhoaShop, string TenShop, string Kind, string ProductId)
+{
+    /// <summary>Khoá extension dùng: <c>live:123</c> / <c>draft:456</c>.</summary>
+    public string KhoaSp => $"{Kind}:{ProductId}";
+}
+
+/// <summary>Một phần việc chia đều: các SP (Gắn video) hoặc các shop (Đồng bộ / Xoá bản nháp) của MỘT tiến trình.</summary>
+internal sealed record PhanViecTienTrinh(
+    int ChiSo,
+    IReadOnlyList<SpCanGan> Sp,
+    IReadOnlyList<string> KhoaShop);
+
+/// <summary>Một lô khi có hạn mức K: tối đa K SP, không trộn hai shop.</summary>
+internal sealed record LoSpTienTrinh(
+    int ChiSo,
+    string KhoaShop,
+    string TenShop,
+    IReadOnlyList<SpCanGan> Sp);
+
+/// <summary>
+/// Hàm thuần chia việc cho nhiều tiến trình (plans/2026-12-19-so-tien-trinh-auto.md mục 3.2).
+/// Host chỉ gọi; không đụng trình duyệt.
+/// </summary>
+internal static class ChiaViecTienTrinh
+{
+    /// <summary>Trần số tiến trình trên ribbon.</summary>
+    internal const int TranTienTrinh = 8;
+
+    /// <summary>Số lần giao lại tối đa cho một việc lỗi.</summary>
+    internal const int TranGiaoLai = 3;
+
+    /// <summary>N = 1 và ô SP trống: đường một cửa sổ xem cũ (Gắn video).</summary>
+    internal static bool LaDuongMotCuaSo(int soTienTrinh, int? soSpMoiTienTrinh)
+        => soTienTrinh == 1 && soSpMoiTienTrinh is null;
+
+    /// <summary>
+    /// Việc này có vào đường nhiều tiến trình không.
+    /// Gắn video: N &gt; 1 hoặc K có số. Đồng bộ / Xoá bản nháp / Auto Upload: chỉ N &gt; 1 (bỏ qua K).
+    /// Mở list shop và tự xoá SP đang bán: luôn một cửa sổ.
+    /// </summary>
+    internal static bool CanNhieuTienTrinh(ViecQuanLySp viec, int soTienTrinh, int? soSpMoiTienTrinh)
+    {
+        if (viec == ViecQuanLySp.Video)
+            return !LaDuongMotCuaSo(soTienTrinh, soSpMoiTienTrinh);
+        if (viec is ViecQuanLySp.DongBo or ViecQuanLySp.XoaNhap or ViecQuanLySp.UploadSp)
+            return soTienTrinh > 1;
+        return false;
+    }
+
+    /// <summary>Việc chia theo shop (mỗi việc một shop), bỏ qua ô SP/tiến trình.</summary>
+    internal static bool LaViecChiaShop(ViecQuanLySp viec)
+        => viec is ViecQuanLySp.DongBo or ViecQuanLySp.XoaNhap or ViecQuanLySp.UploadSp;
+
+    /// <summary>
+    /// Chia <paramref name="tong"/> phần tử liên tiếp thành <paramref name="soPhan"/> khúc; phần dư rải từ khúc đầu
+    /// (500 / 5 → 100 mỗi khúc; 500 / 3 → 167, 167, 166).
+    /// </summary>
+    internal static IReadOnlyList<(int BatDau, int SoLuong)> ChiaDeuChiSo(int tong, int soPhan)
+    {
+        if (tong < 0) throw new ArgumentOutOfRangeException(nameof(tong));
+        if (soPhan < 1) throw new ArgumentOutOfRangeException(nameof(soPhan));
+        if (tong == 0) return Array.Empty<(int, int)>();
+        var n = Math.Min(soPhan, tong);
+        var coBan = tong / n;
+        var du = tong % n;
+        var ds = new List<(int, int)>(n);
+        var i = 0;
+        for (var p = 0; p < n; p++)
+        {
+            var sl = coBan + (p < du ? 1 : 0);
+            ds.Add((i, sl));
+            i += sl;
+        }
+        return ds;
+    }
+
+    /// <summary>Chia đều danh sách SP thành N phần liên tiếp; trong một shop giữ thứ tự SP. Gắn video nhiều tiến trình gọi trên SP của TỪNG shop.</summary>
+    internal static IReadOnlyList<PhanViecTienTrinh> ChiaDeuSp(IReadOnlyList<SpCanGan> ds, int soTienTrinh)
+    {
+        ds ??= Array.Empty<SpCanGan>();
+        var cat = ChiaDeuChiSo(ds.Count, soTienTrinh);
+        var kq = new List<PhanViecTienTrinh>(cat.Count);
+        for (var i = 0; i < cat.Count; i++)
+        {
+            var (bd, sl) = cat[i];
+            var phan = new SpCanGan[sl];
+            for (var j = 0; j < sl; j++) phan[j] = ds[bd + j];
+            kq.Add(new PhanViecTienTrinh(i, phan, phan.Select(s => s.KhoaShop).Distinct(StringComparer.Ordinal).ToArray()));
+        }
+        return kq;
+    }
+
+    /// <summary>Chia đều danh sách shop thành N phần liên tiếp.</summary>
+    internal static IReadOnlyList<PhanViecTienTrinh> ChiaDeuShop(IReadOnlyList<string> khoaShop, int soTienTrinh)
+    {
+        khoaShop ??= Array.Empty<string>();
+        var cat = ChiaDeuChiSo(khoaShop.Count, soTienTrinh);
+        var kq = new List<PhanViecTienTrinh>(cat.Count);
+        for (var i = 0; i < cat.Count; i++)
+        {
+            var (bd, sl) = cat[i];
+            var phan = new string[sl];
+            for (var j = 0; j < sl; j++) phan[j] = khoaShop[bd + j];
+            kq.Add(new PhanViecTienTrinh(i, Array.Empty<SpCanGan>(), phan));
+        }
+        return kq;
+    }
+
+    /// <summary>
+    /// Cắt danh sách SP thành lô liên tiếp, mỗi lô tối đa <paramref name="soSpMoiLo"/> SP,
+    /// không trộn hai shop trong một lô. Shop còn 30 SP và K = 50 thì lô đó 30.
+    /// Gắn video nhiều tiến trình cắt lô trên SP của từng shop.
+    /// </summary>
+    internal static IReadOnlyList<LoSpTienTrinh> CatLoSp(IReadOnlyList<SpCanGan> ds, int soSpMoiLo)
+    {
+        if (soSpMoiLo < 1) throw new ArgumentOutOfRangeException(nameof(soSpMoiLo));
+        ds ??= Array.Empty<SpCanGan>();
+        var kq = new List<LoSpTienTrinh>();
+        var i = 0;
+        while (i < ds.Count)
+        {
+            var shop = ds[i].KhoaShop;
+            var ten = ds[i].TenShop;
+            var lo = new List<SpCanGan>();
+            while (i < ds.Count && lo.Count < soSpMoiLo && string.Equals(ds[i].KhoaShop, shop, StringComparison.Ordinal))
+            {
+                lo.Add(ds[i]);
+                i++;
+            }
+            kq.Add(new LoSpTienTrinh(kq.Count, shop, ten, lo));
+        }
+        return kq;
+    }
+}

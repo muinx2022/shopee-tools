@@ -1,0 +1,56 @@
+@page "/files"
+@attribute [Authorize(Policy = "Web")]
+@inject HubDatabase Db
+
+<p class="hint m-hide">Config + ảnh + video dùng chung của fleet. Bytes nằm ở <code>files\</code>; version tăng dần (client kéo theo manifest).</p>
+
+<h2>Manifest (@_files.Count file)</h2>
+<div class="tablewrap">
+<table class="grid sm stack-sm">
+    <thead><tr><th>Tên</th><th class="m-hide">Ver</th><th>Kích thước</th><th class="m-hide">SHA-256</th><th>Sửa lúc</th><th></th></tr></thead>
+    <tbody>
+    @foreach (var f in _files.OrderBy(x => x.Name))
+    {
+        <tr>
+            <td data-label="Tên">@f.Name</td>
+            <td class="m-hide" data-label="Ver">@f.Version</td>
+            <td data-label="Kích thước">@Size(f.Size)</td>
+            <td class="mono m-hide" data-label="SHA-256">@(f.Hash.Length > 12 ? f.Hash[..12] : f.Hash)…</td>
+            <td data-label="Sửa lúc">@f.Mtime.LocalDateTime.ToString("MM-dd HH:mm")</td>
+            <td data-label="">
+                <a class="btn sm" href="/dl/@f.Name" target="_blank">⬇</a>
+                @if (!f.Name.StartsWith("config/", StringComparison.OrdinalIgnoreCase))
+                {
+                    <button class="btn danger sm" @onclick="() => Delete(f.Name)">×</button>
+                }
+            </td>
+        </tr>
+    }
+    </tbody>
+</table>
+</div>
+
+<ConfirmDialog @ref="_confirm" />
+
+@code {
+    private ConfirmDialog? _confirm;
+    private List<FileManifestEntry> _files = new();
+
+    protected override void OnInitialized() => Reload();
+
+    private void Reload() => _files = Db.ListFiles();
+
+    private async Task Delete(string name)
+    {
+        if (_confirm is null) return;
+        if (!await _confirm.AskAsync("Xoá file khỏi kho dùng chung?",
+                $"Xoá \"{name}\" khỏi manifest của hub. Máy client nào chưa kéo về sẽ không còn lấy được file này.",
+                "🗑 Xoá file", danger: true))
+            return;
+        Db.DeleteFile(name);
+        Reload();
+    }
+
+    private static string Size(long b) =>
+        b < 1024 ? $"{b} B" : b < 1024 * 1024 ? $"{b / 1024.0:0.#} KB" : $"{b / 1024.0 / 1024.0:0.##} MB";
+}
