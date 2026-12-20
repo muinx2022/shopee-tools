@@ -52,6 +52,8 @@ public sealed class BaoDanhShopHub
     // Tập "đã báo" theo KHOÁ HUB (URL đang dùng): đổi Hub (Reconnect sang URL khác) thì Hub mới chưa biết shop nào ⇒ báo lại từ đầu.
     private readonly Dictionary<string, HashSet<string>> _daBao = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _dangBao = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _theHeQuen = new(StringComparer.OrdinalIgnoreCase);
+    private long _theHe;
     private readonly object _khoa = new();
 
     /// <param name="layHook">Đọc TƯƠI hook <see cref="AppServices.BaoDanhShopLenHub"/> mỗi lần (shell rót sau khi dựng).</param>
@@ -68,6 +70,35 @@ public sealed class BaoDanhShopHub
     internal int SoDaBao
     {
         get { lock (_khoa) { return _daBao.TryGetValue(Chuan(_layKhoaHub()), out var t) ? t.Count : 0; } }
+    }
+
+    /// <summary>Quên dấu "đã báo" của các shop vừa bị gỡ khỏi tài khoản (trên mọi Hub) và tăng thế hệ <c>_theHe</c>
+    /// để lượt báo đang bay trước đó không đánh dấu lại shop vừa xoá — lần sau shop quay lại sẽ báo danh lại lên Hub.</summary>
+    public void QuenDaBao(IEnumerable<string> shopLogins)
+    {
+        if (shopLogins is null)
+        {
+            return;
+        }
+
+        lock (_khoa)
+        {
+            foreach (var raw in shopLogins)
+            {
+                var nhan = (raw ?? string.Empty).Trim();
+                if (nhan.Length == 0)
+                {
+                    continue;
+                }
+
+                _theHe++;
+                _theHeQuen[nhan] = _theHe;
+                foreach (var set in _daBao.Values)
+                {
+                    set.Remove(nhan);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -117,6 +148,7 @@ public sealed class BaoDanhShopHub
                 continue;
             }
 
+            long theHeBatDau;
             lock (_khoa)
             {
                 if (!_daBao.TryGetValue(khoaHub, out var daBaoHubNay))
@@ -129,6 +161,8 @@ public sealed class BaoDanhShopHub
                 {
                     continue;
                 }
+
+                theHeBatDau = _theHe;
             }
 
             var kq = KetQuaBaoDanhShop.LoiDuongTruyen;
@@ -159,7 +193,8 @@ public sealed class BaoDanhShopHub
                 lock (_khoa)
                 {
                     _dangBao.Remove(khoaHub + "|" + nhan);
-                    if (kq == KetQuaBaoDanhShop.Ok && !doiHubGiuaChung)
+                    var biQuen = _theHeQuen.TryGetValue(nhan, out var theHeQuen) && theHeQuen > theHeBatDau;
+                    if (kq == KetQuaBaoDanhShop.Ok && !doiHubGiuaChung && !biQuen)
                     {
                         _daBao[khoaHub].Add(nhan);
                     }

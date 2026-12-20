@@ -146,6 +146,8 @@ public sealed partial class HubDatabase : IDisposable
         // LẦN GHÉ GẦN NHẤT của app check đơn vào shop (ISO UTC, app báo — orders/shop-visit): Product Man biết shop có đang trong vòng check đơn không (tự xoá SP theo yêu cầu) hay phải mở shop xoá bằng extension.
         // CỐ Ý không DEFAULT: NULL = chưa lần ghé nào được báo.
         AddColumnIfMissing("shops", "orders_visit_at", "TEXT");
+        // Mốc Check Đơn báo gỡ shop khỏi tài khoản (soft-remove khỏi danh bạ shops, giữ nguyên 100% orders và slips).
+        AddColumnIfMissing("shops", "removed_at", "TEXT");
     }
 
     /// <summary>Thêm cột nếu thiếu; trả true nếu VỪA thêm (để chạy backfill 1 lần).</summary>

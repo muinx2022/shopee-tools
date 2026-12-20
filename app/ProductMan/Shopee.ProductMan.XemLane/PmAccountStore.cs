@@ -58,6 +58,7 @@ public sealed class PmAccountStore : IPmAccountService
 
     public event Action? AccountsChanged;
     public event Action<long, IReadOnlyList<PmAccountShopRecord>>? AccountShopsUpdated;
+    public event Action<long, IReadOnlyList<PmAccountShopRecord>, IReadOnlyList<PmRemovedShopInfo>>? AccountShopListSynced;
 
     private bool IsAccountBusy(long accountId)
     {
@@ -250,8 +251,14 @@ public sealed class PmAccountStore : IPmAccountService
         {
             return;
         }
-        ResultsRepo.UpsertShopsTheoKieu(accountId, shops, acc.KieuDangNhap, xoaShopKhongCon: danhSachDayDu);
-        RaiseAccountShopsUpdated(accountId);
+        var daXoa = ResultsRepo.UpsertShopsTheoKieuChiTiet(accountId, shops, acc.KieuDangNhap, xoaShopKhongCon: danhSachDayDu);
+        var current = ListShops(accountId);
+        RaiseAccountShopsUpdated(accountId, current);
+        if (danhSachDayDu && daXoa.Count > 0)
+        {
+            var removed = daXoa.Select(x => new PmRemovedShopInfo(accountId, x.ShopLogin, x.ShopeeShopId)).ToList();
+            try { AccountShopListSynced?.Invoke(accountId, current, removed); } catch { /* bỏ qua */ }
+        }
     }
 
     public void NotifyProductCount(long accountId, string shopLogin, int? tongSp, int? gioiHanSp)

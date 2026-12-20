@@ -450,4 +450,28 @@ public class BaoDanhShopTests
 
         Assert.Equal(0, b.Hook.Dem);
     }
+
+    [Fact]
+    public async Task QuenDaBao_TrongLucDangBao_KhongDanhDauLaiShopVuaXoa()
+    {
+        var cong = new TaskCompletionSource<KetQuaBaoDanhShop>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new Hook { XuLy = (_, _) => cong.Task };
+        var hub = Dung(hook, out _);
+
+        var dangBay = hub.BaoAsync(1, new[] { Shop("shop.x") }, null);
+        await ChoAsync(() => hook.Dem == 1);
+
+        // Shop vừa bị xoá khỏi tài khoản trong lúc request báo danh còn đang bay.
+        hub.QuenDaBao(new[] { "SHOP.X" });
+        cong.SetResult(KetQuaBaoDanhShop.Ok);
+        await dangBay;
+
+        Assert.Equal(0, hub.SoDaBao);
+
+        // Khi shop quay lại, lượt sau phải báo danh lại.
+        hook.XuLy = null;
+        await hub.BaoAsync(1, new[] { Shop("shop.x") }, null);
+        Assert.Equal(2, hook.Dem);
+        Assert.Equal(1, hub.SoDaBao);
+    }
 }

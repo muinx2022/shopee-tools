@@ -469,4 +469,71 @@ public class HubClientSellerShopTests
         Assert.Equal(("", (string?)null), SellerShopViolation.Split("  "));
         Assert.Equal(("a", (string?)"b\nc"), SellerShopViolation.Split("a\nb\nc"));   // chỉ tách ở ngăn cách ĐẦU TIÊN
     }
+
+    [Fact]
+    public async Task PruneOrdersShops_XuLy200_404_405_501_VaLoi500()
+    {
+        await using var hub = new HubGia();
+        using var client = Client(hub);
+        var req = new SellerShopPruneRequest("sub@test", [new SellerShopPruneItem("s1")]);
+
+        hub.TraLoi = _ => (200, """{"deletedOrdersShops":1}""");
+        var ok = await client.PruneOrdersShopsAsync(req);
+        Assert.NotNull(ok);
+        Assert.Equal(1, ok!.DeletedOrdersShops);
+        Assert.Equal("POST", hub.Goi[0].Method);
+        Assert.Equal(HubRoutes.SellerShopOrdersShopsPrune, hub.Goi[0].Path);
+
+        foreach (var status in new[] { 404, 405, 501 })
+        {
+            hub.TraLoi = _ => (status, "{}");
+            Assert.Null(await client.PruneOrdersShopsAsync(req));
+        }
+
+        hub.TraLoi = _ => (500, "{}");
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.PruneOrdersShopsAsync(req));
+    }
+
+    [Fact]
+    public async Task DeleteSellerShop_XuLy200_404_405_501_409_500_VaIdKhongHopLe()
+    {
+        await using var hub = new HubGia();
+        using var client = Client(hub);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.DeleteSellerShopAsync(0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.DeleteSellerShopAsync(-5));
+
+        hub.TraLoi = _ => (200, """{"shopId":77,"deleted":true}""");
+        Assert.True(await client.DeleteSellerShopAsync(77));
+        Assert.Equal("DELETE", hub.Goi[0].Method);
+        Assert.Equal("/api/seller-shops/77", hub.Goi[0].Path);
+
+        hub.TraLoi = _ => (200, """{"shopId":77,"deleted":false}""");
+        Assert.True(await client.DeleteSellerShopAsync(77));
+
+        // 200 nhưng body HTML / JSON lạ / lệch shopId ⇒ false (giữ queue retry).
+        hub.TraLoi = _ => (200, "<html>proxy login</html>");
+        Assert.False(await client.DeleteSellerShopAsync(77));
+        hub.TraLoi = _ => (200, """{"shopId":999,"deleted":true}""");
+        Assert.False(await client.DeleteSellerShopAsync(77));
+        hub.TraLoi = _ => (200, "{}");
+        Assert.False(await client.DeleteSellerShopAsync(77));
+
+        // 404 rỗng của Hub cũ chưa deploy route ⇒ false; chỉ 404 có error=shop-not-found mới coi là đã xoá.
+        hub.TraLoi = _ => (404, "");
+        Assert.False(await client.DeleteSellerShopAsync(77));
+        hub.TraLoi = _ => (404, "{}");
+        Assert.False(await client.DeleteSellerShopAsync(77));
+        hub.TraLoi = _ => (404, """{"error":"shop-not-found"}""");
+        Assert.True(await client.DeleteSellerShopAsync(77));
+
+        foreach (var status in new[] { 405, 501, 409 })
+        {
+            hub.TraLoi = _ => (status, "{}");
+            Assert.False(await client.DeleteSellerShopAsync(77));
+        }
+
+        hub.TraLoi = _ => (500, "{}");
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.DeleteSellerShopAsync(77));
+    }
 }

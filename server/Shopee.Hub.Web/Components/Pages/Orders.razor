@@ -241,7 +241,7 @@
 
     protected override void OnInitialized()
     {
-        _shops = Db.ListShops();
+        _shops = Db.ListShops(includeRemoved: true);
         _shopNames = _shops.ToDictionary(s => s.Id, s => s.Name);
         _statuses = Db.DistinctOrderStatuses();
         // Đảm bảo option "Chờ lấy hàng" LUÔN có trong dropdown (kể cả khi hiện chưa có đơn nào trạng thái đó) —

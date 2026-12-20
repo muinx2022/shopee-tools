@@ -42,6 +42,9 @@ public sealed record PmAccountShopRecord(
         : null;
 }
 
+/// <summary>Thông tin một shop vừa bị mất khi đọc đầy đủ danh sách shop của một tài khoản Product Man.</summary>
+public sealed record PmRemovedShopInfo(long AccountId, string ShopLogin, long? ShopeeShopId);
+
 /// <summary>Kết quả lưu tài khoản Product Man.</summary>
 public sealed record PmAccountSaveResult(bool Ok, PmAccountRecord? Account, string? Error);
 
@@ -103,6 +106,9 @@ public interface IPmAccountService
 
     /// <summary>Phát khi danh sách shop của một tài khoản đổi (đọc từ list shop / xác minh shop / cập nhật số SP / thêm / xoá / nhập).</summary>
     event Action<long, IReadOnlyList<PmAccountShopRecord>>? AccountShopsUpdated;
+
+    /// <summary>Phát sau khi đọc ĐẦY ĐỦ list shop của một tài khoản và có shop bị mất (kèm <c>ShopeeShopId</c> chụp trước khi xoá khỏi <c>pm-accounts.db</c>).</summary>
+    event Action<long, IReadOnlyList<PmAccountShopRecord>, IReadOnlyList<PmRemovedShopInfo>>? AccountShopListSynced;
 }
 
 /// <summary>Bản rỗng khi không có dịch vụ tài khoản Product Man (test cũ không dùng tab Tài khoản).</summary>
@@ -124,4 +130,5 @@ public sealed class DisabledPmAccountService : IPmAccountService
     public PmImportCheckDonResult ImportFromCheckDon() => new(0, 0, 0, Array.Empty<PmAccountShopRecord>(), "Chưa có dữ liệu Check Đơn để nhập.");
     public event Action? AccountsChanged { add { } remove { } }
     public event Action<long, IReadOnlyList<PmAccountShopRecord>>? AccountShopsUpdated { add { } remove { } }
+    public event Action<long, IReadOnlyList<PmAccountShopRecord>, IReadOnlyList<PmRemovedShopInfo>>? AccountShopListSynced { add { } remove { } }
 }

@@ -165,8 +165,8 @@ public sealed partial class MainViewModel
         catch { return true; }                               // không so được → coi là có sửa (không xoá)
     }
 
-    /// <summary>Shop trong danh sách mà app check đơn không có (xem <see cref="GhepShopCheckDon.KeHoachDonShopKhongCoBenCheckDon"/>): chưa đồng bộ + không thêm tay →
-    /// TỰ XOÁ (như nút Xoá: nhớ mã đã xoá + id shop check đơn; KHÔNG đụng thư mục profile); đã đồng bộ / thêm tay → chỉ hiện ghi chú "nên xoá" + một dòng log.
+    /// <summary>Shop trong danh sách mà app check đơn không có (xem <see cref="GhepShopCheckDon.KeHoachDonShopKhongCoBenCheckDon"/>): không thêm tay →
+    /// TỰ XOÁ (kể cả shop đã đồng bộ; KHÔNG ghi <c>deletedOrdersShopIds</c> để shop quay lại vẫn tự thêm lại; KHÔNG đụng thư mục profile); thêm tay → chỉ hiện ghi chú "nên xoá" + một dòng log.
     /// Ghi NGAY vào file qua <see cref="SellerAccountStore.RemoveAccounts"/> (đọc lại đĩa, chỉ gỡ đúng các mã đó) rồi cập nhật <c>_loaded</c> + form, KHÔNG đánh dấu
     /// chưa lưu và không lưu sửa của form khác. Bỏ qua form có sửa chưa lưu (và shop đang chọn khi form đang sửa). Không ném.</summary>
     private void DonShopKhongCoBenCheckDon(IReadOnlyList<SellerShopInfo> sellerShops)
@@ -182,6 +182,7 @@ public sealed partial class MainViewModel
                 Label = f.Label,
                 ShopeeLogin = f.ShopeeLogin,
                 ShopeeShopId = LinkedShopId(f),
+                PmAccountId = f.PmAccountId,
                 ThemTay = f.ThemTay ? true : null,
                 OrdersShopId = _loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, f.Id, StringComparison.OrdinalIgnoreCase))?.OrdersShopId,
             }).ToList();
@@ -192,7 +193,7 @@ public sealed partial class MainViewModel
                 var text = suggest.Contains(f.Id) ? "Không có bên check đơn — nên xoá" : "";
                 if (f.GoiYXoa != text) f.GoiYXoa = text;
                 if (text.Length > 0 && _daGoiYXoa.Add(f.Id))
-                    Log($"Gợi ý xoá shop \"{f.DisplayName}\": không có bên app check đơn nhưng đã đồng bộ / thêm tay — bấm Xoá nếu không cần.");
+                    Log($"Gợi ý xoá shop \"{f.DisplayName}\": không có bên app check đơn (shop thêm tay) — bấm Xoá nếu không cần.");
             }
             if (view.CanhBao is { } warn0) Log($"Không tự xoá shop nào: {warn0}");
 
@@ -208,6 +209,7 @@ public sealed partial class MainViewModel
             });
             if (removed.Count == 0) return;
 
+            var candidateSids = new HashSet<long>();
             BeginRowsBatch();
             _silentEdits++;
             _removingAccount = true;
@@ -215,8 +217,9 @@ public sealed partial class MainViewModel
             {
                 foreach (var gone in removed)
                 {
+                    if (gone.ShopeeShopId is { } gsid && gsid > 0) candidateSids.Add(gsid);
                     var f = Accounts.FirstOrDefault(x => string.Equals(x.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
-                    if (gone.OrdersShopId is { } ordersId) _uiState.AddDeletedOrdersShopId(ordersId);
+                    if (LinkedShopId(f) is { } fsid && fsid > 0) candidateSids.Add(fsid);
                     _loaded.Accounts.RemoveAll(a => string.Equals(a.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
                     if (!_loaded.RetiredIds.Contains(gone.Id, StringComparer.OrdinalIgnoreCase)) _loaded.RetiredIds.Add(gone.Id);
                     if (f is not null)
@@ -227,7 +230,7 @@ public sealed partial class MainViewModel
                         Accounts.Remove(f);
                         if (ReferenceEquals(Selected, f)) Selected = Accounts.Count == 0 ? null : Accounts[Math.Min(i, Accounts.Count - 1)];
                     }
-                    Log($"Tự xoá shop \"{(string.IsNullOrWhiteSpace(gone.Label) ? gone.Id : gone.Label)}\": không có bên app check đơn và chưa đồng bộ.");
+                    Log($"Tự xoá shop \"{(string.IsNullOrWhiteSpace(gone.Label) ? gone.Id : gone.Label)}\": không có bên app check đơn.");
                 }
             }
             finally
@@ -237,6 +240,12 @@ public sealed partial class MainViewModel
                 EndRowsBatch();
             }
             Revalidate();
+            var sidsToDelete = candidateSids.Where(sid => sid > 0 && !IsShopIdStillInUse(sid)).ToList();
+            if (sidsToDelete.Count > 0)
+            {
+                _uiState.AddPendingDeleteSellerShopIds(sidsToDelete);
+                _ = FlushPendingHubShopDeletesAsync();
+            }
         }
         catch (Exception ex) { Log($"Không tự dọn được shop không có bên app check đơn: {ex.Message}"); }
     }

@@ -11,6 +11,7 @@ public sealed class UploadUiState(string? path)
     private string? _screen;
     private readonly HashSet<long> _deletedOrdersShopIds = [];
     private readonly HashSet<long> _autoLinkedSellerShopIds = [];
+    private readonly HashSet<long> _pendingDeleteSellerShopIds = [];
     private readonly HashSet<string> _exportedExcelShopIds = new(StringComparer.OrdinalIgnoreCase);
     private string? _autoUploadCategory;
     private bool _loaded;
@@ -39,6 +40,9 @@ public sealed class UploadUiState(string? path)
             if (doc.RootElement.TryGetProperty("autoLinkedSellerShopIds", out var al) && al.ValueKind == JsonValueKind.Array)
                 foreach (var e in al.EnumerateArray())
                     if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var sid)) _autoLinkedSellerShopIds.Add(sid);
+            if (doc.RootElement.TryGetProperty("pendingDeleteSellerShopIds", out var pd) && pd.ValueKind == JsonValueKind.Array)
+                foreach (var e in pd.EnumerateArray())
+                    if (e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var pid) && pid > 0) _pendingDeleteSellerShopIds.Add(pid);
             if (doc.RootElement.TryGetProperty("exportedExcelShopIds", out var ex) && ex.ValueKind == JsonValueKind.Array)
                 foreach (var e in ex.EnumerateArray())
                     if (e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } id) _exportedExcelShopIds.Add(id);
@@ -129,6 +133,39 @@ public sealed class UploadUiState(string? path)
         }
     }
 
+    /// <summary>Các <c>shop_id</c> Shopee đang chờ xoá kho SP trên Hub (bền qua restart để tự retry khi mạng / Hub lỗi).</summary>
+    public IReadOnlyCollection<long> LoadPendingDeleteSellerShopIds()
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            return [.. _pendingDeleteSellerShopIds];
+        }
+    }
+
+    public void AddPendingDeleteSellerShopIds(IEnumerable<long> ids)
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            var doi = false;
+            foreach (var id in ids)
+                if (id > 0) doi |= _pendingDeleteSellerShopIds.Add(id);
+            if (doi) Write();
+        }
+    }
+
+    public void RemovePendingDeleteSellerShopIds(IEnumerable<long> ids)
+    {
+        lock (_lock)
+        {
+            EnsureLoaded();
+            var doi = false;
+            foreach (var id in ids) doi |= _pendingDeleteSellerShopIds.Remove(id);
+            if (doi) Write();
+        }
+    }
+
     /// <summary>Danh sách Id shop (<c>AccountForm.Id</c>) đã đánh dấu xuất file Excel.</summary>
     public IReadOnlyCollection<string> LoadExportedExcelShopIds()
     {
@@ -195,6 +232,7 @@ public sealed class UploadUiState(string? path)
                 pageSize = _pageSize,
                 deletedOrdersShopIds = _deletedOrdersShopIds.Order().ToArray(),
                 autoLinkedSellerShopIds = _autoLinkedSellerShopIds.Order().ToArray(),
+                pendingDeleteSellerShopIds = _pendingDeleteSellerShopIds.Order().ToArray(),
                 exportedExcelShopIds = _exportedExcelShopIds.Order(StringComparer.OrdinalIgnoreCase).ToArray(),
                 autoUploadCategory = _autoUploadCategory,
             }));

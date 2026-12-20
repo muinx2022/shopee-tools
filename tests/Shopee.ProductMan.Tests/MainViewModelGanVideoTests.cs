@@ -282,6 +282,7 @@ public sealed class MainViewModelGanVideoTests : IDisposable
 
         public event Action? AccountsChanged { add { } remove { } }
         public event Action<long, IReadOnlyList<PmAccountShopRecord>>? AccountShopsUpdated;
+        public event Action<long, IReadOnlyList<PmAccountShopRecord>, IReadOnlyList<PmRemovedShopInfo>>? AccountShopListSynced { add { } remove { } }
         public void PhatShopsUpdated(long id) => AccountShopsUpdated?.Invoke(id, ListShops(id));
         public IReadOnlyList<PmAccountRecord> ListAccounts() => _accounts.ToList();
         public PmAccountRecord? GetAccount(long id) => _accounts.FirstOrDefault(a => a.Id == id);

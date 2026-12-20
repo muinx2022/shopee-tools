@@ -165,6 +165,12 @@ public class AppServices
     public Func<long, string, CancellationToken, Task<KetQuaBaoDanhShop>>? BaoDanhShopLenHub { get; set; }
 
     /// <summary>
+    /// HOOK báo Hub ẩn các shop vừa bị gỡ khỏi tài khoản Check Đơn (<c>POST /api/seller-shops/orders-shops/prune</c>).
+    /// Tham số: <c>accountLogin</c>, lô <c>shopLogins</c> (≤ 200), <c>ct</c>. Trả <c>true</c> khi Hub đã nhận 2xx.
+    /// </summary>
+    public Func<string?, IReadOnlyList<string>, CancellationToken, Task<bool>>? XoaShopTrenHub { get; set; }
+
+    /// <summary>
     /// HOOK hỏi <b>URL gốc của Hub đang dùng</b> (<c>null</c> = chưa nối) — để <see cref="BaoDanhShop"/> nhớ "đã báo" THEO TỪNG HUB: Reconnect sang Hub khác thì
     /// Hub mới chưa biết shop nào, phải báo lại. Shell Suite rót; đọc TƯƠI mỗi lần. Mặc định <c>null</c> = coi như một Hub duy nhất.
     /// </summary>
@@ -217,19 +223,106 @@ public class AppServices
         bool danhSachDayDu = true)
     {
         // Tài khoản "vào thẳng banhang": shop đọc từ shop_info nên ShopId là shop_id THẬT → lưu luôn (xem UpsertShops).
-        var kieu = Accounts.GetById(accountId)?.KieuDangNhap ?? KieuDangNhap.Subaccount;
+        var acc = Accounts.GetById(accountId);
+        var kieu = acc?.KieuDangNhap ?? KieuDangNhap.Subaccount;
         var daXoa = Results.UpsertShopsTheoKieu(accountId, shops, kieu, xoaShopKhongCon: danhSachDayDu);
         if (!danhSachDayDu)
         {
             log?.Invoke("Danh sách shop đọc chưa đủ trang — giữ nguyên các shop đã lưu trước đó (không xoá bớt).");
         }
-        else if (daXoa.Count > 0)
+        else
         {
-            log?.Invoke(CauLogXoaShopKhongCon(daXoa));
+            var activeLogins = shops
+                .Where(s => s is not null)
+                .Select(s => (OrdersBridgeSession.KhoaShop(s) ?? string.Empty).Trim())
+                .Where(s => s.Length > 0)
+                .ToList();
+            Results.CapNhatHangDoiPruneShop(acc?.Email, activeLogins, daXoa);
+            if (daXoa.Count > 0)
+            {
+                BaoDanhShop.QuenDaBao(daXoa);
+                log?.Invoke(CauLogXoaShopKhongCon(daXoa));
+            }
+            if (XoaShopTrenHub is not null && Results.GetPendingPruneShops().Count > 0)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        await FlushPruneShopQueueAsync(log, cts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        log?.Invoke("Báo Hub gỡ shop lỗi (bỏ qua, lần sau thử lại): " + ex.Message);
+                    }
+                });
+            }
         }
         RaiseShopListChanged(accountId, luotChayMoi);
         // Báo danh shop lên Hub (kể cả shop 0 đơn) để Product Man ghép được; chạy nền, mỗi nhãn một lần mỗi phiên app (BaoDanhShopHub).
         BaoDanhShop.BaoNen(accountId, shops, log);
+    }
+
+    /// <summary>Gửi hàng đợi bền <c>shop_prune_queue</c> lên Hub theo từng lô ≤ 200 shop; chỉ xoá mục khớp <c>(ShopLogin, QueuedAt)</c> khi gửi thành công.</summary>
+    internal async Task FlushPruneShopQueueAsync(Action<string>? log = null, CancellationToken ct = default)
+    {
+        var hook = XoaShopTrenHub;
+        if (hook is null)
+        {
+            return;
+        }
+
+        var pending = Results.GetPendingPruneShops();
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var toClear = new List<(string ShopLogin, string QueuedAt)>();
+        var toSend = new List<PendingShopPruneItem>();
+        foreach (var item in pending)
+        {
+            if (Results.ShopConTonTaiTrenMay(item.ShopLogin))
+            {
+                toClear.Add((item.ShopLogin, item.QueuedAt));
+            }
+            else
+            {
+                toSend.Add(item);
+            }
+        }
+
+        if (toClear.Count > 0)
+        {
+            Results.ClearPendingPruneShops(toClear);
+        }
+
+        foreach (var group in toSend.GroupBy(x => x.AccountLogin, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var chunk in group.Chunk(200))
+            {
+                ct.ThrowIfCancellationRequested();
+                var ok = false;
+                try
+                {
+                    ok = await hook(group.Key, chunk.Select(x => x.ShopLogin).ToList(), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    log?.Invoke($"Báo Hub gỡ {chunk.Length} shop lỗi (giữ hàng đợi thử lại sau): {ex.Message}");
+                }
+
+                if (ok)
+                {
+                    Results.ClearPendingPruneShops(chunk.Select(x => (x.ShopLogin, x.QueuedAt)));
+                }
+            }
+        }
     }
 
     /// <summary>

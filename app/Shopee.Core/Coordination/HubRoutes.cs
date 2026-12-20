@@ -151,6 +151,9 @@ public static partial class HubRoutes
     /// (đã đánh dấu legacy, đang soak để gỡ). Auth Client.</summary>
     public const string SellerShopOrdersShops = "/api/seller-shops/orders-shops";
 
+    /// <summary>POST body <see cref="SellerShopPruneRequest"/> → <see cref="SellerShopPruneResponse"/>: Check Đơn báo các shop đã mất khỏi tài khoản để Hub ẩn khỏi danh bạ <c>shops</c> (giữ nguyên 100% lịch sử đơn và phiếu). Auth Client.</summary>
+    public const string SellerShopOrdersShopsPrune = "/api/seller-shops/orders-shops/prune";
+
     /// <summary>GET → <see cref="SellerShopPendingDeleteListResponse"/>: mọi yêu cầu xoá <c>pending</c> BẬT <c>autoDelete</c> (có số xác nhận) của mọi shop (2026-12-11, Product Man tự xoá SP đang bán). Hub cũ không có route → 404. Auth Client.</summary>
     public const string SellerShopPendingDeleteRequests = "/api/seller-shops/pending-delete-requests";
 

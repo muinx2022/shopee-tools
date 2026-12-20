@@ -754,6 +754,42 @@ public sealed partial class HubClient : IDisposable
         (await _http.GetFromJsonAsync<SellerShopOrdersShopListResponse>(HubRoutes.SellerShopOrdersShops, ct)
          ?? throw new InvalidOperationException("Hub trả body rỗng cho seller-shops orders-shops.")).Shops ?? [];
 
+    /// <summary>Check Đơn báo các shop đã mất khỏi tài khoản (<c>POST /api/seller-shops/orders-shops/prune</c>).
+    /// Hub cũ chưa có route (404 / 405 / 501) → trả <c>null</c>; mã lỗi khác → <see cref="HttpRequestException"/>.</summary>
+    public async Task<SellerShopPruneResponse?> PruneOrdersShopsAsync(SellerShopPruneRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        using var r = await _http.PostAsJsonAsync(HubRoutes.SellerShopOrdersShopsPrune, request, ct);
+        if (r.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
+            return null;
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<SellerShopPruneResponse>(ct);
+    }
+
+    /// <summary>Xoá cứng kho SP của shop <paramref name="shopId"/> trên Hub (<c>DELETE /api/seller-shops/{shopId}</c>).
+    /// <c>2xx</c> chỉ trả <c>true</c> khi body JSON đúng <see cref="SellerShopDeleteShopResponse"/> khớp <paramref name="shopId"/>;
+    /// <c>404</c> chỉ trả <c>true</c> khi body có <c>error = "shop-not-found"</c> (route lạ trên Hub cũ chưa deploy trả <c>404</c> rỗng → <c>false</c>);
+    /// <c>405/501/409</c> → <c>false</c>; mã lỗi khác → ném <see cref="HttpRequestException"/>.</summary>
+    public async Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default)
+    {
+        if (shopId <= 0) throw new ArgumentOutOfRangeException(nameof(shopId), "shop_id phải > 0");
+        using var r = await _http.DeleteAsync(SellerShopUrl(shopId, ""), ct);
+        if (r.StatusCode == HttpStatusCode.NotFound)
+        {
+            var (ma, _) = await ReadErrorBodyAsync(r, ct);
+            return string.Equals(ma, "shop-not-found", StringComparison.Ordinal);
+        }
+        if (r.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented or HttpStatusCode.Conflict) return false;
+        r.EnsureSuccessStatusCode();
+        try
+        {
+            var body = await r.Content.ReadFromJsonAsync<SellerShopDeleteShopResponse>(ct);
+            return body is not null && body.ShopId == shopId;
+        }
+        catch (JsonException) { return false; }
+        catch (NotSupportedException) { return false; }
+    }
+
     /// <summary>Ghép shop bán <paramref name="shopId"/> với shop check đơn <paramref name="ordersShopId"/> (null = bỏ ghép) —
     /// <c>PUT {shopId}/orders-shop</c>. Lỗi: 400 <c>orders-shop-not-found</c> / 404 <c>shop-not-found</c> → HttpRequestException kèm mã
     /// lỗi của Hub trong message. Dùng _http.</summary>

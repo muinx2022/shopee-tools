@@ -22,10 +22,13 @@ public sealed partial class HubDatabase
         if (count is < 0) count = null;
         if (limit is < 0) limit = null;
         if (count is null && limit is null) return false;
-        var shopId = GetOrCreateShopByUsername(username, name);
+        var now = DateTimeOffset.UtcNow;
         var at = readAt.ToUniversalTime();
+        if (at > now.AddHours(1)) at = now;
         lock (_gate)
         {
+            if (IsStaleForRemovedShopLocked(username, at)) return false;
+            var shopId = GetOrCreateShopByUsername(username, name);
             using (var q = _conn.CreateCommand())
             {
                 q.CommandText = "SELECT product_count_at FROM shops WHERE id=$id";
@@ -52,7 +55,7 @@ WHERE id=$id";
         var map = new Dictionary<long, ShopProductCountRow>();
         using var conn = OpenReadConnection();
         using var c = conn.CreateCommand();
-        c.CommandText = "SELECT id, product_count, product_limit, product_count_at FROM shops";
+        c.CommandText = "SELECT id, product_count, product_limit, product_count_at FROM shops WHERE removed_at IS NULL";
         using var rd = c.ExecuteReader();
         while (rd.Read())
         {

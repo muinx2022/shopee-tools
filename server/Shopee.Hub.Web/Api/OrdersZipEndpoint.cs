@@ -66,7 +66,7 @@ public static class OrdersZip
                     "text/plain; charset=utf-8", statusCode: 404);
 
             // Tên shop đọc MỘT lần (entry name = <shop>/<order_sn>.pdf).
-            var ten = db.ListShops().ToDictionary(
+            var ten = db.ListShops(includeRemoved: true).ToDictionary(
                 s => s.Id, s => string.IsNullOrWhiteSpace(s.Username) ? s.Name : s.Username!);
             var slipsRoot = Path.Combine(opts.DataDir, "slips");
 

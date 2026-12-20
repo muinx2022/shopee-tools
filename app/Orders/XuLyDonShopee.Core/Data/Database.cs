@@ -256,6 +256,12 @@ CREATE TABLE IF NOT EXISTS km_config (
     flash_lan_thu_tu_dong   TEXT,
     flash_phan_tram_giam    INTEGER NOT NULL DEFAULT 5,
     flash_so_luong_tham_gia INTEGER NOT NULL DEFAULT 10
+);
+
+CREATE TABLE IF NOT EXISTS shop_prune_queue (
+    shop_login    TEXT PRIMARY KEY COLLATE NOCASE,
+    account_login TEXT,
+    queued_at     TEXT NOT NULL
 );";
         cmd.ExecuteNonQuery();
 

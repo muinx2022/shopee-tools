@@ -94,18 +94,19 @@ public sealed class GhepHubVaDonShopTests : IDisposable
     }
 
     [Fact]
-    public void Don_ChuaDongBo_Xoa_DaDongBo_GoiY_ThemTay_GoiY()
+    public void Don_ChuaDongBoVaDaDongBo_Xoa_ChiThemTay_GoiY()
     {
-        var orders = new[] { O(7, "A", "a"), O(8, "B", "b") };
+        var orders = new[] { O(7, "A", "a"), O(8, "B", "b"), O(9, "I", "i") };
         var sellers = new[] { S(100, "S", null) };
         var accs = new[]
         {
-            A("a", "a"), A("b", "b"), A("c", "b2"), A("d", "c"), A("e", "d", shopId: 100), A("f", "e", tay: true),
+            A("a", "a"), A("b", "b"), A("i", "i"), A("c", "b2"), A("d", "c"), A("e", "d", shopId: 100), A("f", "e", tay: true),
             A("g", "h", shopId: 555),                       // shop_id không có trên Hub = chưa đồng bộ → xoá
         };
         var plan = Don(accs, orders, sellers);
-        Assert.Equal(["c", "d", "g"], plan.Xoa);             // 3 / 7 không quá nửa
-        Assert.Equal(["e", "f"], plan.GoiY);
+        Assert.Equal(["c", "d", "e", "g"], plan.Xoa);        // 4 / 8 không quá nửa ⇒ xoá cả shop đã đồng bộ
+        Assert.Equal(["f"], plan.GoiY);
+        Assert.Null(plan.CanhBao);
     }
 
     [Fact]
@@ -231,7 +232,7 @@ public sealed class GhepHubVaDonShopTests : IDisposable
         // Lúc mở app "bo" đã bị dọn.
         Assert.Equal(["k1", "k2"], c.Vm.Accounts.Select(a => a.Label));
         Assert.Equal(["seller-1", "seller-2"], c.Store.Load().Accounts.Select(a => a.Id));
-        Assert.Contains("Tự xoá shop \"bo\": không có bên app check đơn và chưa đồng bộ.", c.Vm.LogText);
+        Assert.Contains("Tự xoá shop \"bo\": không có bên app check đơn.", c.Vm.LogText);
         Assert.False(c.Vm.IsDirty);
         Assert.Contains("seller-3", c.Store.Load().RetiredIds);
 
@@ -270,22 +271,42 @@ public sealed class GhepHubVaDonShopTests : IDisposable
     }
 
     [Fact]
-    public async Task DaDongBo_ChiGoiY_KhongXoa()
+    public async Task DaDongBo_TuXoa_VaKhongGhiDeletedOrdersShopIds()
     {
-        var c = Setup([A("seller-1", "k1"), A("seller-2", "da dong bo", shopId: 5)], hub =>
+        var uiState = new UploadUiState(null);
+        var store = new SellerAccountStore(Path.Combine(_dir, "synced-del.json"), Path.Combine(_dir, "p"));
+        Assert.True(store.Save(new SellerAccountsData
         {
-            hub.OrdersShops.Add(O(1, "K1", "k1"));
-            hub.Shops.Add(S(5, "Shop 5", null));
-        });
-        Assert.Equal(2, c.Vm.Accounts.Count);
-        Assert.Equal("Không có bên check đơn — nên xoá", c.Vm.Accounts[1].GoiYXoa);
-        Assert.Equal("", c.Vm.Accounts[0].GoiYXoa);   // shop có bên check đơn: không ghi chú
-        Assert.Equal("Không có bên check đơn — nên xoá", c.Vm.SyncRows.Single(r => r.Account == c.Vm.Accounts[1]).NoteText);
-        Assert.Contains("Gợi ý xoá shop \"da dong bo\"", c.Vm.LogText);
-        Assert.False(c.Vm.IsDirty);
-        Assert.Equal(2, c.Store.Load().Accounts.Count);
-        await c.Vm.TickDongBoNenAsync();
-        Assert.Equal(1, c.Vm.LogText.Split("Gợi ý xoá shop \"da dong bo\"").Length - 1);   // chỉ log một lần
+            Accounts = [A("seller-1", "k1", ordersId: 1), A("seller-2", "da dong bo", ordersId: 99, shopId: 5)],
+        }, browserChecks: false).Saved);
+        var hub = new FakeHub();
+        hub.OrdersShops.Add(O(1, "K1", "k1"));
+        hub.Shops.Add(S(5, "Shop 5", null));
+
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false, shopeeShops: hub, uiState: uiState,
+            delay: (_, _) => Task.CompletedTask, autoThemShopCheckDon: true);
+        await vm.RefreshShopeeShopsAsync();
+
+        Assert.Single(vm.Accounts);
+        Assert.Equal("seller-1", vm.Accounts[0].Id);
+        Assert.Equal(["seller-1"], store.Load().Accounts.Select(a => a.Id));
+        Assert.Empty(uiState.LoadDeletedOrdersShopIds());
+        Assert.Contains("Tự xoá shop \"da dong bo\": không có bên app check đơn.", vm.LogText);
+        Assert.False(vm.IsDirty);
+        await vm.FlushPendingHubShopDeletesAsync();
+        Assert.Contains(5L, hub.DeletedSellerShopCalls);
+    }
+
+    [Fact]
+    public void Don_ShopThuocTaiKhoanProductMan_KhongBaoGioBiCheckDonXoaHayGoiY()
+    {
+        var orders = new[] { O(7, "A", "a") };
+        var pmShop = new SellerAccount { Id = "pm-1", Label = "shop.pm", PmAccountId = 10, ShopeeShopId = 555 };
+        var accs = new[] { A("a", "a"), pmShop };
+        var plan = Don(accs, orders);
+        Assert.Empty(plan.Xoa);
+        Assert.Empty(plan.GoiY);
+        Assert.Null(plan.CanhBao);
     }
 
     [Fact]

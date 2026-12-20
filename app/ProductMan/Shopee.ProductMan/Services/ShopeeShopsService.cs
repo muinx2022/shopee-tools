@@ -49,6 +49,9 @@ public interface IShopeeShopsService
     /// <summary>Mọi yêu cầu xoá <c>pending</c> của mọi shop (nhịp nền tự xoá). <b>null</b> = không biết (Hub cũ chưa có route / bản giả không hỗ trợ) — người gọi bỏ qua.</summary>
     Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> ListPendingDeleteRequestsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<SellerShopDeleteRequestInfo>?>(null);
 
+    /// <summary>Xoá cứng kho SP của shop <paramref name="shopId"/> trên Hub (<c>DELETE /api/seller-shops/{shopId}</c>). Trả <c>true</c> khi shop đã không còn trên Hub (2xx hoặc 404); <c>false</c> khi Hub chưa hỗ trợ / từ chối.</summary>
+    Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default);
+
     /// <summary>Mở link SP bằng trình duyệt mặc định (không biết shop nào).</summary>
     void OpenUrl(string url);
 
@@ -103,6 +106,9 @@ public sealed class ShopeeShopsService(Func<HubClient?>? hub = null, IMoCuaSoXem
 
     public async Task<IReadOnlyList<SellerShopDeleteRequestInfo>?> ListPendingDeleteRequestsAsync(CancellationToken ct = default) =>
         await Client.GetSellerShopPendingDeleteRequestsAsync(ct).ConfigureAwait(false);
+
+    public async Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
+        await Client.DeleteSellerShopAsync(shopId, ct).ConfigureAwait(false);
 
     /// <summary>Mở link SP: ưu tiên tab mới trong cửa sổ Xem của check đơn (<see cref="IMoCuaSoXem.MoTrangAsync"/>); không có cửa sổ Xem / lỗi thì
     /// ghi log rồi dự phòng bằng trình duyệt mặc định của hệ thống. Không chờ (gọi từ luồng UI).</summary>
@@ -165,6 +171,9 @@ public sealed class DisabledShopeeShopsService : IShopeeShopsService
         throw new InvalidOperationException(HubProblem);
 
     public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
+        throw new InvalidOperationException(HubProblem);
+
+    public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
         throw new InvalidOperationException(HubProblem);
 
     public void OpenUrl(string url) { }

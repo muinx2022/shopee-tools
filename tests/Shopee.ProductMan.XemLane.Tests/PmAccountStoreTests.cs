@@ -169,4 +169,36 @@ public sealed class PmAccountStoreTests : IDisposable
         var updatedShop = store.ListShops(acc.Id).Single(s => s.ShopLogin == "beberena.store");
         Assert.Equal("998877", updatedShop.ResolvedShopId);
     }
+
+    [Fact]
+    public void NotifyShopListRead_DayDuMoiPhatAccountShopListSyncedKemShopeeShopId_VaBaoToanDoiHoaThuong()
+    {
+        var store = CreateStore();
+        var acc = store.SaveAccount(new PmAccountRecord(0, "sub-sync", "pw", "", "", PmLoginType.Subaccount)).Account!;
+        store.NotifyShopListRead(acc.Id, [
+            new ShopListItem("r1", "Shop A", "ShopA.Store"),
+            new ShopListItem("r2", "Shop B", "shopb.store"),
+        ], danhSachDayDu: true);
+        Assert.Null(store.NotifyShopVerified(acc.Id, "ShopA.Store", "111222", "Shop A"));
+        Assert.Null(store.NotifyShopVerified(acc.Id, "shopb.store", "333444", "Shop B"));
+
+        var syncedEvents = new List<(long AccId, IReadOnlyList<PmAccountShopRecord> Current, IReadOnlyList<PmRemovedShopInfo> Removed)>();
+        store.AccountShopListSynced += (id, cur, rem) => syncedEvents.Add((id, cur, rem));
+
+        // Đọc thiếu trang → không phát AccountShopListSynced, giữ nguyên cả 2 shop.
+        store.NotifyShopListRead(acc.Id, [new ShopListItem("r1", "Shop A", "shopa.store")], danhSachDayDu: false);
+        Assert.Empty(syncedEvents);
+        Assert.Equal(2, store.ListShops(acc.Id).Count);
+
+        // Đọc đầy đủ chỉ còn shopa.store (đổi hoa/thường) → bảo toàn sp_shop_id 111222, chỉ shopb.store bị coi là xoá (333444).
+        store.NotifyShopListRead(acc.Id, [new ShopListItem("r1", "Shop A", "shopa.store")], danhSachDayDu: true);
+        var ev = Assert.Single(syncedEvents);
+        Assert.Equal(acc.Id, ev.AccId);
+        var kept = Assert.Single(ev.Current);
+        Assert.Equal("shopa.store", kept.ShopLogin);
+        Assert.Equal("111222", kept.ResolvedShopId);
+        var gone = Assert.Single(ev.Removed);
+        Assert.Equal("shopb.store", gone.ShopLogin);
+        Assert.Equal(333444L, gone.ShopeeShopId);
+    }
 }

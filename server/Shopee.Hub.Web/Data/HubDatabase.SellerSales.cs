@@ -11,7 +11,7 @@ public sealed partial class HubDatabase
     {
         using var conn = OpenReadConnection();
         using var c = conn.CreateCommand();
-        c.CommandText = "SELECT 1 FROM shops WHERE id = $id";
+        c.CommandText = "SELECT 1 FROM shops WHERE id = $id AND removed_at IS NULL";
         c.Parameters.AddWithValue("$id", shopId);
         return c.ExecuteScalar() is not null;
     }

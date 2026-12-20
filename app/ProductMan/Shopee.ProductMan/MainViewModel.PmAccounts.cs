@@ -187,11 +187,14 @@ public sealed partial class MainViewModel
 
     // ─────────────────── Khởi tạo & đồng bộ ───────────────────
 
+    private readonly SemaphoreSlim _flushHubDeletesGate = new(1, 1);
+
     private void InitPmAccounts(IPmAccountService? pmAccounts)
     {
         _pmAccounts = pmAccounts ?? DisabledPmAccountService.Instance;
         _pmAccounts.AccountsChanged += OnPmAccountsChangedFromStore;
         _pmAccounts.AccountShopsUpdated += OnPmAccountShopsUpdatedFromStore;
+        _pmAccounts.AccountShopListSynced += OnPmAccountShopListSyncedFromStore;
 
         ReloadPmAccounts(selectAccountId: null);
         // Nếu đã có tài khoản & shop trong pm-accounts.db, đảm bảo các shop trong seller-accounts.json được gán PmAccountName + đồng bộ liên kết.
@@ -568,6 +571,9 @@ public sealed partial class MainViewModel
     internal void SyncShopsFromPmAccount(long accountId, IReadOnlyList<PmAccountShopRecord> shops, bool logAdded)
     {
         if (LoadFailed || shops.Count == 0) return;
+        // Shop quay lại trong list shop ⇒ huỷ lệnh xoá kho SP đang chờ trên Hub (nếu có).
+        var returningSids = shops.Select(s => TryParseShopId(s.ResolvedShopId)).OfType<long>().ToList();
+        if (returningSids.Count > 0) _uiState.RemovePendingDeleteSellerShopIds(returningSids);
         try
         {
             var accountName = _pmAccountNames.TryGetValue(accountId, out var n)
@@ -689,6 +695,294 @@ public sealed partial class MainViewModel
             Revalidate();
         }
         catch (Exception ex) { Log($"Không đồng bộ được shop của tài khoản Product Man: {ex.Message}"); }
+    }
+
+    private static long? TryParseShopId(string? raw)
+        => !string.IsNullOrWhiteSpace(raw)
+           && long.TryParse(raw.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var sid)
+           && sid > 0
+            ? sid
+            : null;
+
+    private static bool ShopMatchesPmShop(string? pmShopLogin, long? shopeeShopId, string? label, string? shopeeLogin, PmAccountShopRecord sh)
+    {
+        var shLogin = (sh.ShopLogin ?? "").Trim();
+        var shDisplay = (sh.DisplayName ?? "").Trim();
+        var shId = TryParseShopId(sh.ResolvedShopId);
+        if (shopeeShopId is > 0 && shId is > 0 && shopeeShopId == shId) return true;
+        var pmLogin = (pmShopLogin ?? "").Trim();
+        if (pmLogin.Length > 0 && shLogin.Length > 0 && string.Equals(pmLogin, shLogin, StringComparison.OrdinalIgnoreCase)) return true;
+        var lbl = (label ?? "").Trim();
+        if (lbl.Length > 0 && ((shLogin.Length > 0 && string.Equals(lbl, shLogin, StringComparison.OrdinalIgnoreCase))
+            || (shDisplay.Length > 0 && string.Equals(lbl, shDisplay, StringComparison.OrdinalIgnoreCase)))) return true;
+        var spLogin = (shopeeLogin ?? "").Trim();
+        if (spLogin.Length > 0 && ((shLogin.Length > 0 && string.Equals(spLogin, shLogin, StringComparison.OrdinalIgnoreCase))
+            || (shDisplay.Length > 0 && string.Equals(spLogin, shDisplay, StringComparison.OrdinalIgnoreCase)))) return true;
+        return false;
+    }
+
+    private bool IsShopIdStillInUse(long sid)
+        => Accounts.Any(a => LinkedShopId(a) == sid)
+           || _loaded.Accounts.Any(a => a.ShopeeShopId == sid)
+           || _pmAccounts.ListAllShops().Any(s => TryParseShopId(s.ResolvedShopId) == sid);
+
+    private void OnPmAccountShopListSyncedFromStore(
+        long accountId,
+        IReadOnlyList<PmAccountShopRecord> currentShops,
+        IReadOnlyList<PmRemovedShopInfo> removedShops) => _ui(() =>
+    {
+        if (LoadFailed || currentShops.Count == 0) return;
+        try
+        {
+            var returningSids = currentShops.Select(s => TryParseShopId(s.ResolvedShopId)).OfType<long>().ToList();
+            if (returningSids.Count > 0) _uiState.RemovePendingDeleteSellerShopIds(returningSids);
+
+            var accountName = _pmAccountNames.TryGetValue(accountId, out var n)
+                ? n
+                : _pmAccounts.GetAccount(accountId)?.Email ?? $"#{accountId}";
+            var otherPmShops = _pmAccounts.ListAllShops().Where(s => s.AccountId != accountId).ToList();
+
+            var candidates = new Dictionary<string, (string Id, string Label, string? ShopeeLogin, long? ShopeeShopId, string? PmShopLogin, AccountForm? Form)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var orig in _loaded.Accounts.Where(a => a.PmAccountId == accountId && !string.IsNullOrWhiteSpace(a.Id)))
+            {
+                candidates[orig.Id] = (orig.Id, orig.Label ?? "", orig.ShopeeLogin, orig.ShopeeShopId, orig.PmShopLogin, null);
+            }
+            foreach (var f in Accounts.Where(a => a.PmAccountId == accountId && !string.IsNullOrWhiteSpace(a.Id)))
+            {
+                candidates[f.Id] = (f.Id, f.Label, f.ShopeeLogin, LinkedShopId(f) ?? candidates.GetValueOrDefault(f.Id).ShopeeShopId,
+                    string.IsNullOrWhiteSpace(f.PmShopLogin) ? null : f.PmShopLogin.Trim(), f);
+            }
+
+            var transferLinks = new List<(string AccountId, long PmAccountId, string? PmShopLogin, long? ShopeeShopId)>();
+            var toRemoveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var c in candidates.Values)
+            {
+                if (currentShops.Any(sh => ShopMatchesPmShop(c.PmShopLogin, c.ShopeeShopId, c.Label, c.ShopeeLogin, sh)))
+                {
+                    continue;
+                }
+
+                var movedTo = otherPmShops.FirstOrDefault(sh => ShopMatchesPmShop(c.PmShopLogin, c.ShopeeShopId, c.Label, c.ShopeeLogin, sh));
+                if (movedTo is not null)
+                {
+                    transferLinks.Add((c.Id, movedTo.AccountId, movedTo.ShopLogin, TryParseShopId(movedTo.ResolvedShopId)));
+                    continue;
+                }
+
+                if (c.Form is { } form && (FormCoSuaChuaLuu(form) || (ReferenceEquals(form, Selected) && IsDirty)))
+                {
+                    Log($"Tài khoản \"{accountName}\": tạm giữ shop \"{form.DisplayName}\" vì đang có sửa chưa lưu.");
+                    continue;
+                }
+
+                toRemoveIds.Add(c.Id);
+            }
+
+            if (transferLinks.Count > 0)
+            {
+                var patch = _store.SyncPmAccountShops(_ => (transferLinks, Array.Empty<SellerAccount>()));
+                if (patch.Linked.Count > 0)
+                {
+                    BeginRowsBatch();
+                    _silentEdits++;
+                    try
+                    {
+                        foreach (var (id, newAccId, newLogin, newSid) in patch.Linked)
+                        {
+                            var newAccName = _pmAccountNames.TryGetValue(newAccId, out var nm)
+                                ? nm
+                                : _pmAccounts.GetAccount(newAccId)?.Email ?? $"#{newAccId}";
+                            if (_loaded.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } orig)
+                            {
+                                orig.PmAccountId = newAccId;
+                                orig.PmShopLogin = newLogin;
+                                if (orig.ShopeeShopId is null && newSid is > 0) orig.ShopeeShopId = newSid;
+                            }
+                            if (Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } f)
+                            {
+                                f.PmAccountId = newAccId;
+                                f.PmAccountName = newAccName;
+                                if (!string.IsNullOrWhiteSpace(newLogin)) f.PmShopLogin = newLogin!;
+                                if (string.IsNullOrWhiteSpace(f.ShopeeShopId) && newSid is > 0)
+                                    f.ShopeeShopId = newSid.Value.ToString(CultureInfo.InvariantCulture);
+                                Log($"Tài khoản \"{accountName}\": shop \"{f.DisplayName}\" chuyển sang tài khoản \"{newAccName}\" — không xoá.");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _silentEdits--;
+                        EndRowsBatch();
+                    }
+                }
+            }
+
+            var candidateSids = new HashSet<long>();
+            foreach (var rem in removedShops)
+            {
+                if (rem.ShopeeShopId is { } rsid && rsid > 0) candidateSids.Add(rsid);
+            }
+
+            var removedAny = false;
+            if (toRemoveIds.Count > 0)
+            {
+                var removedFromDisk = _store.RemoveAccounts(onDisk =>
+                    onDisk.Accounts.Where(a => toRemoveIds.Contains(a.Id)).Select(a => a.Id).ToList());
+                if (removedFromDisk.Count > 0)
+                {
+                    removedAny = true;
+                    BeginRowsBatch();
+                    _silentEdits++;
+                    _removingAccount = true;
+                    try
+                    {
+                        foreach (var gone in removedFromDisk)
+                        {
+                            if (gone.ShopeeShopId is { } gsid && gsid > 0) candidateSids.Add(gsid);
+                            var f = Accounts.FirstOrDefault(x => string.Equals(x.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
+                            if (LinkedShopId(f) is { } fsid && fsid > 0) candidateSids.Add(fsid);
+
+                            _loaded.Accounts.RemoveAll(a => string.Equals(a.Id, gone.Id, StringComparison.OrdinalIgnoreCase));
+                            if (!_loaded.RetiredIds.Contains(gone.Id, StringComparer.OrdinalIgnoreCase)) _loaded.RetiredIds.Add(gone.Id);
+                            if (f is not null)
+                            {
+                                var i = Accounts.IndexOf(f);
+                                f.Edited -= OnEdited;
+                                f.PropertyChanged -= OnAccountPropertyChanged;
+                                Accounts.Remove(f);
+                                if (ReferenceEquals(Selected, f)) Selected = Accounts.Count == 0 ? null : Accounts[Math.Min(i, Accounts.Count - 1)];
+                            }
+                            var display = !string.IsNullOrWhiteSpace(gone.Label) ? gone.Label : gone.Id;
+                            Log($"Tài khoản \"{accountName}\": tự xoá shop \"{display}\" — không còn trong list shop.");
+                        }
+                    }
+                    finally
+                    {
+                        _removingAccount = false;
+                        _silentEdits--;
+                        EndRowsBatch();
+                    }
+                }
+            }
+
+            if (removedAny || transferLinks.Count > 0)
+            {
+                RefreshPmAccountFilterOptions();
+                RebuildExportAccounts();
+                RefreshBulkSelectionSummary();
+                ReloadSelectedPmAccountShops();
+                YeuCauLamMoiUploadNhieuShop();
+                YeuCauLamMoiGanVideo();
+                Revalidate();
+            }
+
+            var currentSidSet = currentShops.Select(s => TryParseShopId(s.ResolvedShopId)).OfType<long>().ToHashSet();
+            var sidsToDelete = candidateSids
+                .Where(sid => sid > 0 && !currentSidSet.Contains(sid) && !IsShopIdStillInUse(sid))
+                .ToList();
+            if (sidsToDelete.Count > 0)
+            {
+                _uiState.AddPendingDeleteSellerShopIds(sidsToDelete);
+                _ = FlushPendingHubShopDeletesAsync();
+            }
+        }
+        catch (Exception ex) { Log($"Không tự dọn được shop mất khỏi tài khoản Product Man: {ex.Message}"); }
+    });
+
+    private Task<T> RunOnUiAsync<T>(Func<T> func)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ui(() =>
+        {
+            try { tcs.TrySetResult(func()); }
+            catch (Exception ex) { tcs.TrySetException(ex); }
+        });
+        return tcs.Task;
+    }
+
+    /// <summary>Xả hàng đợi <c>pendingDeleteSellerShopIds</c>: xoá kho SP trên Hub cho các shop không còn được dùng.
+    /// Dùng <see cref="SemaphoreSlim"/> để caller chờ lượt flush trước hoàn tất và lặp drain nếu có ID mới vào giữa chừng;
+    /// chờ kết quả qua <see cref="RunOnUiAsync{T}"/> (tương thích <c>Dispatcher.BeginInvoke</c> bất đồng bộ) để không bao giờ
+    /// đọc trạng thái cũ trước khi lambda UI chạy.</summary>
+    internal async Task<HashSet<long>> FlushPendingHubShopDeletesAsync()
+    {
+        var deleted = new HashSet<long>();
+        await _flushHubDeletesGate.WaitAsync();
+        try
+        {
+            var attemptedFailed = new HashSet<long>();
+            while (true)
+            {
+                var pending = _uiState.LoadPendingDeleteSellerShopIds();
+                if (pending.Count == 0) break;
+
+                var inUse = await RunOnUiAsync(() => pending.Where(IsShopIdStillInUse).ToHashSet());
+                if (inUse.Count > 0)
+                {
+                    _uiState.RemovePendingDeleteSellerShopIds(inUse);
+                }
+
+                var targets = pending.Where(sid => !inUse.Contains(sid) && !attemptedFailed.Contains(sid)).ToList();
+                if (targets.Count == 0) break;
+
+                foreach (var sid in targets)
+                {
+                    try
+                    {
+                        var ok = await _shopee.DeleteSellerShopAsync(sid);
+                        if (ok)
+                        {
+                            var returnedWhileInFlight = await RunOnUiAsync(() => IsShopIdStillInUse(sid));
+                            _uiState.RemovePendingDeleteSellerShopIds([sid]);
+                            if (returnedWhileInFlight)
+                            {
+                                _ui(() => Log($"Shop_id {sid} vừa quay lại trong lúc xoá trên Hub — giữ lại trong danh sách."));
+                            }
+                            else
+                            {
+                                deleted.Add(sid);
+                                _ui(() => Log($"Đã xoá kho SP của shop_id {sid} trên Hub."));
+                            }
+                        }
+                        else
+                        {
+                            attemptedFailed.Add(sid);
+                            _ui(() => Log($"Chưa xoá được kho SP của shop_id {sid} trên Hub (Hub cũ chưa hỗ trợ hoặc từ chối) — sẽ thử lại sau."));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        attemptedFailed.Add(sid);
+                        _ui(() => Log($"Chưa xoá được kho SP của shop_id {sid} trên Hub ({ex.Message}) — sẽ thử lại sau."));
+                    }
+                }
+            }
+
+            if (deleted.Count > 0)
+            {
+                var candidates = deleted;
+                deleted = await RunOnUiAsync(() =>
+                {
+                    var finalDeleted = candidates.Where(sid => !IsShopIdStillInUse(sid)).ToHashSet();
+                    if (finalDeleted.Count > 0)
+                    {
+                        BeginRowsBatch();
+                        try
+                        {
+                            for (var i = HubShops.Count - 1; i >= 0; i--)
+                            {
+                                if (finalDeleted.Contains(HubShops[i].ShopId)) HubShops.RemoveAt(i);
+                            }
+                        }
+                        finally { EndRowsBatch(); }
+                    }
+                    return finalDeleted;
+                });
+            }
+        }
+        finally { _flushHubDeletesGate.Release(); }
+        return deleted;
     }
 
     private static SellerAccount? FindSellerAccountMatch(

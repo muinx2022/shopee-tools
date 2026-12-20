@@ -20,6 +20,12 @@ namespace XuLyDonShopee.Core.Data;
 /// <c>LoginName</c> fallback <c>ShopName</c>) nên JOIN theo ngày ăn khớp kể cả khi shop thiếu tên đăng nhập.
 /// </para>
 /// </summary>
+/// <summary>Thông tin một shop vừa bị xoá khỏi <c>account_shops</c> khi đồng bộ danh sách đầy đủ.</summary>
+public sealed record ShopDaXoaChiTiet(string ShopLogin, long? ShopeeShopId);
+
+/// <summary>Một mục đang chờ báo Hub ẩn khỏi danh bạ <c>shops</c> (<c>shop_prune_queue</c>).</summary>
+public sealed record PendingShopPruneItem(string ShopLogin, string? AccountLogin, string QueuedAt);
+
 public partial class ResultsRepository
 {
     private readonly Database _db;
@@ -60,19 +66,28 @@ public partial class ResultsRepository
     /// </summary>
     public IReadOnlyList<string> DongBoShops(
         long accountId, IEnumerable<ShopListItem> shops, bool ghiShopId = false, bool xoaShopKhongCon = false)
+        => DongBoShopsChiTiet(accountId, shops, ghiShopId, xoaShopKhongCon).Select(x => x.ShopLogin).ToList();
+
+    /// <summary>
+    /// Đồng bộ danh sách shop của một tài khoản và trả chi tiết các shop bị xoá (kèm <c>ShopeeShopId</c> parse được
+    /// từ <c>sp_shop_id</c>, fallback <c>shop_id</c> khi <paramref name="ghiShopId"/> = <c>true</c>).
+    /// <para>Bảo toàn đổi hoa/thường: nếu nhãn cũ chỉ khác hoa/thường so với nhãn mới thì migrate tại chỗ (không mất
+    /// <c>sp_shop_id</c>/<c>shop_id</c>/mốc thống kê và không coi là shop bị xoá).</para>
+    /// <para>Khi <paramref name="xoaShopKhongCon"/> = <c>true</c> và danh sách có ít nhất 1 shop hợp lệ: chỉ xoá khỏi
+    /// <c>account_shops</c> và <c>pickup_address_alerts</c> (KHÔNG đụng <c>orders</c>, <c>return_codes</c>,
+    /// <c>prepare_daily</c>, <c>km_program_daily</c>).</para>
+    /// </summary>
+    public IReadOnlyList<ShopDaXoaChiTiet> DongBoShopsChiTiet(
+        long accountId, IEnumerable<ShopListItem> shops, bool ghiShopId = false, bool xoaShopKhongCon = false)
     {
         if (shops is null)
         {
-            return Array.Empty<string>();
+            return Array.Empty<ShopDaXoaChiTiet>();
         }
 
-        var nowStr = DbSerialization.FormatDate(DateTime.UtcNow);
-        using var conn = _db.OpenConnection();
-        using var tx = conn.BeginTransaction();
-        // Vị trí shop trong danh sách nguồn — chỉ tăng cho shop THỰC SỰ ghi được (shop bị bỏ vì không định danh
-        // được KHÔNG chiếm số thứ tự, kẻo để lại lỗ hổng giữa dãy).
-        var sortOrder = 0;
-        var keptLogins = new HashSet<string>(StringComparer.Ordinal);
+        // Khử trùng danh sách shop hợp lệ theo OrdinalIgnoreCase (giữ bản đầu).
+        var deduped = new List<(string Login, string Name, string? ShopId)>();
+        var keptLogins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var shop in shops)
         {
             if (shop is null)
@@ -84,32 +99,175 @@ public partial class ResultsRepository
             var login = !string.IsNullOrWhiteSpace(shop.LoginName)
                 ? shop.LoginName.Trim()
                 : (shop.ShopName ?? string.Empty).Trim();
-            if (login.Length == 0)
+            if (login.Length == 0 || !keptLogins.Add(login))
             {
-                continue; // không có định danh nào → không thể làm khóa
+                continue;
             }
-            // Tên hiển thị: ShopName ưu tiên, thiếu thì dùng chính login.
-            var name = !string.IsNullOrWhiteSpace(shop.ShopName) ? shop.ShopName.Trim() : login;
 
+            var name = !string.IsNullOrWhiteSpace(shop.ShopName) ? shop.ShopName.Trim() : login;
+            var shopId = ghiShopId && !string.IsNullOrWhiteSpace(shop.ShopId) ? shop.ShopId.Trim() : null;
+            deduped.Add((login, name, shopId));
+        }
+
+        if (deduped.Count == 0)
+        {
+            return Array.Empty<ShopDaXoaChiTiet>();
+        }
+
+        var nowStr = DbSerialization.FormatDate(DateTime.UtcNow);
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        // Đọc trước các dòng đang có của accountId để bảo toàn khi đổi hoa/thường.
+        var existingRows = new List<(string Login, string? ShopId, string? SpShopId, int? ProductCount, int? ProductLimit, int? ReturnCount, int ConSot, string SotLyDo)>();
+        var exactExisting = new HashSet<string>(StringComparer.Ordinal);
+        using (var q = conn.CreateCommand())
+        {
+            q.Transaction = tx;
+            q.CommandText = @"SELECT shop_login, shop_id, sp_shop_id, product_count, product_limit,
+    return_count_last_tra_hang, tra_hang_con_sot, tra_hang_sot_ly_do
+FROM account_shops WHERE account_id = $a;";
+            q.Parameters.AddWithValue("$a", accountId);
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                if (r.IsDBNull(0)) continue;
+                var loginCu = r.GetString(0);
+                existingRows.Add((
+                    loginCu,
+                    r.IsDBNull(1) ? null : r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetInt32(3),
+                    r.IsDBNull(4) ? null : r.GetInt32(4),
+                    r.IsDBNull(5) ? null : r.GetInt32(5),
+                    r.IsDBNull(6) ? 0 : r.GetInt32(6),
+                    r.IsDBNull(7) ? string.Empty : r.GetString(7)));
+                exactExisting.Add(loginCu);
+            }
+        }
+
+        // Bảo toàn đổi hoa/thường trước khi upsert để không đẻ 2 dòng và không làm mất sp_shop_id / shop_id / mốc cũ / tiến độ đọc dần.
+        var auxIgnoreTables = new[] { "pickup_address_alerts", "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van" };
+        foreach (var item in deduped)
+        {
+            var caseVariants = existingRows
+                .Where(e => string.Equals(e.Login, item.Login, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(e.Login, item.Login, StringComparison.Ordinal))
+                .ToList();
+            foreach (var oldRow in caseVariants)
+            {
+                if (!exactExisting.Contains(item.Login))
+                {
+                    using (var updAccShop = conn.CreateCommand())
+                    {
+                        updAccShop.Transaction = tx;
+                        updAccShop.CommandText = "UPDATE OR IGNORE account_shops SET shop_login = $moi WHERE account_id = $a AND shop_login = $cu;";
+                        updAccShop.Parameters.AddWithValue("$a", accountId);
+                        updAccShop.Parameters.AddWithValue("$cu", oldRow.Login);
+                        updAccShop.Parameters.AddWithValue("$moi", item.Login);
+                        updAccShop.ExecuteNonQuery();
+                    }
+                    exactExisting.Remove(oldRow.Login);
+                    exactExisting.Add(item.Login);
+                }
+                else
+                {
+                    // Dữ liệu cũ bất thường đã có sẵn cả 2 dòng khác hoa/thường: gộp đủ metadata sang dòng đích rồi xoá dòng cũ thừa.
+                    using (var merge = conn.CreateCommand())
+                    {
+                        merge.Transaction = tx;
+                        merge.CommandText = @"UPDATE account_shops
+    SET shop_id = COALESCE(NULLIF(TRIM(shop_id), ''), $oldShopId),
+        sp_shop_id = COALESCE(NULLIF(TRIM(sp_shop_id), ''), $oldSpShopId),
+        product_count = COALESCE(product_count, $oldProductCount),
+        product_limit = COALESCE(product_limit, $oldProductLimit),
+        return_count_last_tra_hang = COALESCE(return_count_last_tra_hang, $oldReturnCount),
+        tra_hang_con_sot = CASE WHEN tra_hang_con_sot = 0 THEN $oldConSot ELSE tra_hang_con_sot END,
+        tra_hang_sot_ly_do = CASE WHEN COALESCE(TRIM(tra_hang_sot_ly_do), '') = '' THEN $oldSotLyDo ELSE tra_hang_sot_ly_do END
+    WHERE account_id = $a AND shop_login = $moi;";
+                        merge.Parameters.AddWithValue("$a", accountId);
+                        merge.Parameters.AddWithValue("$moi", item.Login);
+                        merge.Parameters.AddWithValue("$oldShopId", string.IsNullOrWhiteSpace(oldRow.ShopId) ? DBNull.Value : oldRow.ShopId.Trim());
+                        merge.Parameters.AddWithValue("$oldSpShopId", string.IsNullOrWhiteSpace(oldRow.SpShopId) ? DBNull.Value : oldRow.SpShopId.Trim());
+                        merge.Parameters.AddWithValue("$oldProductCount", (object?)oldRow.ProductCount ?? DBNull.Value);
+                        merge.Parameters.AddWithValue("$oldProductLimit", (object?)oldRow.ProductLimit ?? DBNull.Value);
+                        merge.Parameters.AddWithValue("$oldReturnCount", (object?)oldRow.ReturnCount ?? DBNull.Value);
+                        merge.Parameters.AddWithValue("$oldConSot", oldRow.ConSot);
+                        merge.Parameters.AddWithValue("$oldSotLyDo", oldRow.SotLyDo);
+                        merge.ExecuteNonQuery();
+                    }
+                    using (var delDup = conn.CreateCommand())
+                    {
+                        delDup.Transaction = tx;
+                        delDup.CommandText = "DELETE FROM account_shops WHERE account_id = $a AND shop_login = $cu;";
+                        delDup.Parameters.AddWithValue("$a", accountId);
+                        delDup.Parameters.AddWithValue("$cu", oldRow.Login);
+                        delDup.ExecuteNonQuery();
+                    }
+                    exactExisting.Remove(oldRow.Login);
+                }
+
+                // Cộng dồn prepare_daily & km_program_daily rồi dọn dòng cũ để không tách đôi hoặc mất số khi đã có dòng $moi.
+                using (var mergePrep = conn.CreateCommand())
+                {
+                    mergePrep.Transaction = tx;
+                    mergePrep.CommandText = @"INSERT INTO prepare_daily (account_id, shop_login, day, count)
+    SELECT account_id, $moi, day, count FROM prepare_daily WHERE account_id = $a AND shop_login = $cu
+    ON CONFLICT(account_id, shop_login, day) DO UPDATE SET count = prepare_daily.count + excluded.count;
+DELETE FROM prepare_daily WHERE account_id = $a AND shop_login = $cu;";
+                    mergePrep.Parameters.AddWithValue("$a", accountId);
+                    mergePrep.Parameters.AddWithValue("$cu", oldRow.Login);
+                    mergePrep.Parameters.AddWithValue("$moi", item.Login);
+                    mergePrep.ExecuteNonQuery();
+                }
+                using (var mergeKm = conn.CreateCommand())
+                {
+                    mergeKm.Transaction = tx;
+                    mergeKm.CommandText = @"INSERT INTO km_program_daily (account_id, shop_login, day, loai, so_san_pham)
+    SELECT account_id, $moi, day, loai, so_san_pham FROM km_program_daily WHERE account_id = $a AND shop_login = $cu
+    ON CONFLICT(account_id, shop_login, day, loai) DO UPDATE SET so_san_pham = km_program_daily.so_san_pham + excluded.so_san_pham;
+DELETE FROM km_program_daily WHERE account_id = $a AND shop_login = $cu;";
+                    mergeKm.Parameters.AddWithValue("$a", accountId);
+                    mergeKm.Parameters.AddWithValue("$cu", oldRow.Login);
+                    mergeKm.Parameters.AddWithValue("$moi", item.Login);
+                    mergeKm.ExecuteNonQuery();
+                }
+
+                foreach (var bang in auxIgnoreTables)
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = $"UPDATE OR IGNORE {bang} SET shop_login = $moi WHERE account_id = $a AND shop_login = $cu;"
+                        + $" DELETE FROM {bang} WHERE account_id = $a AND shop_login = $cu;";
+                    upd.Parameters.AddWithValue("$a", accountId);
+                    upd.Parameters.AddWithValue("$cu", oldRow.Login);
+                    upd.Parameters.AddWithValue("$moi", item.Login);
+                    upd.ExecuteNonQuery();
+                }
+            }
+        }
+
+        // Vị trí shop trong danh sách nguồn — chỉ tăng cho shop hợp lệ đã khử trùng.
+        var sortOrder = 0;
+        foreach (var (login, name, shopId) in deduped)
+        {
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = @"INSERT INTO account_shops (account_id, shop_login, shop_name, sort_order, shop_id, updated_at)
     VALUES ($a, $login, $name, $sort, $shopId, $now)
     ON CONFLICT(account_id, shop_login) DO UPDATE SET shop_name = $name, sort_order = $sort,
         shop_id = COALESCE(shop_id, $shopId), updated_at = $now;";
-            cmd.Parameters.AddWithValue("$shopId",
-                ghiShopId && !string.IsNullOrWhiteSpace(shop.ShopId) ? shop.ShopId.Trim() : DBNull.Value);
+            cmd.Parameters.AddWithValue("$shopId", (object?)shopId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$a", accountId);
             cmd.Parameters.AddWithValue("$login", login);
             cmd.Parameters.AddWithValue("$name", name);
             cmd.Parameters.AddWithValue("$sort", sortOrder);
             cmd.Parameters.AddWithValue("$now", nowStr);
             cmd.ExecuteNonQuery();
-            keptLogins.Add(login);
             sortOrder++;
         }
 
-        var daXoa = new List<string>();
+        var daXoa = new List<ShopDaXoaChiTiet>();
         // Chỉ xoá shop cũ khi bên gọi XÁC NHẬN danh sách đã đọc ĐẦY ĐỦ và có ít nhất 1 shop hợp lệ
         // (tránh lỗi render rỗng hoặc lật trang trượt làm xoá oan toàn bộ shop đang lưu).
         if (xoaShopKhongCon && keptLogins.Count > 0)
@@ -117,7 +275,7 @@ public partial class ResultsRepository
             using (var q = conn.CreateCommand())
             {
                 q.Transaction = tx;
-                q.CommandText = "SELECT shop_login FROM account_shops WHERE account_id = $a;";
+                q.CommandText = "SELECT shop_login, shop_id, sp_shop_id FROM account_shops WHERE account_id = $a;";
                 q.Parameters.AddWithValue("$a", accountId);
                 using var r = q.ExecuteReader();
                 while (r.Read())
@@ -126,25 +284,45 @@ public partial class ResultsRepository
                     var existing = r.GetString(0);
                     if (!keptLogins.Contains(existing))
                     {
-                        daXoa.Add(existing);
+                        var rawShopId = r.IsDBNull(1) ? null : r.GetString(1);
+                        var rawSpShopId = r.IsDBNull(2) ? null : r.GetString(2);
+                        var parsed = ParsePositiveLong(rawSpShopId) ?? (ghiShopId ? ParsePositiveLong(rawShopId) : null);
+                        daXoa.Add(new ShopDaXoaChiTiet(existing, parsed));
                     }
                 }
             }
 
-            foreach (var loginCu in daXoa)
+            foreach (var item in daXoa)
             {
-                using var del = conn.CreateCommand();
-                del.Transaction = tx;
-                del.CommandText = "DELETE FROM account_shops WHERE account_id = $a AND shop_login = $login;";
-                del.Parameters.AddWithValue("$a", accountId);
-                del.Parameters.AddWithValue("$login", loginCu);
-                del.ExecuteNonQuery();
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM account_shops WHERE account_id = $a AND shop_login = $login;";
+                    del.Parameters.AddWithValue("$a", accountId);
+                    del.Parameters.AddWithValue("$login", item.ShopLogin);
+                    del.ExecuteNonQuery();
+                }
+                using (var delAlert = conn.CreateCommand())
+                {
+                    delAlert.Transaction = tx;
+                    delAlert.CommandText = "DELETE FROM pickup_address_alerts WHERE account_id = $a AND shop_login = $login;";
+                    delAlert.Parameters.AddWithValue("$a", accountId);
+                    delAlert.Parameters.AddWithValue("$login", item.ShopLogin);
+                    delAlert.ExecuteNonQuery();
+                }
             }
         }
 
         tx.Commit();
         return daXoa;
     }
+
+    private static long? ParsePositiveLong(string? raw)
+        => !string.IsNullOrWhiteSpace(raw)
+           && long.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var v)
+           && v > 0
+            ? v
+            : null;
 
     /// <summary>
     /// MỌI shop đã lưu của một tài khoản (<c>shop_login</c> + <c>shop_name</c>), sắp theo ĐÚNG thứ tự trang
@@ -301,11 +479,132 @@ public partial class ResultsRepository
     /// </summary>
     public IReadOnlyList<string> UpsertShopsTheoKieu(
         long accountId, IEnumerable<ShopListItem> shops, Models.KieuDangNhap kieu, bool xoaShopKhongCon = false)
-        => DongBoShops(
+        => UpsertShopsTheoKieuChiTiet(accountId, shops, kieu, xoaShopKhongCon).Select(x => x.ShopLogin).ToList();
+
+    /// <summary>Bản chi tiết của <see cref="UpsertShopsTheoKieu"/> — trả thêm <c>ShopeeShopId</c> của từng shop bị xoá.</summary>
+    public IReadOnlyList<ShopDaXoaChiTiet> UpsertShopsTheoKieuChiTiet(
+        long accountId, IEnumerable<ShopListItem> shops, Models.KieuDangNhap kieu, bool xoaShopKhongCon = false)
+        => DongBoShopsChiTiet(
             accountId,
             shops,
             ghiShopId: kieu == Models.KieuDangNhap.VaoThang,
             xoaShopKhongCon: xoaShopKhongCon && kieu == Models.KieuDangNhap.Subaccount);
+
+    /// <summary>
+    /// Cập nhật hàng đợi bền <c>shop_prune_queue</c>: gỡ mọi shop đang hoạt động (<paramref name="activeLogins"/>),
+    /// và với mỗi shop đã bị gỡ khỏi tài khoản hiện tại (<paramref name="removedLogins"/>) mà KHÔNG còn tài khoản
+    /// khác trên cùng DB giữ thì đưa vào hàng đợi báo Hub ẩn khỏi danh bạ <c>shops</c>.
+    /// </summary>
+    public void CapNhatHangDoiPruneShop(
+        string? accountLogin, IEnumerable<string> activeLogins, IEnumerable<string> removedLogins)
+    {
+        var active = (activeLogins ?? Array.Empty<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var activeSet = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
+        var removed = (removedLogins ?? Array.Empty<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Where(s => !activeSet.Contains(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (active.Count == 0 && removed.Count == 0)
+        {
+            return;
+        }
+
+        var nowStr = DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        var accClean = string.IsNullOrWhiteSpace(accountLogin) ? null : accountLogin.Trim();
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+
+        foreach (var login in active)
+        {
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM shop_prune_queue WHERE shop_login = $l COLLATE NOCASE;";
+            del.Parameters.AddWithValue("$l", login);
+            del.ExecuteNonQuery();
+        }
+
+        foreach (var login in removed)
+        {
+            using (var chk = conn.CreateCommand())
+            {
+                chk.Transaction = tx;
+                chk.CommandText = "SELECT 1 FROM account_shops WHERE shop_login = $l COLLATE NOCASE LIMIT 1;";
+                chk.Parameters.AddWithValue("$l", login);
+                if (chk.ExecuteScalar() is not null)
+                {
+                    continue; // tài khoản khác trên cùng máy vẫn còn giữ shop này
+                }
+            }
+
+            using var up = conn.CreateCommand();
+            up.Transaction = tx;
+            up.CommandText = @"INSERT INTO shop_prune_queue (shop_login, account_login, queued_at)
+    VALUES ($l, $acc, $now)
+    ON CONFLICT(shop_login) DO UPDATE SET account_login = excluded.account_login, queued_at = excluded.queued_at;";
+            up.Parameters.AddWithValue("$l", login);
+            up.Parameters.AddWithValue("$acc", (object?)accClean ?? DBNull.Value);
+            up.Parameters.AddWithValue("$now", nowStr);
+            up.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
+    /// <summary>Đọc mọi mục đang chờ báo Hub trong <c>shop_prune_queue</c>.</summary>
+    public IReadOnlyList<PendingShopPruneItem> GetPendingPruneShops()
+    {
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT shop_login, account_login, queued_at FROM shop_prune_queue ORDER BY queued_at, shop_login;";
+        var list = new List<PendingShopPruneItem>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (r.IsDBNull(0) || r.IsDBNull(2)) continue;
+            list.Add(new PendingShopPruneItem(
+                r.GetString(0),
+                r.IsDBNull(1) ? null : r.GetString(1),
+                r.GetString(2)));
+        }
+        return list;
+    }
+
+    /// <summary>Xoá khỏi <c>shop_prune_queue</c> những mục khớp CẢ <c>shop_login</c> (không phân biệt hoa/thường) lẫn <c>queued_at</c> (tránh xoá nhầm mục mới vào sau).</summary>
+    public void ClearPendingPruneShops(IEnumerable<(string ShopLogin, string QueuedAt)> items)
+    {
+        if (items is null) return;
+        using var conn = _db.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        foreach (var (shopLogin, queuedAt) in items)
+        {
+            if (string.IsNullOrWhiteSpace(shopLogin) || string.IsNullOrWhiteSpace(queuedAt)) continue;
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM shop_prune_queue WHERE shop_login = $l COLLATE NOCASE AND queued_at = $q;";
+            del.Parameters.AddWithValue("$l", shopLogin.Trim());
+            del.Parameters.AddWithValue("$q", queuedAt);
+            del.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    /// <summary>Kiểm tra còn tài khoản nào trên máy giữ <paramref name="shopLogin"/> (không phân biệt hoa/thường) trong <c>account_shops</c> không.</summary>
+    public bool ShopConTonTaiTrenMay(string shopLogin)
+    {
+        if (string.IsNullOrWhiteSpace(shopLogin)) return false;
+        using var conn = _db.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM account_shops WHERE shop_login = $l COLLATE NOCASE LIMIT 1;";
+        cmd.Parameters.AddWithValue("$l", shopLogin.Trim());
+        return cmd.ExecuteScalar() is not null;
+    }
 
     /// <summary>
     /// <c>shop_id</c> thật của Shopee đã lưu cho shop này (<c>account_shops.shop_id</c>) — CHỈ có với tài khoản "vào

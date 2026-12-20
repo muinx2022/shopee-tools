@@ -89,6 +89,36 @@ public static class SellerShopEndpoints
                 }).ToList()));
         });
 
+        // Check Đơn báo các shop đã mất khỏi tài khoản → soft-remove khỏi danh bạ shops (KHÔNG xoá orders hay slips).
+        api.MapPost("orders-shops/prune", (SellerShopPruneRequest? r, HubDatabase db) =>
+        {
+            if (r?.Shops is null) return Results.BadRequest(new { error = "shops-required" });
+            if (r.Shops.Count > 200) return Results.BadRequest(new { error = "too-many-shops", max = 200 });
+
+            var logins = r.Shops
+                .Where(x => x is not null && !string.IsNullOrWhiteSpace(x.ShopLogin))
+                .Select(x => x.ShopLogin.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var deleted = 0;
+            foreach (var login in logins)
+            {
+                var (_, newlyRemoved, _) = db.RemoveShopFromDirectoryByUsername(login, r.AccountLogin);
+                if (newlyRemoved) deleted++;
+            }
+            return Results.Json(new SellerShopPruneResponse(deleted));
+        });
+
+        // Xoá cứng kho SP của một shop bán trên Postgres (Product Man gọi khi shop biến mất khỏi list shop).
+        api.MapDelete("{shopId}", (string shopId, IServiceProvider sp, CancellationToken ct) =>
+            ProductApiEndpoints.WithPgHarvest(sp, async pdb =>
+            {
+                if (ShopId(shopId) is not { } id) return Results.BadRequest(new { error = "shop-id" });
+                var deleted = await pdb.DeleteSellerShopByIdAsync(id, ct);
+                return Results.Json(new SellerShopDeleteShopResponse(id, deleted));
+            }));
+
         // Ghép / bỏ ghép shop bán ↔ shop check đơn. ordersShopId phải có trong shops (Hub tự kiểm: hai CSDL khác nhau, không có khoá ngoại).
         api.MapPut("{shopId}/orders-shop", (string shopId, SellerShopOrdersShopRequest? r, HubDatabase db, IServiceProvider sp, CancellationToken ct) =>
             ProductApiEndpoints.WithPgHarvest(sp, async pdb =>

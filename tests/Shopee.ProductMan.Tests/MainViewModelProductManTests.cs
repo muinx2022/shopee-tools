@@ -116,6 +116,9 @@ public sealed class MainViewModelProductManTests : IDisposable
             return Task.FromResult((Current = Current! with { Status = "cancelled", FinishedAt = Now })!);
         }
 
+        public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
+            Task.FromResult(true);
+
         public void OpenUrl(string url) { }
     }
 

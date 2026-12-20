@@ -294,6 +294,9 @@ public sealed class MainViewModelExportTests : IDisposable
         public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
+            Task.FromResult(true);
+
         public void OpenUrl(string url) => Opened.Add(url);
     }
 

@@ -33,6 +33,7 @@ public sealed class MainViewModelPmAccountsTests : IDisposable
 
         public event Action? AccountsChanged;
         public event Action<long, IReadOnlyList<PmAccountShopRecord>>? AccountShopsUpdated;
+        public event Action<long, IReadOnlyList<PmAccountShopRecord>, IReadOnlyList<PmRemovedShopInfo>>? AccountShopListSynced;
 
         public IReadOnlyList<PmAccountRecord> ListAccounts() => _accounts.ToList();
         public PmAccountRecord? GetAccount(long id) => _accounts.FirstOrDefault(a => a.Id == id);
@@ -91,6 +92,33 @@ public sealed class MainViewModelPmAccountsTests : IDisposable
                 _shops.Add(s);
             }
             AccountShopsUpdated?.Invoke(accountId, ListShops(accountId));
+        }
+
+        public void SeedShopSilently(PmAccountShopRecord shop)
+        {
+            _shops.RemoveAll(x => x.AccountId == shop.AccountId && string.Equals(x.ShopLogin, shop.ShopLogin, StringComparison.OrdinalIgnoreCase));
+            _shops.Add(shop);
+        }
+
+        public void PushFullShopListFromBrowser(long accountId, params PmAccountShopRecord[] list)
+        {
+            var existing = _shops.Where(x => x.AccountId == accountId).ToList();
+            var keptSet = list.Select(x => x.ShopLogin).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removed = existing
+                .Where(x => !keptSet.Contains(x.ShopLogin))
+                .Select(x => new PmRemovedShopInfo(
+                    accountId,
+                    x.ShopLogin,
+                    long.TryParse(x.ResolvedShopId, out var sid) && sid > 0 ? sid : null))
+                .ToList();
+            _shops.RemoveAll(x => x.AccountId == accountId);
+            _shops.AddRange(list);
+            var current = ListShops(accountId);
+            AccountShopsUpdated?.Invoke(accountId, current);
+            if (removed.Count > 0)
+            {
+                AccountShopListSynced?.Invoke(accountId, current, removed);
+            }
         }
 
         public IReadOnlyList<PmCheckDonAccountSummary> PreviewImportFromCheckDon() => PreviewItems;
@@ -354,6 +382,266 @@ public sealed class MainViewModelPmAccountsTests : IDisposable
         Assert.Null(shopForm.PmAccountId);
         Assert.Equal("", shopForm.PmAccountName);
         Assert.Equal(3, vm.PmAccountAssignChoices.Count);
+    }
+
+    [Fact]
+    public async Task MoListShopMatShop_TuXoaNhom1VaNhom2_GoiDeleteHub_RetryKhiLoi_HuyKhiQuayLai_VaGiuKhiChuyenTaiKhoan()
+    {
+        var store = new SellerAccountStore(Path.Combine(_dir, "prune-pm.json"), Path.Combine(_dir, "p-prune"));
+        var uiState = new UploadUiState(Path.Combine(_dir, "ui-state.json"));
+        var pm = new FakePmAccountService();
+        var acc1 = pm.SaveAccount(new PmAccountRecord(0, "acc1@shop", "pw", "", "", PmLoginType.Subaccount)).Account!;
+        var acc2 = pm.SaveAccount(new PmAccountRecord(0, "acc2@shop", "pw", "", "", PmLoginType.Subaccount)).Account!;
+
+        // acc1 ban đầu có 4 shop: keep (1001), gone1 (1002 - Nhóm 1), gone2 (1003 - Nhóm 2 chưa vào seller-accounts.json), moved (1004).
+        pm.PushShopsFromBrowser(acc1.Id,
+            new PmAccountShopRecord(acc1.Id, "keep.store", "Keep", 0, null, "1001", null, null, null),
+            new PmAccountShopRecord(acc1.Id, "gone1.store", "Gone1", 1, null, "1002", null, null, null),
+            new PmAccountShopRecord(acc1.Id, "moved.store", "Moved", 2, null, "1004", null, null, null));
+
+        // Seed seller-accounts.json với keep, gone1, moved (gone2 cố tình không có trong seller-accounts.json để test Nhóm 2).
+        Assert.True(store.Save(new SellerAccountsData
+        {
+            Accounts =
+            [
+                new SellerAccount { Id = "seller-1", Label = "keep.store", PmAccountId = acc1.Id, PmShopLogin = "keep.store", ShopeeShopId = 1001 },
+                new SellerAccount { Id = "seller-2", Label = "gone1.store", PmAccountId = acc1.Id, PmShopLogin = "gone1.store", ShopeeShopId = 1002 },
+                new SellerAccount { Id = "seller-3", Label = "moved.store", PmAccountId = acc1.Id, PmShopLogin = "moved.store", ShopeeShopId = 1004 },
+            ],
+        }, browserChecks: false).Saved);
+
+        var hub = new FakeHub();
+        hub.Shops.AddRange([
+            new SellerShopInfo(1001, "Keep", null, null, null, new(), 0),
+            new SellerShopInfo(1002, "Gone1", null, null, null, new(), 0),
+            new SellerShopInfo(1003, "Gone2", null, null, null, new(), 0),
+            new SellerShopInfo(1004, "Moved", null, null, null, new(), 0),
+        ]);
+        // Lần đầu Hub lỗi/từ chối xoá 1002 và 1003 → phải giữ trong pendingDeleteSellerShopIds.
+        hub.OnDeleteSellerShop = _ => Task.FromResult(false);
+
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false,
+            shopeeShops: hub, uiState: uiState, delay: (_, _) => Task.CompletedTask, pmAccounts: pm);
+        await vm.RefreshShopeeShopsAsync();
+
+        // moved.store xuất hiện ở acc2 trước khi acc1 đọc full list shop.
+        pm.PushShopsFromBrowser(acc2.Id,
+            new PmAccountShopRecord(acc2.Id, "moved.store", "Moved", 0, null, "1004", null, null, null));
+        // Thêm gone2.store âm thầm vào pm-accounts.db (chưa từng vào seller-accounts.json = Nhóm 2)
+        // rồi đọc full list shop của acc1 chỉ còn keep.store: gone1 (1002) & gone2 (1003) mất; moved (1004) đã ở acc2.
+        pm.SeedShopSilently(new PmAccountShopRecord(acc1.Id, "gone2.store", "Gone2", 3, null, "1003", null, null, null));
+        Assert.DoesNotContain(vm.Accounts, a => a.PmShopLogin == "gone2.store");
+        pm.PushFullShopListFromBrowser(acc1.Id,
+            new PmAccountShopRecord(acc1.Id, "keep.store", "Keep", 0, null, "1001", null, null, null));
+
+        // Đợi FlushPendingHubShopDeletesAsync nền chạy xong.
+        await vm.FlushPendingHubShopDeletesAsync();
+
+        // gone1 bị xoá khỏi Accounts & seller-accounts.json; moved chuyển sang acc2, KHÔNG xoá!
+        Assert.Equal(["seller-1", "seller-3"], vm.Accounts.Select(a => a.Id).OrderBy(x => x).ToArray());
+        Assert.Equal(["seller-1", "seller-3"], store.Load().Accounts.Select(a => a.Id).OrderBy(x => x).ToArray());
+        Assert.Equal(acc2.Id, vm.Accounts.Single(a => a.Id == "seller-3").PmAccountId);
+        Assert.DoesNotContain(1004L, hub.DeletedSellerShopCalls);
+        Assert.DoesNotContain(1004L, uiState.LoadPendingDeleteSellerShopIds());
+        Assert.Contains("tự xoá shop \"gone1.store\"", vm.LogText);
+
+        // 1002 và 1003 đã được ghi bền vào pendingDeleteSellerShopIds trong ui-state.json.
+        Assert.Equal([1002L, 1003L], uiState.LoadPendingDeleteSellerShopIds().OrderBy(x => x).ToArray());
+
+        // Shop gone2 (1003) quay lại → phải huỷ pending delete của 1003 và tự thêm lại SellerAccount.
+        pm.PushShopsFromBrowser(acc1.Id,
+            new PmAccountShopRecord(acc1.Id, "gone2.store", "Gone2", 1, null, "1003", null, null, null));
+        Assert.Equal([1002L], uiState.LoadPendingDeleteSellerShopIds().OrderBy(x => x).ToArray());
+        Assert.Contains(vm.Accounts, a => a.PmShopLogin == "gone2.store");
+
+        // Hub hồi phục → RefreshShopeeShopsAsync tự retry xoá 1002 và gỡ khỏi HubShops + queue.
+        hub.OnDeleteSellerShop = sid =>
+        {
+            hub.Shops.RemoveAll(s => s.ShopId == sid);
+            return Task.FromResult(true);
+        };
+        await vm.RefreshShopeeShopsAsync();
+
+        Assert.Empty(uiState.LoadPendingDeleteSellerShopIds());
+        Assert.DoesNotContain(vm.HubShops, h => h.ShopId == 1002);
+        Assert.Contains(vm.HubShops, h => h.ShopId == 1001);
+        Assert.Contains(vm.HubShops, h => h.ShopId == 1003);
+        Assert.Contains(vm.HubShops, h => h.ShopId == 1004);
+    }
+
+    [Fact]
+    public async Task ShopQuayLaiTrongLucDeleteHubDangBay_KhongGoKhoiHubShops()
+    {
+        var store = new SellerAccountStore(Path.Combine(_dir, "inflight.json"), Path.Combine(_dir, "p-inflight"));
+        var uiState = new UploadUiState(null);
+        var pm = new FakePmAccountService();
+        var acc = pm.SaveAccount(new PmAccountRecord(0, "acc@shop", "pw", "", "", PmLoginType.Subaccount)).Account!;
+        pm.PushShopsFromBrowser(acc.Id,
+            new PmAccountShopRecord(acc.Id, "keep.store", "Keep", 0, null, "2001", null, null, null));
+
+        var hub = new FakeHub();
+        hub.Shops.AddRange([
+            new SellerShopInfo(2001, "Keep", null, null, null, new(), 0),
+            new SellerShopInfo(2002, "Back", null, null, null, new(), 0),
+        ]);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.OnDeleteSellerShop = sid => sid == 2002 ? tcs.Task : Task.FromResult(true);
+
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false,
+            shopeeShops: hub, uiState: uiState, delay: (_, _) => Task.CompletedTask, pmAccounts: pm);
+        await vm.RefreshShopeeShopsAsync();
+        Assert.Contains(vm.HubShops, h => h.ShopId == 2002);
+
+        uiState.AddPendingDeleteSellerShopIds([2002]);
+        var flushing = vm.FlushPendingHubShopDeletesAsync();
+
+        // Shop 2002 quay lại trong lúc request DELETE còn đang bay.
+        pm.PushShopsFromBrowser(acc.Id,
+            new PmAccountShopRecord(acc.Id, "back.store", "Back", 1, null, "2002", null, null, null));
+        tcs.SetResult(true);
+        var deleted = await flushing;
+
+        Assert.DoesNotContain(2002L, deleted);
+        Assert.Empty(uiState.LoadPendingDeleteSellerShopIds());
+        Assert.Contains(vm.HubShops, h => h.ShopId == 2002);
+    }
+
+    [Fact]
+    public void UploadUiState_LuuVaDocLaiDu7TruongKhongRoi()
+    {
+        var path = Path.Combine(_dir, "ui-state-7.json");
+        var s1 = new UploadUiState(path);
+        s1.SaveScreen(nameof(AppScreen.ShopeeSync));
+        s1.SavePageSize(200);
+        s1.AddDeletedOrdersShopId(11);
+        s1.AddAutoLinkedSellerShopIds([22, 33]);
+        s1.AddPendingDeleteSellerShopIds([44, 55]);
+        s1.SetExportedExcelShopId("seller-1", true);
+        s1.SaveAutoUploadCategory("Thời trang");
+
+        var s2 = new UploadUiState(path);
+        Assert.Equal(nameof(AppScreen.ShopeeSync), s2.LoadScreen());
+        Assert.Equal(200, s2.LoadPageSize());
+        Assert.Equal([11L], s2.LoadDeletedOrdersShopIds());
+        Assert.Equal([22L, 33L], s2.LoadAutoLinkedSellerShopIds().OrderBy(x => x).ToArray());
+        Assert.Equal([44L, 55L], s2.LoadPendingDeleteSellerShopIds().OrderBy(x => x).ToArray());
+        Assert.Equal(["seller-1"], s2.LoadExportedExcelShopIds());
+        Assert.Equal("Thời trang", s2.LoadAutoUploadCategory());
+
+        s2.RemovePendingDeleteSellerShopIds([44]);
+        var s3 = new UploadUiState(path);
+        Assert.Equal([55L], s3.LoadPendingDeleteSellerShopIds());
+        Assert.Equal("Thời trang", s3.LoadAutoUploadCategory());
+    }
+
+    [Fact]
+    public void MoListShopMatShop_FormDangSuaChuaLuu_GiuLaiVaKhongXepDeleteHub()
+    {
+        var store = new SellerAccountStore(Path.Combine(_dir, "dirty-pm.json"), Path.Combine(_dir, "p-dirty"));
+        var uiState = new UploadUiState(null);
+        var pm = new FakePmAccountService();
+        var acc = pm.SaveAccount(new PmAccountRecord(0, "acc@shop", "pw", "", "", PmLoginType.Subaccount)).Account!;
+        pm.PushShopsFromBrowser(acc.Id,
+            new PmAccountShopRecord(acc.Id, "keep.store", "Keep", 0, null, "3001", null, null, null),
+            new PmAccountShopRecord(acc.Id, "dirty.store", "Dirty", 1, null, "3002", null, null, null));
+        Assert.True(store.Save(new SellerAccountsData
+        {
+            Accounts =
+            [
+                new SellerAccount { Id = "seller-1", Label = "keep.store", PmAccountId = acc.Id, PmShopLogin = "keep.store", ShopeeShopId = 3001 },
+                new SellerAccount { Id = "seller-2", Label = "dirty.store", PmAccountId = acc.Id, PmShopLogin = "dirty.store", ShopeeShopId = 3002 },
+            ],
+        }, browserChecks: false).Saved);
+
+        var hub = new FakeHub();
+        var vm = new MainViewModel(store, a => a(), _ => true, showBrowserFeatures: false,
+            shopeeShops: hub, uiState: uiState, delay: (_, _) => Task.CompletedTask, pmAccounts: pm);
+
+        // User đang sửa dở form của dirty.store.
+        var dirtyForm = vm.Accounts.Single(a => a.Id == "seller-2");
+        dirtyForm.WeightGrams = "777";
+        Assert.True(vm.IsDirty);
+
+        pm.PushFullShopListFromBrowser(acc.Id,
+            new PmAccountShopRecord(acc.Id, "keep.store", "Keep", 0, null, "3001", null, null, null));
+
+        Assert.Equal(2, vm.Accounts.Count);
+        Assert.Equal(2, store.Load().Accounts.Count);
+        Assert.Empty(uiState.LoadPendingDeleteSellerShopIds());
+        Assert.Empty(hub.DeletedSellerShopCalls);
+        Assert.Contains("tạm giữ shop \"dirty.store\"", vm.LogText);
+    }
+
+    [Fact]
+    public async Task FlushPendingHubShopDeletes_UiBatDongBoBeginInvoke_DoiKetQuaKhongXoaNhamShopDangDungHoacQuayLai()
+    {
+        var store = new SellerAccountStore(Path.Combine(_dir, "async-ui.json"), Path.Combine(_dir, "p-async-ui"));
+        var uiState = new UploadUiState(null);
+        var pm = new FakePmAccountService();
+        var acc = pm.SaveAccount(new PmAccountRecord(0, "acc@shop", "pw", "", "", PmLoginType.Subaccount)).Account!;
+        pm.PushShopsFromBrowser(acc.Id,
+            new PmAccountShopRecord(acc.Id, "inuse.store", "InUse", 0, null, "4001", null, null, null));
+
+        var hub = new FakeHub();
+        hub.Shops.AddRange([
+            new SellerShopInfo(4001, "InUse", null, null, null, new(), 0),
+            new SellerShopInfo(4002, "Returning", null, null, null, new(), 0),
+            new SellerShopInfo(4003, "Gone", null, null, null, new(), 0),
+        ]);
+        var tcs4002 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        hub.OnDeleteSellerShop = sid =>
+        {
+            if (sid == 4002) return tcs4002.Task;
+            hub.Shops.RemoveAll(s => s.ShopId == sid);
+            return Task.FromResult(true);
+        };
+
+        // Mô phỏng Dispatcher.BeginInvoke bất đồng bộ tuần tự thật (FIFO, trả về ngay, lambda chạy trễ ở luồng pump riêng).
+        var queue = new System.Collections.Concurrent.BlockingCollection<Action>();
+        var pump = Task.Run(() =>
+        {
+            foreach (var work in queue.GetConsumingEnumerable())
+            {
+                Thread.Sleep(5);
+                work();
+            }
+        });
+        var asyncUi = new Action<Action>(a => { try { queue.Add(a); } catch (InvalidOperationException) { } });
+        try
+        {
+            var vm = new MainViewModel(store, asyncUi, _ => true, showBrowserFeatures: false,
+                shopeeShops: hub, uiState: uiState, delay: (_, _) => Task.CompletedTask, pmAccounts: pm);
+            // Chờ InitShopee dựng xong HubShops trên asyncUi.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (vm.HubShops.Count < 3 && DateTime.UtcNow < deadline) await Task.Delay(10);
+            Assert.Equal(3, vm.HubShops.Count);
+
+            // 4001 đang dùng (phải KHÔNG gọi DELETE), 4002 sẽ quay lại giữa lúc DELETE đang bay, 4003 phải bị xoá thật.
+            uiState.AddPendingDeleteSellerShopIds([4001, 4002, 4003]);
+            var flushing = vm.FlushPendingHubShopDeletesAsync();
+
+            // Chờ tới khi DELETE 4002 bắt đầu bay rồi mới đưa 4002 quay lại.
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!hub.DeletedSellerShopCalls.Contains(4002) && DateTime.UtcNow < deadline) await Task.Delay(10);
+            Assert.DoesNotContain(4001L, hub.DeletedSellerShopCalls);
+
+            pm.PushShopsFromBrowser(acc.Id,
+                new PmAccountShopRecord(acc.Id, "returning.store", "Returning", 1, null, "4002", null, null, null));
+            tcs4002.SetResult(true);
+
+            var deleted = await flushing;
+            Assert.Equal([4003L], deleted.ToArray());
+            Assert.Empty(uiState.LoadPendingDeleteSellerShopIds());
+            Assert.DoesNotContain(4001L, hub.DeletedSellerShopCalls);
+            Assert.Contains(vm.HubShops, h => h.ShopId == 4001);
+            Assert.Contains(vm.HubShops, h => h.ShopId == 4002);
+            Assert.DoesNotContain(vm.HubShops, h => h.ShopId == 4003);
+        }
+        finally
+        {
+            queue.CompleteAdding();
+            await pump;
+        }
     }
 
     private sealed class RecordingMoShopClient(Func<MoShopRequest, MoShopResult> onQuery, Func<MoShopRequest, MoShopResult> onOpen) : IMoShopClient

@@ -128,6 +128,17 @@ internal sealed class FakeHub : IShopeeShopsService
         return Task.FromResult<IReadOnlyList<SellerShopDeleteRequestInfo>?>(PendingList?.ToList());
     }
 
+    public List<long> DeletedSellerShopCalls { get; } = [];
+    public Func<long, Task<bool>>? OnDeleteSellerShop { get; set; }
+
+    public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default)
+    {
+        DeletedSellerShopCalls.Add(shopId);
+        if (OnDeleteSellerShop is not null) return OnDeleteSellerShop(shopId);
+        Shops.RemoveAll(s => s.ShopId == shopId);
+        return Task.FromResult(true);
+    }
+
     public void OpenUrl(string url) { }
 }
 

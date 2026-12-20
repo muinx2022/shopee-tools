@@ -10,9 +10,11 @@ public sealed partial class HubDatabase
         var now = DateTimeOffset.UtcNow;
         var at = visitedAt.ToUniversalTime();
         if (at > now.AddHours(1)) at = now;
-        var shopId = GetOrCreateShopByUsername(username, name);
+        long shopId;
         lock (_gate)
         {
+            if (IsStaleForRemovedShopLocked(username, at)) return false;
+            shopId = GetOrCreateShopByUsername(username, name);
             using (var q = _conn.CreateCommand())
             {
                 q.CommandText = "SELECT orders_visit_at FROM shops WHERE id=$id";
@@ -34,7 +36,7 @@ public sealed partial class HubDatabase
         var map = new Dictionary<long, DateTimeOffset>();
         using var conn = OpenReadConnection();
         using var c = conn.CreateCommand();
-        c.CommandText = "SELECT id, orders_visit_at FROM shops WHERE orders_visit_at IS NOT NULL";
+        c.CommandText = "SELECT id, orders_visit_at FROM shops WHERE orders_visit_at IS NOT NULL AND removed_at IS NULL";
         using var rd = c.ExecuteReader();
         while (rd.Read())
             if (DateTimeOffset.TryParse(rd.GetString(1), out var d)) map[rd.GetInt64(0)] = d;

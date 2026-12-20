@@ -68,8 +68,8 @@ public static class GhepShopCheckDon
                && sellerShops.Any(s => s.ShopId == sid && s.OrdersShopId is { } so && ordersShops.Any(o => o.Id == so));
     }
 
-    /// <summary>Shop trong danh sách KHÔNG có bên app check đơn (<see cref="CoBenCheckDon"/>): đã đồng bộ (shop_id có trong <paramref name="sellerShops"/>) hoặc thêm tay
-    /// (<see cref="SellerAccount.ThemTay"/>) → chỉ GỢI Ý xoá; chưa đồng bộ và không thêm tay → XOÁ (trừ mã trong <paramref name="boQuaIds"/>: form đang có sửa chưa lưu
+    /// <summary>Shop trong danh sách KHÔNG có bên app check đơn (<see cref="CoBenCheckDon"/>): chỉ shop thêm tay
+    /// (<see cref="SellerAccount.ThemTay"/>) → chỉ GỢI Ý xoá; các shop còn lại (kể cả đã đồng bộ) → XOÁ (trừ mã trong <paramref name="boQuaIds"/>: form đang có sửa chưa lưu
     /// — bỏ qua lượt này, không xoá cũng không gợi ý). An toàn: danh sách shop check đơn rỗng → không làm gì; ứng viên xoá (kể cả mã bỏ qua) nhiều hơn một nửa danh sách
     /// → không xoá gì, trả cảnh báo (Hub có thể trả thiếu / sai).</summary>
     public static KeHoachDon KeHoachDonShopKhongCoBenCheckDon(IEnumerable<SellerAccount> accounts, IEnumerable<SellerShopOrdersShop> ordersShops,
@@ -80,15 +80,13 @@ public static class GhepShopCheckDon
         var sellers = sellerShops.Where(s => s is not null).ToList();
         if (orders.Count == 0 || accs.Count == 0) return new KeHoachDon([], [], null);
         var skip = new HashSet<string>(boQuaIds ?? [], StringComparer.OrdinalIgnoreCase);
-        var sellerIds = sellers.Select(s => s.ShopId).ToHashSet();
 
         var xoa = new List<string>();
         var goiY = new List<string>();
         foreach (var a in accs)
         {
-            if (string.IsNullOrEmpty(a.Id) || CoBenCheckDon(a, orders, sellers)) continue;
-            var synced = a.ShopeeShopId is { } sid && sellerIds.Contains(sid);
-            if (synced || a.ThemTay == true) goiY.Add(a.Id);
+            if (string.IsNullOrEmpty(a.Id) || a.PmAccountId is not null || CoBenCheckDon(a, orders, sellers)) continue;
+            if (a.ThemTay == true) goiY.Add(a.Id);
             else xoa.Add(a.Id);
         }
         if (xoa.Count * 2 > accs.Count)

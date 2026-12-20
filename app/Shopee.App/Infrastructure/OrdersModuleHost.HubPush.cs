@@ -138,6 +138,41 @@ public static partial class OrdersModuleHost
         // Định danh Hub đang dùng (URL gốc của client đang hoạt động): module nhớ "đã báo" THEO Hub — Reconnect sang Hub khác thì báo lại.
         services.UrlHubHienTai = () => CoordinationRuntime.Client?.BaseUrl;
 
+        // Check Đơn báo Hub ẩn shop vừa bị gỡ khỏi tài khoản (KHÔNG xoá lịch sử đơn hay phiếu trên Hub).
+        services.XoaShopTrenHub = async (accountLogin, shopLogins, ct) =>
+        {
+            try
+            {
+                if (!CoordinationRuntime.Active || CoordinationRuntime.Client is null)
+                {
+                    return false;
+                }
+
+                var req = new SellerShopPruneRequest(
+                    accountLogin,
+                    shopLogins
+                        .Where(s => !string.IsNullOrWhiteSpace(s))
+                        .Select(s => new SellerShopPruneItem(s.Trim()))
+                        .ToList());
+                if (req.Shops.Count == 0)
+                {
+                    return true;
+                }
+
+                var res = await CoordinationRuntime.Client.PruneOrdersShopsAsync(req, ct).ConfigureAwait(false);
+                return res is not null;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("[OrdersModuleHost] Báo Hub gỡ shop lỗi: " + ex.Message);
+                return false;
+            }
+        };
+
         // CẤU HÌNH HUB cấp cho extension Product Man nạp trong Brave của cầu nối (khỏi nhập URL + token). Đọc TƯƠI mỗi
         // lần phóng Brave. Luật chọn cặp (URL, token) ở HubExtensionConfig.ChonTuCauHinhDangDung — URL lấy từ client
         // đang hoạt động, token đi đúng cặp với nó; không khớp thì null (không cấp).

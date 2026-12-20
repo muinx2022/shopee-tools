@@ -267,6 +267,18 @@ public static class SellerShopOrdersShopRules
 /// <summary>Kết quả GET <see cref="HubRoutes.SellerShopOrdersShops"/>.</summary>
 public sealed record SellerShopOrdersShopListResponse(List<SellerShopOrdersShop> Shops);
 
+/// <summary>Một shop Check Đơn cần báo Hub ẩn khỏi danh bạ <c>shops</c> (giữ nguyên lịch sử đơn).</summary>
+public sealed record SellerShopPruneItem(string ShopLogin);
+
+/// <summary>Body POST <see cref="HubRoutes.SellerShopOrdersShopsPrune"/>.</summary>
+public sealed record SellerShopPruneRequest(string? AccountLogin, List<SellerShopPruneItem> Shops);
+
+/// <summary>Kết quả POST <see cref="HubRoutes.SellerShopOrdersShopsPrune"/>.</summary>
+public sealed record SellerShopPruneResponse(int DeletedOrdersShops);
+
+/// <summary>Kết quả DELETE <see cref="HubRoutes.SellerShops"/>/{shopId}.</summary>
+public sealed record SellerShopDeleteShopResponse(long ShopId, bool Deleted);
+
 /// <summary>"Bán gần nhất" của một SP (GET <see cref="HubRoutes.SellerShops"/>/{shopId}/sales). <see cref="LastSoldAt"/> = giờ đơn mới nhất
 /// (không tính đơn huỷ) có SKU của SP; null = chưa có đơn. <see cref="OrderCount"/> = số đơn (không huỷ) có SKU đó, mọi thời gian Hub có.
 /// <see cref="NoSku"/> = SP không có SKU định danh được (<c>parent_sku</c> rỗng và tên không rút được SKU) — không biết bán hay chưa:

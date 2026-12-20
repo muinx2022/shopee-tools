@@ -593,6 +593,44 @@ ORDER BY 1;";
         return list;
     }
 
+    /// <summary>
+    /// Xoá cứng kho SP của một shop bán (<c>seller_shops</c> và toàn bộ bảng con trên Postgres) trong 1 transaction:
+    /// khoá dòng shop <c>FOR UPDATE</c>, xoá <c>seller_shop_delete_requests</c> (cascade items),
+    /// <c>seller_shop_sync_runs</c>, <c>seller_shop_products</c>, rồi <c>seller_shops</c>. Trả <c>false</c> nếu không có shop.
+    /// </summary>
+    public async Task<bool> DeleteSellerShopByIdAsync(long shopId, CancellationToken ct)
+    {
+        if (shopId <= 0) return false;
+        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+
+        await using (var lockCmd = new NpgsqlCommand("SELECT shop_id FROM seller_shops WHERE shop_id = $1 FOR UPDATE;", conn, tx))
+        {
+            lockCmd.Parameters.AddWithValue(shopId);
+            if (await lockCmd.ExecuteScalarAsync(ct) is null)
+            {
+                await tx.CommitAsync(ct);
+                return false;
+            }
+        }
+
+        foreach (var sql in new[]
+        {
+            "DELETE FROM seller_shop_delete_requests WHERE shop_id = $1;",
+            "DELETE FROM seller_shop_sync_runs WHERE shop_id = $1;",
+            "DELETE FROM seller_shop_products WHERE shop_id = $1;",
+            "DELETE FROM seller_shops WHERE shop_id = $1;",
+        })
+        {
+            await using var del = new NpgsqlCommand(sql, conn, tx);
+            del.Parameters.AddWithValue(shopId);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
     private static string? Cut(string? s) =>
         string.IsNullOrWhiteSpace(s) ? null : s.Length > SellerShopLimits.MaxTextLength ? s[..SellerShopLimits.MaxTextLength] : s;
 

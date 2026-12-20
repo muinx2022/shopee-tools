@@ -797,22 +797,36 @@ public sealed partial class MainViewModel
     private async Task RefreshShopeeShopsCoreAsync(bool nen)
     {
         var ticket = ++_hubListLoad;
-        IReadOnlyList<SellerShopInfo> shops;
-        try { shops = await _shopee.ListShopsAsync(); _docShopsHubOk = true; }
+        var justDeleted = await FlushPendingHubShopDeletesAsync();
+        IReadOnlyList<SellerShopInfo> rawShops;
+        try
+        {
+            rawShops = await _shopee.ListShopsAsync();
+            if (ticket == _hubListLoad) _docShopsHubOk = true;
+        }
         catch (Exception ex)
         {
-            _docShopsHubOk = false;
-            if (ticket == _hubListLoad) ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
+            if (ticket == _hubListLoad)
+            {
+                _docShopsHubOk = false;
+                ShopeeShopsStatus = "Không đọc được shop đã đồng bộ trên Hub: " + ex.Message;
+            }
             return;
         }
-        await LoadOrdersShopsAsync();
+        var (ordersList, ordersErr) = await FetchOrdersShopsAsync();
+        if (ticket != _hubListLoad) return;                  // có lượt làm mới mới hơn: kết quả cũ về muộn không được chạm OrdersShops hay HubShops
+        ApplyOrdersShops(ordersList, ordersErr);
+        var pendingDeletes = _uiState.LoadPendingDeleteSellerShopIds();
+        var shops = rawShops.Where(s => !justDeleted.Contains(s.ShopId) && !pendingDeletes.Contains(s.ShopId)).ToList();
         if (!_ordersShopsLoadFailed)
         {
             ThemShopTuCheckDon(shops);                       // trước khi dựng danh sách: shop mới có mặt ngay ở lượt gắn theo tên bên dưới
             GanShopTheoGhepHub(shops);                       // SAU khi thêm: shop vừa thêm (có OrdersShopId) được gắn shop Shopee ngay lượt này
             DonShopKhongCoBenCheckDon(shops);                // cuối cùng: shop đã có cơ hội được thêm / gắn trước khi xét "không có bên check đơn"
         }
-        if (ticket != _hubListLoad) return;                  // có lượt làm mới mới hơn: kết quả cũ về muộn không được đè lên
+        if (ticket != _hubListLoad) return;
+        pendingDeletes = _uiState.LoadPendingDeleteSellerShopIds();
+        shops = shops.Where(s => !pendingDeletes.Contains(s.ShopId)).ToList();
         var now = _now();
         var matched = new List<string>();
         BeginRowsBatch();                                    // dựng danh sách gộp + áp shop Hub của dòng đang chọn MỘT lần khi xong
@@ -919,23 +933,33 @@ public sealed partial class MainViewModel
 
     // ─────────────── GĐ15: ghép shop check đơn + số liệu bán ───────────────
 
-    /// <summary>Đọc danh sách shop check đơn trên Hub. Không ném: lỗi → <see cref="OrdersShopError"/> + giữ danh sách cũ + đặt cờ "không tải được".</summary>
-    private async Task LoadOrdersShopsAsync()
+    /// <summary>Đọc danh sách shop check đơn trên Hub (KHÔNG chạm <see cref="OrdersShops"/> để tránh race lượt cũ về muộn).</summary>
+    private async Task<(IReadOnlyList<SellerShopOrdersShop>? List, string? Error)> FetchOrdersShopsAsync()
     {
         try
         {
             var list = await _shopee.ListOrdersShopsAsync();
-            OrdersShops.Clear();
-            foreach (var o in list.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)) OrdersShops.Add(new OrdersShopRow(o));
-            OrdersShopError = "";
-            _ordersShopsLoadFailed = false;
-            _ordersShopsLoadedOnce = true;
+            return (list, null);
         }
         catch (Exception ex)
         {
-            OrdersShopError = "Không đọc được danh sách shop bên check đơn trên Hub: " + ex.Message;
-            _ordersShopsLoadFailed = true;
+            return (null, "Không đọc được danh sách shop bên check đơn trên Hub: " + ex.Message);
         }
+    }
+
+    private void ApplyOrdersShops(IReadOnlyList<SellerShopOrdersShop>? list, string? error)
+    {
+        if (error is not null || list is null)
+        {
+            OrdersShopError = error ?? "Không đọc được danh sách shop bên check đơn trên Hub.";
+            _ordersShopsLoadFailed = true;
+            return;
+        }
+        OrdersShops.Clear();
+        foreach (var o in list.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)) OrdersShops.Add(new OrdersShopRow(o));
+        OrdersShopError = "";
+        _ordersShopsLoadFailed = false;
+        _ordersShopsLoadedOnce = true;
     }
 
     /// <summary>Lấy số SP đang đăng / hạn mức mà app check đơn báo qua Hub, từ shop check đơn đã ghép với <paramref name="shop"/>, đặt vào dòng tóm tắt. Chưa ghép / chưa có số ⇒ xoá (dòng quay về số Hub đếm).</summary>

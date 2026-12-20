@@ -141,13 +141,15 @@ DELETE FROM orders WHERE shop_id=$keep AND order_sn IN (
         catch { /* phiếu là dữ liệu phụ — không chặn khởi động hub */ }
     }
 
-    public List<Shop> ListShops()
+    public List<Shop> ListShops(bool includeRemoved = false)
     {
         lock (_gate)
         {
             var list = new List<Shop>();
             using var c = _conn.CreateCommand();
-            c.CommandText = "SELECT id,name,username,password,cookie,proxy_key,note,created_at,updated_at FROM shops ORDER BY name COLLATE NOCASE, id";
+            c.CommandText = includeRemoved
+                ? "SELECT id,name,username,password,cookie,proxy_key,note,created_at,updated_at FROM shops ORDER BY name COLLATE NOCASE, id"
+                : "SELECT id,name,username,password,cookie,proxy_key,note,created_at,updated_at FROM shops WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE, id";
             using var rd = c.ExecuteReader();
             while (rd.Read()) list.Add(ReadShopRow(rd));
             return list;
@@ -166,7 +168,7 @@ DELETE FROM orders WHERE shop_id=$keep AND order_sn IN (
             var hubByLogin = new Dictionary<string, Shop>(StringComparer.OrdinalIgnoreCase);
             using (var c = _conn.CreateCommand())
             {
-                c.CommandText = "SELECT id,name,username,password,cookie,proxy_key,note,created_at,updated_at FROM shops";
+                c.CommandText = "SELECT id,name,username,password,cookie,proxy_key,note,created_at,updated_at FROM shops WHERE removed_at IS NULL";
                 using var rd = c.ExecuteReader();
                 while (rd.Read())
                 {
@@ -245,15 +247,30 @@ ORDER BY login COLLATE NOCASE, sort_order, shop_login COLLATE NOCASE";
         lock (_gate)
         {
             var u = username?.Trim() ?? "";
+            var now = Iso(DateTimeOffset.UtcNow);
             using (var q = _conn.CreateCommand())
             {
-                q.CommandText = "SELECT id FROM shops WHERE username=$u COLLATE NOCASE";
+                q.CommandText = "SELECT id, removed_at FROM shops WHERE username=$u COLLATE NOCASE";
                 q.Parameters.AddWithValue("$u", u);
-                var found = q.ExecuteScalar();
-                if (found is not null && found is not DBNull) return Convert.ToInt64(found);
+                using var rd = q.ExecuteReader();
+                if (rd.Read())
+                {
+                    var existingId = rd.GetInt64(0);
+                    var removedAt = rd.IsDBNull(1) ? null : rd.GetString(1);
+                    rd.Close();
+                    if (!string.IsNullOrWhiteSpace(removedAt))
+                    {
+                        // Hồi sinh đúng id cũ để nối liền lịch sử đơn và phiếu.
+                        using var revive = _conn.CreateCommand();
+                        revive.CommandText = "UPDATE shops SET removed_at = NULL, updated_at = $ua WHERE id = $id;";
+                        revive.Parameters.AddWithValue("$ua", now);
+                        revive.Parameters.AddWithValue("$id", existingId);
+                        revive.ExecuteNonQuery();
+                    }
+                    return existingId;
+                }
             }
 
-            var now = Iso(DateTimeOffset.UtcNow);
             var shopName = string.IsNullOrWhiteSpace(name) ? u : name.Trim();
             using (var c = _conn.CreateCommand())
             {
@@ -304,6 +321,101 @@ WHERE id=$id;";
                 c.Parameters.AddWithValue("$id", s.Id);
                 return c.ExecuteNonQuery() > 0 ? s.Id : 0;
             }
+        }
+    }
+
+    /// <summary>Kiểm (dưới <see cref="_gate"/>) sự kiện mang mốc <paramref name="eventAtUtc"/> có cũ hơn hoặc bằng
+    /// <c>shops.removed_at</c> không — chặn request visit / product-count trễ hồi sinh shop vừa bị gỡ.</summary>
+    private bool IsStaleForRemovedShopLocked(string username, DateTimeOffset eventAtUtc)
+    {
+        var u = username?.Trim() ?? "";
+        if (u.Length == 0) return false;
+        using var q = _conn.CreateCommand();
+        q.CommandText = "SELECT removed_at FROM shops WHERE username=$u COLLATE NOCASE;";
+        q.Parameters.AddWithValue("$u", u);
+        return q.ExecuteScalar() is string raw
+               && !string.IsNullOrWhiteSpace(raw)
+               && DateTimeOffset.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture,
+                   System.Globalization.DateTimeStyles.RoundtripKind, out var removedAt)
+               && eventAtUtc.ToUniversalTime() <= removedAt.ToUniversalTime();
+    }
+
+    /// <summary>
+    /// Soft-remove shop khỏi danh bạ hoạt động theo yêu cầu Check Đơn (KHÔNG xoá <c>orders</c> hay <c>slips</c>):
+    /// gỡ khỏi <c>orders_account_shops</c> của <paramref name="accountLogin"/>; nếu tài khoản khác vẫn còn giữ thì
+    /// giữ nguyên dòng <c>shops</c> và trả <c>KeptByOtherAccount = true</c>. Nếu đã soft-remove trước đó thì giữ
+    /// nguyên mốc <c>removed_at</c> gốc và trả <c>NewlyRemoved = false</c>.
+    /// </summary>
+    public (long? ShopId, bool NewlyRemoved, bool KeptByOtherAccount) RemoveShopFromDirectoryByUsername(
+        string username, string? accountLogin)
+    {
+        var u = (username ?? "").Trim();
+        if (u.Length == 0) return (null, false, false);
+        var acc = (accountLogin ?? "").Trim();
+        var now = Iso(DateTimeOffset.UtcNow);
+
+        lock (_gate)
+        {
+            using var tx = _conn.BeginTransaction();
+            if (acc.Length > 0)
+            {
+                using (var delMirror = _conn.CreateCommand())
+                {
+                    delMirror.Transaction = tx;
+                    delMirror.CommandText = "DELETE FROM orders_account_shops WHERE login=$acc COLLATE NOCASE AND shop_login=$u COLLATE NOCASE;";
+                    delMirror.Parameters.AddWithValue("$acc", acc);
+                    delMirror.Parameters.AddWithValue("$u", u);
+                    delMirror.ExecuteNonQuery();
+                }
+
+                using var checkOther = _conn.CreateCommand();
+                checkOther.Transaction = tx;
+                checkOther.CommandText = "SELECT 1 FROM orders_account_shops WHERE shop_login=$u COLLATE NOCASE AND login<>$acc COLLATE NOCASE LIMIT 1;";
+                checkOther.Parameters.AddWithValue("$u", u);
+                checkOther.Parameters.AddWithValue("$acc", acc);
+                if (checkOther.ExecuteScalar() is not null)
+                {
+                    tx.Commit();
+                    return (null, false, true);
+                }
+            }
+
+            long shopId;
+            string? existingRemovedAt;
+            using (var q = _conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = "SELECT id, removed_at FROM shops WHERE username=$u COLLATE NOCASE;";
+                q.Parameters.AddWithValue("$u", u);
+                using var rd = q.ExecuteReader();
+                if (!rd.Read())
+                {
+                    tx.Commit();
+                    return (null, false, false);
+                }
+                shopId = rd.GetInt64(0);
+                existingRemovedAt = rd.IsDBNull(1) ? null : rd.GetString(1);
+            }
+
+            if (!string.IsNullOrWhiteSpace(existingRemovedAt))
+            {
+                tx.Commit();
+                return (shopId, false, false);
+            }
+
+            using (var upd = _conn.CreateCommand())
+            {
+                upd.Transaction = tx;
+                upd.CommandText = @"UPDATE shops
+SET removed_at=$now, orders_visit_at=NULL, product_count=NULL, product_limit=NULL, product_count_at=NULL, updated_at=$now
+WHERE id=$id;";
+                upd.Parameters.AddWithValue("$now", now);
+                upd.Parameters.AddWithValue("$id", shopId);
+                upd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+            return (shopId, true, false);
         }
     }
 

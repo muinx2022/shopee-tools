@@ -337,4 +337,190 @@ public class ResultsRepositoryTests
         Assert.Empty(xoaVt);
         Assert.Equal(2, repo.GetShops(2).Count);
     }
+
+    [Fact]
+    public void DongBoShopsChiTiet_DoiHoaThuong_BaoToanSpShopIdBangPhuVaKhongCoiLaXoa()
+    {
+        using var temp = new TempDatabase();
+        var db = temp.Open();
+        var repo = new ResultsRepository(db);
+
+        repo.UpsertShops(1, new[] { new ShopListItem("r1", "Shop A", "ShopA.Store") });
+        Assert.True(repo.GhiSpShopId(1, "ShopA.Store", "987654", "Shop A", khopTheoTenThoi: false, out _));
+        repo.SaveProductCount(1, "ShopA.Store", 42, 1000);
+        repo.IncrementPrepared(1, "ShopA.Store", "2026-12-20");
+        repo.CongSoSanPhamChuongTrinh(1, "ShopA.Store", "2026-12-20", XuLyDonShopee.Core.Services.LoaiChuongTrinh.ChuongTrinhShop, 7);
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+INSERT INTO pickup_address_alerts (account_id, shop_login, province, created_at) VALUES (1, 'ShopA.Store', 'HN', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan (account_id, shop_login, shop_id, bat_dau_utc, cap_nhat_utc) VALUES (1, 'ShopA.Store', '987654', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan_da_thay (account_id, shop_login, item_id, status, lan_thay_utc) VALUES (1, 'ShopA.Store', 11, 'live', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan_nghi_van (account_id, shop_login, item_id) VALUES (1, 'ShopA.Store', 22);";
+            cmd.ExecuteNonQuery();
+        }
+
+        var daXoa = repo.DongBoShopsChiTiet(1, new[]
+        {
+            new ShopListItem("r1", "Shop A Mới", "shopa.store"),
+            new ShopListItem("r1-dup", "Shop A Dup", "SHOPA.STORE"),
+        }, xoaShopKhongCon: true);
+
+        Assert.Empty(daXoa);
+        var row = Assert.Single(repo.GetShopsChiTiet(1));
+        Assert.Equal("shopa.store", row.ShopLogin);
+        Assert.Equal("987654", row.SpShopId);
+        Assert.Equal(42, row.ProductCount);
+        Assert.Equal(1000, row.ProductLimit);
+
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            foreach (var tbl in new[] { "pickup_address_alerts", "prepare_daily", "km_program_daily", "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van" })
+            {
+                cmd.CommandText = $"SELECT COUNT(*) FROM {tbl} WHERE account_id = 1 AND shop_login = 'shopa.store';";
+                Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+                cmd.CommandText = $"SELECT COUNT(*) FROM {tbl} WHERE account_id = 1 AND shop_login = 'ShopA.Store';";
+                Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+            }
+        }
+    }
+
+    [Fact]
+    public void DongBoShopsChiTiet_TrungHaiDongKhacHoaThuong_GopDuMetadataCongDonVaDonBangPhu()
+    {
+        using var temp = new TempDatabase();
+        var db = temp.Open();
+        var repo = new ResultsRepository(db);
+
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+INSERT INTO account_shops (account_id, shop_login, shop_name, sort_order, shop_id, sp_shop_id, product_count, product_limit, return_count_last_tra_hang, tra_hang_con_sot, tra_hang_sot_ly_do, updated_at)
+VALUES (1, 'ShopA', 'Shop A', 0, '  ', '555111', 88, 1000, 9, 1, 'tran', '2026-01-01T00:00:00Z'),
+       (1, 'shopa', 'shop a', 1, '999', '', NULL, NULL, NULL, 0, '', '2026-01-01T00:00:00Z');
+INSERT INTO prepare_daily (account_id, shop_login, day, count) VALUES (1, 'ShopA', '2026-12-20', 3), (1, 'shopa', '2026-12-20', 4);
+INSERT INTO km_program_daily (account_id, shop_login, day, loai, so_san_pham) VALUES (1, 'ShopA', '2026-12-20', 0, 5), (1, 'shopa', '2026-12-20', 0, 6);
+INSERT INTO pickup_address_alerts (account_id, shop_login, province, created_at) VALUES (1, 'ShopA', 'HN', '2026-12-20T00:00:00Z'), (1, 'shopa', 'SG', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan (account_id, shop_login, shop_id, bat_dau_utc, cap_nhat_utc) VALUES (1, 'ShopA', '555111', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan_da_thay (account_id, shop_login, item_id, status, lan_thay_utc) VALUES (1, 'ShopA', 1, 'live', '2026-12-20T00:00:00Z');
+INSERT INTO sp_doc_dan_nghi_van (account_id, shop_login, item_id) VALUES (1, 'ShopA', 2);";
+            cmd.ExecuteNonQuery();
+        }
+
+        var daXoa = repo.DongBoShopsChiTiet(1, new[] { new ShopListItem("1", "shop a", "shopa") }, xoaShopKhongCon: true);
+
+        Assert.Empty(daXoa);
+        var row = Assert.Single(repo.GetShopsChiTiet(1));
+        Assert.Equal("shopa", row.ShopLogin);
+        Assert.Equal("999", row.ShopId);
+        Assert.Equal("555111", row.SpShopId);
+        Assert.Equal(88, row.ProductCount);
+        Assert.Equal(1000, row.ProductLimit);
+        Assert.Equal(9, repo.GetReturnCount(1, "shopa"));
+        Assert.True(repo.GetTraHangConSot(1, "shopa"));
+
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT tra_hang_sot_ly_do FROM account_shops WHERE account_id = 1 AND shop_login = 'shopa';";
+            Assert.Equal("tran", cmd.ExecuteScalar());
+            cmd.CommandText = "SELECT count FROM prepare_daily WHERE account_id = 1 AND shop_login = 'shopa' AND day = '2026-12-20';";
+            Assert.Equal(7L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT so_san_pham FROM km_program_daily WHERE account_id = 1 AND shop_login = 'shopa' AND day = '2026-12-20' AND loai = 0;";
+            Assert.Equal(11L, Convert.ToInt64(cmd.ExecuteScalar()));
+            foreach (var tbl in new[] { "pickup_address_alerts", "prepare_daily", "km_program_daily", "sp_doc_dan", "sp_doc_dan_da_thay", "sp_doc_dan_nghi_van" })
+            {
+                cmd.CommandText = $"SELECT COUNT(*) FROM {tbl} WHERE account_id = 1 AND shop_login = 'ShopA';";
+                Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+            }
+            cmd.CommandText = "SELECT COUNT(*) FROM sp_doc_dan WHERE account_id = 1 AND shop_login = 'shopa';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM sp_doc_dan_da_thay WHERE account_id = 1 AND shop_login = 'shopa';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM sp_doc_dan_nghi_van WHERE account_id = 1 AND shop_login = 'shopa';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+        }
+    }
+
+    [Fact]
+    public void DongBoShopsChiTiet_ChupShopeeShopId_XoaAlerts_GiuNguyenOrdersReturnPrepareKm()
+    {
+        using var temp = new TempDatabase();
+        var db = temp.Open();
+        var repo = new ResultsRepository(db);
+
+        repo.UpsertShops(1, new[]
+        {
+            new ShopListItem("100", "Shop Cu", "cu.store"),
+            new ShopListItem("200", "Shop Con", "con.store"),
+        });
+        repo.GhiSpShopId(1, "cu.store", "123456", "Shop Cu", khopTheoTenThoi: false, out _);
+        repo.IncrementPrepared(1, "cu.store", "2026-12-20");
+        repo.CongSoSanPhamChuongTrinh(1, "cu.store", "2026-12-20", XuLyDonShopee.Core.Services.LoaiChuongTrinh.ChuongTrinhShop, 5);
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+INSERT INTO pickup_address_alerts (account_id, shop_login, province, created_at) VALUES (1, 'cu.store', 'HN', '2026-12-20T00:00:00Z');
+INSERT INTO orders (account_id, order_sn, shop_login) VALUES (1, 'SN-1', 'cu.store');
+INSERT INTO return_codes (account_id, order_sn, code, shop_login, created_at) VALUES (1, 'SN-1', 'RET-1', 'cu.store', '2026-12-20T00:00:00Z');";
+            cmd.ExecuteNonQuery();
+        }
+
+        var daXoa = repo.DongBoShopsChiTiet(1, new[] { new ShopListItem("200", "Shop Con", "con.store") }, xoaShopKhongCon: true);
+
+        var gone = Assert.Single(daXoa);
+        Assert.Equal("cu.store", gone.ShopLogin);
+        Assert.Equal(123456L, gone.ShopeeShopId);
+
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM pickup_address_alerts WHERE account_id = 1 AND shop_login = 'cu.store';";
+            Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM orders WHERE account_id = 1 AND order_sn = 'SN-1';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM return_codes WHERE account_id = 1 AND order_sn = 'SN-1';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM prepare_daily WHERE account_id = 1 AND shop_login = 'cu.store';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+            cmd.CommandText = "SELECT COUNT(*) FROM km_program_daily WHERE account_id = 1 AND shop_login = 'cu.store';";
+            Assert.Equal(1L, Convert.ToInt64(cmd.ExecuteScalar()));
+        }
+    }
+
+    [Fact]
+    public void HangDoiPruneShop_KhongThemKhiTaiKhoanKhacConGiu_VaClearKhopQueuedAt()
+    {
+        using var temp = new TempDatabase();
+        var repo = new ResultsRepository(temp.Open());
+
+        // Shop chung vẫn còn ở account 2 → không vào queue.
+        repo.UpsertShops(2, new[] { new ShopListItem("1", "Chung", "chung.store") });
+        repo.CapNhatHangDoiPruneShop("sub1@test", ["con.store"], ["chung.store", "rieng.store"]);
+
+        var pending1 = repo.GetPendingPruneShops();
+        var item = Assert.Single(pending1);
+        Assert.Equal("rieng.store", item.ShopLogin);
+        Assert.Equal("sub1@test", item.AccountLogin);
+        Assert.True(repo.ShopConTonTaiTrenMay("CHUNG.STORE"));
+        Assert.False(repo.ShopConTonTaiTrenMay("rieng.store"));
+
+        // Clear sai queued_at không được xoá.
+        repo.ClearPendingPruneShops([("RIENG.STORE", "2000-01-01T00:00:00Z")]);
+        Assert.Single(repo.GetPendingPruneShops());
+
+        // Clear đúng queued_at thì xoá được.
+        repo.ClearPendingPruneShops([("RIENG.STORE", item.QueuedAt)]);
+        Assert.Empty(repo.GetPendingPruneShops());
+
+        // Active login phải gỡ khỏi hàng đợi.
+        repo.CapNhatHangDoiPruneShop("sub1@test", [], ["lai.store"]);
+        Assert.Single(repo.GetPendingPruneShops());
+        repo.CapNhatHangDoiPruneShop("sub1@test", ["LAI.STORE"], []);
+        Assert.Empty(repo.GetPendingPruneShops());
+    }
 }

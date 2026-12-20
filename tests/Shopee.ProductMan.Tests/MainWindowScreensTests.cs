@@ -89,6 +89,9 @@ public sealed class MainWindowScreensTests
         public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
+            Task.FromResult(true);
+
         public void OpenUrl(string url) { }
     }
 
@@ -245,6 +248,9 @@ public sealed class MainWindowScreensTests
 
         public Task<SellerShopDeleteRequestInfo> CancelDeleteRequestAsync(long shopId, long requestId, CancellationToken ct = default) =>
             Task.FromResult((Current = Current! with { Status = "cancelled" })!);
+
+        public Task<bool> DeleteSellerShopAsync(long shopId, CancellationToken ct = default) =>
+            Task.FromResult(true);
 
         public void OpenUrl(string url) { }
     }
