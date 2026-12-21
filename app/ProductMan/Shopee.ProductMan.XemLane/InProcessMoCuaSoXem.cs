@@ -59,6 +59,9 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     public Task<AutoRunResult> RunAutoVideoAsync(long accountId, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null, IReadOnlyCollection<string>? chiChayKhoaShop = null)
         => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoVideoAsync(accountId, onProgress, ct, soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShop);
 
+    public Task<AutoRunResult> RunAutoVideoAsync(long accountId, Action<string>? onProgress, CancellationToken ct, int soTienTrinh, int soTabMoiShop, int? soSpMoiTienTrinh, IReadOnlyCollection<string>? chiChayKhoaShop = null)
+        => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoVideoAsync(accountId, onProgress, ct, soTienTrinh, soTabMoiShop, soSpMoiTienTrinh, chiChayKhoaShop);
+
     public (IReadOnlyCollection<string> DaXong, IReadOnlyDictionary<string, string> BiTuChoi) DocVongGanVideo(long accountId)
         => _auto is null ? (Array.Empty<string>(), new Dictionary<string, string>()) : _auto.DocVongGanVideo(accountId);
 
@@ -67,6 +70,12 @@ internal sealed class InProcessMoCuaSoXem : IMoCuaSoXem
     public void GhiNhoTienTrinh(int soTienTrinh, int? soSpMoiTienTrinh) => _auto?.GhiNhoTienTrinh(soTienTrinh, soSpMoiTienTrinh);
 
     public (int SoTienTrinh, int? SoSpMoiTienTrinh) DocNhoTienTrinh() => _auto?.DocNhoTienTrinh() ?? (1, null);
+
+    public void GhiNhoCauHinhGanVideo(int soTienTrinh, int soTabMoiShop, int? soSpMoiTienTrinh)
+        => _auto?.GhiNhoCauHinhGanVideo(soTienTrinh, soTabMoiShop, soSpMoiTienTrinh);
+
+    public (int SoTienTrinh, int SoTabMoiShop, int? SoSpMoiTienTrinh) DocNhoCauHinhGanVideo()
+        => _auto?.DocNhoCauHinhGanVideo() ?? (1, 1, null);
 
     public Task<AutoRunResult> RunAutoUploadAsync(AutoUploadPlan plan, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1)
         => _auto is null ? Task.FromResult(new AutoRunResult(false, AutoRunResult.NoCheckOrders)) : _auto.RunAutoUploadAsync(plan, onProgress, ct, soTienTrinh);

@@ -84,6 +84,20 @@ public sealed record KetQuaMotShopTrenPhien(
     bool Captcha,
     bool VePickerOk);
 
+/// <summary>Kết quả mở shop &amp; đếm SP cần gắn video theo chế độ đa tab: còn SP thì giữ nguyên tab shop đang mở (<see cref="DangGiuTabShop"/> = true).</summary>
+public sealed record KetQuaMoVaDemSpGanVideo(
+    KetQuaDemSpGanVideo Dem,
+    string? ShopIdDaXacMinh,
+    bool DangGiuTabShop);
+
+/// <summary>Kết quả bước kết thúc một shop gắn video đa tab: đóng các tab phụ 2..K, đồng bộ Hub 1 lần (nếu có SP gắn mới), rồi đóng Tab 1 về picker.</summary>
+public sealed record KetQuaKetThucShopDaTab(
+    bool VePickerOk,
+    bool SyncOk,
+    string? SyncTomTat,
+    bool Captcha,
+    string? SyncLoai = null);
+
 public sealed partial class OrdersBridgeSession
 {
     /// <summary>Chờ ngắn trước khi mở lại tab shop 1 lần khi vừa vào shop gặp ngay HTTP 403 ở <c>/api/selleraccount/shop_info/</c>.</summary>
@@ -485,6 +499,442 @@ public sealed partial class OrdersBridgeSession
             catch { vePickerOk = false; }
         }
         return kq with { VePickerOk = vePickerOk };
+    }
+
+    /// <summary>Hạn chờ extension báo đã đóng các tab shop phụ (<c>closeWorkerShopTabs</c> → <c>workerTabsClosed</c>).</summary>
+    internal static TimeSpan HanDongTabPhuShop = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Mở Chi tiết một shop + đếm <c>videoList</c> phục vụ Gắn video đa tab trên 1 shop:
+    /// nếu còn SP cần gắn (<c>Ok &amp;&amp; SoLoiDoc == 0 &amp;&amp; Items.Count &gt; 0</c>) thì <b>GIỮ NGUYÊN</b> <c>ctx.shopTabId</c> đang mở (<see cref="KetQuaMoVaDemSpGanVideo.DangGiuTabShop"/> = true) để các tab gắn ngay;
+    /// ngược lại (0 SP hoặc lỗi) thì đóng tab shop về picker (trừ khi rơi captcha).
+    /// </summary>
+    public async Task<KetQuaMoVaDemSpGanVideo> MoVaDemSpGanVideoGiuTabShopAsync(
+        ShopListItem shop,
+        string khoa,
+        CancellationToken ct = default,
+        Action<string>? tienDo = null,
+        Action<ShopListItem, string, string?>? khiXacMinhShop = null,
+        bool giuTabKhiKhongConSp = false)
+    {
+        _napProductMan = true;
+        _appDriveKey = khoa;
+        KetQuaDemSpGanVideo kq = new(false, Array.Empty<SpCanGanVideo>(), "chưa chạy đếm SP", "other", false);
+        string? shopIdDaXacMinh = null;
+        string? tokenDangChay = null;
+        TaskCompletionSource<string?>? tcsDangChay = null;
+        var boQuaDongTab = false;
+        var daGuiLenh = false;
+
+        void GuiTienDo(string text)
+        {
+            try { tienDo?.Invoke(text); } catch { /* tiến độ là phụ */ }
+        }
+
+        try
+        {
+            for (var lanThu = 0; lanThu < 2; lanThu++)
+            {
+                shopIdDaXacMinh = null;
+                var token = TokenSellerAppCoNonce(shop.ShopId);
+                var d = await MoChiTietShopAsync(_channel, shop.ShopId, false, ct).ConfigureAwait(false);
+                if (_channel.CaptchaSeen || d == "captcha")
+                {
+                    boQuaDongTab = true;
+                    kq = new KetQuaDemSpGanVideo(false, Array.Empty<SpCanGanVideo>(), "rơi captcha khi mở Chi tiết shop", "captcha", true);
+                    break;
+                }
+
+                if (khiXacMinhShop is not null)
+                {
+                    var xm = await XacMinhShopTruocXoaAsync(shop, ct).ConfigureAwait(false);
+                    if (xm.Captcha || _channel.CaptchaSeen)
+                    {
+                        boQuaDongTab = true;
+                        kq = new KetQuaDemSpGanVideo(false, Array.Empty<SpCanGanVideo>(), "rơi captcha khi xác minh shop", "captcha", true);
+                        break;
+                    }
+                    if (xm.ShopId is not null)
+                    {
+                        shopIdDaXacMinh = xm.ShopId;
+                        xm.GhiNhanShop(khiXacMinhShop, shop);
+                    }
+                    else
+                    {
+                        L($"[Gắn video — đếm SP đa tab] {shop.ShopName}: không xác minh chắc được shop ({xm.LyDo}) — KHÔNG ghi sp_shop_id, vẫn đếm.");
+                    }
+                }
+
+                tokenDangChay = token;
+                var tcs = _channel.ArmSellerApp(token, GuiTienDo);
+                tcsDangChay = tcs;
+                object lenhDem = shopIdDaXacMinh is not null
+                    ? new { action = "sellerApp", token, viec = "videoList", khoa, shopId = shopIdDaXacMinh }
+                    : new { action = "sellerApp", token, viec = "videoList", khoa };
+                await _channel.SendAsync(lenhDem).ConfigureAwait(false);
+                daGuiLenh = true;
+                var json = await _channel.AwaitSellerAppAsync(
+                    tcs,
+                    OrdersBridgeChannel.ChoChang.SellerAppImVideo,
+                    OrdersBridgeChannel.ChoChang.SellerAppTranVideo,
+                    ct,
+                    hanNhan: HanNhanLenhQuanLySp).ConfigureAwait(false);
+                daGuiLenh = false;
+
+                var items = DocDanhSachSpVideoList(
+                    json, out var ok, out var loi, out var loai, out var soLoiDoc,
+                    out var shopIdNumeric, out var shopName, out var tongSpDangBan, out var soBoQua);
+                if (shopIdNumeric is null
+                    && long.TryParse(shopIdDaXacMinh, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var xmShopId)
+                    && xmShopId > 0)
+                {
+                    shopIdNumeric = xmShopId;
+                }
+                if (_channel.CaptchaSeen || loai == "captcha")
+                {
+                    boQuaDongTab = true;
+                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? "captcha", "captcha", true, soLoiDoc,
+                        ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
+                    break;
+                }
+                if (ok && soLoiDoc > 0)
+                {
+                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? $"không đọc được thông tin {soLoiDoc} SP", loai ?? "other", false, soLoiDoc,
+                        ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
+                    break;
+                }
+                kq = new KetQuaDemSpGanVideo(ok, items, loi, loai, false, soLoiDoc,
+                    ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
+
+                if (lanThu == 0 && !kq.Ok && LaLoi403ShopInfo(kq.Loai, kq.Loi))
+                {
+                    KetQuaVePicker veThu;
+                    try { veThu = await _flow.DongTabShopAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch { veThu = KetQuaVePicker.PickerHong; }
+                    if (veThu != KetQuaVePicker.VeDuoc)
+                    {
+                        return new KetQuaMoVaDemSpGanVideo(kq with { VePickerOk = false }, shopIdDaXacMinh, DangGiuTabShop: false);
+                    }
+                    L($"[Gắn video — đếm SP đa tab] {shop.ShopName}: gặp HTTP 403 ở shop_info ngay sau khi mở tab — nghỉ ngắn rồi mở lại Chi tiết thử lại 1 lần...");
+                    GuiTienDo("Tab shop chưa kịp chuyển quyền (403) — đang mở lại Chi tiết…");
+                    await ChoQuanLySpAsync(ChoThuLaiMoShop403, ct).ConfigureAwait(false);
+                    continue;
+                }
+                break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (daGuiLenh && tokenDangChay is not null)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token = tokenDangChay, viec = "videoList", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* bỏ qua */ }
+            }
+            throw;
+        }
+        catch (ExtensionKhongNhanLenhException ex)
+        {
+            if (daGuiLenh && tokenDangChay is not null)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token = tokenDangChay, viec = "videoList", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* bỏ qua */ }
+            }
+            kq = new KetQuaDemSpGanVideo(false, Array.Empty<SpCanGanVideo>(), ex.Message, "no-ext", false);
+        }
+        catch (Exception ex)
+        {
+            if (daGuiLenh && tokenDangChay is not null)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token = tokenDangChay, viec = "videoList", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* bỏ qua */ }
+            }
+            kq = new KetQuaDemSpGanVideo(false, Array.Empty<SpCanGanVideo>(), ex.Message, "other", _channel.CaptchaSeen);
+        }
+        finally
+        {
+            if (tcsDangChay is not null)
+                _channel.HuyArmSellerApp(tcsDangChay);
+        }
+
+        if (kq.Ok && kq.SoLoiDoc == 0 && (kq.Items.Count > 0 || giuTabKhiKhongConSp) && !kq.Captcha && !_channel.CaptchaSeen)
+        {
+            return new KetQuaMoVaDemSpGanVideo(kq with { VePickerOk = true }, shopIdDaXacMinh, DangGiuTabShop: true);
+        }
+
+        var vePickerOk = true;
+        if (!boQuaDongTab)
+        {
+            try
+            {
+                var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+                vePickerOk = ve == KetQuaVePicker.VeDuoc;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { vePickerOk = false; }
+        }
+        return new KetQuaMoVaDemSpGanVideo(kq with { VePickerOk = vePickerOk }, shopIdDaXacMinh, DangGiuTabShop: false);
+    }
+
+    /// <summary>
+    /// Chạy một lô gắn video trên <paramref name="tabSlot"/> (<c>&gt;= 1</c>) của shop ĐÃ ĐANG MỞ sẵn:
+    /// không gọi <c>openShopDetail</c>, không gọi <c>closeShopTab</c> khi xong; luôn truyền <c>multiTab = true</c> để Tab 1 và Tab 2..K cùng giữ khoá <c>attachVideo</c> chia sẻ.
+    /// </summary>
+    public async Task<KetQuaGanVideoMotShop> GanVideoTrenTabShopDangMoAsync(
+        ShopListItem shop,
+        string khoa,
+        int tabSlot,
+        IReadOnlyList<string>? itemIds,
+        KeHoachGanVideoPreplanned? preplanned,
+        string? shopIdDaXacMinh,
+        CancellationToken ct = default,
+        Action<string>? tienDo = null,
+        Action? khiDaGuiLenhGanVideo = null,
+        bool canHanNhanLenh = false,
+        bool skipSync = true)
+    {
+        _napProductMan = true;
+        _appDriveKey = khoa;
+        var slot = Math.Max(1, tabSlot);
+        var trong = Array.Empty<SpGanVideoKetQua>();
+        KetQuaGanVideoMotShop Loi(string tomTat, string? loai, bool captcha)
+            => new(false, tomTat, loai, captcha, trong, trong, trong, VePickerOk: true);
+
+        void GuiTienDo(string text)
+        {
+            try { tienDo?.Invoke(text); } catch { /* tiến độ là phụ */ }
+        }
+
+        var token = TokenSellerAppCoNonce(shop.ShopId);
+        var tcs = _channel.ArmSellerApp(token, GuiTienDo);
+        var daGuiLenh = false;
+        KetQuaGanVideoMotShop kq;
+        try
+        {
+            var coIds = itemIds is { Count: > 0 };
+            var coPreplanned = preplanned is { ShopId: > 0 and <= SpCanGanVideo.MaxSafeJsInt, Items.Count: > 0 }
+                && preplanned.Items.All(it => it.CoDuLieuPreplanned);
+            if (coPreplanned
+                && shopIdDaXacMinh is not null
+                && long.TryParse(shopIdDaXacMinh, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var xmId)
+                && xmId != preplanned!.ShopId)
+            {
+                L($"[Gắn video — tab {slot}] {shop.ShopName}: bỏ gói preplanned vì lệch shopId (bộ đệm {preplanned.ShopId}, shop_info {xmId}) — dùng đường itemIds.");
+                coPreplanned = false;
+            }
+
+            var goiLenh = new Dictionary<string, object?>
+            {
+                ["action"] = "sellerApp",
+                ["token"] = token,
+                ["viec"] = "video",
+                ["khoa"] = khoa,
+                ["tabSlot"] = slot,
+                ["multiTab"] = true,
+            };
+            if (shopIdDaXacMinh is not null) goiLenh["shopId"] = shopIdDaXacMinh;
+            if (coIds) goiLenh["itemIds"] = itemIds;
+            if (skipSync) goiLenh["skipSync"] = true;
+            if (coPreplanned)
+            {
+                goiLenh["preplanned"] = new
+                {
+                    shopId = preplanned!.ShopId,
+                    shopName = !string.IsNullOrWhiteSpace(preplanned.ShopName) ? preplanned.ShopName : (shop.ShopName ?? ""),
+                    items = preplanned.Items.Select(it => new
+                    {
+                        kind = it.Kind == "draft" ? "draft" : "live",
+                        productId = long.Parse(it.ProductId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture),
+                        sku = it.Sku!.Trim(),
+                        name = it.Name ?? "",
+                        itemIdGoc = it.ItemIdGoc!.Value,
+                        bytes = it.Bytes!.Value,
+                        durationSec = it.DurationSec,
+                    }).ToList(),
+                };
+            }
+
+            await _channel.SendAsync((object)goiLenh).ConfigureAwait(false);
+            daGuiLenh = true;
+            try { khiDaGuiLenhGanVideo?.Invoke(); } catch { /* mốc phụ */ }
+
+            var json = await _channel.AwaitSellerAppAsync(
+                tcs,
+                OrdersBridgeChannel.ChoChang.SellerAppImVideo,
+                OrdersBridgeChannel.ChoChang.SellerAppTranVideo,
+                ct,
+                hanNhan: canHanNhanLenh ? HanNhanLenhQuanLySp : null).ConfigureAwait(false);
+            daGuiLenh = false;
+
+            kq = DocKetQuaGanVideoMotShop(json);
+            if (_channel.CaptchaSeen || kq.Loai == "captcha" || kq.Captcha)
+            {
+                kq = kq with
+                {
+                    Ok = false,
+                    Loai = "captcha",
+                    Captcha = true,
+                    TomTat = string.IsNullOrWhiteSpace(kq.TomTat) ? "captcha" : kq.TomTat,
+                };
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (daGuiLenh)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token, viec = "video", khoa, tabSlot = slot }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+            }
+            throw;
+        }
+        catch (ExtensionKhongNhanLenhException ex)
+        {
+            if (daGuiLenh)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token, viec = "video", khoa, tabSlot = slot }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+            }
+            kq = Loi(ex.Message, "no-ext", false);
+        }
+        catch (Exception ex)
+        {
+            if (daGuiLenh)
+            {
+                try { await _channel.SendAsync(new { action = "sellerAppStop", token, viec = "video", khoa, tabSlot = slot }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+            }
+            kq = Loi(ex.Message, "other", _channel.CaptchaSeen);
+        }
+        finally
+        {
+            _channel.HuyArmSellerApp(tcs);
+        }
+
+        return kq with { VePickerOk = true };
+    }
+
+    /// <summary>
+    /// Kết thúc một shop ở chế độ Gắn video đa tab:
+    /// (1) đóng toàn bộ tab phụ <c>2..K</c> (<c>closeWorkerShopTabs</c>);
+    /// (2) nếu <paramref name="canDongBoHub"/> và chưa dính captcha thì chạy 1 lượt <c>sync</c> lên Hub trên Tab 1;
+    /// (3) đóng Tab 1 về trang chọn shop <c>/portal/shop</c>.
+    /// </summary>
+    public async Task<KetQuaKetThucShopDaTab> DongTabPhuVaDongBoShopAsync(
+        ShopListItem shop,
+        string khoa,
+        string? shopIdDaXacMinh,
+        bool canDongBoHub,
+        CancellationToken ct = default,
+        Action<string>? tienDo = null)
+    {
+        _napProductMan = true;
+        _appDriveKey = khoa;
+
+        var closeToken = TokenSellerAppCoNonce(shop.ShopId);
+        var closeTcs = _channel.ArmWorkerTabsClosed(closeToken);
+        try
+        {
+            await _channel.SendAsync(new { action = "closeWorkerShopTabs", token = closeToken }, HanDongTabPhuShop).ConfigureAwait(false);
+            await closeTcs.Task.WaitAsync(HanDongTabPhuShop, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            L($"[Gắn video — đa tab] {shop.ShopName}: đóng tab phụ không phản hồi kịp ({ex.GetType().Name}) — tiếp tục.");
+        }
+        finally
+        {
+            _channel.HuyArmWorkerTabsClosed(closeToken);
+        }
+
+        var syncOk = !canDongBoHub;
+        string? syncTomTat = null;
+        string? syncLoai = null;
+        if (canDongBoHub && !_channel.CaptchaSeen)
+        {
+            void GuiTienDo(string text)
+            {
+                try { tienDo?.Invoke(text); } catch { /* tiến độ là phụ */ }
+            }
+
+            var syncToken = TokenSellerAppCoNonce(shop.ShopId);
+            var syncTcs = _channel.ArmSellerApp(syncToken, GuiTienDo);
+            var daGuiSync = false;
+            try
+            {
+                GuiTienDo("Đang đồng bộ SP lên Hub…");
+                object lenhSync = shopIdDaXacMinh is not null
+                    ? new { action = "sellerApp", token = syncToken, viec = "sync", khoa, shopId = shopIdDaXacMinh }
+                    : new { action = "sellerApp", token = syncToken, viec = "sync", khoa };
+                await _channel.SendAsync(lenhSync).ConfigureAwait(false);
+                daGuiSync = true;
+                var syncJson = await _channel.AwaitSellerAppAsync(
+                    syncTcs,
+                    OrdersBridgeChannel.ChoChang.SellerAppImDongBo,
+                    OrdersBridgeChannel.ChoChang.SellerAppTranDongBo,
+                    ct).ConfigureAwait(false);
+                daGuiSync = false;
+                var syncMot = DocKetQuaQuanLySpMotShop(syncJson, KhoaShop(shop), shop.ShopName, out var loaiSyncDoc);
+                syncOk = syncMot.Ok;
+                syncTomTat = syncMot.TomTat;
+                if (!syncOk)
+                {
+                    syncLoai = loaiSyncDoc ?? PhanLoaiTheoTomTat(null, syncTomTat ?? "") ?? "other";
+                }
+                if (loaiSyncDoc == "captcha" || _channel.CaptchaSeen)
+                {
+                    return new KetQuaKetThucShopDaTab(VePickerOk: false, SyncOk: false, SyncTomTat: syncTomTat, Captcha: true, SyncLoai: "captcha");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (daGuiSync)
+                {
+                    try { await _channel.SendAsync(new { action = "sellerAppStop", token = syncToken, viec = "sync", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+                }
+                throw;
+            }
+            catch (ExtensionKhongNhanLenhException ex)
+            {
+                if (daGuiSync)
+                {
+                    try { await _channel.SendAsync(new { action = "sellerAppStop", token = syncToken, viec = "sync", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+                }
+                syncOk = false;
+                syncTomTat = ex.Message;
+                syncLoai = "no-ext";
+                L($"[Gắn video — đa tab] {shop.ShopName}: đồng bộ Hub cuối shop không nhận phản hồi extension ({ex.Message}).");
+            }
+            catch (Exception ex)
+            {
+                if (daGuiSync)
+                {
+                    try { await _channel.SendAsync(new { action = "sellerAppStop", token = syncToken, viec = "sync", khoa, tabSlot = 1 }, HanGuiHuyQuanLySp).ConfigureAwait(false); } catch { /* best-effort */ }
+                }
+                syncOk = false;
+                syncTomTat = ex.Message;
+                syncLoai = _channel.CaptchaSeen ? "captcha" : "other";
+                L($"[Gắn video — đa tab] {shop.ShopName}: đồng bộ Hub cuối shop lỗi ({ex.Message}).");
+            }
+            finally
+            {
+                _channel.HuyArmSellerApp(syncTcs);
+            }
+        }
+
+        if (_channel.CaptchaSeen)
+        {
+            return new KetQuaKetThucShopDaTab(VePickerOk: false, SyncOk: syncOk, SyncTomTat: syncTomTat, Captcha: true, SyncLoai: syncOk ? null : "captcha");
+        }
+
+        var vePickerOk = true;
+        try
+        {
+            var ve = await _flow.DongTabShopAsync(ct).ConfigureAwait(false);
+            vePickerOk = ve == KetQuaVePicker.VeDuoc;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { vePickerOk = false; }
+
+        if (_channel.CaptchaSeen)
+        {
+            return new KetQuaKetThucShopDaTab(VePickerOk: false, SyncOk: syncOk, SyncTomTat: syncTomTat, Captcha: true, SyncLoai: syncOk ? null : "captcha");
+        }
+        return new KetQuaKetThucShopDaTab(vePickerOk, syncOk, syncTomTat, Captcha: false, SyncLoai: syncOk ? null : (syncLoai ?? "other"));
     }
 
     /// <summary>Token lệnh sellerApp: shopId + nonce, gói muộn của shop trước không khớp chặng đang chờ.</summary>

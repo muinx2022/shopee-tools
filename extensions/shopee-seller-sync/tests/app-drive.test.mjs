@@ -1470,3 +1470,131 @@ test("content.js startPreplannedVideo: kiểm isVideoJob + dùng readShopInfoSet
   assert.match(body, /invalidPreplanned:\s*true/);
   assert.match(body, /core\.readShopInfoSettled\(/);
 });
+
+test("multiTab (app-drive + content.js): truyền multiTab:true xuống startPreplannedVideo / prepareVideo + confirmVideo; videoStop truyền { tabOnly: true }; tab nền bị kẹt DOM > 12s gửi SELLER_VIDEO_ENSURE_VISIBLE theo từng bước", async () => {
+  // 1) Nhánh preplanned + multiTab: true (và fallback sang videoPipeline giữ multiTab: true)
+  const startedOpts = [];
+  const tPre = dungDrive({
+    ops: {
+      startPreplannedVideo: async (_plan, opt) => { startedOpts.push(opt); return { ok: true, started: true }; },
+    },
+  });
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop Test",
+    items: [{ kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12 }],
+  };
+  await tPre.win.ban(lenh("videoStart", { preplanned, skipSync: true, multiTab: true }));
+  await settle();
+  assert.deepEqual(plain(startedOpts), [{ skipSync: true, multiTab: true }]);
+
+  // Fallback từ preplanned sang videoPipeline vẫn mang multiTab: true
+  const fbCalls = [];
+  const tFb = dungDrive({
+    ops: {
+      startPreplannedVideo: async () => ({ ok: false, invalidPreplanned: true, error: "hỏng" }),
+      prepareVideo: async (opts) => { fbCalls.push(["prepare", opts]); return { ok: true, empty: false, summary: { count: 1 } }; },
+      confirmVideo: async (planId, opt) => { fbCalls.push(["confirm", planId, opt]); return { ok: true, started: true }; },
+    },
+  });
+  await tFb.win.ban(lenh("videoStart", { itemIds: ["live:101"], preplanned, skipSync: true, multiTab: true }));
+  await settle();
+  assert.deepEqual(plain(fbCalls), [
+    ["prepare", { itemIds: ["live:101"], multiTab: true }],
+    ["confirm", "plan-1", { autoContinue: true, skipSync: true, multiTab: true }],
+  ]);
+
+  // 2) Nhánh videoPipeline thường có multiTab: true và videoStop truyền { tabOnly: true }
+  const pipeCalls = [];
+  const stopOpts = [];
+  const tPipe = dungDrive({
+    ops: {
+      prepareVideo: async (opts) => { pipeCalls.push(["prepare", opts]); return { ok: true, empty: false, summary: { count: 1 } }; },
+      confirmVideo: async (planId, opt) => { pipeCalls.push(["confirm", planId, opt]); return { ok: true, started: true }; },
+      stopVideo: async (opt) => { stopOpts.push(opt); return { ok: true, text: "Đã dừng tab này" }; },
+      videoGet: async () => ({ active: false, report: null }),
+    },
+  });
+  await tPipe.win.ban(lenh("videoStart", { multiTab: true }));
+  await settle();
+  assert.deepEqual(plain(pipeCalls), [
+    ["prepare", { multiTab: true }],
+    ["confirm", "plan-1", { autoContinue: true, multiTab: true }],
+  ]);
+  await tPipe.win.ban(lenh("videoStop"));
+  await settle();
+  assert.deepEqual(plain(stopOpts), [{ tabOnly: true }]);
+
+  // 3) Dây nối trong content.js: SELLER_VIDEO_START nhận multiTab:true, SELLER_VIDEO_STOP từ app-drive nhận tabOnly:true
+  const sentFull = [];
+  const c = loadContent({ mode: modeFile(FILE_XEM) });
+  await settle();
+  // Kiểm tĩnh dây nối stopVideo(o) + HIDDEN_UI_UNSTICK_MS = 12_000 + ensuredStepText + SELLER_VIDEO_ENSURE_VISIBLE + SELLER_VIDEO_PREPARE_SYNC
+  assert.match(CONTENT, /stopVideo:\s*\(o\)\s*=>\s*stopVideo\(o\)/);
+  assert.match(CONTENT, /HIDDEN_UI_UNSTICK_MS\s*=\s*12_000/);
+  assert.match(CONTENT, /let ensuredStepText = "";/);
+  assert.match(CONTENT, /SELLER_VIDEO_ENSURE_VISIBLE/);
+  assert.match(CONTENT, /SELLER_VIDEO_PREPARE_SYNC/);
+  void sentFull;
+  void c;
+});
+
+test("[NT-1a/1b] app-drive & content.js: báo cáo cũ có rep.at < startedAt khi trang tải lại giữa confirming/preparing KHÔNG bị đọc nhầm thành thành công của lô mới; syncStart từ app-drive gọi SELLER_VIDEO_PREPARE_SYNC trước khi lấy khoá sync", async () => {
+  // 1) Trang bắt đầu lô 2 ở t = 20_000 (state = confirming), bị reload sang instance mới ở t = 21_000 trước khi lô 2 kịp ghi report;
+  //    background trả report cũ của lô 1 (rep.at = 10_000 < startedAt 20_000) → PHẢI báo thất bại do trang tải lại, TUYỆT ĐỐI không báo attached: 4 thành công!
+  const sharedStorage = memStore();
+  let clock = 20_000;
+  let neverResolve;
+  const hangStart = new Promise((r) => { neverResolve = r; });
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop Test",
+    items: [{ kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12 }],
+  };
+  const beforeReload = dungDrive({
+    storage: sharedStorage,
+    now: () => clock,
+    ops: {
+      startPreplannedVideo: () => hangStart,
+      videoGet: async () => ({ active: false, report: { at: 10_000, attached: 4, failed: 0, skipped: 0, unverified: 0, text: "lô 1 cũ" } }),
+    },
+  });
+  const startMsg = lenh("videoStart", { preplanned, skipSync: true, multiTab: true });
+  await beforeReload.win.ban(startMsg);
+  assert.equal(traLoi(beforeReload.win, startMsg.id).started, true);
+
+  // Trang bị điều hướng / tải lại → tạo instance app-drive mới trên cùng sessionStorage
+  clock = 21_000;
+  let currentReport = { at: 10_000, attached: 4, failed: 0, skipped: 0, unverified: 0, text: "lô 1 cũ" };
+  const afterReload = dungDrive({
+    storage: sharedStorage,
+    now: () => clock,
+    ops: {
+      videoGet: async () => ({ active: false, report: currentReport }),
+    },
+  });
+  const qStale = lenh("videoStatus");
+  await afterReload.win.ban(qStale);
+  const rStale = traLoi(afterReload.win, qStale.id);
+  assert.deepEqual([rStale.ok, rStale.done, rStale.running, rStale.success, rStale.attached], [true, true, false, false, 0]);
+  assert.match(rStale.reason, /trang tải lại trước khi bắt đầu lượt gắn video/);
+
+  // Ngược lại, nếu báo cáo trong background là báo cáo MỚI của chính lô 2 (rep.at >= startedAt) → đọc thành công bình thường!
+  currentReport = { at: 20_500, attached: 1, failed: 0, skipped: 0, unverified: 0, text: "lô 2 mới" };
+  const qFresh = lenh("videoStatus");
+  await afterReload.win.ban(qFresh);
+  const rFresh = traLoi(afterReload.win, qFresh.id);
+  assert.deepEqual([rFresh.ok, rFresh.done, rFresh.success, rFresh.attached], [true, true, true, 1]);
+  neverResolve({ ok: false });
+
+  // 2) content.js: lệnh syncStart từ app-drive gửi SELLER_VIDEO_PREPARE_SYNC trước SELLER_LOCK_ACQUIRE (không ảnh hưởng bấm tay)
+  const c = loadContent({ mode: modeFile(FILE_XEM) });
+  await settle();
+  c.state.sent.length = 0;
+  await c.ban({ __ssApp: true, id: "sync-prep-1", khoa: KEY, cmd: "syncStart" });
+  await settle();
+  const idxPrep = c.state.sent.indexOf("SELLER_VIDEO_PREPARE_SYNC");
+  const idxLock = c.state.sent.indexOf("SELLER_LOCK_ACQUIRE");
+  assert.ok(idxPrep >= 0, "ops.run của app-drive phải gửi SELLER_VIDEO_PREPARE_SYNC");
+  assert.ok(idxLock > idxPrep, "SELLER_VIDEO_PREPARE_SYNC phải chạy trước SELLER_LOCK_ACQUIRE");
+});

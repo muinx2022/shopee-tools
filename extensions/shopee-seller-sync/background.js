@@ -107,6 +107,9 @@ const cookie = async (name) => {
   try { return (await chrome.cookies.get({ url: SELLER_URL, name }))?.value || null; } catch (_) { return null; }
 };
 
+const ENSURE_VISIBLE_HOLD_MS = 1_200;
+let ensureVisibleChain = Promise.resolve();
+
 const handle = async (msg, sender) => {
   switch (msg?.type) {
     case "SELLER_SYNC_COOKIES":
@@ -196,7 +199,7 @@ const handle = async (msg, sender) => {
     }
     case "SELLER_VIDEO_START":
       if (!fromSeller(sender)) return { ok: false, error: "Không phải trang Seller Centre." };
-      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan, autoContinue: msg.autoContinue === true, includeIds: Array.isArray(msg.includeIds) ? msg.includeIds : null, skipSync: msg.skipSync === true });
+      return videoRunner.start({ tabId: sender.tab.id, plan: msg.plan, autoContinue: msg.autoContinue === true, includeIds: Array.isArray(msg.includeIds) ? msg.includeIds : null, skipSync: msg.skipSync === true, multiTab: msg.multiTab === true });
     case "SELLER_VIDEO_NEXT_PLAN":
       // Lượt tự chạy: kế hoạch đợt kế do content (trang danh sách) lập sau khi nghỉ giữa hai đợt; background tự chạy đợt kế hoặc kết thúc (không có bước xác nhận).
       if (!fromSeller(sender)) return { ok: false };
@@ -224,13 +227,54 @@ const handle = async (msg, sender) => {
       return videoRunner.fileChunk({ tabId: sender.tab.id, index: msg.index, n: msg.n });
     case "SELLER_VIDEO_STOP":
       if (!fromSeller(sender)) return { ok: false, text: "Không phải trang Seller Centre." };
-      return videoRunner.stop();
+      return videoRunner.stop({ tabId: sender.tab?.id, tabOnly: msg.tabOnly === true });
     case "SELLER_VIDEO_GET":
       if (!fromSeller(sender)) return { active: false, report: null };
-      return videoRunner.status();
+      return videoRunner.status({ tabId: sender.tab?.id });
     case "SELLER_VIDEO_LABELS":
       if (!fromSeller(sender)) return { ok: false, lines: [] };
-      return videoRunner.labels({ which: msg.which === "errors" || msg.which === "unverified" ? msg.which : "skipped" });
+      return videoRunner.labels({ which: msg.which === "errors" || msg.which === "unverified" ? msg.which : "skipped", tabId: sender.tab?.id });
+    case "SELLER_VIDEO_ENSURE_VISIBLE": {
+      if (!fromSeller(sender) || !Number.isSafeInteger(sender?.tab?.id)) return { ok: false };
+      if (sender.tab.active === false && chrome.tabs?.update) {
+        const tabId = sender.tab.id;
+        return new Promise((resolve) => {
+          ensureVisibleChain = ensureVisibleChain
+            .catch(() => {})
+            .then(async () => {
+              try {
+                await chrome.tabs.update(tabId, { active: true });
+                resolve({ ok: true, promoted: true });
+              } catch (_) {
+                resolve({ ok: true, promoted: false });
+                return;
+              }
+              await new Promise((r) => {
+                const h = setTimeout(r, ENSURE_VISIBLE_HOLD_MS);
+                h?.unref?.();
+              });
+            });
+        });
+      }
+      return { ok: true, promoted: false };
+    }
+    case "SELLER_VIDEO_PREPARE_SYNC": {
+      if (!fromSeller(sender)) return { ok: false };
+      await videoRunner.prepareForSync({ tabId: sender?.tab?.id }).catch(() => {});
+      if (typeof chrome.tabs?.get === "function" && typeof lock.holders === "function") {
+        const held = await lock.holders().catch(() => []);
+        for (const h of held) {
+          if (h?.kind !== "attachVideo" || !Number.isSafeInteger(h.owner)) continue;
+          let aliveTab = false;
+          try { aliveTab = Boolean(await chrome.tabs.get(h.owner)); } catch (_) { aliveTab = false; }
+          if (!aliveTab) {
+            await videoRunner.tabClosed(h.owner).catch(() => {});
+            await lock.releaseOwner(h.owner).catch(() => {});
+          }
+        }
+      }
+      return { ok: true };
+    }
     case "SELLER_VIDEO_KNOWN_GET":
       if (!fromSeller(sender) || !Number.isSafeInteger(msg.shopId) || msg.shopId <= 0) return { ok: false, ids: [] };
       return { ok: true, ids: [...(await sharedKnown.get(msg.shopId))] };

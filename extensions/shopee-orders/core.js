@@ -23,6 +23,9 @@ export const ctx = {
   // Chỉ là GỢI Ý nhảy nhanh cho `openShopDetail` khi /portal/shop phân trang; mất (SW restart) hoặc lệch
   // (danh sách đổi trang) thì `openShopDetail` vẫn quét đủ các trang nên KHÔNG phụ thuộc vào nó.
   shopPageMap: {},
+  // Các tab phụ trong cùng profile mở cho gắn video đa tab (`String(slot) -> number tabId` cho `slot >= 2`).
+  workerShopTabs: {},
+  theHeWorkerTabs: 0,
 };
 
 // ---- WebSocket ------------------------------------------------------------
@@ -70,10 +73,9 @@ export const bridge = createWsBridge({
 // ⚠ Hàng đợi nằm trong BỘ NHỚ service worker: service worker MV3 bị giết thì mất. Chấp nhận được vì ca cần
 // chữa là "socket đứt, SW vẫn sống, nối lại sau 1–10s" (scheduleReconnect chạy trong chính SW đó).
 
-/// Trần SỐ GÓI giữ lại. Bình thường mỗi chặng chỉ có tối đa MỘT câu trả lời đang bay, nên 8 là rất rộng;
-/// trần tồn tại để một chuỗi đứt dài không phình bộ nhớ SW (gói `orderPrepared` mang phiếu base64, nặng).
-/// Vượt trần thì bỏ gói CŨ NHẤT — câu trả lời mới luôn đáng giá hơn.
-export const TRAN_GOI_TON = 8;
+/// Trần SỐ GÓI giữ lại. Đủ rộng cho chế độ đa tab (nhiều gói kết quả / nhận lệnh đồng thời), vẫn chặn phình
+/// bộ nhớ SW khi chuỗi đứt dài. Vượt trần thì bỏ gói CŨ NHẤT — câu trả lời mới luôn đáng giá hơn.
+export const TRAN_GOI_TON = 32;
 
 /// Trần TUỔI của một gói tồn (ms). Phải NHỎ HƠN HẲN `OrdersBridgeChannel.ChoNoiLai` (90s) phía C#: khi socket
 /// đứt, C# rút hạn chặng đang chờ xuống còn 90s rồi mới BỎ chặng. Gói già hơn ngưỡng đó không những vô ích mà
@@ -114,10 +116,12 @@ function xaHangDoiTraLoi() {
 }
 
 /// Gửi một gói lên C#. Gửi được thì thôi; RỚT (socket chưa/không còn mở, hoặc `ws.send` ném) thì GIỮ LẠI để
-/// `xaHangDoiTraLoi` bắn lại ngay khi nối lại — xem khối chú thích hàng đợi ở trên.
+/// `xaHangDoiTraLoi` bắn lại ngay khi nối lại — trừ `progress` và các gói tiến độ đếm nhịp `sellerAppTienDo`
+/// (không mang `nhan:true`) kẻo chúng lấp đầy `goiTon` và đẩy văng `sellerAppKetQua` / `workerTabsClosed`.
 export function send(obj) {
   if (bridge.send(obj)) return;
   if (!obj || ACTION_KHONG_XEP_HANG.indexOf(obj.action) >= 0) return;
+  if (obj.action === "pageData" && obj.kind === "sellerAppTienDo" && !(obj.data && obj.data.nhan === true)) return;
   goiTon.push({ goi: obj, luc: Date.now() });
   if (goiTon.length > TRAN_GOI_TON) goiTon.shift();
 }
@@ -162,6 +166,17 @@ export async function ensureListTab(preferSubstrings) {
 // `shopTabId == listTabId` là HỢP LỆ (shop mở cùng tab picker) — hàm này chỉ đòi khác null.
 export function orderTabIdStrict() {
   return ctx.shopTabId;
+}
+
+export function isManagedShopTab(tabId) {
+  if (tabId == null) return false;
+  if (tabId === ctx.shopTabId) return true;
+  const map = ctx.workerShopTabs;
+  if (!map || typeof map !== "object") return false;
+  for (const k of Object.keys(map)) {
+    if (map[k] === tabId) return true;
+  }
+  return false;
 }
 
 /// Câu báo dùng CHUNG cho mọi lệnh cấp đơn khi mất ngữ cảnh tab shop — một chuỗi để nhật ký C# gom được.

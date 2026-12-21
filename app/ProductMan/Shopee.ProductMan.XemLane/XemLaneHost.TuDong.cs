@@ -255,7 +255,8 @@ public sealed partial class XemLaneHost
         Action<string>? tienDo = null,
         int soTienTrinh = 1,
         int? soSpMoiTienTrinh = null,
-        IReadOnlyCollection<string>? chiChayKhoaShopVideo = null)
+        IReadOnlyCollection<string>? chiChayKhoaShopVideo = null,
+        int? soTabMoiShopVideo = null)
     {
         if (DangChayTuDong)
         {
@@ -273,6 +274,7 @@ public sealed partial class XemLaneHost
             : null;
         _soTienTrinhLuot = soTienTrinh;
         _soSpMoiTienTrinhLuot = soSpMoiTienTrinh;
+        _soTabMoiShopLuot = null;
         _chiChayKhoaShopVideoLuot = tapChon;
 
         using var dangKy = ct.Register(DungQuanLySp);
@@ -281,13 +283,33 @@ public sealed partial class XemLaneHost
         string? tongKet;
         try
         {
-            var nhieu = ChiaViecTienTrinh.CanNhieuTienTrinh(viec, _soTienTrinhLuot, _soSpMoiTienTrinhLuot);
-            tongKet = nhieu
-                ? await ChayNhieuTienTrinhAsync(accountId, viec)
-                : await ChayQuanLySpAsync(accountId, viec);
+            if (viec == ViecQuanLySp.Video && soTabMoiShopVideo is int rawK)
+            {
+                var (m, kTab, lSp) = NhoTienTrinh.KepCauHinhGanVideo(soTienTrinh, rawK, soSpMoiTienTrinh);
+                _soTienTrinhLuot = m;
+                _soSpMoiTienTrinhLuot = lSp;
+                if (ChiaViecTienTrinh.LaDuongMotCuaSoDaTab(m, kTab, lSp))
+                {
+                    _soTabMoiShopLuot = null;
+                    tongKet = await ChayQuanLySpAsync(accountId, viec);
+                }
+                else
+                {
+                    _soTabMoiShopLuot = kTab;
+                    tongKet = await ChayGanVideoDaProfileDaTabAsync(accountId, m, kTab, lSp);
+                }
+            }
+            else
+            {
+                var nhieu = ChiaViecTienTrinh.CanNhieuTienTrinh(viec, _soTienTrinhLuot, _soSpMoiTienTrinhLuot);
+                tongKet = nhieu
+                    ? await ChayNhieuTienTrinhAsync(accountId, viec)
+                    : await ChayQuanLySpAsync(accountId, viec);
+            }
         }
         finally
         {
+            _soTabMoiShopLuot = null;
             if (ReferenceEquals(_chiChayKhoaShopVideoLuot, tapChon))
                 _chiChayKhoaShopVideoLuot = null;
             XoaTienDoNeuCuaLuot(tienDo);
@@ -1001,7 +1023,7 @@ public sealed partial class XemLaneHost
         catch { /* bảng tiến độ là phụ */ }
     }
 
-    internal void CapNhatSlotTienDo(int slot, string trangThai, string? tenShop, string? chiTiet, bool phat = true)
+    internal void CapNhatSlotTienDo(int slot, string trangThai, string? tenShop, string? chiTiet, bool phat = true, string? nhan = null)
     {
         if (slot < 1) return;
         try
@@ -1009,11 +1031,13 @@ public sealed partial class XemLaneHost
             TienDoVongTuDong? ban = null;
             lock (_khoaBang)
             {
+                _trangThaiSlot.TryGetValue(slot, out var cu);
                 _trangThaiSlot[slot] = new TrangThaiMotTienTrinh(
                     slot,
                     trangThai ?? "",
                     string.IsNullOrWhiteSpace(tenShop) ? "—" : tenShop!.Trim(),
-                    chiTiet ?? "");
+                    chiTiet ?? "",
+                    nhan ?? cu?.Nhan);
                 if (_banTienDo is not { DangChay: true } hien) return;
                 ban = SaoBang_NoLock(hien);
                 _banTienDo = ban;

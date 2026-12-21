@@ -21,45 +21,76 @@ export function createLockManager(store, now = Date.now) {
     chain = run.then(() => {}, () => {});
     return run;
   };
-  const live = (lock) => lock && now() - lock.heartbeatAt <= LOCK_TTL_MS;
+  const live = (lock) => Boolean(lock) && typeof lock.heartbeatAt === "number" && now() - lock.heartbeatAt <= LOCK_TTL_MS;
+  const normalize = (raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    if (Array.isArray(raw.holders)) return raw.holders.filter((h) => h && typeof h === "object");
+    if (typeof raw.token === "string") return [raw];
+    return [];
+  };
+  const writeHolders = async (holders) => {
+    await store.set(holders.length > 0 ? { holders } : null);
+  };
+  const holderInfo = (h) => ({ owner: h.owner, kind: h.kind, ageMs: now() - h.startedAt });
 
   return {
     /** Lấy khoá. Đang có khoá còn hạn của TAB KHÁC → { ok:false, holder }. Khoá còn hạn của CHÍNH tab này: một tab chỉ có MỘT content script nên nếu trang hiện tại đang xin khoá thì khoá
      * do content giữ (mọi loại trừ "attachVideo") là của trang cũ đã chết (tải lại trang không nhả được khoá) → nhận lại cho mọi loại; "attachVideo" do background giữ xuyên các lần chuyển trang
      * của tab nên KHÔNG BAO GIỜ bị lấy. Token cũ khi đó mất hiệu lực: heartbeat / release của trang cũ (nếu còn sống) trả false → nó tự dừng.
-     * resume:true (lượt hiển thị chạy tiếp sau tải lại) giữ lại cho tương thích — nay đã nằm trong quy tắc trên. */
-    acquire: ({ owner, kind }) => serial(async () => {
-      const cur = await store.get();
-      const mine = live(cur) && cur.owner === owner && cur.kind !== VIDEO_KIND;
-      if (live(cur) && !mine) return { ok: false, holder: { owner: cur.owner, kind: cur.kind, ageMs: now() - cur.startedAt } };
-      const lock = { token: `${now().toString(36)}-${++seq}`, owner, kind, startedAt: now(), heartbeatAt: now() };
-      await store.set(lock);
+     * Khi kind === "attachVideo" && shared === true: cho phép nhiều tab khác nhau cùng giữ khoá attachVideo chia sẻ, miễn không có holder khác loại hoặc attachVideo độc quyền. */
+    acquire: ({ owner, kind, shared = false }) => serial(async () => {
+      const alive = normalize(await store.get())
+        .filter(live)
+        .filter((h) => !(h.owner === owner && h.kind !== VIDEO_KIND));
+      const wantSharedVideo = kind === VIDEO_KIND && shared === true;
+      if (wantSharedVideo) {
+        const canShare = alive.every((h) => h.kind === VIDEO_KIND && h.shared === true && h.owner !== owner);
+        if (!canShare) {
+          const blocker = alive.find((h) => h.owner === owner) ?? alive.find((h) => !(h.kind === VIDEO_KIND && h.shared === true)) ?? alive[0];
+          return { ok: false, holder: holderInfo(blocker) };
+        }
+        const t = now();
+        const lock = { token: `${t.toString(36)}-${++seq}`, owner, kind, shared: true, startedAt: t, heartbeatAt: t };
+        await writeHolders([...alive, lock]);
+        return { ok: true, token: lock.token };
+      }
+      if (alive.length > 0) return { ok: false, holder: holderInfo(alive[0]) };
+      const t = now();
+      const lock = { token: `${t.toString(36)}-${++seq}`, owner, kind, shared: false, startedAt: t, heartbeatAt: t };
+      await writeHolders([lock]);
       return { ok: true, token: lock.token };
     }),
-    /** Gia hạn. Sai token (khoá đã hết hạn / bị thay) → false: chủ cũ phải coi như MẤT khoá. */
+    /** Gia hạn. Sai token (khoá đã bị chủ khác thay / đã nhả) → false: chủ cũ phải coi như MẤT khoá. Đồng thời dọn các holder khác đã quá hạn. */
     heartbeat: (token) => serial(async () => {
-      const cur = await store.get();
-      if (!cur || cur.token !== token) return false;
-      await store.set({ ...cur, heartbeatAt: now() });
+      const list = normalize(await store.get());
+      const idx = list.findIndex((h) => h.token === token);
+      if (idx < 0) return false;
+      const updated = { ...list[idx], heartbeatAt: now() };
+      const next = list.map((h, i) => (i === idx ? updated : h)).filter((h, i) => i === idx || live(h));
+      await writeHolders(next);
       return true;
     }),
     release: (token) => serial(async () => {
-      const cur = await store.get();
-      if (!cur || cur.token !== token) return false;
-      await store.set(null);
+      const list = normalize(await store.get());
+      const idx = list.findIndex((h) => h.token === token);
+      if (idx < 0) return false;
+      const next = list.filter((h, i) => i !== idx && live(h));
+      await writeHolders(next);
       return true;
     }),
     /** Tab đóng: nhả mọi khoá của tab đó. */
     releaseOwner: (owner) => serial(async () => {
-      const cur = await store.get();
-      if (!cur || cur.owner !== owner) return false;
-      await store.set(null);
+      const list = normalize(await store.get());
+      if (!list.some((h) => h.owner === owner)) return false;
+      const next = list.filter((h) => h.owner !== owner && live(h));
+      await writeHolders(next);
       return true;
     }),
     status: () => serial(async () => {
-      const cur = await store.get();
-      return live(cur) ? { kind: cur.kind, owner: cur.owner, ageMs: now() - cur.startedAt } : null;
+      const first = normalize(await store.get()).find(live);
+      return first ? holderInfo(first) : null;
     }),
+    holders: () => serial(async () => normalize(await store.get()).filter(live).map(holderInfo)),
   };
 }
 

@@ -105,3 +105,84 @@ test("cùng tab nhưng khoá là attachVideo (background giữ xuyên các lần
   assert.equal(o.ok, false);
   assert.equal(o.holder.owner, 1);
 });
+
+test("attachVideo chia sẻ (shared: true): nhiều tab khác nhau cùng giữ khoá thành công; cùng một tab không lấy trùng; chặn sync/delete/publish/attachVideo độc quyền tới khi TẤT CẢ tab nhả", async () => {
+  const store = memoryStore();
+  const clock = { t: 2_000_000 };
+  const lock = createLockManager(store, () => clock.t);
+
+  const [t1, t2, t3] = await Promise.all([
+    lock.acquire({ owner: 10, kind: "attachVideo", shared: true }),
+    lock.acquire({ owner: 20, kind: "attachVideo", shared: true }),
+    lock.acquire({ owner: 30, kind: "attachVideo", shared: true }),
+  ]);
+  assert.deepEqual([t1.ok, t2.ok, t3.ok], [true, true, true]);
+  assert.equal(new Set([t1.token, t2.token, t3.token]).size, 3);
+
+  // Chính owner đang giữ attachVideo không được lấy thêm (không reclaim attachVideo)
+  const dup = await lock.acquire({ owner: 20, kind: "attachVideo", shared: true });
+  assert.equal(dup.ok, false);
+  assert.deepEqual([dup.holder.owner, dup.holder.kind], [20, "attachVideo"]);
+
+  // Mọi thao tác khác (sync, delete, publish, deleteLive, reconfirm) và attachVideo độc quyền (shared: false) đều bị chặn
+  for (const [owner, kind, shared] of [
+    [40, "sync", false],
+    [40, "delete", false],
+    [10, "publish", false],
+    [40, "deleteLive", false],
+    [40, "reconfirm", false],
+    [40, "attachVideo", false],
+  ]) {
+    const blocked = await lock.acquire({ owner, kind, shared });
+    assert.equal(blocked.ok, false, `${owner}:${kind}:${shared}`);
+    assert.equal(blocked.holder.kind, "attachVideo");
+  }
+
+  // status() trả đúng khuôn 3 trường của holder đầu tiên (không thêm trường lạ)
+  assert.deepEqual(await lock.status(), { kind: "attachVideo", owner: 10, ageMs: 0 });
+
+  // Nhả từng tab độc lập: còn ít nhất 1 tab giữ thì vẫn chặn sync
+  assert.equal(await lock.release(t1.token), true);
+  assert.equal(await lock.release(t1.token), false);
+  assert.deepEqual(await lock.status(), { kind: "attachVideo", owner: 20, ageMs: 0 });
+  assert.equal((await lock.acquire({ owner: 40, kind: "sync" })).ok, false);
+
+  // Đóng tab 20 qua releaseOwner chỉ gỡ tab 20, tab 30 vẫn còn sống
+  assert.equal(await lock.releaseOwner(20), true);
+  assert.equal(await lock.heartbeat(t2.token), false);
+  assert.equal(await lock.heartbeat(t3.token), true);
+  assert.equal((await lock.acquire({ owner: 40, kind: "delete" })).ok, false);
+
+  // Tab cuối cùng nhả → store về null, status() trả null, thao tác khác vào được
+  assert.equal(await lock.release(t3.token), true);
+  assert.equal(await store.get(), null);
+  assert.equal(await lock.status(), null);
+  assert.equal((await lock.acquire({ owner: 40, kind: "sync" })).ok, true);
+});
+
+test("tương thích ngược dữ liệu khoá đơn cũ trong store + TTL riêng từng tab trong chế độ shared", async () => {
+  const clock = { t: 5_000_000 };
+  const store = memoryStore({ token: "legacy-tok", owner: 7, kind: "sync", startedAt: clock.t - 1000, heartbeatAt: clock.t - 1000 });
+  const lock = createLockManager(store, () => clock.t);
+
+  assert.deepEqual(await lock.status(), { kind: "sync", owner: 7, ageMs: 1000 });
+  assert.equal((await lock.acquire({ owner: 8, kind: "attachVideo", shared: true })).ok, false);
+  assert.equal(await lock.heartbeat("legacy-tok"), true);
+  assert.equal(await lock.release("legacy-tok"), true);
+  assert.equal(await store.get(), null);
+
+  // Hai tab shared: chỉ tab 1 gia hạn, tab 2 chết quá TTL → tab 2 tự rụng, tab 1 vẫn giữ khoá
+  const a = await lock.acquire({ owner: 1, kind: "attachVideo", shared: true });
+  const b = await lock.acquire({ owner: 2, kind: "attachVideo", shared: true });
+  for (let i = 0; i < 15; i++) {
+    clock.t += HEARTBEAT_MS;
+    assert.equal(await lock.heartbeat(a.token), true);
+  }
+  assert.equal(await lock.heartbeat(b.token), false);
+  // Tab 2 đã hết hạn nên có thể bắt đầu lượt shared mới trên tab 2
+  const b2 = await lock.acquire({ owner: 2, kind: "attachVideo", shared: true });
+  assert.equal(b2.ok, true);
+  assert.equal(await lock.release(a.token), true);
+  assert.equal(await lock.release(b2.token), true);
+  assert.equal(await store.get(), null);
+});

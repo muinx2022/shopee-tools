@@ -14,8 +14,9 @@
 //   {action:"pageData", kind:"sellerAppKetQua", token, data:{ok, viec, tomTat, loai?}}                  (ĐÚNG MỘT gói; loai ∈ no-app | hub | no-ext | rate-limit | login | captcha | other khi ok=false)
 // ⚠ KHÔNG BAO GIỜ gửi `{action:"error"}` (gói `error` fault chặng đang chờ phía C# — xem flow-product-sync.js): mọi kết cục, kể cả ngoại lệ, thành MỘT gói sellerAppKetQua. Lệnh bị huỷ thì im lặng — trừ deleteLive (chờ trang báo kết thúc rồi gửi một gói dừng) và publishDrafts (gửi ngay một gói «đã dừng theo yêu cầu», không chờ).
 
-import { send, orderTabIdStrict, LOI_MAT_TAB_SHOP } from "./core.js";
+import { ctx, send, orderTabIdStrict, LOI_MAT_TAB_SHOP } from "./core.js";
 import { phanLoaiUrlTab } from "./flow-product-sync.js";
+import { waitForTabComplete } from "./shared/tab-wait.js";
 
 /** Các HẠN (ms) gom một chỗ — test rút ngắn bằng `Object.assign(HAN_SELLER_APP, …)`, production không đổi. */
 export const HAN_SELLER_APP = {
@@ -118,7 +119,7 @@ export function chuTienDo(viec, r) {
  * HÀM CHẠY TRONG TRANG (executeScript, world ISOLATED) — phải TỰ CHỨA (được serialize độc lập). Bắn một tin cho Product Man và chờ câu trả lời cùng `id`; hết `hanMs` ⇒ `{ok:false, khongTraLoi:true}`.
  * Không đọc / ghi gì khác của trang.
  */
-export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned) {
+export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned, multiTab) {
   return new Promise((resolve) => {
     const id = "ssapp-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
     let xong = false;
@@ -141,17 +142,21 @@ export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync
     if (Array.isArray(itemIds) && itemIds.length > 0) tin.itemIds = itemIds;
     if (skipSync === true) tin.skipSync = true;
     if (preplanned && typeof preplanned === "object") tin.preplanned = preplanned;
+    if (multiTab === true) tin.multiTab = true;
     window.postMessage(tin, window.location.origin);
   });
 }
 
 /** Một lần bắn lệnh vào tab; mọi lỗi (tab đang chuyển trang, bị đóng, discard…) ⇒ null = "tạm thời không trả lời". */
-async function guiLenh(tabId, khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned) {
+async function guiLenh(tabId, khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned, multiTab) {
   try {
     const args = [khoa, cmd, hanMs];
+    const coMultiTab = multiTab === true;
     const coPreplanned = preplanned && typeof preplanned === "object";
     const coItemIds = Array.isArray(itemIds) && itemIds.length > 0;
-    if (coPreplanned) {
+    if (coMultiTab) {
+      args.push(shopId || null, coItemIds ? itemIds : null, skipSync === true, coPreplanned ? preplanned : null, true);
+    } else if (coPreplanned) {
       args.push(shopId || null, coItemIds ? itemIds : null, skipSync === true, preplanned);
     } else if (shopId || coItemIds || skipSync === true) {
       args.push(shopId || null);
@@ -166,6 +171,53 @@ async function guiLenh(tabId, khoa, cmd, hanMs, shopId, itemIds, skipSync, prepl
     return r;
   } catch (_) {
     return null;
+  }
+}
+
+const dangMoTabPhu = new Map();
+async function ensureWorkerShopTab(tabSlot) {
+  if (ctx.shopTabId == null) return null;
+  const slotKey = String(tabSlot);
+  const inflight = dangMoTabPhu.get(slotKey);
+  if (inflight) return inflight;
+  const p = (async () => {
+    if (ctx.shopTabId == null) return null;
+    if (!ctx.workerShopTabs || typeof ctx.workerShopTabs !== "object") ctx.workerShopTabs = {};
+    const existingId = ctx.workerShopTabs[slotKey];
+    if (existingId != null) {
+      let existing = null;
+      try { existing = await chrome.tabs.get(existingId); } catch (_) { existing = null; }
+      if (existing) {
+        const url = existing.url || existing.pendingUrl || "";
+        const loaiUrl = phanLoaiUrlTab(url);
+        if (loaiUrl === null || loaiUrl === "captcha") return existingId;
+        if (existingId !== ctx.shopTabId && existingId !== ctx.listTabId) {
+          try { await chrome.tabs.remove(existingId); } catch (_) { /* bỏ qua */ }
+        }
+      }
+    }
+    let windowId = null;
+    try {
+      const mainTab = await chrome.tabs.get(ctx.shopTabId);
+      if (mainTab && mainTab.windowId != null) windowId = mainTab.windowId;
+    } catch (_) { /* bỏ qua */ }
+    const created = await chrome.tabs.create({
+      ...(windowId != null ? { windowId } : {}),
+      url: "https://banhang.shopee.vn/portal/product/list/all",
+      active: false,
+    });
+    if (!created || created.id == null) return null;
+    ctx.theHeWorkerTabs = (ctx.theHeWorkerTabs || 0) + 1;
+    ctx.workerShopTabs[slotKey] = created.id;
+    try { chrome.storage.session.set({ workerShopTabs: { ...ctx.workerShopTabs } }); } catch (_) {}
+    await waitForTabComplete(created.id, 30_000);
+    return created.id;
+  })();
+  dangMoTabPhu.set(slotKey, p);
+  try {
+    return await p;
+  } finally {
+    if (dangMoTabPhu.get(slotKey) === p) dangMoTabPhu.delete(slotKey);
   }
 }
 
@@ -193,8 +245,10 @@ export async function doSellerApp(cmd) {
   const khoa = String(cmd.khoa || "");
   if (luot.has(token)) { send({ action: "progress", message: "Quản lý SP: lượt token này đang chạy — bỏ lệnh trùng." }); return; }
 
+  const tabSlot = Number.isInteger(cmd.tabSlot) && cmd.tabSlot >= 2 ? cmd.tabSlot : 1;
+  const multiTab = cmd.multiTab === true || tabSlot >= 2;
   let daGui = false;
-  const run = { huy: false, tabId: null, viec, khoa, daGui: false };
+  const run = { huy: false, tabId: null, viec, khoa, daGui: false, tabSlot };
   let daGuiStart = false;   // đã gửi (hoặc định gửi) videoStart / deleteDraftsStart: lượt video / xoá nháp có thể đang chạy trong trang
     const chot = async (ok, tomTat, loai, canhBao, them) => {
     if (daGui || run.huy) return;
@@ -239,11 +293,13 @@ export async function doSellerApp(cmd) {
   try {
     if (!viec) { await chot(false, "việc không hợp lệ: " + cat(cmd.viec, 40), "other"); return; }
     if (!KHOA_HOP_LE.test(khoa)) { await chot(false, "thiếu / sai khoá điều khiển cửa sổ xem", "other"); return; }
-    const tabId = orderTabIdStrict();
-    if (tabId == null) { await chot(false, LOI_MAT_TAB_SHOP, "other"); return; }
-    run.tabId = tabId;
+    if (orderTabIdStrict() == null) { await chot(false, LOI_MAT_TAB_SHOP, "other"); return; }
     luot.set(token, run);
     send({ action: "pageData", kind: "sellerAppTienDo", token, data: { text: "Extension đã nhận lệnh Quản lý SP", nhan: true } });   // gói NHẬN LỆNH: app biết extension này hiểu lệnh `sellerApp` (bản cũ không biết ⇒ im lặng ⇒ app dừng lượt sau hạn nhận lệnh)
+    const tabId = tabSlot >= 2 ? await ensureWorkerShopTab(tabSlot) : orderTabIdStrict();
+    if (run.huy) return;
+    if (tabId == null) { await chot(false, LOI_MAT_TAB_SHOP, "other"); return; }
+    run.tabId = tabId;
     const shopYeuCau = cmd.shopId == null ? null : (String(cmd.shopId).replace(/\D/g, "") || null);
 
     // ── 1. ping: chờ content Product Man nạp ──
@@ -383,7 +439,7 @@ export async function doSellerApp(cmd) {
     let batDau = null;
     daGuiStart = true;
     for (let lan = 0; lan < 3 && !run.huy; lan++) {
-      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, VIEC_XOA.has(viec) ? shopYeuCau : null, viec === "video" ? itemIds : null, skipSync, preplanned);
+      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, VIEC_XOA.has(viec) ? shopYeuCau : null, viec === "video" ? itemIds : null, skipSync, preplanned, viec === "video" && multiTab);
       soLanGuiStart++;
       if (r) { batDau = r; break; }
       await ngu(HAN_SELLER_APP.nhipPingMs);
@@ -478,8 +534,10 @@ export async function doSellerAppStop(cmd) {
       tabId = run.tabId;
       khoa = run.khoa;
       viec = run.viec;
-    } else {
-      tabId = orderTabIdStrict();
+    }
+    if (tabId == null) {
+      const slot = cmd && Number.isInteger(cmd.tabSlot) && cmd.tabSlot >= 2 ? String(cmd.tabSlot) : null;
+      tabId = slot && ctx.workerShopTabs && ctx.workerShopTabs[slot] != null ? ctx.workerShopTabs[slot] : orderTabIdStrict();
     }
     const lenhDung = viec === "videoList" ? "videoStop" : (viec && LENH_THEO_VIEC[viec] ? LENH_THEO_VIEC[viec][2] : null);
     if (lenhDung && tabId != null && KHOA_HOP_LE.test(khoa)) {

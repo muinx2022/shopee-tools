@@ -446,15 +446,19 @@ test("thông báo lỗi khi Shopee xử lý video (đỏ, kéo dài ≥ 3 giây)
   assert.equal(x.s.log.some((l) => l.startsWith("click:")), false);
 });
 
-test("DƯƠNG TÍNH GIẢ 'Đang xử lý': phần tử `.video-manager .xxx-error` (class chứa 'error') mang chữ 'Đang xử lý' suốt lúc xử lý (> 3 giây ân hạn) KHÔNG phải lỗi → chờ xử lý xong rồi vẫn bấm lưu; chữ lỗi thật ở cùng phần tử vẫn làm SP lỗi kèm đúng chữ đó", async () => {
-  const fp = await runStep("live", { uploadError: "x", uploadErrorText: "Đang xử lý", processMs: 20_000 });
-  assert.equal(fp.r.status, "attached", fp.r.reason);
-  assert.ok(fp.s.log.includes("click:Cập nhật"), fp.s.log.join(" | "));
-  assert.ok(fp.elapsed >= 20_000, String(fp.elapsed));                                          // đã chờ hết thời gian xử lý, không bỏ cuộc sau 3 giây
-  const real = await runStep("live", { uploadError: "x", uploadErrorText: "Tải lên thất bại", processMs: 60_000 });
-  assert.equal(real.r.status, "failed");
-  assert.match(real.r.reason, /Shopee báo lỗi khi tải video: Tải lên thất bại/);
-  assert.equal(real.s.log.some((l) => l.startsWith("click:")), false);
+test("DƯƠNG TÍNH GIẢ 'Đang xử lý' & phần trăm tiến độ ('0%', '40%', '100%'): phần tử `.video-manager .xxx-error` (class chứa 'error') mang chữ tiến độ suốt lúc xử lý (> 3 giây ân hạn) KHÔNG phải lỗi → chờ xử lý xong rồi vẫn bấm lưu; chữ lỗi thật ở cùng phần tử vẫn làm SP lỗi kèm đúng chữ đó", async () => {
+  for (const progressText of ["Đang xử lý", "0%", "8%", "40%", "100%", "99.5%", "99,5 %"]) {
+    const fp = await runStep("live", { uploadError: "x", uploadErrorText: progressText, processMs: 20_000 });
+    assert.equal(fp.r.status, "attached", `${progressText}: ${fp.r.reason}`);
+    assert.ok(fp.s.log.includes("click:Cập nhật"), fp.s.log.join(" | "));
+    assert.ok(fp.elapsed >= 20_000, String(fp.elapsed));                                        // đã chờ hết thời gian xử lý, không bỏ cuộc sau 3 giây
+  }
+  for (const errText of ["Tải lên thất bại", "Lỗi tải lên (100%)", "Video quá dài"]) {
+    const real = await runStep("live", { uploadError: "x", uploadErrorText: errText, processMs: 60_000 });
+    assert.equal(real.r.status, "failed", errText);
+    assert.ok(real.r.reason.includes(`Shopee báo lỗi khi tải video: ${errText}`), real.r.reason);
+    assert.equal(real.s.log.some((l) => l.startsWith("click:")), false, errText);
+  }
 });
 
 test("xác nhận kết quả bằng tin của cầu nối: code ≠ 0 / HTTP ≠ 200 là LỖI (không kiểm video); không có tin là lỗi; response tốt nhưng video_list vẫn rỗng → 'đã lưu nhưng chưa thấy video'", async () => {
@@ -1578,4 +1582,242 @@ test("attachVideoStep: trang sửa không có file input chỉ thoát sớm khi 
   assert.equal(uiRatio.hasVideo(), false);
   assert.equal(uiTextTime.hasVideo(), false);
   assert.equal(uiDurEl.hasVideo(), true);
+});
+
+test("makeVideoUi (giao diện Đấu Giá Rẻ Vô Địch): findButton('Cập nhật') chọn đúng nút Cập nhật ở .product-detail-button-container, bỏ qua eds-button--disabled / nút trong .eds-modal__box / nút Đấu giá; saveOnlyModalButton() chọn đúng 'Chỉ cập nhật giá gốc'", () => {
+  const mkBtn = (text, { cls = "eds-button eds-button--normal", disabled = false, attrs = {}, inModalBox = null, rect = { width: 120, height: 40 } } = {}) => ({
+    tagName: "BUTTON",
+    textContent: text,
+    className: cls,
+    disabled,
+    getClientRects: () => (rect.width > 0 && rect.height > 0 ? [rect] : []),
+    getBoundingClientRect: () => rect,
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    closest: (sel) => (inModalBox && sel.includes(".eds-modal__box") ? inModalBox : null),
+    click() {},
+  });
+
+  const modalBox = {
+    tagName: "DIV",
+    className: "eds-modal__box",
+    textContent: "Bạn đã sẵn sàng tham gia\nĐấu Giá Rẻ Vô Địch? Chỉ cập nhật giá gốc Cập nhật & Đấu giá",
+    getClientRects: () => [{ width: 420, height: 280 }],
+    getBoundingClientRect: () => ({ width: 420, height: 280 }),
+    contains: (node) => modalBtns.includes(node),
+    querySelector: (sel) => (sel === ".bid-confirm-content" ? { tagName: "DIV", textContent: "Nội dung đấu giá" } : null),
+    querySelectorAll: (sel) => (sel === "button" ? modalBtns : []),
+  };
+  const modalDecoyUpdate = mkBtn("Cập nhật", { cls: "eds-button eds-button--primary", inModalBox: modalBox });
+  const modalSaveOnly = mkBtn("Chỉ cập nhật giá gốc", { cls: "eds-button eds-button--normal", inModalBox: modalBox });
+  const modalSaveAndBid = mkBtn("Cập nhật & Đấu giá", { cls: "eds-button eds-button--primary eds-button--normal", inModalBox: modalBox });
+  const modalBtns = [modalDecoyUpdate, modalSaveOnly, modalSaveAndBid];
+
+  const btnCancel = mkBtn("Hủy", { cls: "eds-button eds-button--normal eds-button--xl-large" });
+  const btnHide = mkBtn("Ẩn", { cls: "eds-button eds-button--normal eds-button--xl-large" });
+  const btnUpdateBar = mkBtn("Cập nhật", { cls: "eds-button eds-button--primary eds-button--normal eds-button--outline eds-button--xl-large" });
+  const btnUpdateAndBidBar = mkBtn("Cập nhập & Đấu giá", { cls: "eds-button eds-button--primary eds-button--normal eds-button--xl-large" });
+  const btnStrayFormUpdate = mkBtn("Cập nhật", { cls: "eds-button eds-button--normal" }); // nút phụ "Cập nhật" ngoài thanh chân trang (trên thân form)
+  const barBtns = [btnCancel, btnHide, btnUpdateBar, btnUpdateAndBidBar];
+
+  const buttonBar = {
+    tagName: "DIV",
+    className: "product-detail-button-container",
+    getClientRects: () => [{ width: 900, height: 64 }],
+    getBoundingClientRect: () => ({ width: 900, height: 64 }),
+    querySelectorAll: (sel) => (sel === "button" ? barBtns : []),
+  };
+
+  let modalVisible = true;
+  const doc = {
+    querySelector: (sel) => (sel === VIDEO_UI.buttonBar ? buttonBar : null),
+    querySelectorAll: (sel) => {
+      if (sel === VIDEO_UI.bidModalBox) return modalVisible ? [modalBox] : [];
+      if (sel === VIDEO_UI.modal) return [];
+      if (sel === VIDEO_UI.footerButtons) return barBtns;
+      if (sel === "button") return [...(modalVisible ? modalBtns : []), btnStrayFormUpdate, ...barBtns]; // cố tình đặt cả nút modal lẫn nút phụ ngoài form đứng trước và đang bật
+      return [];
+    },
+  };
+  const ui = core.makeVideoUi({ document: doc });
+
+  // 1) Chọn đúng nút "Cập nhật" của .product-detail-button-container dù trong .eds-modal__box và trên thân form có nút "Cập nhật" đứng trước
+  assert.equal(ui.findButton("Cập nhật"), btnUpdateBar);
+  assert.equal(ui.findButton("Cập nhập & Đấu giá"), null);
+  assert.equal(ui.findButton("Cập nhật & Đấu giá"), null);
+
+  // 2) [CS-JS-2] Khi nút "Cập nhật" ở thanh dưới đã hiện nhưng đang disabled → trả null ngay, TUYỆT ĐỐI không rơi xuống nút phụ btnStrayFormUpdate trên thân form hay nút trong modal
+  btnUpdateBar.className = "eds-button eds-button--primary eds-button--outline eds-button--disabled";
+  assert.equal(ui.findButton("Cập nhật"), null);
+  assert.match(ui.footerDiag().short, /"Cập nhật"\[tắt]/);
+  assert.match(ui.footerDiag().full, /"Cập nhập & Đấu giá"/);
+
+  btnUpdateBar.className = "eds-button eds-button--primary eds-button--outline";
+  const btnAttrDisabled = mkBtn("Cập nhật", { attrs: { disabled: "" } });
+  barBtns[2] = btnAttrDisabled;
+  assert.equal(ui.findButton("Cập nhật"), null);
+  barBtns[2] = btnUpdateBar;
+  assert.equal(ui.findButton("Cập nhật"), btnUpdateBar);
+
+  // 3) saveOnlyModalButton(): trả đúng nút "Chỉ cập nhật giá gốc", không bao giờ trả "Cập nhật & Đấu giá"
+  assert.equal(ui.saveOnlyModalButton(), modalSaveOnly);
+  // Dự phòng Shopee rút gọn chữ thành "Chỉ cập nhật"
+  modalSaveOnly.textContent = "Chỉ cập nhật";
+  assert.equal(ui.saveOnlyModalButton(), modalSaveOnly);
+  // Nếu nút đó bị eds-button--disabled → trả null (không rơi sang "Cập nhật & Đấu giá")
+  modalSaveOnly.className = "eds-button eds-button--disabled";
+  assert.equal(ui.saveOnlyModalButton(), null);
+  modalSaveOnly.className = "eds-button eds-button--normal";
+  modalSaveOnly.textContent = "Chỉ cập nhật giá gốc";
+  modalVisible = false;
+  assert.equal(ui.saveOnlyModalButton(), null);
+});
+
+test("attachVideoStep (giao diện Đấu Giá Rẻ Vô Địch): bấm 'Cập nhật' hiện modal đấu giá → tự bấm 'Chỉ cập nhật giá gốc' (chống spam click 5s / tối đa 2 lần; hết 2 lần + 5s có lỗi đỏ thì thoát sớm) → nhận update_product_info → attached", async () => {
+  const runBidCase = async ({ firstClickIgnored = false, neverEmits = false, errorAfterRetries = null, delayedButtonMs = 0 } = {}) => {
+    const clk = makeClock();
+    const p = makePage(clk, "live", { emit: null });
+    let bidModalOpen = false;
+    let onlyClicks = 0;
+    const onlyClickTimes = [];
+    const progressMsgs = [];
+    p.deps.progress = (t) => progressMsgs.push(t);
+
+    const saveOnlyBtn = {
+      tagName: "BUTTON",
+      textContent: "Chỉ cập nhật giá gốc",
+      className: "eds-button eds-button--normal",
+      disabled: false,
+      getClientRects: () => [{ width: 150, height: 36 }],
+      getBoundingClientRect: () => ({ width: 150, height: 36 }),
+      getAttribute: () => null,
+      click: () => {
+        onlyClicks++;
+        onlyClickTimes.push(clk.t);
+        p.s.log.push("click:Chỉ cập nhật giá gốc");
+        if (neverEmits) return;
+        if (firstClickIgnored && onlyClicks === 1) return; // lần bấm 1 chưa ăn → modal vẫn mở để thử retry sau 5s
+        bidModalOpen = false;
+        p.s.saved = true;
+        p.s.events.push({ path: "/api/v3/product/update_product_info", status: 200, code: 0, productId: 777, seq: ++p.s.seq });
+      },
+    };
+    const saveAndBidModalBtn = {
+      tagName: "BUTTON",
+      textContent: "Cập nhật & Đấu giá",
+      className: "eds-button eds-button--primary eds-button--normal",
+      disabled: false,
+      getClientRects: () => [{ width: 150, height: 36 }],
+      getBoundingClientRect: () => ({ width: 150, height: 36 }),
+      getAttribute: () => null,
+      click: () => p.s.log.push("WRONG:modal-bid"),
+    };
+    const bidModalBox = {
+      tagName: "DIV",
+      className: "eds-modal__box",
+      textContent: "Bạn đã sẵn sàng tham gia\nĐấu Giá Rẻ Vô Địch? Chỉ cập nhật giá gốc Cập nhật & Đấu giá",
+      getClientRects: () => [{ width: 420, height: 260 }],
+      getBoundingClientRect: () => ({ width: 420, height: 260 }),
+      contains: (b) => b === saveOnlyBtn || b === saveAndBidModalBtn,
+      querySelector: (sel) => (sel === ".bid-confirm-content" ? { tagName: "DIV" } : null),
+      querySelectorAll: (sel) => (sel === "button" ? [saveOnlyBtn, saveAndBidModalBtn] : []),
+    };
+
+    const barUpdateBtn = {
+      tagName: "BUTTON",
+      textContent: "Cập nhật",
+      className: "eds-button eds-button--primary eds-button--normal eds-button--outline eds-button--xl-large",
+      get disabled() { return !(p.s.confirmedAt !== null && clk.t >= p.s.confirmedAt + 5000 + delayedButtonMs); },
+      getClientRects: () => [{ width: 120, height: 40 }],
+      getBoundingClientRect: () => ({ width: 120, height: 40 }),
+      getAttribute: () => null,
+      click: () => {
+        p.s.log.push("click:Cập nhật");
+        p.s.clickAt ??= clk.t;
+        bidModalOpen = true;
+      },
+    };
+    const barBidBtn = {
+      tagName: "BUTTON",
+      textContent: "Cập nhập & Đấu giá",
+      className: "eds-button eds-button--primary eds-button--normal eds-button--xl-large",
+      disabled: false,
+      getClientRects: () => [{ width: 180, height: 40 }],
+      getBoundingClientRect: () => ({ width: 180, height: 40 }),
+      getAttribute: () => null,
+      click: () => p.s.log.push("WRONG:bar-bid"),
+    };
+    const buttonBar = {
+      tagName: "DIV",
+      className: "product-detail-button-container",
+      getClientRects: () => [{ width: 900, height: 64 }],
+      getBoundingClientRect: () => ({ width: 900, height: 64 }),
+      querySelectorAll: (sel) => (sel === "button" ? [barUpdateBtn, barBidBtn] : []),
+    };
+
+    // Nối thêm .product-detail-button-container và .eds-modal__box vào DOM giả của makePage
+    const origQS = p.deps.ui;
+    void origQS;
+    const baseDoc = {
+      querySelector: (sel) => {
+        if (sel === VIDEO_UI.buttonBar) return buttonBar;
+        if (sel === VIDEO_UI.input) return p.input;
+        if (sel === VIDEO_UI.block) return { get textContent() { return p.s.confirmedAt !== null && clk.t >= p.s.confirmedAt + 5000 ? "00:18" : p.s.confirmedAt !== null ? "Đang xử lý" : "Thêm video"; }, querySelector: (s2) => (s2 === ".video-duration" && p.s.confirmedAt !== null && clk.t >= p.s.confirmedAt + 5000 ? { textContent: "00:18" } : null), querySelectorAll: () => [] };
+        if (sel === VIDEO_UI.duration) return p.s.confirmedAt !== null && clk.t >= p.s.confirmedAt + 5000 ? { textContent: "00:18" } : null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === VIDEO_UI.modal) {
+          if (p.s.modalAt !== null && clk.t >= p.s.modalAt && p.s.confirmedAt === null) {
+            const cBtn = { textContent: "Xác nhận", className: "eds-button eds-button--primary", disabled: false, getClientRects: () => [{}], getAttribute: () => null, click: () => { p.s.log.push("modal-confirm"); p.s.confirmedAt = clk.t; } };
+            return [{ textContent: "Chỉnh sửa Video Xác nhận", getClientRects: () => [{}], querySelectorAll: () => [cBtn] }];
+          }
+          return [];
+        }
+        if (sel === VIDEO_UI.bidModalBox) return bidModalOpen ? [bidModalBox] : [];
+        if (sel === "button") return [barUpdateBtn, barBidBtn, ...(bidModalOpen ? [saveOnlyBtn, saveAndBidModalBtn] : [])];
+        if (errorAfterRetries && onlyClicks >= 2 && sel === VIDEO_UI.errorSelectors[0]) {
+          return [{ textContent: errorAfterRetries, getClientRects: () => [{}] }];
+        }
+        return [];
+      },
+    };
+    p.deps.ui = core.makeVideoUi({ document: baseDoc, DataTransfer: FakeDataTransfer, File: FakeFile, Event: FakeEvent });
+    const origAssign = p.deps.ui.assignFile;
+    p.deps.ui.assignFile = (inp, bytes, name) => { p.s.log.push("assign"); origAssign(inp, bytes, name); };
+
+    const tStart = clk.t;
+    const r = await core.attachVideoStep(p.deps, p.job);
+    return { r, log: p.s.log, onlyClicks, onlyClickTimes, progressMsgs, elapsed: clk.t - tStart };
+  };
+
+  // 1) Ca chuẩn (+ nút Cập nhật bật trễ sau khi video đã ổn định → phát tiến độ 'Đang chờ nút "Cập nhật"…'): bấm Cập nhật → hiện modal → bấm Chỉ cập nhật giá gốc đúng 1 lần → attached
+  const okCase = await runBidCase({ delayedButtonMs: 3500 });
+  assert.deepEqual([okCase.r.status, okCase.r.productId], ["attached", 777]);
+  assert.equal(okCase.onlyClicks, 1);
+  assert.equal(okCase.log.some((l) => l.startsWith("WRONG:")), false, okCase.log.join(" | "));
+  assert.deepEqual(
+    okCase.log.filter((l) => l.startsWith("click:")),
+    ["click:Cập nhật", "click:Chỉ cập nhật giá gốc"],
+  );
+  assert.ok(okCase.progressMsgs.includes('Đang chờ nút "Cập nhật"…'));
+  assert.ok(okCase.progressMsgs.includes('Đang bấm "Chỉ cập nhật giá gốc"…'));
+  assert.ok(okCase.log.some((l) => l.includes('gặp hộp thoại đấu giá — bấm "Chỉ cập nhật giá gốc"')));
+
+  // 2) [LN-JS-1] Lần bấm đầu bị trượt (modal vẫn mở): chờ đúng >= 5000ms mới bấm lần 2 và thành công
+  const retryCase = await runBidCase({ firstClickIgnored: true });
+  assert.equal(retryCase.r.status, "attached");
+  assert.equal(retryCase.onlyClicks, 2);
+  assert.ok(retryCase.onlyClickTimes[1] - retryCase.onlyClickTimes[0] >= 5_000, `khoảng cách 2 lần bấm phải >= 5000ms (${retryCase.onlyClickTimes[1] - retryCase.onlyClickTimes[0]})`);
+
+  // 3) [LN-JS-1] Đã bấm đủ 2 lần + qua 5s mà modal vẫn mở kèm lỗi đỏ ui.errorText() → không bị che lỗi, thoát sớm (~20-25s thay vì treo đủ 60s chờ lưu)
+  const errCase = await runBidCase({ neverEmits: true, errorAfterRetries: "Giá SP không hợp lệ để cập nhật" });
+  assert.equal(errCase.r.status, "failed");
+  assert.equal(errCase.onlyClicks, 2);
+  assert.match(errCase.r.reason, /Giá SP không hợp lệ để cập nhật/);
+  assert.ok(errCase.elapsed < 30_000, `phải báo lỗi sớm thay vì chờ hết 60s (elapsed=${errCase.elapsed})`);
+
+  // 4) Modal treo cứng không lỗi đỏ và không bao giờ bắn request: chống spam click khoá cứng ở tối đa 2 lần bấm trong suốt 60s chờ
+  const capCase = await runBidCase({ neverEmits: true });
+  assert.equal(capCase.r.status, "failed");
+  assert.equal(capCase.onlyClicks, 2, "tuyệt đối không spam click quá 2 lần");
 });

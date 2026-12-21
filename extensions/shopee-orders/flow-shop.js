@@ -4,7 +4,7 @@
 // Kiểu tài khoản "VÀO THẲNG banhang" (cuối file): KHÔNG có subaccount/picker. Ba lệnh cấp shop nhận cờ `direct`
 // (đi KÈM TỪNG LỆNH do C# gửi — KHÔNG giữ trong ctx vì service worker MV3 chết/dựng lại giữa chừng là mất) và rẽ
 // sang nhánh `*Direct` ở cuối file; nhánh KHÔNG direct không đổi một dòng hành vi.
-import { ctx, send, ensureListTab, LOI_MAT_TAB_SHOP } from "./core.js";
+import { ctx, send, ensureListTab, LOI_MAT_TAB_SHOP, isManagedShopTab } from "./core.js";
 import { execInTab } from "./exec.js";
 import { BANHANG_HOSTS, SUBACCOUNT_HOSTS, SHOP_LIST_URL, SELLER_HOME_URL, SELLER_LOGIN_HOSTS, MAX_SHOP_PAGES } from "./constants.js";
 import {
@@ -40,12 +40,12 @@ function nhoTabShop(tabId) {
 // CHỈ đóng tab khác CẢ `listTabId` LẪN `shopTabId`: `shopTabId` đáng lẽ đã null ở đây (shop trước đã đóng tab),
 // nhưng SW vừa dựng lại có thể vừa khôi phục id từ storage — đóng nhầm nó là tự cắt tay mình.
 // Đóng được cái nào thì NÓI RA (`progress` chỉ để log): dọn im lặng thì lần sau không ai biết đã dọn gì.
-async function donTabShopMoCoi() {
+export async function donTabShopMoCoi() {
   let tabs;
   try { tabs = await chrome.tabs.query({ url: "https://banhang.shopee.vn/*" }); } catch (e) { return; }
   const daDong = [];
   for (const t of tabs) {
-    if (t.id === ctx.listTabId || t.id === ctx.shopTabId) continue;
+    if (t.id === ctx.listTabId || isManagedShopTab(t.id)) continue;
     try { await chrome.tabs.remove(t.id); daDong.push(t.url || t.pendingUrl || String(t.id)); } catch (e) {}
   }
   if (daDong.length) {
@@ -56,10 +56,36 @@ async function donTabShopMoCoi() {
   }
 }
 
+export async function closeWorkerShopTabs() {
+  const map = ctx.workerShopTabs;
+  const ids = map && typeof map === "object" ? [...new Set(Object.values(map).filter((id) => id != null))] : [];
+  ctx.theHeWorkerTabs = (ctx.theHeWorkerTabs || 0) + 1;
+  ctx.workerShopTabs = {};
+  try { chrome.storage.session.set({ workerShopTabs: {} }); } catch (e) {}
+  let closed = 0;
+  for (const id of ids) {
+    if (id === ctx.listTabId || id === ctx.shopTabId) continue;
+    try { await chrome.tabs.remove(id); closed++; } catch (e) {}
+  }
+  return closed;
+}
+
+export async function doCloseWorkerShopTabs(cmd) {
+  let closed = 0;
+  try { closed = await closeWorkerShopTabs(); } catch (e) { closed = 0; }
+  send({
+    action: "pageData",
+    kind: "workerTabsClosed",
+    token: String((cmd && cmd.token) || ""),
+    data: { ok: true, closed },
+  });
+}
+
 // GĐ4: đóng tab shop hiện tại rồi VỀ picker /portal/shop (giữa các shop). Shop thường mở ở TAB RIÊNG (shopTabId
 // khác listTabId) → chỉ đóng tab đó, picker (listTabId) còn nguyên. Nếu shop mở CÙNG tab picker → điều hướng
 // listTabId về /portal/shop. Cuối cùng poll tr[data-row-key] để chắc chắn picker sẵn sàng cho shop kế.
 export async function doCloseShopTab(direct, shopId) {
+  await closeWorkerShopTabs();
   if (direct === true) { await doCloseShopTabDirect(shopId); return; }
   if (ctx.shopTabId != null && ctx.shopTabId !== ctx.listTabId) {
     try { await chrome.tabs.remove(ctx.shopTabId); } catch (e) {}

@@ -28,6 +28,7 @@ internal sealed record ChuanBiTienTrinhKetQua(
 public sealed partial class XemLaneHost
 {
     internal int _soTienTrinhLuot = 1;
+    internal int? _soTabMoiShopLuot;
     internal int? _soSpMoiTienTrinhLuot;
     private bool _dangNhieuTienTrinh;
     private bool _daNapLuoiVaCoCauTienDo;
@@ -616,9 +617,9 @@ public sealed partial class XemLaneHost
         }
         finally
         {
+            await DongKhungTienTrinh1Async();
             if (!_giuCuaSoCaptcha)
             {
-                await DongKhungTienTrinh1Async();
                 DongMoiWorkerTienTrinh();
                 try { DongCuaSoHoSoXem(); } catch { /* đóng cửa sổ đếm / tiến trình 1 là best-effort */ }
             }
@@ -1252,8 +1253,7 @@ public sealed partial class XemLaneHost
         }
         finally
         {
-            if (!_giuCuaSoCaptcha)
-                await DongKhungTienTrinh1Async();
+            await DongKhungTienTrinh1Async();
         }
 
         string? cauCuoi;
@@ -1299,7 +1299,10 @@ public sealed partial class XemLaneHost
                     Log(email, "[Tự động Product Man] Giảm còn 1 tiến trình vì chưa chép được hồ sơ. Tiến trình 1 vẫn gắn.");
                     n = 1;
                     _soTienTrinhLuot = 1;
-                    GioiHanSoSlotTienDo(1);
+                    if (_soTabMoiShopLuot is int kTab1)
+                        DatLaiSoProfileDaTabTrenBang(1, kTab1);
+                    else
+                        GioiHanSoSlotTienDo(1);
                 }
             }
             else
@@ -1311,7 +1314,10 @@ public sealed partial class XemLaneHost
                     Log(email, $"[Tự động Product Man] Chép hồ sơ lỗi — giảm còn {nSau} tiến trình. Tiến trình 1 vẫn gắn.");
                     n = nSau;
                     _soTienTrinhLuot = nSau;
-                    GioiHanSoSlotTienDo(nSau);
+                    if (_soTabMoiShopLuot is int kTabSau)
+                        DatLaiSoProfileDaTabTrenBang(nSau, kTabSau);
+                    else
+                        GioiHanSoSlotTienDo(nSau);
                 }
             }
 
@@ -1330,7 +1336,7 @@ public sealed partial class XemLaneHost
                     _phienTienTrinh1 = phien;
                     try
                     {
-                        if (ThanChayQuanLySpTienTrinh is null && ThanGanVideoTrenPhien is null && ThanDemSpMotShopTienTrinh is null && ThanChuanBiTienTrinh is null)
+                        if (ThanChayQuanLySpTienTrinh is null && ThanGanVideoTrenPhien is null && ThanDemSpMotShopTienTrinh is null && ThanChuanBiTienTrinh is null && !CoHookDaTabChoTest)
                         {
                             var (ds1, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, false, lienKet.Token);
                             if (cap)
@@ -1912,7 +1918,8 @@ public sealed partial class XemLaneHost
             && ThanGanVideoTrenPhien is null
             && ThanMotShopTrenPhien is null
             && ThanDemSpMotShopTienTrinh is null
-            && ThanChuanBiTienTrinh is null;
+            && ThanChuanBiTienTrinh is null
+            && !CoHookDaTabChoTest;
         using var ctsLienKet = _quanLySpCts is null
             ? CancellationTokenSource.CreateLinkedTokenSource(ct)
             : CancellationTokenSource.CreateLinkedTokenSource(_quanLySpCts.Token, ct);
@@ -1967,7 +1974,7 @@ public sealed partial class XemLaneHost
                 _phienTienTrinh1 = phien;
                 try
                 {
-                    if (ThanChayQuanLySpTienTrinh is null && ThanGanVideoTrenPhien is null && ThanMotShopTrenPhien is null && ThanDemSpMotShopTienTrinh is null && ThanChuanBiTienTrinh is null)
+                    if (ThanChayQuanLySpTienTrinh is null && ThanGanVideoTrenPhien is null && ThanMotShopTrenPhien is null && ThanDemSpMotShopTienTrinh is null && ThanChuanBiTienTrinh is null && !CoHookDaTabChoTest)
                     {
                         var (_, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, choPhepXoaNhap, lienKet.Token);
                         if (cap || err is not null)
@@ -3242,6 +3249,26 @@ public sealed partial class XemLaneHost
             var n = Math.Clamp(_soTienTrinhLuot, 1, ChiaViecTienTrinh.TranTienTrinh);
             if (_chiaShopLuot)
                 chu = $"{n} tiến trình · xong {_soShopXongLuot}/{_soShopLuot} shop";
+            else if (_soTabMoiShopLuot is int kTab)
+            {
+                var moTa = kTab > 1 ? $"{n} profile × {kTab} tab" : $"{n} tiến trình";
+                var soSpXong = _soSpXongLuot + TongSpDangGanLuot_NoLock();
+                if (_tongSpLuot > 0 && soSpXong > _tongSpLuot) soSpXong = _tongSpLuot;
+                if (n == 1 && !string.IsNullOrEmpty(_khoaShopDangGan))
+                {
+                    var tenShop = string.IsNullOrWhiteSpace(_tenShopDangGan) ? "" : _tenShopDangGan + " · ";
+                    _spXongLuot.TryGetValue(_khoaShopDangGan, out var aShop);
+                    aShop += TongSpDangGanCuaShop_NoLock(_khoaShopDangGan);
+                    var tShop = _spShopDangGan;
+                    if (_spTongLuot.TryGetValue(_khoaShopDangGan, out var t) && t > 0) tShop = t;
+                    if (tShop > 0 && aShop > tShop) aShop = tShop;
+                    chu = $"{moTa} · {tenShop}gắn xong {aShop}/{tShop} SP · cả lượt {soSpXong}/{_tongSpLuot} SP";
+                }
+                else
+                {
+                    chu = $"{moTa} · xong {_soShopXongLuot}/{_soShopLuot} shop · cả lượt {soSpXong}/{_tongSpLuot} SP";
+                }
+            }
             else
             {
                 var tenShop = string.IsNullOrWhiteSpace(_tenShopDangGan) ? "" : _tenShopDangGan + " · ";
@@ -3654,6 +3681,7 @@ public sealed partial class XemLaneHost
     {
         int a, k;
         string slots;
+        int? kTab;
         lock (_khoaTienDoLuot)
         {
             _spXongLuot.TryGetValue(khoa, out a);
@@ -3661,9 +3689,11 @@ public sealed partial class XemLaneHost
             _spTongLuot.TryGetValue(khoa, out k);
             if (k > 0 && a > k) a = k;
             slots = ChuSlotShop_NoLock(khoa);
+            kTab = _soTabMoiShopLuot;
         }
         var gan = k > 0 ? $"gắn {a}/{k} SP" : (a > 0 ? $"gắn {a} SP" : "cần gắn 0 SP");
-        return string.IsNullOrEmpty(slots) ? gan : $"tiến trình {slots} · {gan}";
+        if (string.IsNullOrEmpty(slots)) return gan;
+        return kTab is > 1 ? $"{slots} · {gan}" : $"tiến trình {slots} · {gan}";
     }
 
     /// <summary>Đọc số nguyên không âm sau cụm <c>đã gắn </c> (không phân biệt hoa thường). Không khớp → <c>null</c>.</summary>
@@ -3739,6 +3769,20 @@ public sealed partial class XemLaneHost
     private string ChuSlotShop_NoLock(string khoa)
     {
         if (!_slotTheoShop.TryGetValue(khoa, out var slots) || slots.Count == 0) return "";
+        if (_soTabMoiShopLuot is int kTab && kTab > 1)
+        {
+            var m = Math.Clamp(_soTienTrinhLuot, 1, ChiaViecTienTrinh.TranTienTrinh);
+            if (m <= 1)
+            {
+                var tabs = slots.Select(s => ((s - 1) % kTab) + 1).Distinct().OrderBy(x => x);
+                return "Tab " + string.Join(", ", tabs);
+            }
+            var theoProfile = slots
+                .GroupBy(s => ((s - 1) / kTab) + 1)
+                .OrderBy(g => g.Key)
+                .Select(g => $"P{g.Key} ({g.Select(s => ((s - 1) % kTab) + 1).Distinct().Count()} tab)");
+            return string.Join(", ", theoProfile);
+        }
         return string.Join(", ", slots.OrderBy(x => x));
     }
 }

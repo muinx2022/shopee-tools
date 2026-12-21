@@ -1278,7 +1278,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   };
 
   /** Bước 2: user bấm Xác nhận cho kế hoạch `planId` → giao cho background (khoá chung, hàng đợi, chuyển tab sang trang sửa SP đầu tiên). Trả ngay; tiến độ hỏi qua videoStatus. */
-  const confirmVideo = async (planId, { autoContinue = false, skipSync = false } = {}) => {
+  const confirmVideo = async (planId, { autoContinue = false, skipSync = false, multiTab = false } = {}) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning() || videoWorking) return refuse({ error: BUSY_MSG });
@@ -1296,7 +1296,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     try {
       const plan = cur.plan;
       // autoContinue: user tick "Tự chạy tiếp các đợt sau đến hết" — lần Xác nhận này cho phép background tự lập kế hoạch + chạy các đợt kế (đúng shop này, đúng tab này), `remaining` cho biết còn SP chưa kiểm không.
-      const r = await send({ type: "SELLER_VIDEO_START", autoContinue: autoContinue === true, ...(skipSync === true ? { skipSync: true } : {}), includeIds: Array.isArray(cur.includeIds) ? cur.includeIds : undefined, plan: { shopId: plan.shopId, shopName: plan.shopName, items: plan.items, skipped: plan.skipped, remaining: Number.isInteger(plan.remaining) && plan.remaining > 0 ? plan.remaining : 0 } });
+      const r = await send({ type: "SELLER_VIDEO_START", autoContinue: autoContinue === true, ...(skipSync === true ? { skipSync: true } : {}), ...(multiTab === true ? { multiTab: true } : {}), includeIds: Array.isArray(cur.includeIds) ? cur.includeIds : undefined, plan: { shopId: plan.shopId, shopName: plan.shopName, items: plan.items, skipped: plan.skipped, remaining: Number.isInteger(plan.remaining) && plan.remaining > 0 ? plan.remaining : 0 } });
       if (!r?.ok) {
         const h = r?.holder;
         return refuse({ error: h ? heldMsg(h) : (r?.error || r?.reason || "background không trả lời") });
@@ -1315,7 +1315,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   };
 
   /** Bước 2b (chạy thẳng từ bộ đệm của lượt nhiều tiến trình): xác nhận shop_info đúng shopId rồi gửi thẳng SELLER_VIDEO_START, KHÔNG quét lại danh sách SP. */
-  const startPreplannedVideo = async (preplannedPlan, { skipSync = false } = {}) => {
+  const startPreplannedVideo = async (preplannedPlan, { skipSync = false, multiTab = false } = {}) => {
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning() || videoWorking) return refuse({ error: BUSY_MSG });
@@ -1366,6 +1366,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         type: "SELLER_VIDEO_START",
         autoContinue: false,
         ...(skipSync === true ? { skipSync: true } : {}),
+        ...(multiTab === true ? { multiTab: true } : {}),
         plan: { shopId, shopName, items, skipped: [], remaining: 0 },
       });
       if (!r?.ok) {
@@ -1387,9 +1388,9 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   };
 
   /** Nút "Dừng gắn video": SP đang làm chạy cho xong, không sang SP kế (background quyết định). */
-  const stopVideo = async () => {
+  const stopVideo = async (opts) => {
     let r;
-    try { r = await send({ type: "SELLER_VIDEO_STOP" }); } catch (e) { r = { ok: false, text: `Không gọi được background (${e?.message || e})` }; }
+    try { r = await send({ type: "SELLER_VIDEO_STOP", ...(opts?.tabOnly === true ? { tabOnly: true } : {}) }); } catch (e) { r = { ok: false, text: `Không gọi được background (${e?.message || e})` }; }
     const text = r?.text || (r?.ok ? "Đã nhận lệnh dừng." : "Không có lượt gắn video nào đang chạy.");
     await refreshVideoState();
     render(text);
@@ -1497,6 +1498,9 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     };
   };
 
+  const HIDDEN_UI_UNSTICK_MS = 12_000;
+  const HIDDEN_UI_WAIT_RE = /^Đang chờ ô video|^Đang gán video vào ô video|^Đang chờ nút |^Đang bấm "/;
+
   /** Làm MỘT SP background vừa giao (d = { index, shopId, job }) trên trang sửa đang mở, rồi báo kết quả. Lớp chặn thứ hai: URL trang này phải đúng trang sửa của SP đó. */
   const runVideoJob = async (d) => {
     if (videoWorking) return;           // lời gọi trùng cho việc ĐANG làm (lượt của nó sẽ tự báo kết quả) — báo lỗi ở đây sẽ ghi lỗi nhầm SP đang chạy bình thường
@@ -1512,6 +1516,31 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     const beat = setInterval(() => { send({ type: "SELLER_VIDEO_BEAT", index: d.index }).then((r) => { if (r?.ok === false) lost = true; }).catch(() => {}); }, HEARTBEAT_MS);
     const events = core.makeBridgeEventLog(globalThis);
     const lines = [];
+    let unstickTimer = null;
+    let ensuredStepText = "";
+    let currentStepText = "";
+    const clearUnstick = () => {
+      if (unstickTimer !== null) {
+        clearTimeout(unstickTimer);
+        unstickTimer = null;
+      }
+    };
+    const onStepProgress = (t) => {
+      const text = String(t ?? "");
+      currentStepText = text;
+      clearUnstick();
+      if (ensuredStepText !== text && globalThis.document?.hidden === true && HIDDEN_UI_WAIT_RE.test(text)) {
+        const expectedText = text;
+        unstickTimer = setTimeout(() => {
+          unstickTimer = null;
+          if (ensuredStepText !== expectedText && !lost && videoWorking && currentStepText === expectedText && globalThis.document?.hidden === true) {
+            ensuredStepText = expectedText;
+            send({ type: "SELLER_VIDEO_ENSURE_VISIBLE" }).catch(() => {});
+          }
+        }, HIDDEN_UI_UNSTICK_MS);
+      }
+      render(`Gắn video SP ${d.index + 1} (${d.job.sku}): ${text}`);
+    };
     let res;
     try {
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
@@ -1522,13 +1551,14 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         readShop: async () => (await withFreshCds((c) => core.readShopInfo(fetchJsonTimed, c))).shopId,
         getInfo: (id, isDraft) => withFreshCds((c) => core.readProductInfo(fetchJsonTimed, c, id, isDraft)),
         fetchVideo: (j) => core.downloadVideoBytes(send, d.index, j.bytes),
-        sleep, log: logTo(lines), progress: (t) => render(`Gắn video SP ${d.index + 1} (${d.job.sku}): ${t}`),
+        sleep, log: logTo(lines), progress: onStepProgress,
         onPhase: (phase) => send({ type: "SELLER_VIDEO_PHASE", index: d.index, phase }),
         onSaved: (productId) => send({ type: "SELLER_VIDEO_PHASE", index: d.index, phase: "saving", savedProductId: productId }),
       }, { ...d.job, shopId: d.shopId });
     } catch (e) {
       res = { status: "failed", reason: `lỗi: ${e?.message || e}` };
     } finally {
+      clearUnstick();
       clearInterval(beat);
       events.dispose();
       videoWorking = false;
@@ -2115,13 +2145,22 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         return p;
       },
       text: () => lastText,
-      run: () => run(),
+      run: async () => {
+        try { await send({ type: "SELLER_VIDEO_PREPARE_SYNC" }); } catch (_) { /* bỏ qua */ }
+        let r = await run();
+        for (let retry = 0; retry < 2 && r?.ok !== true && /gắn video/i.test(String(r?.error ?? r?.text ?? "")); retry++) {
+          await sleep(400);
+          try { await send({ type: "SELLER_VIDEO_PREPARE_SYNC" }); } catch (_) { /* bỏ qua */ }
+          r = await run();
+        }
+        return r;
+      },
       prepareVideo: (opts) => prepareVideo(opts),
       livePlanId: () => { const p = livePending(); return p?.kind === "video" ? p.plan.planId : null; },
       confirmVideo: (planId, o) => confirmVideo(planId, o),
       startPreplannedVideo: (plan, o) => startPreplannedVideo(plan, o),
       cancelVideo: () => cancelVideo(),
-      stopVideo: () => stopVideo(),
+      stopVideo: (o) => stopVideo(o),
       prepareDelete: () => prepareDelete(),
       liveDeletePlan: () => { const p = livePending(); return p?.kind === "delete" ? { planId: p.plan.planId } : null; },
       confirmDelete: (planId) => confirmDelete(planId),

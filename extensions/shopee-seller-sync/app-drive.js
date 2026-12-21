@@ -134,9 +134,12 @@
       return true;
     };
     const failVideoNeuConLuotNay = async (reason) => { if (await conDuocGhiVideo()) failVideo(reason); };
-    const videoPipeline = async (itemIds, skipSync = false) => {
+    const videoPipeline = async (itemIds, skipSync = false, multiTab = false, startedAt = now()) => {
       const coItemIds = !!(itemIds && itemIds.length);
-      const p = await ops.prepareVideo(itemIds && itemIds.length ? { itemIds } : undefined);
+      const prepOpts = coItemIds || multiTab === true
+        ? { ...(coItemIds ? { itemIds } : {}), ...(multiTab === true ? { multiTab: true } : {}) }
+        : undefined;
+      const p = await ops.prepareVideo(prepOpts);
       if (!p?.ok) { await failVideoNeuConLuotNay(p?.error); return; }
       if (read(VIDEO_KEY)?.inst !== inst) return;   // sổ đã sang inst khác: không ghi đè nothing / confirming
       if (p.empty === true || !(p.summary?.count > 0)) {
@@ -145,16 +148,17 @@
           text: typeof p.text === "string" ? p.text : "không có SP nào cần gắn video",
           skippedItems: dsSpBoQua(p.skipped),
           attachedItems: [], failedItems: [], unverifiedItems: [],
+          startedAt,
           at: now(),
         });
         return;
       }
       const planId = ops.livePlanId();
-      write(VIDEO_KEY, { state: "confirming", inst, coItemIds, at: now() });   // ghi TRƯỚC khi xác nhận: xác nhận xong background chuyển tab đi, lệnh ghi sau có thể không kịp
-      const c = await ops.confirmVideo(planId, { autoContinue: true, ...(skipSync === true ? { skipSync: true } : {}) });
+      write(VIDEO_KEY, { state: "confirming", inst, coItemIds, startedAt, at: now() });   // ghi TRƯỚC khi xác nhận: xác nhận xong background chuyển tab đi, lệnh ghi sau có thể không kịp
+      const c = await ops.confirmVideo(planId, { autoContinue: true, ...(skipSync === true ? { skipSync: true } : {}), ...(multiTab === true ? { multiTab: true } : {}) });
       if (!c?.ok) { await failVideoNeuConLuotNay(c?.error); return; }
       if (read(VIDEO_KEY)?.inst !== inst) return;
-      write(VIDEO_KEY, { state: "started", inst, coItemIds, at: now() });
+      write(VIDEO_KEY, { state: "started", inst, coItemIds, startedAt, at: now() });
     };
     let stopTruocAt = null;   // Dừng tới TRƯỚC videoStart (chưa có lượt nào để dừng): videoStart kế tiếp (trong STOP_TRUOC_MS) bị từ chối ĐÚNG MỘT lần
     const videoStart = async (d) => {
@@ -174,32 +178,34 @@
       }
       const itemIds = Array.isArray(d?.itemIds) ? d.itemIds.map(String) : null;
       const skipSync = d?.skipSync === true;
+      const multiTab = d?.multiTab === true;
+      const startedAt = now();
       const preplanned = d?.preplanned && typeof d.preplanned === "object" && Array.isArray(d.preplanned.items) && d.preplanned.items.length > 0 ? d.preplanned : null;
       if (preplanned && typeof ops.startPreplannedVideo === "function") {
         // Kiểm lại background ngay trước khi ghi VIDEO_KEY để không đè lượt attachVideo vừa bật lên giữa hai await.
         const bgPre = await ops.videoGet();
         if (bgPre?.active === true) return { ok: false, error: "đang có lượt gắn video chạy" };
         // Ghi VIDEO_KEY trước khi gọi startPreplannedVideo: SELLER_VIDEO_START điều hướng tab sang trang sửa SP ngay.
-        write(VIDEO_KEY, { state: "confirming", inst, coItemIds: true, at: now() });
+        write(VIDEO_KEY, { state: "confirming", inst, coItemIds: true, startedAt, at: startedAt });
         Promise.resolve()
-          .then(() => ops.startPreplannedVideo(preplanned, { skipSync }))
+          .then(() => ops.startPreplannedVideo(preplanned, { skipSync, ...(multiTab ? { multiTab: true } : {}) }))
           .then(async (c) => {
             if (!c?.ok) {
               if (c?.invalidPreplanned === true && Array.isArray(itemIds) && itemIds.length > 0 && read(VIDEO_KEY)?.inst === inst) {
-                write(VIDEO_KEY, { state: "preparing", inst, coItemIds: true, at: now() });
-                return videoPipeline(itemIds, skipSync);
+                write(VIDEO_KEY, { state: "preparing", inst, coItemIds: true, startedAt, at: now() });
+                return videoPipeline(itemIds, skipSync, multiTab, startedAt);
               }
               await failVideoNeuConLuotNay(c?.error);
               return;
             }
             if (read(VIDEO_KEY)?.inst !== inst) return;
-            write(VIDEO_KEY, { state: "started", inst, coItemIds: true, at: now() });
+            write(VIDEO_KEY, { state: "started", inst, coItemIds: true, startedAt, at: now() });
           })
           .catch((e) => { failVideoNeuConLuotNay(msgOf(e)).catch(() => {}); });
         return { ok: true, started: true };
       }
-      write(VIDEO_KEY, { state: "preparing", inst, coItemIds: !!(itemIds && itemIds.length), at: now() });
-      videoPipeline(itemIds, skipSync).catch((e) => { failVideoNeuConLuotNay(msgOf(e)).catch(() => {}); });
+      write(VIDEO_KEY, { state: "preparing", inst, coItemIds: !!(itemIds && itemIds.length), startedAt, at: startedAt });
+      videoPipeline(itemIds, skipSync, multiTab, startedAt).catch((e) => { failVideoNeuConLuotNay(msgOf(e)).catch(() => {}); });
       return { ok: true, started: true };
     };
     const videoList = () => {
@@ -275,6 +281,9 @@
      *  Điều kiện failed > 0 chỉ áp khi lệnh có itemIds (nhiều tiến trình). N = 1 không itemIds giữ hành vi cũ. */
     const finishedVideo = (rep, st) => {
       if (!rep) return { ok: true, running: false, done: true, success: false, ...reportFields(null), reason: "không có báo cáo của lượt gắn video", loai: "other" };
+      if (typeof st?.startedAt === "number" && typeof rep.at === "number" && rep.at < st.startedAt) {
+        return { ok: true, running: false, done: true, success: false, ...reportFields(null), reason: "trang tải lại trước khi bắt đầu lượt gắn video — lượt bị ngắt", loai: "other" };
+      }
       const why = rep.interrupted || rep.stopReason || null;
       const failed = Number(rep.failed) || 0;
       const coItemIds = st?.coItemIds === true;
@@ -311,7 +320,7 @@
     const videoStop = async () => {
       const st = read(VIDEO_KEY);
       if ((st?.state === "preparing" || st?.state === "listing") && st.inst === inst) { ops.cancelVideo(); failVideo("đã dừng theo yêu cầu của app"); return { ok: true, text: "Đã huỷ lúc lập kế hoạch." }; }
-      const r = await ops.stopVideo();
+      const r = await ops.stopVideo({ tabOnly: true });
       if (r?.ok !== true) stopTruocAt = now();   // chưa có lượt nào để dừng: nhớ để videoStart tới sau không khởi động lượt đã bị huỷ
       return { ok: r?.ok === true, text: r?.text ?? null };
     };

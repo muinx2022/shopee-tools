@@ -63,7 +63,7 @@
 //   flow-returns.js       readReturnRequests
 
 import { bridge, ctx, send, setCommandHandler } from "./core.js";
-import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doDetachDebugger, doHighlightShopRow } from "./flow-shop.js";
+import { gotoSellerCentre, gotoSellerHome, doReadShopList, openShopDetail, doReadToShip, doCloseShopTab, doCloseWorkerShopTabs, doDetachDebugger, doHighlightShopRow } from "./flow-shop.js";
 import { doSyncOrders, doSyncOrderFinals, doPrepareNextOrder, doRedownloadSlip } from "./flow-orders.js";
 import { doSetPickupAddress, doSetPickupAddressToOther } from "./flow-address.js";
 import { doReadReturnRequests, doReadReturnRequestsMore } from "./flow-returns.js";
@@ -78,8 +78,13 @@ import { doUploadProducts, doUploadProductsStop, doDownloadMassTemplate, doDownl
 
 // ---- Xử lý lệnh từ C# -----------------------------------------------------
 
-async function handleCommand(cmd) {
+let khoiPhucXongPromise = null;
+
+export async function handleCommand(cmd) {
   if (!cmd || !cmd.action) return;
+  if (cmd.action !== "ping" && cmd.action !== "start" && khoiPhucXongPromise) {
+    try { await khoiPhucXongPromise; } catch (e) {}
+  }
 
   switch (cmd.action) {
     case "gotoSellerCentre": await gotoSellerCentre(); return;
@@ -98,6 +103,7 @@ async function handleCommand(cmd) {
     case "readReturnRequestsMore": await doReadReturnRequestsMore(Number(cmd.maxPages) || 0); return;
     case "readProductCount": await doReadProductCount(); return;
     case "closeShopTab":     await doCloseShopTab(cmd.direct === true, String(cmd.shopId || "")); return;
+    case "closeWorkerShopTabs": await doCloseWorkerShopTabs(cmd); return;
     case "detachDebugger":   await doDetachDebugger(); return;
     // "Mở shop" (Product Man nhờ app check đơn): tô sáng dòng shop trên picker khi app không bấm được "Chi tiết". Trả pageData shopHighlighted {ok}.
     case "highlightShopRow": await doHighlightShopRow(String(cmd.rowKey || "")); return;
@@ -227,17 +233,61 @@ async function khoiPhucTabShop(id) {
 // — thiếu chốt `== null` thì nhịp alarm kéo listTabId LÙI về tab cũ đã chết, và `doCloseShopTab` dùng thẳng id
 // đó: đốt 20s chờ tab ma rồi báo "picker không sẵn sàng" oan (đúng chốt của gói wake `dauTien`, background.js
 // phần trên; phản biện 11/08/2026).
-function noiLaiTuStorage() {
-  try {
-    chrome.storage.session.get(["wsPort", "listTabId", "shopTabId", "shopPageMap"], (v) => {
-      if (v && v.listTabId != null && ctx.listTabId == null) ctx.listTabId = v.listTabId;
-      if (v && v.shopTabId != null) { khoiPhucTabShop(v.shopTabId).catch(() => {}); }
-      if (v && v.shopPageMap && typeof v.shopPageMap === "object" && Object.keys(ctx.shopPageMap).length === 0) {
-        ctx.shopPageMap = v.shopPageMap;
+async function khoiPhucWorkerShopTabs(savedMap) {
+  if (!savedMap || typeof savedMap !== "object") return;
+  if (ctx.workerShopTabs && Object.keys(ctx.workerShopTabs).length > 0) return;
+  const entries = Object.entries(savedMap).filter(([k, id]) => Number.isInteger(Number(k)) && Number(k) >= 2 && Number.isInteger(id));
+  if (entries.length === 0) return;
+  const theHe = ctx.theHeWorkerTabs || 0;
+  const alive = {};
+  for (const [k, id] of entries) {
+    try {
+      const t = await chrome.tabs.get(id);
+      if (t) {
+        alive[String(k)] = id;
       }
-      bridge.connect(v && v.wsPort ? v.wsPort : undefined);
-    });
-  } catch (e) { bridge.connect(); }
+    } catch (e) {}
+  }
+  if (theHe !== (ctx.theHeWorkerTabs || 0)) return;
+  if (ctx.workerShopTabs && Object.keys(ctx.workerShopTabs).length > 0) return;
+  ctx.workerShopTabs = alive;
+  if (Object.keys(alive).length !== entries.length) {
+    try { chrome.storage.session.set({ workerShopTabs: { ...alive } }); } catch (e) {}
+  }
+}
+
+export function noiLaiTuStorage() {
+  const p = new Promise((resolve) => {
+    try {
+      if (!chrome.storage || !chrome.storage.session || typeof chrome.storage.session.get !== "function") {
+        bridge.connect();
+        resolve();
+        return;
+      }
+      chrome.storage.session.get(["wsPort", "listTabId", "shopTabId", "shopPageMap", "workerShopTabs"], (v) => {
+        const jobs = [];
+        try {
+          if (v && v.listTabId != null && ctx.listTabId == null) ctx.listTabId = v.listTabId;
+          if (v && v.shopTabId != null) { jobs.push(khoiPhucTabShop(v.shopTabId).catch(() => {})); }
+          if (v && v.shopPageMap && typeof v.shopPageMap === "object" && Object.keys(ctx.shopPageMap).length === 0) {
+            ctx.shopPageMap = v.shopPageMap;
+          }
+          if (v && v.workerShopTabs && typeof v.workerShopTabs === "object" && Object.keys(ctx.workerShopTabs || {}).length === 0) {
+            jobs.push(khoiPhucWorkerShopTabs(v.workerShopTabs).catch(() => {}));
+          }
+          bridge.connect(v && v.wsPort ? v.wsPort : undefined);
+        } catch (e) {
+          try { bridge.connect(); } catch (_) {}
+        }
+        Promise.all(jobs).then(() => resolve(), () => resolve());
+      });
+    } catch (e) {
+      try { bridge.connect(); } catch (_) {}
+      resolve();
+    }
+  });
+  khoiPhucXongPromise = p;
+  return p;
 }
 noiLaiTuStorage();
 

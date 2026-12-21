@@ -47,10 +47,12 @@ const tienDo = () => b.goi.filter((g) => g.kind === "sellerAppTienDo" && !g.data
 const goiNhan = () => b.goi.filter((g) => g.kind === "sellerAppTienDo" && g.data.nhan === true);
 const cho = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("nguồn flow-seller-app.js: không gửi action error, không debugger / mở-đóng tab / điều hướng / fetch / POST; chỉ executeScript một hàm cố định; manifest không đổi quyền host", () => {
+test("nguồn flow-seller-app.js: không gửi action error, không debugger / reload-update tab / fetch / POST; chỉ create/remove tab phụ nền đúng 1 chỗ và executeScript 1 hàm cố định; manifest không đổi quyền host", () => {
   const code = fs.readFileSync(path.join(GOC, "flow-seller-app.js"), "utf8").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
   assert.doesNotMatch(code, /action:\s*["']error["']/);
-  assert.doesNotMatch(code, /chrome\.debugger|chrome\.tabs\.(create|reload|remove|update)|fetch\(|POST/);
+  assert.doesNotMatch(code, /chrome\.debugger|chrome\.tabs\.(reload|update)|fetch\(|POST/);
+  assert.equal((code.match(/chrome\.tabs\.create/g) || []).length, 1);
+  assert.equal((code.match(/chrome\.tabs\.remove/g) || []).length, 1);
   assert.equal((code.match(/chrome\.scripting\.executeScript/g) || []).length, 1);
   const m = JSON.parse(fs.readFileSync(path.join(GOC, "manifest.json"), "utf8"));
   assert.deepEqual([...m.host_permissions].sort(), ["https://accounts.shopee.vn/*", "https://banhang.shopee.vn/*", "https://subaccount.shopee.com/*"]);
@@ -59,6 +61,7 @@ test("nguồn flow-seller-app.js: không gửi action error, không debugger / m
   const bg = fs.readFileSync(path.join(GOC, "background.js"), "utf8");
   assert.match(bg, /case "sellerApp":\s*await doSellerApp\(cmd\)/);
   assert.match(bg, /case "sellerAppStop":\s*await doSellerAppStop\(cmd\)/);
+  assert.match(bg, /case "closeWorkerShopTabs":\s*await doCloseWorkerShopTabs\(cmd\)/);
 });
 
 test("đồng bộ: ping (thử lại tới khi trả lời) → syncStart → hỏi syncStatus tới khi xong → đúng MỘT gói kết quả ok; tiến độ chỉ khi chữ đổi; chỉ bắn vào đúng tab shop với đúng khoá", async () => {
@@ -903,5 +906,284 @@ test("sellerApp video có preplanned: chuyển tiếp trọn vẹn qua executeSc
   await sa.doSellerApp({ token: "vid-preplanned", viec: "video", khoa: KHOA, skipSync: true, preplanned });
   assert.deepEqual(startArgs[6], preplanned);
   assert.equal(startArgs[5], true);
+  assert.equal(startArgs.length, 7, "không có multiTab thì args giữ đúng 7 phần tử như cũ");
   assert.equal(ketQua()[0].data.ok, false, "preplanned tương đương có itemIds nên failed > 0 phải ok:false");
+});
+
+// ───────────────────────────── Đa tab trong cùng profile (tabSlot >= 2, multiTab) ─────────────────────────────
+
+test("tabSlot = 2, 3: tự mở tab phụ active:false cùng windowId, lưu workerShopTabs, tái dùng ở lô kế, truyền multiTab:true xuống pageGuiLenhSellerApp", async () => {
+  datLai();
+  ctx.workerShopTabs = {};
+  st.tabs[5].windowId = 42;
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop 777",
+    items: [{ kind: "live", productId: "11", sku: "SKU-11", name: "SP 11", itemIdGoc: 901, bytes: 1024, durationSec: 9.5 }],
+  };
+  const callsByTab = [];
+  chrome.scripting.executeScript = async ({ target, func, args, world }) => {
+    assert.equal(func, sa.pageGuiLenhSellerApp);
+    assert.equal(world, "ISOLATED");
+    const cmd = args[1];
+    callsByTab.push({ tabId: target.tabId, cmd, args });
+    if (cmd === "ping") return [{ result: { ok: true, shopId: "777" } }];
+    if (cmd === "videoStart") return [{ result: { ok: true, started: true } }];
+    return [{ result: { ok: true, running: false, done: true, success: true, attached: 1, failed: 0, skipped: 0 } }];
+  };
+
+  // Lô song song trên slot 1 (tab chính 5, multiTab:true), slot 2 và slot 3 (tự mở tab phụ)
+  await Promise.all([
+    sa.doSellerApp({ token: "mt-s1", viec: "video", khoa: KHOA, tabSlot: 1, multiTab: true, skipSync: true, preplanned }),
+    sa.doSellerApp({ token: "mt-s2", viec: "video", khoa: KHOA, tabSlot: 2, skipSync: true, preplanned }),
+    sa.doSellerApp({ token: "mt-s3", viec: "video", khoa: KHOA, tabSlot: 3, skipSync: true, preplanned }),
+  ]);
+
+  assert.equal(st.daTao.length, 2, "chỉ mở đúng 2 tab phụ cho slot 2 và slot 3");
+  for (const created of st.daTao) {
+    assert.equal(created.active, false);
+    assert.equal(created.windowId, 42);
+    assert.equal(created.url, "https://banhang.shopee.vn/portal/product/list/all");
+  }
+  const tab2 = ctx.workerShopTabs["2"];
+  const tab3 = ctx.workerShopTabs["3"];
+  assert.ok(Number.isInteger(tab2) && Number.isInteger(tab3) && tab2 !== tab3 && tab2 !== 5 && tab3 !== 5);
+  assert.equal(b.core.isManagedShopTab(5), true);
+  assert.equal(b.core.isManagedShopTab(tab2), true);
+  assert.equal(b.core.isManagedShopTab(tab3), true);
+  assert.equal(b.core.isManagedShopTab(999), false);
+
+  // Kiểm từng videoStart đều mang tham số thứ 8 multiTab = true và bắn vào đúng tab của slot
+  const starts = callsByTab.filter((c) => c.cmd === "videoStart");
+  assert.equal(starts.length, 3);
+  assert.deepEqual(new Set(starts.map((s) => s.tabId)), new Set([5, tab2, tab3]));
+  for (const s of starts) assert.equal(s.args[7], true);
+
+  // Lô kế tiếp trên slot 2: TÁI DÙNG tab2 sẵn có, không gọi chrome.tabs.create thêm lần nào
+  await sa.doSellerApp({ token: "mt-s2-lot2", viec: "video", khoa: KHOA, tabSlot: 2, skipSync: true, preplanned });
+  assert.equal(st.daTao.length, 2, "phải tái dùng tab phụ của slot 2");
+
+  // Nếu tab phụ slot 2 bị rơi sang trang đăng nhập (/login) → đóng tab hỏng cũ trước khi mở tab phụ mới thay thế (không rò tab)
+  st.daDong.length = 0;
+  st.tabs[tab2].url = "https://banhang.shopee.vn/login";
+  await sa.doSellerApp({ token: "mt-s2-reopen", viec: "video", khoa: KHOA, tabSlot: 2, skipSync: true, preplanned });
+  assert.equal(st.daTao.length, 3);
+  assert.ok(st.daDong.includes(tab2), "tab phụ bị rơi ra /login phải được đóng trước khi tạo tab mới");
+  assert.notEqual(ctx.workerShopTabs["2"], tab2);
+
+  // Riêng tab phụ rơi vào /verify (captcha) KHÔNG bị tự đóng ở ensureWorkerShopTab mà báo ngay loai: "captcha"
+  const tab2After = ctx.workerShopTabs["2"];
+  st.daDong.length = 0;
+  st.tabs[tab2After].url = "https://banhang.shopee.vn/verify/captcha";
+  b.lay();
+  await sa.doSellerApp({ token: "mt-s2-captcha", viec: "video", khoa: KHOA, tabSlot: 2, skipSync: true, preplanned });
+  assert.equal(st.daDong.includes(tab2After), false);
+  assert.equal(ketQua()[0].data.ok, false);
+  assert.equal(ketQua()[0].data.loai, "captcha");
+
+  // Kiểm pageGuiLenhSellerApp thật đính multiTab:true vào tin postMessage khi multiTab=true
+  const posted = [];
+  const win = {
+    location: { origin: "https://banhang.shopee.vn" },
+    addEventListener: (_t, f) => { setImmediate(() => f({ source: win, data: { __ssAppReply: true, id: posted[0].id, ok: true } })); },
+    removeEventListener: () => {},
+    postMessage: (m) => { posted.push(m); },
+  };
+  const truoc = globalThis.window;
+  globalThis.window = win;
+  try {
+    await sa.pageGuiLenhSellerApp(KHOA, "videoStart", 200, null, null, true, preplanned, true);
+    assert.equal(posted[0].multiTab, true);
+    assert.equal(posted[0].skipSync, true);
+  } finally {
+    globalThis.window = truoc;
+  }
+});
+
+test("quản lý vòng đời tab phụ: donTabShopMoCoi không đóng tab phụ đang quản lý; doSellerAppStop định tuyến theo tabSlot; doCloseWorkerShopTabs & doCloseShopTab đóng sạch tab phụ", async () => {
+  const shopFlow = await nap("flow-shop.js");
+  datLai();
+  ctx.listTabId = 1;
+  ctx.shopTabId = 5;
+  ctx.workerShopTabs = {};
+  st.them(1, "https://banhang.shopee.vn/portal/shop");
+  st.them(5, TRANG_SHOP);
+  st.them(99, "https://banhang.shopee.vn/portal/product/9999"); // tab mồ côi thật
+  st.soDongPicker = 1;
+
+  // Mở tab phụ slot 2 và slot 3 qua doSellerApp rồi giữ đang chạy để thử sellerAppStop
+  const stopTargets = [];
+  chrome.scripting.executeScript = async ({ target, args }) => {
+    const cmd = args[1];
+    if (cmd === "videoStop") stopTargets.push(target.tabId);
+    if (cmd === "ping") return [{ result: { ok: true, shopId: "777" } }];
+    if (cmd === "videoStart") return [{ result: { ok: true, started: true } }];
+    return [{ result: { ok: true, running: false, done: true, success: true, attached: 1, failed: 0, skipped: 0 } }];
+  };
+  await sa.doSellerApp({ token: "w-s2", viec: "video", khoa: KHOA, tabSlot: 2 });
+  await sa.doSellerApp({ token: "w-s3", viec: "video", khoa: KHOA, tabSlot: 3 });
+  const tab2 = ctx.workerShopTabs["2"];
+  const tab3 = ctx.workerShopTabs["3"];
+  assert.ok(st.tabs[tab2] && st.tabs[tab3]);
+
+  // 1) donTabShopMoCoi chỉ đóng tab mồ côi 99, giữ nguyên picker (1), shop chính (5), và hai tab phụ (tab2, tab3)
+  await shopFlow.donTabShopMoCoi();
+  assert.deepEqual(st.daDong, [99]);
+  assert.ok(st.tabs[1] && st.tabs[5] && st.tabs[tab2] && st.tabs[tab3]);
+
+  // 2) doSellerAppStop khi lượt đã kết thúc khỏi map `luot` nhưng có truyền tabSlot: 2 → gửi videoStop tới đúng tab2
+  await sa.doSellerAppStop({ token: "khong-con-trong-luot", viec: "video", khoa: KHOA, tabSlot: 2 });
+  assert.deepEqual(stopTargets, [tab2]);
+
+  // 3) doCloseWorkerShopTabs đóng sạch tab2 & tab3, giữ nguyên tab chính 5 và picker 1, trả pageData kind=workerTabsClosed
+  b.lay();
+  st.daDong.length = 0;
+  await shopFlow.doCloseWorkerShopTabs({ action: "closeWorkerShopTabs", token: "tok-close-w" });
+  assert.deepEqual(st.daDong.sort((a, b) => a - b), [tab2, tab3].sort((a, b) => a - b));
+  assert.deepEqual(ctx.workerShopTabs, {});
+  assert.ok(st.tabs[1] && st.tabs[5]);
+  const closedMsg = b.goi.find((g) => g.kind === "workerTabsClosed");
+  assert.deepEqual(closedMsg, { action: "pageData", kind: "workerTabsClosed", token: "tok-close-w", data: { ok: true, closed: 2 } });
+
+  // 4) Mở lại tab phụ rồi gọi doCloseShopTab() → đóng sạch cả tab phụ lẫn tab shop chính, chỉ giữ picker (1)
+  await sa.doSellerApp({ token: "w-s2-again", viec: "video", khoa: KHOA, tabSlot: 2 });
+  const tab2Moi = ctx.workerShopTabs["2"];
+  assert.ok(st.tabs[tab2Moi]);
+  st.daDong.length = 0;
+  await shopFlow.doCloseShopTab(false, "");
+  assert.ok(st.daDong.includes(tab2Moi), "doCloseShopTab phải đóng luôn tab phụ");
+  assert.ok(st.daDong.includes(5), "doCloseShopTab đóng tab shop chính");
+  assert.ok(st.tabs[1], "picker còn nguyên");
+  assert.deepEqual(ctx.workerShopTabs, {});
+});
+
+test("[NT-3] core.send & goiTon: TRAN_GOI_TON = 32; khi WS đang đứt, 40 gói sellerAppTienDo đếm nhịp (không có nhan:true) KHÔNG được xếp vào goiTon làm đẩy mất sellerAppKetQua / workerTabsClosed / gói nhận lệnh", () => {
+  assert.equal(b.core.TRAN_GOI_TON, 32);
+  const sendGoc = b.core.bridge.send;
+  const wsGoc = globalThis.WebSocket;
+  const setIntervalGoc = globalThis.setInterval;
+  let lastSock = null;
+  const flushed = [];
+  globalThis.setInterval = (...args) => {
+    const h = setIntervalGoc(...args);
+    h?.unref?.();
+    return h;
+  };
+  globalThis.WebSocket = class FakeWs {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      lastSock = this;
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  };
+  try {
+    // 1) Giả lập cầu nối WS đang đứt (bridge.send trả false)
+    b.core.bridge.send = () => false;
+    b.core.send({ action: "pageData", kind: "sellerAppTienDo", token: "tok-1", data: { text: "Đang gắn video…", nhan: true } });
+    b.core.send({ action: "pageData", kind: "sellerAppKetQua", token: "tok-1", data: { ok: true, viec: "video", tomTat: "Gắn video xong: gắn 5, lỗi 0, bỏ qua 0." } });
+    b.core.send({ action: "pageData", kind: "workerTabsClosed", token: "tok-w", data: { ok: true, closed: 2 } });
+
+    // Bắn dồn dập 40 gói tiến độ đếm nhịp (> TRAN_GOI_TON = 32) + gói progress thường
+    for (let i = 0; i < 40; i++) {
+      b.core.send({ action: "pageData", kind: "sellerAppTienDo", token: "tok-1", data: { text: `Đang gắn video: còn ${40 - i}s…` } });
+      b.core.send({ action: "progress", message: `nhịp ${i}` });
+    }
+
+    // 2) Cầu nối WS nối lại → onOpen xả goiTon
+    b.core.bridge.send = (o) => { flushed.push(o); return true; };
+    b.core.bridge.connect(49876);
+    assert.ok(lastSock && typeof lastSock.onopen === "function");
+    lastSock.onopen();
+
+    // Chỉ có ready + 3 gói quan trọng (nhan:true, sellerAppKetQua, workerTabsClosed) + 1 dòng progress báo xả 3 gói; KHÔNG có gói sellerAppTienDo đếm nhịp nào!
+    const pagePackets = flushed.filter((m) => m.action === "pageData");
+    assert.equal(pagePackets.length, 3);
+    assert.deepEqual(
+      pagePackets.map((m) => [m.kind, m.token, Boolean(m.data?.nhan)]),
+      [
+        ["sellerAppTienDo", "tok-1", true],
+        ["sellerAppKetQua", "tok-1", false],
+        ["workerTabsClosed", "tok-w", false],
+      ],
+    );
+    assert.equal(flushed[0].action, "ready");
+    assert.match(flushed.at(-1).message, /gửi lại 3 câu trả lời tồn/);
+  } finally {
+    b.core.bridge.send = sendGoc;
+    globalThis.WebSocket = wsGoc;
+    globalThis.setInterval = setIntervalGoc;
+  }
+});
+
+test("[CS-1] background.js noiLaiTuStorage + handleCommand: MV3 SW vừa thức dậy nhận lệnh trước khi storage.session khôi phục xong phải chờ khoiPhucXongPromise, và đóng sạch cả tab phụ đã bị redirect ra /signin", async () => {
+  const wsGoc = globalThis.WebSocket;
+  const setIntervalGoc = globalThis.setInterval;
+  const getStorageGoc = chrome.storage.session.get;
+  globalThis.setInterval = (...args) => {
+    const h = setIntervalGoc(...args);
+    h?.unref?.();
+    return h;
+  };
+  globalThis.WebSocket = class FakeWs {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor() { this.readyState = 1; }
+    send() {}
+    close() { this.readyState = 3; }
+  };
+  try {
+    const bg = await nap("background.js");
+    st.datLai();
+    b.lay();
+    // Mô phỏng bộ nhớ SW vừa dựng lại trắng tinh
+    ctx.listTabId = null;
+    ctx.shopTabId = null;
+    ctx.workerShopTabs = {};
+    ctx.shopPageMap = {};
+
+    // Trên trình duyệt thực tế đang có picker (1), shop chính (5), tab phụ 102 ở Seller Centre, và tab phụ 103 bị redirect ra trang đăng nhập (tab 104 đã chết hẳn)
+    st.them(1, "https://banhang.shopee.vn/portal/shop");
+    st.them(5, TRANG_SHOP);
+    st.them(102, "https://banhang.shopee.vn/portal/product/list/all");
+    st.them(103, "https://accounts.shopee.vn/signin");
+
+    // chrome.storage.session.get trả trễ 40ms
+    chrome.storage.session.get = (_keys, cb) => {
+      setTimeout(() => {
+        cb({
+          listTabId: 1,
+          shopTabId: 5,
+          workerShopTabs: { "2": 102, "3": 103, "4": 104 },
+        });
+      }, 40);
+    };
+
+    const wakePromise = bg.noiLaiTuStorage();
+    // Ngay lập tức (khi storage chưa kịp trả, ctx.workerShopTabs vẫn rỗng), C# gửi closeWorkerShopTabs qua WS!
+    assert.deepEqual(ctx.workerShopTabs, {});
+    const cmdPromise = bg.handleCommand({ action: "closeWorkerShopTabs", token: "tok-wake-close" });
+
+    await Promise.all([cmdPromise, wakePromise]);
+
+    // handleCommand đã đợi khôi phục xong mới chạy closeWorkerShopTabs → đóng sạch CẢ tab 102 lẫn tab 103 (bị redirect /signin), giữ nguyên tab chính 5 và picker 1!
+    assert.deepEqual([...st.daDong].sort((x, y) => x - y), [102, 103]);
+    assert.equal(ctx.shopTabId, 5);
+    assert.deepEqual(ctx.workerShopTabs, {});
+    assert.ok(st.tabs[1] && st.tabs[5]);
+    const closedMsg = b.goi.find((g) => g.kind === "workerTabsClosed" && g.token === "tok-wake-close");
+    assert.deepEqual(closedMsg, {
+      action: "pageData",
+      kind: "workerTabsClosed",
+      token: "tok-wake-close",
+      data: { ok: true, closed: 2 },
+    });
+  } finally {
+    chrome.storage.session.get = getStorageGoc;
+    globalThis.WebSocket = wsGoc;
+    globalThis.setInterval = setIntervalGoc;
+  }
 });

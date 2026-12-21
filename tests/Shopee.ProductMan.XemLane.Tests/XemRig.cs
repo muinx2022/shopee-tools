@@ -40,7 +40,7 @@ internal sealed class DichVuGia : IXemLaneServices
     public Database Db { get; }
     public AccountRepository Accounts { get; }
     public ResultsRepository Results { get; }
-    public string BaseDir { get; }
+    public string BaseDir { get; set; }
     public string InvoiceDir => Path.Combine(BaseDir, "invoices");
     public long? MacDinh { get; set; }
     public HubExtensionConfig? CauHinhHub { get; set; }
@@ -54,12 +54,16 @@ internal sealed class DichVuGia : IXemLaneServices
     public List<(long AccountId, string ShopLogin, string SpShopId, string? Ten)> DaXacMinh { get; } = new();
     public int SoLanHoiHub;
 
+    public string OwnedBaseDir { get; }
+
     public DichVuGia(TempDatabase temp)
     {
         Db = temp.Open();
         Accounts = new AccountRepository(Db);
         Results = new ResultsRepository(Db);
-        BaseDir = Path.GetDirectoryName(temp.Path) ?? ".";
+        OwnedBaseDir = Path.Combine(Path.GetTempPath(), $"xemrig_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(OwnedBaseDir);
+        BaseDir = OwnedBaseDir;
     }
 
     public Account? GetAccount(long id) => Accounts.GetById(id);
@@ -215,5 +219,6 @@ internal sealed class XemRig : IDisposable
         try { Host.Dispose(); } catch { }
         foreach (var c in CuaSo) { c.Dispose(); }
         Temp.Dispose();
+        try { if (Directory.Exists(Svc.OwnedBaseDir)) Directory.Delete(Svc.OwnedBaseDir, recursive: true); } catch { }
     }
 }

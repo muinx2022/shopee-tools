@@ -71,6 +71,24 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
         return new AutoRunResult(daChay, cau);
     }
 
+    public async Task<AutoRunResult> RunAutoVideoAsync(
+        long accountId,
+        Action<string>? onProgress,
+        CancellationToken ct,
+        int soTienTrinh,
+        int soTabMoiShop,
+        int? soSpMoiTienTrinh,
+        IReadOnlyCollection<string>? chiChayKhoaShop = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var (daChay, cau) = await ChayTuDongAsync(
+            accountId, ViecQuanLySp.Video, ct, onProgress,
+            soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShop,
+            soTabMoiShopVideo: soTabMoiShop);
+        if (!daChay) { try { onProgress?.Invoke(cau); } catch { /* tiến độ là phụ */ } }
+        return new AutoRunResult(daChay, cau);
+    }
+
     public (IReadOnlyCollection<string> DaXong, IReadOnlyDictionary<string, string> BiTuChoi) DocVongGanVideo(long accountId)
     {
         var vong = KhoVong.Doc(accountId, ViecQuanLySp.Video);
@@ -83,6 +101,12 @@ public sealed partial class XemLaneHost : IMoCuaSoXem
     public void GhiNhoTienTrinh(int soTienTrinh, int? soSpMoiTienTrinh) => NhoTienTrinh.Ghi(_svc.ThuMucTrangThai, soTienTrinh, soSpMoiTienTrinh);
 
     public (int SoTienTrinh, int? SoSpMoiTienTrinh) DocNhoTienTrinh() => NhoTienTrinh.Doc(_svc.ThuMucTrangThai);
+
+    public void GhiNhoCauHinhGanVideo(int soTienTrinh, int soTabMoiShop, int? soSpMoiTienTrinh)
+        => NhoTienTrinh.GhiCauHinhGanVideo(_svc.ThuMucTrangThai, soTienTrinh, soTabMoiShop, soSpMoiTienTrinh);
+
+    public (int SoTienTrinh, int SoTabMoiShop, int? SoSpMoiTienTrinh) DocNhoCauHinhGanVideo()
+        => NhoTienTrinh.DocCauHinhGanVideo(_svc.ThuMucTrangThai);
 
     public async Task<AutoRunResult> RunAutoUploadAsync(AutoUploadPlan plan, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1)
     {

@@ -433,6 +433,140 @@ public sealed class MainViewModelGanVideoTests : IDisposable
         Assert.Empty(mo.LuotVideo);
     }
 
+    [Fact]
+    public async Task BaOGanVideo_DocNho3O_ChanNgoai1Den6HoacVuotTran16_VaKhoiTaoNhanSlotDungLuat()
+    {
+        var pm = new FakePm();
+        var sub = pm.Them("sub@x.com", PmLoginType.Subaccount);
+        pm.AddManualShop(sub, "shop.a", "Shop A", "101");
+
+        // 1) Đọc sẵn 3 ô đã nhớ từ host
+        var mo = new MoVideoDaTabGia
+        {
+            NhoProfile = 2,
+            NhoTabMoiShop = 3,
+            NhoSpMoiTab = 15,
+        };
+        var vm = TaoVm(pm: pm, mo: mo);
+        Assert.Equal("2", vm.GanVideoSoTienTrinhText);
+        Assert.Equal("3", vm.GanVideoSoTabMoiShopText);
+        Assert.Equal("15", vm.GanVideoSoSpMoiTienTrinhText);
+
+        // 2) Chặn Số tab/shop ngoài 1..6
+        foreach (var saiTab in new[] { "0", "7", "-1", "abc", "" })
+        {
+            vm.GanVideoSoTienTrinhText = "2";
+            vm.GanVideoSoTabMoiShopText = saiTab;
+            await vm.ChayGanVideoCommand.ExecuteAsync(null);
+            Assert.Empty(mo.LuotDaTab);
+            Assert.Contains("Số tab / shop phải là số nguyên từ 1 đến 6", vm.GanVideoTrangThai);
+        }
+
+        // 3) Chặn tổng luồng M * K > 16 (4 × 5 = 20 > 16)
+        vm.GanVideoSoTienTrinhText = "4";
+        vm.GanVideoSoTabMoiShopText = "5";
+        await vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Empty(mo.LuotDaTab);
+        Assert.Contains("20", vm.GanVideoTrangThai);
+        Assert.Contains("vượt trần 16", vm.GanVideoTrangThai);
+
+        // 4) M = 1, K = 3 => 3 dòng trạng thái với nhãn "Tab 1", "Tab 2", "Tab 3"
+        mo.Cho = new TaskCompletionSource<AutoRunResult>();
+        vm.GanVideoSoTienTrinhText = "1";
+        vm.GanVideoSoTabMoiShopText = "3";
+        vm.GanVideoSoSpMoiTienTrinhText = "";
+        var chay1 = vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Equal(3, vm.GanVideoCacTienTrinh.Count);
+        Assert.Equal(["Tab 1", "Tab 2", "Tab 3"], vm.GanVideoCacTienTrinh.Select(r => r.TenTienTrinh).ToArray());
+        Assert.Equal((sub, 1, 3, (int?)null), Assert.Single(mo.LuotDaTab));
+        Assert.Equal((1, 3, (int?)null), (mo.NhoProfile, mo.NhoTabMoiShop, mo.NhoSpMoiTab));
+        mo.Cho.SetResult(new AutoRunResult(true, "xong M1K3"));
+        await chay1;
+
+        // 5) M = 2, K = 2 => 4 dòng trạng thái với nhãn "P1 · Tab 1" .. "P2 · Tab 2", và nhận bản cập nhật giữ nguyên Nhan
+        mo.Cho = new TaskCompletionSource<AutoRunResult>();
+        vm.GanVideoSoTienTrinhText = "2";
+        vm.GanVideoSoTabMoiShopText = "2";
+        vm.GanVideoSoSpMoiTienTrinhText = "10";
+        var chay2 = vm.ChayGanVideoCommand.ExecuteAsync(null);
+        Assert.Equal(4, vm.GanVideoCacTienTrinh.Count);
+        Assert.Equal(
+            ["P1 · Tab 1", "P1 · Tab 2", "P2 · Tab 1", "P2 · Tab 2"],
+            vm.GanVideoCacTienTrinh.Select(r => r.TenTienTrinh).ToArray());
+        Assert.Equal((sub, 2, 2, (int?)10), mo.LuotDaTab[^1]);
+
+        mo.PhatBan(new TienDoVongTuDong(
+            DangChay: true,
+            TenViec: "Gắn video",
+            TenTaiKhoan: "sub@x.com",
+            Cau: "2 profile × 2 tab",
+            Dong: [new DongTienDoShop(1, "Shop A", "shop.a", TrangThaiShopTienDo.DangLam, "gắn 2/10 SP", TienTrinh: "P1 (2 tab)")],
+            SoTienTrinh: 4,
+            CacTienTrinh:
+            [
+                new TrangThaiMotTienTrinh(1, "Đang gắn video", "Shop A", "Lô 5 SP", "P1 · Tab 1"),
+                new TrangThaiMotTienTrinh(2, "Đang gắn video", "Shop A", "Lô 5 SP", "P1 · Tab 2"),
+                new TrangThaiMotTienTrinh(3, "Chờ shop kế", "—", "Không còn shop", "P2 · Tab 1"),
+                new TrangThaiMotTienTrinh(4, "Chờ shop kế", "—", "Không còn shop", "P2 · Tab 2"),
+            ]));
+        Assert.Equal(
+            ["P1 · Tab 1", "P1 · Tab 2", "P2 · Tab 1", "P2 · Tab 2"],
+            vm.GanVideoCacTienTrinh.Select(r => r.TenTienTrinh).ToArray());
+        Assert.Equal("P1 (2 tab)", vm.GanVideoBangTienDo.Single().TienTrinh);
+
+        mo.Cho.SetResult(new AutoRunResult(true, "xong M2K2"));
+        await chay2;
+    }
+
+    private sealed class MoVideoDaTabGia : IMoCuaSoXem
+    {
+        public int NhoProfile { get; set; } = 1;
+        public int NhoTabMoiShop { get; set; } = 1;
+        public int? NhoSpMoiTab { get; set; }
+        public List<(long AccountId, int M, int K, int? L)> LuotDaTab { get; } = [];
+        public TaskCompletionSource<AutoRunResult>? Cho { get; set; }
+        public event Action<TienDoVongTuDong>? TienDoVongDoi;
+        public void PhatBan(TienDoVongTuDong ban) => TienDoVongDoi?.Invoke(ban);
+
+        public (int SoTienTrinh, int SoTabMoiShop, int? SoSpMoiTienTrinh) DocNhoCauHinhGanVideo()
+            => (NhoProfile, NhoTabMoiShop, NhoSpMoiTab);
+
+        public void GhiNhoCauHinhGanVideo(int soTienTrinh, int soTabMoiShop, int? soSpMoiTienTrinh)
+        {
+            NhoProfile = soTienTrinh;
+            NhoTabMoiShop = soTabMoiShop;
+            NhoSpMoiTab = soSpMoiTienTrinh;
+        }
+
+        public Task<AutoRunResult> RunAutoVideoAsync(
+            long accountId,
+            Action<string>? onProgress,
+            CancellationToken ct,
+            int soTienTrinh,
+            int soTabMoiShop,
+            int? soSpMoiTienTrinh,
+            IReadOnlyCollection<string>? chiChayKhoaShop = null)
+        {
+            LuotDaTab.Add((accountId, soTienTrinh, soTabMoiShop, soSpMoiTienTrinh));
+            return Cho?.Task ?? Task.FromResult(new AutoRunResult(true, "ok"));
+        }
+
+        public Task<MoShopResult> QueryAsync(MoShopRequest request, CancellationToken ct = default)
+            => Task.FromResult(MoShopResult.Local(MoShopCodes.NotRunning, ""));
+        public Task<MoShopResult> OpenAsync(MoShopRequest request, Action<string>? onProgress, CancellationToken ct = default)
+            => Task.FromResult(MoShopResult.Local(MoShopCodes.NotRunning, ""));
+        public Task<bool> MoTrangAsync(string url, long sellerShopId, CancellationToken ct = default) => Task.FromResult(false);
+        public IReadOnlyList<AutoAccount> ListAccounts() => [];
+        public long? DefaultAccountId => null;
+        public Task<AutoRunResult> OpenListShopAsync(long accountId, CancellationToken ct = default)
+            => Task.FromResult(new AutoRunResult(false, ""));
+        public Task<AutoRunResult> RunAutoAsync(long accountId, AutoJob job, Action<string>? onProgress, CancellationToken ct = default, int soTienTrinh = 1, int? soSpMoiTienTrinh = null)
+            => Task.FromResult(new AutoRunResult(false, ""));
+        public void CloseListShop() { }
+        public bool CoCuaSoListShop => false;
+        public event Action? CuaSoListShopDoi { add { } remove { } }
+    }
+
     private sealed class TreoHttpHandler(Func<CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -3141,11 +3141,15 @@
     modalTitle: "Chỉnh sửa Video",
     modalConfirm: "button.eds-button--primary",
     confirmText: "Xác nhận",
+    buttonBar: ".product-detail-button-container",
+    bidModalBox: ".eds-modal__box",
+    bidModalContent: ".bid-confirm-content",
+    saveOnlyModalText: "Chỉ cập nhật giá gốc",
     dragHint: "Kéo để chọn cắt video",      // chữ gợi ý (đầu câu) trong hộp — không phải cảnh báo
     termsText: "Điều khoản",                // ô đồng ý "Tôi đồng ý với Điều khoản và Điều kiện" ở chân trang (chẩn đoán)
-    keyButtonTexts: Object.freeze(["Hiển thị", "Cập nhật", "Ẩn", "Hủy", "Huỷ", "Lưu & Ẩn"]),
+    keyButtonTexts: Object.freeze(["Hiển thị", "Cập nhật", "Cập nhập & Đấu giá", "Cập nhật & Đấu giá", "Chỉ cập nhật giá gốc", "Ẩn", "Hủy", "Huỷ", "Lưu & Ẩn"]),
     formErrorSelector: ".eds-form-item__error, [class*=\"form-item\"][class*=\"error\"], [class*=\"error-msg\"], [class*=\"error-text\"]",   // ĐOÁN: chữ đỏ báo lỗi trường (chẩn đoán)
-    footerButtons: "[class*=\"footer\"] button, [class*=\"bottom\"] button",   // ĐOÁN: nút ở thanh dưới trang sửa SP (chẩn đoán khi không thấy nút lưu)
+    footerButtons: ".product-detail-button-container button, [class*=\"footer\"] button, [class*=\"bottom\"] button",   // nút ở thanh dưới trang sửa SP (chẩn đoán khi không thấy nút lưu)
     processingText: "Đang xử lý",
     emptyText: "Thêm video",
     /** Dấu hiệu "còn đang tải / xử lý" ngoài chữ "Đang xử lý": phần tử tiến độ / quay / lớp phủ đang hiện TRONG khối video, hoặc chữ phần trăm. ĐOÁN (chưa kiểm trên shop thật, như errorSelectors) —
@@ -3900,6 +3904,7 @@
     if (processed.error) return failed(`Shopee báo lỗi khi tải video: ${processed.error}`);
 
     const label = VIDEO_SAVE_LABEL[job.kind];
+    if (!ui.findButton(label)) say(`Đang chờ nút "${label}"…`);
     const button = await waitUntil(() => ui.findButton(label), VIDEO.saveButtonWaitMs, deps);
     { const g = gone(); if (g) return g; }
     if (!button) {
@@ -3918,8 +3923,12 @@
     say(`Đang bấm "${label}"…`);
     ui.click(button);
 
+    const BID_MODAL_MAX_CLICKS = 2;
+    const BID_MODAL_RETRY_GAP_MS = 5_000;
     const logged = new Set();
     let problemAt = null;
+    let bidModalClicks = 0;
+    let lastBidModalClickAt = null;
     const outcome = await waitUntil(() => {
       const evs = events.since(mark);
       for (const e of evs) if (!logged.has(e.seq)) { logged.add(e.seq); deps.log?.(`gắn video lưu: POST ${e.path} HTTP ${e.status ?? "?"} code ${e.code ?? "?"} product_id ${e.productId ?? "?"}`); }
@@ -3927,6 +3936,27 @@
       const good = mine.find(isOkSaveEvent);
       if (good) return { good };
       const bad = mine.find((e) => !isOkSaveEvent(e));
+      if (!bad) {
+        const onlyBtn = typeof ui.saveOnlyModalButton === "function" ? ui.saveOnlyModalButton() : null;
+        if (onlyBtn) {
+          if (gone() || wrongPage()) return null;
+          const t = now();
+          let clickedNow = false;
+          if (bidModalClicks < BID_MODAL_MAX_CLICKS && (lastBidModalClickAt === null || t - lastBidModalClickAt >= BID_MODAL_RETRY_GAP_MS)) {
+            bidModalClicks++;
+            lastBidModalClickAt = t;
+            clickedNow = true;
+            const btnText = normText(onlyBtn.textContent) || VIDEO_UI.saveOnlyModalText;
+            deps.log?.(`gắn video lưu: gặp hộp thoại đấu giá — bấm "${btnText}"`);
+            say(`Đang bấm "${btnText}"…`);
+            ui.click(onlyBtn);
+          }
+          if (clickedNow || bidModalClicks < BID_MODAL_MAX_CLICKS || (lastBidModalClickAt !== null && t - lastBidModalClickAt < BID_MODAL_RETRY_GAP_MS)) {
+            problemAt = null;
+            return null;
+          }
+        }
+      }
       const problem = bad ? `Shopee trả HTTP ${bad.status ?? "?"}, code ${bad.code ?? "?"} (${bad.path})` : ui.errorText();
       if (problem) {
         problemAt ??= now();
@@ -3958,15 +3988,45 @@
   /** Bộ chuyển DOM của trang sửa SP (selector trong VIDEO_UI). env = { document, DataTransfer, File, Event } — truyền vào để test bằng DOM giả. */
   const makeVideoUi = (env) => {
     const doc = env.document;
-    const visible = (el) => (typeof el.getClientRects === "function" ? el.getClientRects().length > 0 : !el.hidden);
-    const all = (sel, root = doc) => [...root.querySelectorAll(sel)];
+    const visible = (el) => Boolean(el) && (typeof el.getClientRects === "function" ? el.getClientRects().length > 0 : !el.hidden);
+    const visibleBox = (el) => {
+      if (!visible(el)) return false;
+      if (typeof el.getBoundingClientRect === "function") {
+        const r = el.getBoundingClientRect();
+        if (!r || !(r.width > 0 && r.height > 0)) return false;
+      }
+      if (typeof env.getComputedStyle === "function" && (typeof el.getBoundingClientRect === "function" || typeof el.tagName === "string" || el.style !== undefined)) {
+        for (let n = el; n && n !== doc && n !== doc.documentElement; n = n.parentElement) {
+          let st = null;
+          try { st = env.getComputedStyle(n); } catch (_) { st = null; }
+          if (!st) continue;
+          if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
+        }
+      }
+      return true;
+    };
+    const isBtnDisabled = (b) =>
+      !b
+      || Boolean(b.disabled)
+      || b.getAttribute?.("aria-disabled") === "true"
+      || (typeof b.getAttribute === "function" && b.getAttribute("disabled") !== null && b.getAttribute("disabled") !== undefined)
+      || String(b.className ?? b.getAttribute?.("class") ?? "").split(/\s+/).some((c) => c === "disabled" || c === "eds-button--disabled");
+    const all = (sel, root = doc) => (typeof root?.querySelectorAll === "function" ? [...root.querySelectorAll(sel)] : []);
     const block = () => doc.querySelector(VIDEO_UI.block);
+    const inModal = (b) => {
+      if (typeof b?.closest === "function" && b.closest(`${VIDEO_UI.modal}, ${VIDEO_UI.bidModalBox}`)) return true;
+      for (const m of [...all(VIDEO_UI.modal), ...all(VIDEO_UI.bidModalBox)]) {
+        if (m === b || (typeof m?.contains === "function" && m.contains(b)) || all("button", m).includes(b)) return true;
+      }
+      return false;
+    };
     const firstError = () => {
       for (const sel of VIDEO_UI.errorSelectors) {
         for (const el of all(sel)) {
           const t = visible(el) ? normText(el.textContent) : "";
-          // "Đang xử lý" là TRẠNG THÁI tiến độ của Shopee (có phần tử class chứa "error" mang chữ này trong lúc xử lý video), không phải lỗi → bỏ qua; chữ rỗng cũng bỏ.
-          if (t && !t.includes(VIDEO_UI.processingText)) return t.length > 200 ? t.slice(0, 200) : t;
+          // "Đang xử lý" hoặc chuỗi chỉ mang phần trăm tiến độ ("0%", "8%", "40%", "100%"…) là TRẠNG THÁI tiến độ của Shopee (có phần tử class chứa "error" mang chữ này lúc tải/xử lý video), không phải lỗi → bỏ qua.
+          if (!t || t.includes(VIDEO_UI.processingText) || /^\d{1,3}(?:[.,]\d+)?\s*%$/.test(t)) continue;
+          return t.length > 200 ? t.slice(0, 200) : t;
         }
       }
       return null;
@@ -3984,12 +4044,16 @@
       return true;
     };
     const buttonsByText = (label, root = doc, selector = "button") =>
-      all(selector, root).filter((b) => normText(b.textContent) === label && visible(b) && !b.disabled && b.getAttribute?.("aria-disabled") !== "true");
-    /** Mô tả nút cho chẩn đoán: chữ (cắt 40) + [tắt] nếu disabled / aria-disabled; withClass → thêm class (cắt 50). */
+      all(selector, root).filter((b) => normText(b.textContent) === label && visibleBox(b) && !isBtnDisabled(b));
+    /** Mô tả nút cho chẩn đoán: chữ (cắt 40) + [tắt] nếu disabled / aria-disabled / eds-button--disabled; withClass → thêm class (cắt 50). */
     const describeButton = (b, withClass) => {
-      const off = b.disabled || b.getAttribute?.("aria-disabled") === "true";
+      const off = isBtnDisabled(b);
       const cls = normText(b.className ?? b.getAttribute?.("class") ?? "");
       return `"${trunc(normText(b.textContent), 40)}"${off ? "[tắt]" : ""}${withClass && cls ? `{${trunc(cls, 50)}}` : ""}`;
+    };
+    const matchSaveBtn = (b, label) => {
+      const txt = normText(b.textContent);
+      return txt === label && !/đấu\s*giá/i.test(txt) && !inModal(b) && visibleBox(b) && !isBtnDisabled(b);
     };
     return {
       fileInput: () => doc.querySelector(VIDEO_UI.input) ?? doc.querySelector('.video-manager input[type=file][accept*="video"], .video-manager input[type=file][accept*=".mp4"]'),
@@ -4042,7 +4106,7 @@
           return "không thấy ô";
         })();
         const key = all("button").filter((b) => VIDEO_UI.keyButtonTexts.includes(normText(b.textContent)))
-          .map((b) => `"${normText(b.textContent)}"${visible(b) ? "" : "[ẩn]"}${b.disabled || b.getAttribute?.("aria-disabled") === "true" ? "[tắt]" : ""}`);
+          .map((b) => `"${normText(b.textContent)}"${visibleBox(b) ? "" : "[ẩn]"}${isBtnDisabled(b) ? "[tắt]" : ""}`);
         const reds = [];
         for (const el of all(VIDEO_UI.formErrorSelector)) { const t = normText(el.textContent); if (t && visible(el) && !reds.includes(t)) reds.push(trunc(t, 60)); if (reds.length >= 3) break; }
         const extra = `; ô "Điều khoản": ${agree}; nút chính: ${key.length > 0 ? key.join(", ") : "(không thấy)"}; lỗi đỏ: ${reds.length > 0 ? reds.join(" | ") : "(không)"}`;
@@ -4070,8 +4134,51 @@
       duration: () => normText(doc.querySelector(VIDEO_UI.duration)?.textContent) || null,
       uploadError: firstError,
       errorText: firstError,
-      /** Nút theo ĐÚNG chữ, đang hiện và không disabled (nhiều nút cùng chữ thì lấy nút đầu). */
-      findButton: (label) => buttonsByText(label)[0] ?? null,
+      /** Nút lưu ở thanh dưới theo ĐÚNG chữ, đang hiện và không disabled; loại trừ mọi nút trong modal và nút chứa "đấu giá". */
+      findButton: (label) => {
+        if (!label || /đấu\s*giá/i.test(label)) return null;
+        const bar = doc.querySelector?.(VIDEO_UI.buttonBar) ?? null;
+        if (bar && visibleBox(bar)) {
+          const barBtns = all("button", bar);
+          const inBar = barBtns.find((b) => matchSaveBtn(b, label));
+          if (inBar) return inBar;
+          const presentInBar = barBtns.some((b) => {
+            const txt = normText(b.textContent);
+            return txt === label && !/đấu\s*giá/i.test(txt) && !inModal(b) && visibleBox(b);
+          });
+          if (presentInBar) return null;
+        }
+        return all("button").find((b) => matchSaveBtn(b, label)) ?? null;
+      },
+      /** Nút "Chỉ cập nhật giá gốc" trong hộp thoại gợi ý tham gia Đấu Giá Rẻ Vô Địch sau khi bấm "Cập nhật" (hoặc null nếu không có hộp thoại đó đang mở). */
+      saveOnlyModalButton: () => {
+        const uniq = [...new Set([...all(VIDEO_UI.modal), ...all(VIDEO_UI.bidModalBox)])];
+        const boxes = uniq.filter((m) => !uniq.some((c) => c !== m && typeof m?.contains === "function" && m.contains(c)));
+        for (let i = boxes.length - 1; i >= 0; i--) {
+          const m = boxes[i];
+          const txt = normText(m?.textContent);
+          if (txt.includes(VIDEO_UI.modalTitle)) continue;
+          const btns = all("button", m);
+          if (!visibleBox(m) && !btns.some(visibleBox)) continue;
+          const isBidModal =
+            (typeof m?.querySelector === "function" && Boolean(m.querySelector(VIDEO_UI.bidModalContent)))
+            || /đấu\s*giá/i.test(txt)
+            || btns.some((b) => /^chỉ\s+cập\s+nhật\b/i.test(normText(b.textContent)));
+          if (!isBidModal) continue;
+          const safeBtns = btns.filter((b) => {
+            if (!visibleBox(b) || isBtnDisabled(b)) return false;
+            const cls = String(b.className ?? b.getAttribute?.("class") ?? "");
+            if (cls.includes("eds-modal__close")) return false;
+            const bt = normText(b.textContent);
+            return Boolean(bt) && !/đấu\s*giá|xóa|xoá|ẩn|hủy|huỷ|cancel|delete/i.test(bt);
+          });
+          const exact = safeBtns.find((b) => normText(b.textContent) === VIDEO_UI.saveOnlyModalText);
+          if (exact) return exact;
+          const fallback = safeBtns.find((b) => /^chỉ\s+cập\s+nhật\b/i.test(normText(b.textContent)));
+          if (fallback) return fallback;
+        }
+        return null;
+      },
       click: (el) => el.click(),
       /** Gán file vào ô video như người dùng chọn file: DataTransfer → input.files → change (bubbles). */
       assignFile: (input, bytes, filename) => {

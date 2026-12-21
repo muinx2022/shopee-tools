@@ -28,6 +28,7 @@ export function dungMoiTruong() {
     daAttach: [],             // tabId đã chrome.debugger.attach (attach vào tabId null — "nhả" của ensureDbg(null) — không tính)
     daNha: [],                // tabId đã chrome.debugger.detach
     daDong: [],               // tabId đã chrome.tabs.remove
+    daTao: [],                // props đã chrome.tabs.create
     khiNhanChuot: null,       // (type) => void — hook cho sendCommand Input.dispatchMouseEvent
     khiAttach: null,          // (tabId) => void — hook khi chrome.debugger.attach (mô phỏng trang đổi URL ngay lúc attach)
     tabHienTai: null,
@@ -35,10 +36,10 @@ export function dungMoiTruong() {
       for (const k of Object.keys(st.tabs)) delete st.tabs[k];
       st.cds = "CDS-COOKIE"; st.cheDoMacDinh = "chua-dang-nhap"; st.cheDoTheoTab = {};
       st.shopId = 1843718137; st.soDongPicker = 0; st.khiNhanChuot = null; st.khiAttach = null;
-      st.fetchLog.length = 0; st.daAttach.length = 0; st.daNha.length = 0; st.daDong.length = 0;
+      st.fetchLog.length = 0; st.daAttach.length = 0; st.daNha.length = 0; st.daDong.length = 0; st.daTao.length = 0;
       st.cacRowKey = null; st.theStyle = {}; st.daCuonToiDong = 0;
     },
-    them(id, url) { st.tabs[id] = { id, url, status: "complete" }; return st.tabs[id]; },
+    them(id, url, extra = null) { st.tabs[id] = { id, url, status: "complete", ...(extra || {}) }; return st.tabs[id]; },
   };
 
   const cheDo = () => st.cheDoTheoTab[st.tabHienTai] ?? st.cheDoMacDinh;
@@ -101,6 +102,20 @@ export function dungMoiTruong() {
         let all = Object.values(st.tabs);
         if (q.url) { const pre = q.url.replace(/\*$/, ""); all = all.filter((t) => t.url.startsWith(pre)); }
         return all;
+      },
+      async create(props = {}) {
+        const ids = Object.keys(st.tabs).map(Number).filter(Number.isFinite);
+        const id = (ids.length ? Math.max(...ids) : 100) + 1;
+        const tab = {
+          id,
+          url: props.url || "",
+          status: "complete",
+          active: props.active !== false,
+          ...(props.windowId != null ? { windowId: props.windowId } : {}),
+        };
+        st.tabs[id] = tab;
+        st.daTao.push({ ...props, id });
+        return tab;
       },
       async update(id, { url }) { st.tabs[id].url = url; st.tabs[id].status = "complete"; return st.tabs[id]; },
       async remove(id) { st.daDong.push(id); delete st.tabs[id]; },

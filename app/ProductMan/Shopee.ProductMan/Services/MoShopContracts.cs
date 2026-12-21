@@ -186,12 +186,13 @@ public sealed record DongTienDoShop(
     string? TomTatCu = null,
     string TienTrinh = "");
 
-/// <summary>Trạng thái trực tiếp của một tiến trình (Process 1..N) trên màn Gắn video.</summary>
+/// <summary>Trạng thái trực tiếp của một tiến trình / tab trên màn Gắn video.</summary>
 public sealed record TrangThaiMotTienTrinh(
     int Slot,
     string TrangThai,
     string TenShop,
-    string ChiTiet);
+    string ChiTiet,
+    string? Nhan = null);
 
 /// <summary>
 /// Cả bảng tiến độ của một lượt (Đồng bộ / Gắn video / Xoá bản nháp / Auto Upload).
@@ -283,6 +284,17 @@ public interface IAutoProductMan
         IReadOnlyCollection<string>? chiChayKhoaShop = null)
         => RunAutoAsync(accountId, AutoJob.Video, onProgress, ct, soTienTrinh, soSpMoiTienTrinh);
 
+    /// <summary>Chạy Gắn video tự động 2 tầng (Đa Profile/Shop × Đa Tab/Shop): mặc định chuyển tiếp về bản 6 tham số để fake test cũ không vỡ.</summary>
+    Task<AutoRunResult> RunAutoVideoAsync(
+        long accountId,
+        Action<string>? onProgress,
+        CancellationToken ct,
+        int soTienTrinh,
+        int soTabMoiShop,
+        int? soSpMoiTienTrinh,
+        IReadOnlyCollection<string>? chiChayKhoaShop = null)
+        => RunAutoVideoAsync(accountId, onProgress, ct, soTienTrinh, soSpMoiTienTrinh, chiChayKhoaShop);
+
     /// <summary>Đọc trạng thái vòng Gắn video đang dở của tài khoản (danh sách khoá shop đã tới lượt và shop bị Shopee từ chối 429/403).</summary>
     (IReadOnlyCollection<string> DaXong, IReadOnlyDictionary<string, string> BiTuChoi) DocVongGanVideo(long accountId)
         => (Array.Empty<string>(), new Dictionary<string, string>());
@@ -295,6 +307,17 @@ public interface IAutoProductMan
 
     /// <summary>Đọc hai ô đã nhớ; hỏng / thiếu ⇒ (1, null).</summary>
     (int SoTienTrinh, int? SoSpMoiTienTrinh) DocNhoTienTrinh() => (1, null);
+
+    /// <summary>Nhớ ba ô cấu hình Gắn video (Số profile, Số tab/shop, SP/tab) vào thư mục trạng thái.</summary>
+    void GhiNhoCauHinhGanVideo(int soTienTrinh, int soTabMoiShop, int? soSpMoiTienTrinh)
+        => GhiNhoTienTrinh(soTienTrinh, soSpMoiTienTrinh);
+
+    /// <summary>Đọc ba ô cấu hình Gắn video đã nhớ; hỏng / thiếu ⇒ (1, 1, null).</summary>
+    (int SoTienTrinh, int SoTabMoiShop, int? SoSpMoiTienTrinh) DocNhoCauHinhGanVideo()
+    {
+        var (n, k) = DocNhoTienTrinh();
+        return (n, 1, k);
+    }
 
     /// <summary>Chạy Auto Upload theo cấu hình đã chọn trên form (danh sách shop, file Excel nguồn, danh mục cấp 1). Mặc định gọi về <see cref="RunAutoAsync"/> để bản giả test cũ không vỡ.
     /// <paramref name="soTienTrinh"/>: số shop chạy cùng lúc (ô ribbon). Mặc định 1 = đường một cửa sổ.</summary>

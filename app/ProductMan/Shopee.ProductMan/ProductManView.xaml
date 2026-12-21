@@ -1786,14 +1786,16 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Hàng 0: Cấu hình tài khoản + Số tiến trình + SP / tiến trình + Reset vòng -->
+            <!-- Hàng 0: Cấu hình tài khoản + Số profile / shop + Số tab / shop + SP / tab + Reset vòng -->
             <Grid Grid.Row="0" Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" MinWidth="240" />
+                    <ColumnDefinition Width="*" MinWidth="220" />
                     <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="140" />
+                    <ColumnDefinition Width="135" />
                     <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="210" />
+                    <ColumnDefinition Width="135" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="195" />
                     <ColumnDefinition Width="12" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -1806,22 +1808,30 @@
                               AutomationProperties.Name="Tài khoản Gắn video" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <TextBlock Style="{StaticResource fieldLabel}" Text="Số tiến trình (1–8)" />
+                    <TextBlock Style="{StaticResource fieldLabel}" Text="Số profile / shop (1–8)" />
                     <TextBox Style="{StaticResource num}"
                              Text="{Binding GanVideoSoTienTrinhText, UpdateSourceTrigger=PropertyChanged}"
                              IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
-                             ToolTip="Số tiến trình Brave chạy song song khi gắn video (1–8)"
+                             ToolTip="Số profile Brave chạy song song các shop khác nhau (1–8)"
                              AutomationProperties.Name="Số tiến trình Gắn video" />
                 </StackPanel>
                 <StackPanel Grid.Column="4">
-                    <TextBlock Style="{StaticResource fieldLabel}" Text="SP / tiến trình (trống = chia đều)" />
+                    <TextBlock Style="{StaticResource fieldLabel}" Text="Số tab / shop (1–6)" />
+                    <TextBox Style="{StaticResource num}"
+                             Text="{Binding GanVideoSoTabMoiShopText, UpdateSourceTrigger=PropertyChanged}"
+                             IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
+                             ToolTip="Số tab gắn video song song trong cùng một shop (1–6; tổng Số profile × Số tab ≤ 16)"
+                             AutomationProperties.Name="Số tab mỗi shop Gắn video" />
+                </StackPanel>
+                <StackPanel Grid.Column="6">
+                    <TextBlock Style="{StaticResource fieldLabel}" Text="SP / tab (trống = chia đều)" />
                     <TextBox Style="{StaticResource num}"
                              Text="{Binding GanVideoSoSpMoiTienTrinhText, UpdateSourceTrigger=PropertyChanged}"
                              IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
-                             ToolTip="Để trống để chia đều SP của mỗi shop cho các tiến trình; nhập số nguyên &gt;= 1 để chia theo lô SP"
+                             ToolTip="Để trống để chia đều SP của mỗi shop cho các tab; nhập số nguyên &gt;= 1 để chia theo lô SP"
                              AutomationProperties.Name="SP mỗi tiến trình Gắn video" />
                 </StackPanel>
-                <Button Grid.Column="6" VerticalAlignment="Bottom" Padding="12,5"
+                <Button Grid.Column="8" VerticalAlignment="Bottom" Padding="12,5"
                         Command="{Binding ResetVongGanVideoCommand}"
                         ToolTip="Xoá trạng thái vòng gắn video đang dở của tài khoản này để chạy lại toàn bộ shop từ đầu"
                         AutomationProperties.Name="Reset vòng Gắn video"
@@ -2029,7 +2039,7 @@
                                                     BorderBrush="{StaticResource BorderLightBrush}" BorderThickness="1">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="96" />
+                                                        <ColumnDefinition Width="112" />
                                                         <ColumnDefinition Width="18" />
                                                         <ColumnDefinition Width="125" />
                                                         <ColumnDefinition Width="150" />

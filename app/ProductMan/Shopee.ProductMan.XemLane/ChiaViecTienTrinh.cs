@@ -32,8 +32,14 @@ internal sealed record LoSpTienTrinh(
 /// </summary>
 internal static class ChiaViecTienTrinh
 {
-    /// <summary>Trần số tiến trình trên ribbon.</summary>
+    /// <summary>Trần số tiến trình (profile) trên ribbon / màn Gắn video.</summary>
     internal const int TranTienTrinh = 8;
+
+    /// <summary>Trần số tab gắn video song song trong cùng một shop.</summary>
+    internal const int TranTabMoiShop = 6;
+
+    /// <summary>Trần tổng số luồng gắn video đồng thời (<c>Số profile × Số tab/shop ≤ 16</c>).</summary>
+    internal const int TranTongLuongGanVideo = 16;
 
     /// <summary>Số lần giao lại tối đa cho một việc lỗi.</summary>
     internal const int TranGiaoLai = 3;
@@ -41,6 +47,17 @@ internal static class ChiaViecTienTrinh
     /// <summary>N = 1 và ô SP trống: đường một cửa sổ xem cũ (Gắn video).</summary>
     internal static bool LaDuongMotCuaSo(int soTienTrinh, int? soSpMoiTienTrinh)
         => soTienTrinh == 1 && soSpMoiTienTrinh is null;
+
+    /// <summary>M = 1 profile, K = 1 tab/shop và ô SP/tab trống: đường một cửa sổ một tab cũ.</summary>
+    internal static bool LaDuongMotCuaSoDaTab(int soProfile, int soTabMoiShop, int? soSpMoiTab)
+        => soProfile == 1 && soTabMoiShop == 1 && soSpMoiTab is null;
+
+    /// <summary>Nhãn dòng trạng thái trực tiếp cho (profileSlot, tabSlot). Null = để UI hiện <c>"Tiến trình {Slot}"</c>.</summary>
+    internal static string? NhanSlotGanVideo(int soProfile, int soTabMoiShop, int profileSlot, int tabSlot)
+    {
+        if (soTabMoiShop <= 1) return null;
+        return soProfile <= 1 ? $"Tab {tabSlot}" : $"P{profileSlot} · Tab {tabSlot}";
+    }
 
     /// <summary>
     /// Việc này có vào đường nhiều tiến trình không.

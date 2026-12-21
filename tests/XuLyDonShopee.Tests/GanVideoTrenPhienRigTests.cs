@@ -752,6 +752,228 @@ public class GanVideoTrenPhienRigTests
         Assert.Equal("live:11", goiLech.GetProperty("itemIds")[0].GetString());
     }
 
+    [Fact]
+    public async Task DaTabMotShop_MoVaDemGiuTab_BaTabGanSongSongCoMultiTab_RoiDongTabPhuVaDongBoMotLan()
+    {
+        await using var b = await Ban.DungAsync();
+        var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        var shop1 = shops.First(s => s.ShopId == "111");
+        var shop2 = shops.First(s => s.ShopId == "222");
+
+        var goiCloseWorker = new List<string>();
+        var goiStop = new List<string>();
+        var choBaTabCungBay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var goiVideoTheoSlot = new Dictionary<int, (string Token, JsonElement Goi)>();
+
+        var chenCu = b.Ext.Chen!;
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "closeWorkerShopTabs")
+            {
+                lock (goiCloseWorker) goiCloseWorker.Add(g.GetRawText());
+                var tk = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new { action = "pageData", kind = "workerTabsClosed", token = tk, data = new { ok = true, closed = 2 } });
+                return true;
+            }
+            if (a == "sellerAppStop")
+            {
+                lock (goiStop) goiStop.Add(g.GetRawText());
+                return true;
+            }
+            if (a == "sellerApp")
+            {
+                lock (b.GoiSellerApp) b.GoiSellerApp.Add(g.GetRawText());
+                var tk = g.GetProperty("token").GetString()!;
+                var viec = g.GetProperty("viec").GetString()!;
+                if (viec == "videoList")
+                {
+                    if (tk.StartsWith("222:", StringComparison.Ordinal))
+                    {
+                        await b.Rig.GuiAsync(new
+                        {
+                            action = "pageData",
+                            kind = "sellerAppKetQua",
+                            token = tk,
+                            data = new { ok = true, viec = "videoList", tomTat = "0 SP", items = Array.Empty<object>() },
+                        });
+                    }
+                    else
+                    {
+                        await b.Rig.GuiAsync(new
+                        {
+                            action = "pageData",
+                            kind = "sellerAppKetQua",
+                            token = tk,
+                            data = new
+                            {
+                                ok = true,
+                                viec = "videoList",
+                                shopId = 111,
+                                shopName = "Shop Một",
+                                items = new[]
+                                {
+                                    new { kind = "live", productId = "101", sku = "S1", name = "SP1", itemIdGoc = 9001, bytes = 2048 },
+                                    new { kind = "live", productId = "102", sku = "S2", name = "SP2", itemIdGoc = 9002, bytes = 2048 },
+                                    new { kind = "live", productId = "103", sku = "S3", name = "SP3", itemIdGoc = 9003, bytes = 2048 },
+                                },
+                            },
+                        });
+                    }
+                    return true;
+                }
+                if (viec == "video")
+                {
+                    var slot = g.GetProperty("tabSlot").GetInt32();
+                    var clone = g.Clone();
+                    var du3 = false;
+                    lock (goiVideoTheoSlot)
+                    {
+                        goiVideoTheoSlot[slot] = (tk, clone);
+                        du3 = goiVideoTheoSlot.Count == 3;
+                    }
+                    await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppTienDo", token = tk, data = new { text = $"tab-{slot}-dang-gan", nhan = true } });
+                    if (du3) choBaTabCungBay.TrySetResult();
+                    return true;
+                }
+                if (viec == "sync")
+                {
+                    await b.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "sellerAppKetQua",
+                        token = tk,
+                        data = new { ok = true, viec = "sync", tomTat = "Đã đồng bộ 3 SP" },
+                    });
+                    return true;
+                }
+            }
+            return await chenCu(a, n, g);
+        };
+
+        // 1) Shop 2 có 0 SP => đóng tab về picker ngay, DangGiuTabShop = false
+        var dem0 = await ChoAsync(b.Phien.MoVaDemSpGanVideoGiuTabShopAsync(shop2, Khoa));
+        Assert.True(dem0.Dem.Ok);
+        Assert.Empty(dem0.Dem.Items);
+        Assert.False(dem0.DangGiuTabShop);
+        Assert.True(dem0.Dem.VePickerOk);
+        Assert.Equal(1, b.Ext.Dem("openShopDetail"));
+        Assert.Equal(1, b.Ext.Dem("closeShopTab"));
+
+        // 2) Shop 1 có 3 SP => GIỮ NGUYÊN tab shop (không gọi thêm closeShopTab!)
+        var dem1 = await ChoAsync(b.Phien.MoVaDemSpGanVideoGiuTabShopAsync(shop1, Khoa));
+        Assert.True(dem1.Dem.Ok);
+        Assert.Equal(3, dem1.Dem.Items.Count);
+        Assert.True(dem1.DangGiuTabShop);
+        Assert.Equal(2, b.Ext.Dem("openShopDetail"));
+        Assert.Equal(1, b.Ext.Dem("closeShopTab")); // vẫn chỉ 1 lần của shop2 trước đó!
+
+        // 3) Gắn song song 3 tab trên shop1 đang mở: cả 3 tab (kể cả tabSlot = 1) đều có multiTab:true, skipSync:true
+        var tdTheoTab = new Dictionary<int, List<string>> { [1] = [], [2] = [], [3] = [] };
+        var taskTab1 = b.Phien.GanVideoTrenTabShopDangMoAsync(
+            shop1, Khoa, tabSlot: 1, itemIds: ["live:101"],
+            preplanned: new KeHoachGanVideoPreplanned(111, "Shop Một", [dem1.Dem.Items[0]]),
+            shopIdDaXacMinh: dem1.ShopIdDaXacMinh,
+            tienDo: s => { lock (tdTheoTab) tdTheoTab[1].Add(s); });
+        var taskTab2 = b.Phien.GanVideoTrenTabShopDangMoAsync(
+            shop1, Khoa, tabSlot: 2, itemIds: ["live:102"],
+            preplanned: new KeHoachGanVideoPreplanned(111, "Shop Một", [dem1.Dem.Items[1]]),
+            shopIdDaXacMinh: dem1.ShopIdDaXacMinh,
+            tienDo: s => { lock (tdTheoTab) tdTheoTab[2].Add(s); });
+        var taskTab3 = b.Phien.GanVideoTrenTabShopDangMoAsync(
+            shop1, Khoa, tabSlot: 3, itemIds: ["live:103"],
+            preplanned: new KeHoachGanVideoPreplanned(111, "Shop Một", [dem1.Dem.Items[2]]),
+            shopIdDaXacMinh: dem1.ShopIdDaXacMinh,
+            tienDo: s => { lock (tdTheoTab) tdTheoTab[3].Add(s); });
+
+        await choBaTabCungBay.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, b.Ext.Dem("openShopDetail")); // không mở lại Chi tiết
+        Assert.Equal(1, b.Ext.Dem("closeShopTab"));   // không đóng tab giữa chừng
+
+        foreach (var slot in new[] { 1, 2, 3 })
+        {
+            var goi = goiVideoTheoSlot[slot].Goi;
+            Assert.Equal(slot, goi.GetProperty("tabSlot").GetInt32());
+            Assert.True(goi.GetProperty("multiTab").GetBoolean(), $"tabSlot={slot} bắt buộc có multiTab=true");
+            Assert.True(goi.GetProperty("skipSync").GetBoolean(), $"tabSlot={slot} bắt buộc có skipSync=true");
+            Assert.Equal(100 + slot, goi.GetProperty("preplanned").GetProperty("items")[0].GetProperty("productId").GetInt64());
+        }
+
+        // Hoàn tất ngược thứ tự 3 -> 2 -> 1
+        foreach (var slot in new[] { 3, 2, 1 })
+        {
+            var tk = goiVideoTheoSlot[slot].Token;
+            await b.Rig.GuiAsync(new
+            {
+                action = "pageData",
+                kind = "sellerAppKetQua",
+                token = tk,
+                data = new
+                {
+                    ok = true,
+                    viec = "video",
+                    tomTat = $"xong tab {slot}",
+                    attachedItems = new[] { new { kind = "live", productId = (100 + slot).ToString() } },
+                    failedItems = Array.Empty<object>(),
+                    skippedItems = Array.Empty<object>(),
+                },
+            });
+        }
+
+        var kqT1 = await ChoAsync(taskTab1);
+        var kqT2 = await ChoAsync(taskTab2);
+        var kqT3 = await ChoAsync(taskTab3);
+        Assert.Equal("live:101", kqT1.DaGan.Single().KhoaSp);
+        Assert.Equal("live:102", kqT2.DaGan.Single().KhoaSp);
+        Assert.Equal("live:103", kqT3.DaGan.Single().KhoaSp);
+        Assert.Contains("tab-1-dang-gan", tdTheoTab[1]);
+        Assert.Contains("tab-2-dang-gan", tdTheoTab[2]);
+        Assert.Contains("tab-3-dang-gan", tdTheoTab[3]);
+
+        // 4) Kết thúc shop1: gửi closeWorkerShopTabs + đúng 1 lệnh sync + closeShopTab về picker
+        var ket = await ChoAsync(b.Phien.DongTabPhuVaDongBoShopAsync(shop1, Khoa, dem1.ShopIdDaXacMinh, canDongBoHub: true));
+        Assert.True(ket.VePickerOk);
+        Assert.True(ket.SyncOk);
+        Assert.False(ket.Captcha);
+        Assert.Single(goiCloseWorker);
+        Assert.Equal(1, b.GoiSellerApp.Select(raw => JsonDocument.Parse(raw).RootElement).Count(e => e.GetProperty("viec").GetString() == "sync"));
+        Assert.Equal(2, b.Ext.Dem("closeShopTab"));
+
+        // 5) Kiểm huỷ riêng 1 tab: gửi sellerAppStop mang đúng token + tabSlot của tab đó
+        goiVideoTheoSlot.Clear();
+        using var ctsTabPhu = new CancellationTokenSource();
+        var chayHuy = b.Phien.GanVideoTrenTabShopDangMoAsync(shop1, Khoa, tabSlot: 2, itemIds: ["live:102"], preplanned: null, shopIdDaXacMinh: null, ct: ctsTabPhu.Token);
+        var hanCho = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < hanCho)
+        {
+            lock (goiVideoTheoSlot) { if (goiVideoTheoSlot.ContainsKey(2)) break; }
+            await Task.Delay(15);
+        }
+        string tokHuy;
+        lock (goiVideoTheoSlot) tokHuy = goiVideoTheoSlot[2].Token;
+        ctsTabPhu.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ChoAsync(chayHuy));
+        hanCho = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < hanCho)
+        {
+            lock (goiStop) { if (goiStop.Count > 0) break; }
+            await Task.Delay(15);
+        }
+        var stopEl = JsonDocument.Parse(Assert.Single(goiStop)).RootElement;
+        Assert.Equal(tokHuy, stopEl.GetProperty("token").GetString());
+        Assert.Equal(2, stopEl.GetProperty("tabSlot").GetInt32());
+        Assert.Equal("video", stopEl.GetProperty("viec").GetString());
+
+        // 6) giuTabKhiKhongConSp = true (phục vụ đồng bộ Hub bù khi giao lại shop đã gắn hết SP từ lần trước): 0 SP vẫn giữ tab mở!
+        var closeTruoc6 = b.Ext.Dem("closeShopTab");
+        var dem0Giu = await ChoAsync(b.Phien.MoVaDemSpGanVideoGiuTabShopAsync(shop2, Khoa, giuTabKhiKhongConSp: true));
+        Assert.True(dem0Giu.Dem.Ok);
+        Assert.Empty(dem0Giu.Dem.Items);
+        Assert.True(dem0Giu.DangGiuTabShop);
+        Assert.Equal(closeTruoc6, b.Ext.Dem("closeShopTab"));
+    }
+
     private static async Task<T> ChoAsync<T>(Task<T> t, int giay = 20)
     {
         var xong = await Task.WhenAny(t, Task.Delay(TimeSpan.FromSeconds(giay)));

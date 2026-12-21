@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createLockManager, memoryStore, LOCK_TTL_MS, HEARTBEAT_MS } from "../lock.js";
-import { createVideoRunner, ALARM_NAME, RUN_KEY, REPORT_KEY, STALL_MS, NAV_WATCH_MS, SYNC_WATCH_MS, WORK_WATCH_MS, WORK_CAP_MS, STOP_GRACE_MS } from "../video-run.js";
+import { createVideoRunner, ALARM_NAME, RUN_KEY, REPORT_KEY, TABS_KEY, NAV_DELAY_MS, STALL_MS, NAV_WATCH_MS, SYNC_WATCH_MS, WORK_WATCH_MS, WORK_CAP_MS, STOP_GRACE_MS } from "../video-run.js";
 
 const core = globalThis.__shopeeSellerSyncCore;
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
@@ -1474,4 +1474,284 @@ test("video-run: skipped 'đã có video' cho SP live chỉ ghi vào known khi c
   await doJob(runner, 3, jobs, { status: "skipped", reason: "đã có video", confirmedHasVideo: true, save: false });
 
   assert.deepEqual(added, [[7, [1001]]]);
+});
+
+// ───────────────────────── Đa tab song song (multiTab: true) ─────────────────────────
+
+test("multiTab: 3 tab chạy song song cô lập status({ tabId }) / hello / labels / report; chặn xen kẽ với lượt đơn; tab rảnh nhận active:false", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const runner = env.make();
+  const j1 = [job(11), job(12)];
+  const j2 = [job(21)];
+  const j3 = [job(31)];
+
+  assert.equal((await runner.start({ tabId: 101, plan: planOf(j1), multiTab: true, skipSync: true })).ok, true);
+  assert.equal((await runner.start({ tabId: 102, plan: planOf(j2), multiTab: true, skipSync: true })).ok, true);
+  assert.equal((await runner.start({ tabId: 103, plan: planOf(j3), multiTab: true, skipSync: true })).ok, true);
+
+  // Cùng tab đang active không được start đè; lượt đơn (multiTab: false) cũng bị từ chối khi có tab multiTab đang chạy
+  assert.equal((await runner.start({ tabId: 102, plan: planOf([job(99)]), multiTab: true })).ok, false);
+  assert.equal((await runner.start({ tabId: 104, plan: planOf([job(99)]), multiTab: false })).ok, false);
+  // Khoá chia sẻ vẫn chặn đồng bộ / xoá
+  assert.equal((await env.lock.acquire({ owner: 104, kind: "sync" })).ok, false);
+
+  await env.advance(400);
+  assert.deepEqual((await env.store.get(TABS_KEY)).sort((a, b) => a - b), [101, 102, 103]);
+
+  // Tab 104 chưa chạy hỏi status({ tabId: 104 }) → active: false, report: null
+  assert.deepEqual(await runner.status({ tabId: 104 }), { active: false, report: null });
+  assert.equal((await runner.status({ tabId: 101 })).sku, "B11");
+  assert.equal((await runner.status({ tabId: 102 })).sku, "B21");
+  assert.equal((await runner.status({ tabId: 103 })).sku, "B31");
+
+  // Tab 102 hoàn thành trước (1 SP gắn xong), Tab 103 lỗi 1 SP → báo cáo từng tab không ghi đè nhau
+  await doJob(runner, 0, j2, { tab: 102, status: "attached" });
+  await doJob(runner, 0, j3, { tab: 103, status: "failed", reason: "lỗi tab 103", save: false });
+
+  const s102 = await runner.status({ tabId: 102 });
+  const s103 = await runner.status({ tabId: 103 });
+  const s101 = await runner.status({ tabId: 101 });
+  assert.deepEqual([s102.active, s102.report.attached, s102.report.failed], [false, 1, 0]);
+  assert.deepEqual([s103.active, s103.report.attached, s103.report.failed], [false, 0, 1]);
+  assert.equal(s101.active, true);
+  assert.deepEqual((await runner.labels({ which: "errors", tabId: 103 })).lines, ["B31\tlỗi tab 103"]);
+  assert.deepEqual((await runner.labels({ which: "errors", tabId: 102 })).lines, []);
+
+  // Tab 101 chạy nốt 2 SP
+  await doJob(runner, 0, j1, { tab: 101, status: "attached" });
+  await env.advance(10_400);
+  await doJob(runner, 1, j1, { tab: 101, status: "attached" });
+
+  assert.equal((await runner.status({ tabId: 101 })).report.attached, 2);
+  assert.equal((await runner.status({ tabId: 102 })).report.attached, 1);
+  assert.equal((await runner.status({ tabId: 103 })).report.failed, 1);
+  assert.equal(await env.lock.status(), null);
+  assert.equal(await env.store.get(TABS_KEY), null);
+});
+
+test("multiTab: fileInfo / fileChunk giữa hai tab song song KHÔNG xoá chéo bộ nhớ đệm fileLoads của nhau", async () => {
+  const size = 1_500_000;
+  const bytesFor = (fill) => new Uint8Array(size).fill(fill);
+  const env = mkEnv({
+    fileResult: async (_shopId, itemId) => ({ ok: true, bytes: bytesFor(itemId === 5011 ? 0x11 : 0x22) }),
+  });
+  const runner = env.make();
+  const j1 = [job(11, "live", size)];
+  const j2 = [job(22, "live", size)];
+
+  await runner.start({ tabId: 11, plan: planOf(j1), multiTab: true, skipSync: true });
+  await runner.start({ tabId: 22, plan: planOf(j2), multiTab: true, skipSync: true });
+  await env.advance(400);
+
+  await runner.hello({ tabId: 11, url: urlOf(j1[0]) });
+  await runner.hello({ tabId: 22, url: urlOf(j2[0]) });
+
+  // Tab 11 tải thông tin + mẩu 0
+  const info11 = await runner.fileInfo({ tabId: 11, index: 0 });
+  assert.deepEqual([info11.ok, info11.chunks], [true, 2]);
+  const c11_0 = await runner.fileChunk({ tabId: 11, index: 0, n: 0 });
+  assert.equal(c11_0.ok, true);
+
+  // Giữa lúc đó Tab 22 tải video của nó VÀ kết thúc luôn lượt trên Tab 22 (recordResult + complete)
+  assert.equal((await runner.fileInfo({ tabId: 22, index: 0 })).ok, true);
+  await runner.result({ tabId: 22, index: 0, status: "attached", clicked: true });
+  assert.equal((await runner.status({ tabId: 22 })).active, false);
+
+  // Tab 11 tải tiếp mẩu 1: KHÔNG phải gọi lại app.file cho 5011 vì fileLoads của Tab 11 còn nguyên
+  const c11_1 = await runner.fileChunk({ tabId: 11, index: 0, n: 1 });
+  assert.equal(c11_1.ok, true);
+  const assembled = core.assembleChunks([core.base64ToBytes(c11_0.data), core.base64ToBytes(c11_1.data)], size);
+  assert.equal(assembled.every((b) => b === 0x11), true);
+  assert.deepEqual(env.appCalls, [[7, 5011], [7, 5022]]);
+});
+
+test("multiTab: stop({ tabId, tabOnly: true }) chỉ dừng đúng 1 tab; stop() không cờ dừng toàn bộ các tab", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const runner = env.make();
+  const j1 = [job(1), job(2)];
+  const j2 = [job(3), job(4)];
+  const j3 = [job(5), job(6)];
+
+  await runner.start({ tabId: 1, plan: planOf(j1), multiTab: true, skipSync: true });
+  await runner.start({ tabId: 2, plan: planOf(j2), multiTab: true, skipSync: true });
+  await runner.start({ tabId: 3, plan: planOf(j3), multiTab: true, skipSync: true });
+  await env.advance(400);
+
+  // Dừng riêng Tab 2 khi đang navigating → chỉ Tab 2 dừng, Tab 1 & Tab 3 vẫn chạy
+  const stop2 = await runner.stop({ tabId: 2, tabOnly: true });
+  assert.equal(stop2.ok, true);
+  assert.equal((await runner.status({ tabId: 2 })).active, false);
+  assert.equal((await runner.status({ tabId: 1 })).active, true);
+  assert.equal((await runner.status({ tabId: 3 })).active, true);
+
+  // Gọi lại stop tabOnly trên Tab 2 đã dừng → ok: false, không đụng Tab 1 & Tab 3
+  assert.equal((await runner.stop({ tabId: 2, tabOnly: true })).ok, false);
+  assert.equal((await runner.status({ tabId: 1 })).active, true);
+
+  // stop() toàn cục (popup / nút nổi) → dừng cả Tab 1 lẫn Tab 3, nhả hết khoá
+  const stopAll = await runner.stop();
+  assert.equal(stopAll.ok, true);
+  assert.equal((await runner.status({ tabId: 1 })).active, false);
+  assert.equal((await runner.status({ tabId: 3 })).active, false);
+  assert.equal(await env.lock.status(), null);
+});
+
+test("multiTab: Service Worker tắt rồi dậy (runner mới trên cùng store + lock) → resume() và heartbeat() phục hồi CẢ 2 tab + giữ báo thức tới khi tab cuối hết nghỉ", async () => {
+  let rnd = 0;
+  const env = mkEnv({ random: () => rnd });
+  const runner = env.make();
+  const j1 = [job(11), job(12)];
+  const j2 = [job(21), job(22)];
+
+  await runner.start({ tabId: 11, plan: planOf(j1), multiTab: true, skipSync: true });
+  await runner.start({ tabId: 22, plan: planOf(j2), multiTab: true, skipSync: true });
+  await env.advance(400);
+
+  // Tab 11 xong SP đầu → nghỉ 10s; Tab 22 xong SP đầu → nghỉ 20s
+  rnd = 0;
+  await doJob(runner, 0, j1, { tab: 11, status: "attached" });
+  rnd = 0.999999;
+  await doJob(runner, 0, j2, { tab: 22, status: "attached" });
+
+  await env.advance(4_000);
+  env.timers.length = 0; // Service Worker bị tắt: mất toàn bộ timer trong bộ nhớ
+
+  const woke = env.make();
+  await woke.resume();
+  await woke.heartbeat();
+
+  // Cả hai tab vẫn đang pausing
+  assert.equal((await woke.status({ tabId: 11 })).phase, "pausing");
+  assert.equal((await woke.status({ tabId: 22 })).phase, "pausing");
+
+  // Sau 6s nữa (tổng 10s): Tab 11 sang SP 2, nhưng Tab 22 vẫn còn nghỉ 10s nên báo thức KHÔNG bị xoá trắng mà đặt lại cho Tab 22
+  env.alarmCalls.length = 0;
+  await env.advance(6_400);
+  assert.equal((await woke.status({ tabId: 11 })).phase, "navigating");
+  assert.equal((await woke.status({ tabId: 22 })).phase, "pausing");
+  assert.equal(env.alarmCalls.at(-1)?.[0], "set");
+
+  // Thêm 10s nữa: Tab 22 hết nghỉ → sang SP 2, không còn tab nào nghỉ nên báo thức được clear
+  await env.advance(10_400);
+  assert.equal((await woke.status({ tabId: 22 })).phase, "navigating");
+  assert.deepEqual(env.alarmCalls.at(-1), ["clear", ALARM_NAME]);
+});
+
+test("multiTab [NT-1a]: multiTab:true + skipSync:true xong lô KHÔNG bắn navigate trễ 300ms về VIDEO_LIST_URL (cả khi không chạy lô 2 lẫn khi chạy lô 2 ngay); lượt đơn multiTab:false giữ nguyên hành vi về LIST", async () => {
+  const env = mkEnv();
+  const runner = env.make();
+  const batch1 = [job(1)];
+  const batch2 = [job(2)];
+
+  // 1) multiTab: true, skipSync: true kết thúc lô 1 và KHÔNG có lô 2 → chờ hẳn 2000ms cũng KHÔNG có lệnh điều hướng về LIST
+  assert.equal((await runner.start({ tabId: 7, plan: planOf(batch1), multiTab: true, skipSync: true })).ok, true);
+  await env.advance(NAV_DELAY_MS + 50);
+  assert.deepEqual(env.navs, [[7, urlOf(batch1[0])]]);
+
+  await doJob(runner, 0, batch1, { tab: 7, status: "attached" });
+  assert.equal((await runner.status({ tabId: 7 })).active, false);
+  assert.equal((await env.store.get(REPORT_KEY))?.tabId, 7, "xong lô 1 trên tab 7 thì REPORT_KEY có bản sao của tab 7");
+  await env.advance(2_000);
+  assert.deepEqual(env.navs, [[7, urlOf(batch1[0])]], "multiTab + skipSync xong lô không được tự bắn go(..., VIDEO_LIST_URL)");
+
+  // 2) [LN-MỚI-1] Giao tiếp lô 2 trên cùng tab 7 → xoá cả tabReportKey(7) lẫn REPORT_KEY cũ mang tabId=7; nếu REPORT_KEY thuộc tab khác thì giữ nguyên
+  assert.equal((await runner.start({ tabId: 7, plan: planOf(batch2), multiTab: true, skipSync: true })).ok, true);
+  assert.equal(await env.store.get(`${REPORT_KEY}:7`), null);
+  assert.equal(await env.store.get(REPORT_KEY), null, "start multiTab mới trên cùng tab 7 phải xoá REPORT_KEY cũ có tabId=7");
+  await env.advance(1_000);
+  assert.deepEqual(env.navs, [
+    [7, urlOf(batch1[0])],
+    [7, urlOf(batch2[0])],
+  ]);
+  await doJob(runner, 0, batch2, { tab: 7, status: "attached" });
+  assert.equal((await env.store.get(REPORT_KEY))?.tabId, 7);
+  // Tab khác (tab 8) gọi start multiTab KHÔNG xoá REPORT_KEY đang thuộc về tab 7
+  assert.equal((await runner.start({ tabId: 8, plan: planOf([job(8)]), multiTab: true, skipSync: true })).ok, true);
+  assert.equal((await env.store.get(REPORT_KEY))?.tabId, 7, "start trên tab 8 không được xoá REPORT_KEY của tab 7");
+  await runner.stop({ tabId: 8, tabOnly: true });
+
+  // 3) Lượt đơn (multiTab: false, skipSync: true) vẫn giữ 100% hành vi cũ: xong lô điều hướng về LIST sau NAV_DELAY_MS
+  env.navs.length = 0;
+  const singleBatch = [job(3)];
+  assert.equal((await runner.start({ tabId: 9, plan: planOf(singleBatch), multiTab: false, skipSync: true })).ok, true);
+  await env.advance(NAV_DELAY_MS + 50);
+  await doJob(runner, 0, singleBatch, { tab: 9, status: "attached" });
+  await env.advance(NAV_DELAY_MS + 50);
+  assert.deepEqual(env.navs, [
+    [9, urlOf(singleBatch[0])],
+    [9, LIST],
+  ]);
+});
+
+test("multiTab [CS-2]: tabClosed(tabId) xoá sạch seller-sync-video-report:<tabId> và seller-sync-video-skipped:<tabId> khỏi store (giữ nguyên REPORT_KEY đơn toàn cục và tab khác)", async () => {
+  const env = mkEnv();
+  const runner = env.make();
+  const skippedSample = [{ productId: 901, sku: "SK-SKIP", reason: "đã có video" }];
+
+  // Lượt đơn chạy trước để có REPORT_KEY toàn cục
+  const singleJobs = [job(1)];
+  await runner.start({ tabId: 1, plan: { ...planOf(singleJobs), skipped: skippedSample }, skipSync: true });
+  await env.advance(NAV_DELAY_MS + 50);
+  await doJob(runner, 0, singleJobs, { tab: 1, status: "attached" });
+  assert.ok(await env.store.get(REPORT_KEY), "REPORT_KEY toàn cục phải tồn tại");
+
+  // 2 tab phụ chạy multiTab: Tab 22 chạy xong lô, Tab 33 đang chạy dở thì bị đóng
+  const j22 = [job(22)];
+  const j33 = [job(33)];
+  await runner.start({ tabId: 22, plan: { ...planOf(j22), skipped: skippedSample }, multiTab: true, skipSync: true });
+  await runner.start({ tabId: 33, plan: { ...planOf(j33), skipped: skippedSample }, multiTab: true, skipSync: true });
+  await env.advance(NAV_DELAY_MS + 50);
+  await doJob(runner, 0, j22, { tab: 22, status: "attached" });
+
+  assert.ok(await env.store.get(`${REPORT_KEY}:22`), "trước khi đóng tab 22 phải có report riêng của tab 22");
+  assert.ok(await env.store.get("seller-sync-video-skipped:33"), "tab 33 đang chạy có danh sách skipped riêng");
+
+  // Đóng tab 22 (đã xong lô) và tab 33 (đang chạy dở)
+  await runner.tabClosed(22);
+  await runner.tabClosed(33);
+
+  assert.equal(await env.store.get(`${REPORT_KEY}:22`), null, "tabClosed(22) phải xoá report của tab 22");
+  assert.equal(await env.store.get("seller-sync-video-skipped:22"), null, "tabClosed(22) phải xoá skipped của tab 22");
+  assert.equal(await env.store.get(`${REPORT_KEY}:33`), null, "tabClosed(33) phải xoá luôn report của tab 33");
+  assert.equal(await env.store.get("seller-sync-video-skipped:33"), null, "tabClosed(33) phải xoá skipped của tab 33");
+  assert.equal(await env.store.get(TABS_KEY), null);
+  assert.ok(await env.store.get(REPORT_KEY), "REPORT_KEY đơn toàn cục phải giữ nguyên không bị xoá");
+});
+
+test("multiTab [NT-1b]: prepareForSync({ tabId }) huỷ timer nav trễ còn treo của tabId và ngắt ngay mọi lượt đang stop:true để nhả khoá attachVideo cho sync cuối shop", async () => {
+  const env = mkEnv();
+  const runner = env.make();
+
+  // 1) Tab 11 chạy multiTab với skipSync:false nhưng SP duy nhất bị failed → needSync=false → finish() đặt timer go(11, LIST) 300ms
+  const j11 = [job(11)];
+  await runner.start({ tabId: 11, plan: planOf(j11), multiTab: true, skipSync: false });
+  // 2) Tab 22 đang ở phase 'working' và đã nhận lệnh stop({ tabId: 22, tabOnly: true }) (run.stop = true nhưng chưa nhả lock vì tab kẹt/đang đóng)
+  const j22 = [job(22)];
+  await runner.start({ tabId: 22, plan: planOf(j22), multiTab: true, skipSync: true });
+  await env.advance(NAV_DELAY_MS + 50);
+
+  const h22 = await runner.hello({ tabId: 22, url: urlOf(j22[0]) });
+  assert.equal(h22.action, "work");
+  assert.equal((await runner.stop({ tabId: 22, tabOnly: true })).ok, true);
+  assert.equal((await runner.status({ tabId: 22 })).stopping, true, "Tab 22 đang ở trạng thái stopping và vẫn giữ khoá attachVideo");
+  assert.equal((await env.lock.acquire({ owner: 11, kind: "sync" })).ok, false, "chưa prepareForSync thì khoá sync bị chặn bởi attachVideo của Tab 22");
+
+  // Kết thúc Tab 11 với lỗi (chưa bấm lưu: save=false → needSync=false) để tạo timer nav 300ms còn treo trên Tab 11
+  await doJob(runner, 0, j11, { tab: 11, status: "failed", reason: "lỗi thử", save: false });
+  const navCountBefore = env.navs.length;
+
+  // Trước khi hết 300ms, Tab 11 chuẩn bị chạy đồng bộ cuối shop → gọi prepareForSync({ tabId: 11 })
+  await env.advance(50);
+  const prep = await runner.prepareForSync({ tabId: 11 });
+  assert.deepEqual(prep, { ok: true });
+
+  // Timer nav 300ms của Tab 11 đã bị huỷ (chờ thêm 1000ms không bắn thêm nav nào)
+  await env.advance(1_000);
+  assert.equal(env.navs.length, navCountBefore, "timer điều hướng trễ trên Tab 11 phải bị huỷ sạch");
+
+  // Lượt đang stop:true trên Tab 22 đã bị interrupt và nhả khoá attachVideo → Tab 11 lấy khoá sync thành công ngay!
+  assert.equal((await runner.status({ tabId: 22 })).active, false);
+  const syncLock = await env.lock.acquire({ owner: 11, kind: "sync" });
+  assert.equal(syncLock.ok, true, "sau prepareForSync phải lấy được khoá sync ngay");
+  await env.lock.release(syncLock.token);
 });

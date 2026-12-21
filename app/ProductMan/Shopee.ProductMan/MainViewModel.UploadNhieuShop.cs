@@ -338,7 +338,10 @@ public sealed partial class MainViewModel
         }
         try { auto.GhiNhoTienTrinh(n, auto.DocNhoTienTrinh().SoSpMoiTienTrinh); } catch { /* nhớ là phụ */ }
         if (!GanVideoDangChay)
+        {
             GanVideoSoTienTrinhText = n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            try { GanVideoSoTabMoiShopText = auto.DocNhoCauHinhGanVideo().SoTabMoiShop.ToString(System.Globalization.CultureInfo.InvariantCulture); } catch { /* phụ */ }
+        }
 
         _uploadNhieuShopNguoiChon = true;
         _uploadNhieuShopKhoaChon = SelectedUploadNhieuShopAccount;

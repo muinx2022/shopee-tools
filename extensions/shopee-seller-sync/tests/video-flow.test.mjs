@@ -37,12 +37,24 @@ const mkKv = () => {
 const local = mkKv();
 const session = mkKv();
 const navs = [];
+const tabActivations = [];
 let bgListener = null;
 const removed = [];
 let onNavigate = null;
 globalThis.chrome = {
   storage: { local, session },
-  tabs: { onRemoved: { addListener: (f) => removed.push(f) }, update: async (tabId, props) => { navs.push([tabId, props.url]); onNavigate?.(tabId, props.url); } },
+  tabs: {
+    onRemoved: { addListener: (f) => removed.push(f) },
+    update: async (tabId, props) => {
+      if (typeof props?.url === "string") {
+        navs.push([tabId, props.url]);
+        onNavigate?.(tabId, props.url);
+      } else {
+        tabActivations.push([tabId, clone(props), Date.now()]);
+      }
+      return { id: tabId, ...props };
+    },
+  },
   runtime: { onMessage: { addListener: (f) => { bgListener = f; } }, openOptionsPage: async () => {} },
   cookies: { get: async ({ name }) => ({ value: name === "SPC_CDS" ? "cds-abc" : "5" }) },
 };
@@ -108,7 +120,7 @@ const status = () => bg({ type: "SELLER_VIDEO_GET" });
 // ── Seller Centre giả ──
 const makeWorld = ({ saveCode = 0, lastSaveFails = false } = {}) => {
   const w = { shopId: 7, live: new Map(), drafts: new Map(), clicks: [], saves: [], assigned: [], nextId: 46_000_000_000, saveCode, draftReads: 0, infoDraftCalls: 0 };
-  w.addLive = (id, sku, videos = 0) => w.live.set(id, { id, sku, videos });
+  w.addLive = (id, sku, videos = 0, extra = {}) => w.live.set(id, { id, sku, videos, ...extra });
   w.addDraft = (id, sku, flag = 31) => w.drafts.set(id, { id, sku, flag });
   w.seller = async (url) => {
     const u = new URL(url);
@@ -144,24 +156,75 @@ class FakeFile { constructor(parts, name, opts) { this.parts = parts; this.name 
 class FakeDataTransfer { constructor() { this.files = []; this.items = { add: (f) => { this.files = [f]; } }; } }
 class FakeEvent { constructor(type, init) { this.type = type; this.bubbles = init?.bubbles === true; } }
 
-const makeEditDom = (world, route, pageCtx) => {
-  const s = { assigned: false, confirmed: false, modalCalls: 0, durationCalls: 0, log: [] };
+const makeEditDom = (world, route, pageCtx, opts = {}) => {
+  const s = { assigned: false, confirmed: false, modalCalls: 0, durationCalls: 0, bidModalOpen: false, unstickStage: 0, log: [] };
+  const spId = Number(route.path.match(/(\d+)$/)?.[1]);
+  const bidEligible = route.kind === "live" && world.live.get(spId)?.bidEligible === true;
   const el = (extra) => Object.defineProperties({ disabled: false, textContent: "", getClientRects: () => [{}], getAttribute: () => null }, Object.getOwnPropertyDescriptors(extra));
   const input = el({ files: null, dispatchEvent: (e) => { s.assigned = true; world.assigned.push({ route: route.path, file: input.files[0].name, type: input.files[0].type, change: e.type, bubbles: e.bubbles, len: input.files[0].parts[0].length }); } });
   const confirmBtn = el({ textContent: "Xác nhận", click: () => { s.confirmed = true; s.log.push("confirm"); } });
   const modal = el({ textContent: "Chỉnh sửa Video Xác nhận", querySelectorAll: () => [confirmBtn] });
   const done = () => s.confirmed && s.durationCalls >= 3;
+  const fireSaveFetch = () => {
+    if (world.noResponse) return;                                                   // nút bấm được nhưng trang không phát request nào
+    const path = route.kind === "live" ? "/api/v3/product/update_product_info" : "/api/v3/product/publish_product";
+    pageCtx.window.fetch(`${ORIGIN}${path}?SPC_CDS=zzz`, { method: "POST", body: JSON.stringify({ secret: "BODY" }), headers: { "x-sap-sec": "HDR" } });
+  };
   const button = (label, kindWanted) => el({
     textContent: label,
-    get disabled() { return !done(); },
+    get disabled() { return !done() || (opts.gatedUnstick === true && s.unstickStage < 2); },
     click: () => {
       world.clicks.push({ route: route.path, label });
       if (route.kind !== kindWanted) return;
       s.log.push(`save:${label}`);
-      if (world.noResponse) return;                                                   // nút bấm được nhưng trang không phát request nào
-      const path = route.kind === "live" ? "/api/v3/product/update_product_info" : "/api/v3/product/publish_product";
-      pageCtx.window.fetch(`${ORIGIN}${path}?SPC_CDS=zzz`, { method: "POST", body: JSON.stringify({ secret: "BODY" }), headers: { "x-sap-sec": "HDR" } });
+      if (bidEligible && label === "Cập nhật") {
+        s.bidModalOpen = true;
+        return;
+      }
+      fireSaveFetch();
     },
+  });
+  const saveOnlyModalBtn = el({
+    tagName: "BUTTON",
+    className: "eds-button eds-button--normal",
+    textContent: "Chỉ cập nhật giá gốc",
+    click: () => {
+      world.clicks.push({ route: route.path, label: "Chỉ cập nhật giá gốc" });
+      s.log.push("save:Chỉ cập nhật giá gốc");
+      s.bidModalOpen = false;
+      fireSaveFetch();
+    },
+  });
+  const saveAndBidModalBtn = el({
+    tagName: "BUTTON",
+    className: "eds-button eds-button--primary eds-button--normal",
+    textContent: "Cập nhật & Đấu giá",
+    click: () => {
+      world.clicks.push({ route: route.path, label: "Cập nhật & Đấu giá" });
+    },
+  });
+  const bidModalBox = el({
+    tagName: "DIV",
+    className: "eds-modal__box",
+    textContent: "Bạn đã sẵn sàng tham gia\nĐấu Giá Rẻ Vô Địch? Chỉ cập nhật giá gốc Cập nhật & Đấu giá",
+    contains: (node) => node === saveOnlyModalBtn || node === saveAndBidModalBtn,
+    querySelector: (sel) => (sel === ".bid-confirm-content" ? el({ textContent: "bid-confirm" }) : null),
+    querySelectorAll: (sel) => (sel === "button" ? [saveOnlyModalBtn, saveAndBidModalBtn] : []),
+  });
+  const barCancelBtn = el({ tagName: "BUTTON", className: "eds-button eds-button--normal eds-button--xl-large", textContent: "Hủy", click: () => world.clicks.push({ route: route.path, label: "Hủy" }) });
+  const barHideBtn = el({ tagName: "BUTTON", className: "eds-button eds-button--normal eds-button--xl-large", textContent: "Ẩn", click: () => world.clicks.push({ route: route.path, label: "Ẩn" }) });
+  const barUpdateBtn = button("Cập nhật", "live");
+  const barBidBtn = el({
+    tagName: "BUTTON",
+    className: "eds-button eds-button--primary eds-button--normal eds-button--xl-large",
+    textContent: "Cập nhập & Đấu giá",
+    get disabled() { return !done(); },
+    click: () => world.clicks.push({ route: route.path, label: "Cập nhập & Đấu giá" }),
+  });
+  const buttonBar = el({
+    tagName: "DIV",
+    className: "product-detail-button-container",
+    querySelectorAll: (sel) => (sel === "button" ? [barCancelBtn, barHideBtn, barUpdateBtn, barBidBtn] : []),
   });
   const block = {
     get textContent() { return done() ? "00:18" : s.confirmed ? "Đang xử lý" : "Thêm video"; },
@@ -170,14 +233,19 @@ const makeEditDom = (world, route, pageCtx) => {
   };
   const document = {
     querySelector: (sel) => {
-      if (sel === ".video-manager input[type=file][accept=\"video/mp4\"]") return input;
+      if (sel === ".video-manager input[type=file][accept=\"video/mp4\"]") return opts.gatedUnstick === true && s.unstickStage < 1 ? null : input;
       if (sel === ".video-manager") return block;
       if (sel === ".video-manager .video-duration") { if (s.confirmed) s.durationCalls++; return done() ? el({ textContent: "00:18" }) : null; }
+      if (bidEligible && sel === ".product-detail-button-container") return buttonBar;
       return null;
     },
     querySelectorAll: (sel) => {
       if (sel === ".eds-modal") { if (s.assigned && !s.confirmed) { s.modalCalls++; return s.modalCalls >= 2 ? [modal] : []; } return []; }
-      if (sel === "button") return [button("Cập nhật", "live"), button("Hiển thị", "draft"), el({ textContent: "Lưu & Ẩn", click: () => world.clicks.push({ route: route.path, label: "Lưu & Ẩn" }) })];
+      if (sel === ".eds-modal__box") return bidEligible && s.bidModalOpen ? [bidModalBox] : [];
+      if (sel === "button") {
+        if (bidEligible) return [barCancelBtn, barHideBtn, barUpdateBtn, barBidBtn, ...(s.bidModalOpen ? [saveOnlyModalBtn, saveAndBidModalBtn] : [])];
+        return [button("Cập nhật", "live"), button("Hiển thị", "draft"), el({ textContent: "Lưu & Ẩn", click: () => world.clicks.push({ route: route.path, label: "Lưu & Ẩn" }) })];
+      }
       return [];
     },
   };
@@ -223,14 +291,14 @@ const loadPage = (world, tabId, url, override = null, opts = {}) => {
     world.live.set(newId, { id: newId, sku: d.sku, videos: 1 });
     return respond({ code: 0, data: { product_id: newId } });
   };
-  const edit = makeEditDom(world, route, pageCtx);
+  const edit = makeEditDom(world, route, pageCtx, opts);
   const float = makeFloatDom();
   const state = { listener: null, sent: [], logs: [], url, tabId, edit, world, posted, intervals: [], cleared: new Set() };
   const ctx = vm.createContext({
     URL, Date: class FastDate extends Date { static now() { return Date.now() * 40; } }, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, File: FakeFile, DataTransfer: FakeDataTransfer, Event: FakeEvent,
     console: { log: (...a) => state.logs.push(a.join(" ")) },
     AbortController,
-    setTimeout: (f, ms) => realST(f, ms === 30_000 && shortFetchTimeout ? 50 : ms === 3000 && fastGaps ? 0 : ms >= 2500 ? ms : 0), clearTimeout: (h) => clearTimeout(h), setInterval: (f, ms) => { state.intervals.push({ f, ms }); return state.intervals.length; }, clearInterval: (id) => { state.cleared.add(id); },
+    setTimeout: (f, ms) => realST(f, ms === 12_000 && opts.fastUnstick ? 15 : ms === 30_000 && shortFetchTimeout ? 50 : ms === 3000 && fastGaps ? 0 : ms >= 2500 ? ms : 0), clearTimeout: (h) => clearTimeout(h), setInterval: (f, ms) => { state.intervals.push({ f, ms }); return state.intervals.length; }, clearInterval: (id) => { state.cleared.add(id); },
     fetch: (reqUrl, init) => {
       world.fetchLog?.push([new URL(reqUrl).pathname, Boolean(init?.signal)]);          // có AbortController (signal) hay không
       if (world.hangInfo?.(reqUrl)) return new Promise((_, reject) => { init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }))); });   // treo tới khi bị huỷ
@@ -238,7 +306,7 @@ const loadPage = (world, tabId, url, override = null, opts = {}) => {
       return r.then((json) => ({ ok: true, status: 200, json: async () => json }));
     },
     navigator: { clipboard: { writeText: async (t) => { state.clipboard = t; } } },
-    document: { body: float.host, createElement: () => float.host, querySelector: edit.document.querySelector, querySelectorAll: edit.document.querySelectorAll },
+    document: { ...(opts.hidden ? { hidden: true } : {}), body: float.host, createElement: () => float.host, querySelector: edit.document.querySelector, querySelectorAll: edit.document.querySelectorAll },
     localStorage: { getItem: () => null }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     location: { pathname: u.pathname, href: url, reload() {} },
     chrome: {
@@ -995,4 +1063,155 @@ test("KHO BỀN /api/video/known: xoá sạch chrome.storage.local (mô phỏng 
   assert.equal(prep2.summary.count, 0);
   assert.equal(prep2.summary.skippedCount, 2);
   assert.equal(navs.length, 0);
+});
+
+test("SELLER_VIDEO_ENSURE_VISIBLE & multiTab thông suốt qua background.js: chuyển active tab ngay trong cùng cửa sổ (chrome.tabs.update active:true, KHÔNG gọi chrome.windows.create tách cửa sổ mới); tab đã active không đổi; 2 tab multiTab chạy song song qua background", async () => {
+  await resetAll();
+  tabActivations.length = 0;
+  const winCreated = [];
+  globalThis.chrome.windows = {
+    create: async (opts) => { winCreated.push(opts); return { id: 88 }; },
+  };
+  try {
+    // Trang ngoài Seller Centre → ok:false
+    assert.deepEqual(await toBackground({ type: "SELLER_VIDEO_ENSURE_VISIBLE" }, { tab: { id: 5, active: false, url: "https://example.com/" } }), { ok: false });
+    // Tab đã active → promoted:false, không gọi tabs.update hay windows.create
+    assert.deepEqual(await toBackground({ type: "SELLER_VIDEO_ENSURE_VISIBLE" }, { tab: { id: 5, active: true, url: LIST } }), { ok: true, promoted: false });
+    assert.equal(tabActivations.length, 0);
+    assert.equal(winCreated.length, 0);
+    // Tab nền (active:false) → gọi chrome.tabs.update(5, { active: true }) ngay trong cùng cửa sổ, TUYỆT ĐỐI không gọi chrome.windows.create;
+    // [CS-JS-1] Hai tab nền cùng gửi SELLER_VIDEO_ENSURE_VISIBLE một lúc được xếp hàng giữ nhịp ~1200ms để không đá nhau về nền trước khi waitUntil kịp quét DOM
+    const [p5, p6] = await Promise.all([
+      toBackground({ type: "SELLER_VIDEO_ENSURE_VISIBLE" }, { tab: { id: 5, active: false, url: LIST } }),
+      toBackground({ type: "SELLER_VIDEO_ENSURE_VISIBLE" }, { tab: { id: 6, active: false, url: LIST } }),
+    ]);
+    assert.deepEqual([p5, p6], [{ ok: true, promoted: true }, { ok: true, promoted: true }]);
+    assert.deepEqual(tabActivations.map(([id, props]) => [id, props]), [[5, { active: true }], [6, { active: true }]]);
+    assert.ok(tabActivations[1][2] - tabActivations[0][2] >= 1_100, `2 yêu cầu unstick liên tiếp phải cách nhau >= 1100ms (${tabActivations[1][2] - tabActivations[0][2]}ms)`);
+    assert.equal(winCreated.length, 0, "không được tách tab phụ sang cửa sổ Brave mới");
+
+    // 2 tab chạy multiTab: true song song qua background.js thật
+    const world = makeWorld();
+    world.addLive(4001, "M1", 0);
+    world.addLive(4002, "M2", 0);
+    onNavigate = (tid, url) => { setImmediate(() => { loadPage(world, tid, url); }); };
+
+    const r1 = await toBackground({
+      type: "SELLER_VIDEO_START",
+      multiTab: true,
+      skipSync: true,
+      plan: { shopId: 7, shopName: "shop7", items: [{ productId: 4001, sku: "M1", kind: "live", name: "SP 1", itemIdGoc: 904001, bytes: BYTES.length }], skipped: [] },
+    }, SELLER_SENDER(21, LIST));
+    const r2 = await toBackground({
+      type: "SELLER_VIDEO_START",
+      multiTab: true,
+      skipSync: true,
+      plan: { shopId: 7, shopName: "shop7", items: [{ productId: 4002, sku: "M2", kind: "live", name: "SP 2", itemIdGoc: 904002, bytes: BYTES.length }], skipped: [] },
+    }, SELLER_SENDER(22, LIST));
+    assert.deepEqual([r1.ok, r2.ok], [true, true]);
+    // Tab thứ 3 chưa chạy hỏi SELLER_VIDEO_GET → active: false
+    assert.equal((await bg({ type: "SELLER_VIDEO_GET" }, 23)).active, false);
+
+    await until(async () => !(await bg({ type: "SELLER_VIDEO_GET" }, 21)).active && !(await bg({ type: "SELLER_VIDEO_GET" }, 22)).active, "cả 2 tab multiTab xong");
+    assert.equal(world.live.get(4001).videos, 1);
+    assert.equal(world.live.get(4002).videos, 1);
+    assert.equal((await bg({ type: "SELLER_VIDEO_GET" }, 21)).report.attached, 1);
+    assert.equal((await bg({ type: "SELLER_VIDEO_GET" }, 22)).report.attached, 1);
+
+    // [NT-1b] SELLER_VIDEO_PREPARE_SYNC qua background.js: tab phụ 32 giữ khoá attachVideo nhưng đã bị đóng mà onRemoved chưa tới → tự dọn khoá để Tab 1 lấy khoá sync ngay
+    const deadStart = await toBackground({
+      type: "SELLER_VIDEO_START",
+      multiTab: true,
+      skipSync: true,
+      plan: { shopId: 7, shopName: "shop7", items: [{ productId: 4001, sku: "M1", kind: "live", name: "SP 1", itemIdGoc: 904001, bytes: BYTES.length }], skipped: [] },
+    }, SELLER_SENDER(32, LIST));
+    assert.equal(deadStart.ok, true);
+    // Khi tab 32 chưa dọn, Tab 21 xin khoá sync sẽ bị từ chối bởi attachVideo
+    assert.equal((await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 21)).ok, false);
+    const prevGet = globalThis.chrome.tabs.get;
+    globalThis.chrome.tabs.get = async (tid) => {
+      if (tid === 32) throw new Error("No tab with id: 32");
+      return { id: tid, url: LIST };
+    };
+    try {
+      const prepSync = await bg({ type: "SELLER_VIDEO_PREPARE_SYNC" }, 21);
+      assert.deepEqual(prepSync, { ok: true });
+      const acqSync = await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 21);
+      assert.equal(acqSync.ok, true, "sau SELLER_VIDEO_PREPARE_SYNC, khoá attachVideo của tab phụ 32 đã chết phải được giải phóng");
+      await bg({ type: "SELLER_LOCK_RELEASE", token: acqSync.token }, 21);
+    } finally {
+      if (prevGet === undefined) delete globalThis.chrome.tabs.get;
+      else globalThis.chrome.tabs.get = prevGet;
+    }
+  } finally {
+    delete globalThis.chrome.windows;
+  }
+});
+
+test("luồng thông suốt (background + content + page-bridge + sync-core) cho shop có CẢ 2 loại SP trong cùng lượt: SP 1 luồng cũ (bấm Cập nhật lưu ngay) + SP 2 luồng mới (thanh dưới có Cập nhập & Đấu giá, bấm Cập nhật mở modal đấu giá → bấm Chỉ cập nhật giá gốc) → attached = 2, failed = 0, không chạm bất kỳ nút Đấu giá nào", async () => {
+  await resetAll();
+  const world = makeWorld();
+  world.addLive(5001, "OLD-1", 0);
+  world.addLive(5002, "BID-2", 0, { bidEligible: true });
+  startBrowser(world);
+
+  const list = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  const prep = await list.call({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(prep.ok, true, prep.error);
+  assert.equal(prep.summary.count, 2);
+
+  const go = await list.call({ type: "SELLER_VIDEO_CONFIRM", planId: prep.summary.planId });
+  assert.equal(go.ok, true, go.error);
+  await finished();
+
+  const st = await status();
+  assert.equal(st.active, false);
+  assert.equal(st.report.attached, 2);
+  assert.equal(st.report.failed, 0);
+  assert.equal(world.live.get(5001).videos, 1);
+  assert.equal(world.live.get(5002).videos, 1);
+
+  // Kiểm chính xác từng cú bấm trên từng SP: SP 1 chỉ bấm "Cập nhật"; SP 2 bấm "Cập nhật" rồi "Chỉ cập nhật giá gốc"; TUYỆT ĐỐI 0 cú bấm vào bất kỳ nút Đấu giá nào
+  assert.deepEqual(world.clicks, [
+    { route: "/portal/product/5001", label: "Cập nhật" },
+    { route: "/portal/product/5002", label: "Cập nhật" },
+    { route: "/portal/product/5002", label: "Chỉ cập nhật giá gốc" },
+  ]);
+  assert.equal(world.clicks.some((c) => /đấu\s*giá/i.test(c.label)), false);
+
+  // [CS-JS-1] Tab ẩn (document.hidden === true) bị kẹt ở bước 1 ("Đang chờ ô video…") xin SELLER_VIDEO_ENSURE_VISIBLE lần 1, rồi bị tab khác đẩy về nền lại ở bước sau ('Đang chờ nút "Cập nhật"…') vẫn xin SELLER_VIDEO_ENSURE_VISIBLE lần 2 thành công
+  await resetAll();
+  const wHidden = makeWorld();
+  wHidden.addLive(5003, "HID-3", 0);
+  let ensureCount = 0;
+  let editPage = null;
+  onNavigate = (tid, url) => {
+    setImmediate(() => {
+      editPage = loadPage(
+        wHidden,
+        tid,
+        url,
+        (msg) => {
+          if (msg.type === "SELLER_VIDEO_ENSURE_VISIBLE") {
+            ensureCount++;
+            editPage.edit.s.unstickStage = ensureCount;
+            return { ok: true, promoted: true };
+          }
+          return undefined;
+        },
+        { hidden: true, fastUnstick: true, gatedUnstick: true },
+      );
+    });
+  };
+  const rHid = await toBackground({
+    type: "SELLER_VIDEO_START",
+    multiTab: true,
+    skipSync: true,
+    plan: { shopId: 7, shopName: "shop7", items: [{ productId: 5003, sku: "HID-3", kind: "live", name: "SP 3", itemIdGoc: 905003, bytes: BYTES.length }], skipped: [] },
+  }, SELLER_SENDER(25, LIST));
+  assert.equal(rHid.ok, true);
+  await until(async () => !(await bg({ type: "SELLER_VIDEO_GET" }, 25)).active, "tab ẩn tự unstick qua 2 bước khác nhau và gắn xong");
+  assert.equal(ensureCount, 2, "ensuredStepText phải cho phép xin SELLER_VIDEO_ENSURE_VISIBLE lại ở bước mới sau khi bị ẩn lại");
+  assert.equal((await bg({ type: "SELLER_VIDEO_GET" }, 25)).report.attached, 1);
 });
