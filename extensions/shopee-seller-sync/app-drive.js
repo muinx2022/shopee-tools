@@ -174,6 +174,30 @@
       }
       const itemIds = Array.isArray(d?.itemIds) ? d.itemIds.map(String) : null;
       const skipSync = d?.skipSync === true;
+      const preplanned = d?.preplanned && typeof d.preplanned === "object" && Array.isArray(d.preplanned.items) && d.preplanned.items.length > 0 ? d.preplanned : null;
+      if (preplanned && typeof ops.startPreplannedVideo === "function") {
+        // Kiểm lại background ngay trước khi ghi VIDEO_KEY để không đè lượt attachVideo vừa bật lên giữa hai await.
+        const bgPre = await ops.videoGet();
+        if (bgPre?.active === true) return { ok: false, error: "đang có lượt gắn video chạy" };
+        // Ghi VIDEO_KEY trước khi gọi startPreplannedVideo: SELLER_VIDEO_START điều hướng tab sang trang sửa SP ngay.
+        write(VIDEO_KEY, { state: "confirming", inst, coItemIds: true, at: now() });
+        Promise.resolve()
+          .then(() => ops.startPreplannedVideo(preplanned, { skipSync }))
+          .then(async (c) => {
+            if (!c?.ok) {
+              if (c?.invalidPreplanned === true && Array.isArray(itemIds) && itemIds.length > 0 && read(VIDEO_KEY)?.inst === inst) {
+                write(VIDEO_KEY, { state: "preparing", inst, coItemIds: true, at: now() });
+                return videoPipeline(itemIds, skipSync);
+              }
+              await failVideoNeuConLuotNay(c?.error);
+              return;
+            }
+            if (read(VIDEO_KEY)?.inst !== inst) return;
+            write(VIDEO_KEY, { state: "started", inst, coItemIds: true, at: now() });
+          })
+          .catch((e) => { failVideoNeuConLuotNay(msgOf(e)).catch(() => {}); });
+        return { ok: true, started: true };
+      }
       write(VIDEO_KEY, { state: "preparing", inst, coItemIds: !!(itemIds && itemIds.length), at: now() });
       videoPipeline(itemIds, skipSync).catch((e) => { failVideoNeuConLuotNay(msgOf(e)).catch(() => {}); });
       return { ok: true, started: true };
@@ -198,7 +222,14 @@
             failVideo(ly);
             return;
           }
-          write(VIDEO_KEY, { state: "listed", inst, items, skippedItems: skipped, soLoiDoc: 0, text: typeof p.text === "string" ? p.text : `Còn ${items.length} SP cần gắn video.`, at: now() });
+          const shopId = Number.isSafeInteger(p.shopId) ? p.shopId : (Number.isSafeInteger(p.summary?.shopId) ? p.summary.shopId : null);
+          const shopName = typeof p.shopName === "string" ? p.shopName : (typeof p.summary?.shopName === "string" ? p.summary.shopName : null);
+          const totalLiveCount = Number.isInteger(p.totalLiveCount) ? p.totalLiveCount : null;
+          write(VIDEO_KEY, {
+            state: "listed", inst, items, skippedItems: skipped, soLoiDoc: 0,
+            shopId, shopName, totalLiveCount, skippedCount: skipped.length,
+            text: typeof p.text === "string" ? p.text : `Còn ${items.length} SP cần gắn video.`, at: now(),
+          });
         },
         (e) => {
           const cur = read(VIDEO_KEY);
@@ -217,7 +248,16 @@
       }
       if (st.state === "listed") {
         const items = Array.isArray(st.items) ? st.items : [];
-        return { ok: true, running: false, done: true, success: true, items, skippedItems: Array.isArray(st.skippedItems) ? st.skippedItems : [], soLoiDoc: Number(st.soLoiDoc) || 0, remaining: 0, text: st.text ?? `Còn ${items.length} SP cần gắn video.` };
+        const skippedItems = Array.isArray(st.skippedItems) ? st.skippedItems : [];
+        return {
+          ok: true, running: false, done: true, success: true, items, skippedItems,
+          soLoiDoc: Number(st.soLoiDoc) || 0, remaining: 0,
+          shopId: Number.isSafeInteger(st.shopId) ? st.shopId : null,
+          shopName: typeof st.shopName === "string" ? st.shopName : null,
+          totalLiveCount: Number.isInteger(st.totalLiveCount) ? st.totalLiveCount : null,
+          skippedCount: Number.isInteger(st.skippedCount) ? st.skippedCount : skippedItems.length,
+          text: st.text ?? `Còn ${items.length} SP cần gắn video.`,
+        };
       }
       if (st.state === "failed") {
         return { ok: true, running: false, done: true, success: false, reason: st.reason ?? "không đếm được SP cần gắn video", loai: st.loai ?? "other" };

@@ -3540,6 +3540,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
             if (p is { HasExited: false })
             {
                 p.Kill(entireProcessTree: true);
+                try { p.WaitForExit(3000); } catch { /* bỏ qua */ }
             }
         }
         catch { /* bỏ qua */ }
@@ -3561,4 +3562,41 @@ public sealed partial class OrdersBridgeSession : IDisposable
     }
 
     public void Dispose() => _channel.Dispose();
+
+    /// <summary>
+    /// Đóng triệt để trình duyệt của phiên: đóng kênh WS trước, kill cây <see cref="Process"/> kèm chờ thoát,
+    /// rồi quét triệt để theo hồ sơ (và dấu làn riêng nếu là worker <c>xem-viec-*</c>) kể cả <c>crashpad_handler.exe</c>.
+    /// </summary>
+    public void DongTrinhDuyetTrietDe()
+    {
+        try { _channel.Dispose(); } catch { /* bỏ qua */ }
+        try
+        {
+            var p = Process;
+            if (p is { HasExited: false })
+            {
+                p.Kill(entireProcessTree: true);
+                try { p.WaitForExit(3000); } catch { /* bỏ qua */ }
+            }
+        }
+        catch { /* bỏ qua */ }
+
+        GiaiPhongTrietDeHoSoTheoLan(_userDataDir, _lan, _log);
+    }
+
+    /// <summary>
+    /// Giải phóng triệt để hồ sơ theo làn: làn worker (<c>xem-viec-*</c>) quét cả biên hồ sơ lẫn dấu làn riêng
+    /// <see cref="LanCauNoi.DauGiet"/> rồi dọn bản chép extension tạm; các làn khác (như Xem) chỉ quét đúng <paramref name="userDataDir"/>.
+    /// </summary>
+    public static void GiaiPhongTrietDeHoSoTheoLan(string userDataDir, LanCauNoi? lan, Action<string>? log = null)
+    {
+        var laWorker = lan is not null && lan.Ten.StartsWith(LanCauNoi.TienToTenWorker, StringComparison.Ordinal);
+        var dauGiet = laWorker ? lan!.DauGiet : null;
+        try { BrowserProfileGuard.FreeProfileThorough(userDataDir, dauGiet, log); }
+        catch { /* bỏ qua */ }
+        if (laWorker)
+        {
+            DonBanChepTamCuaLan(lan!);
+        }
+    }
 }

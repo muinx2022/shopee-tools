@@ -636,6 +636,122 @@ public class GanVideoTrenPhienRigTests
         }
     }
 
+    [Fact]
+    public void DocDanhSachSpVideoList_DocDuVideoJobVaMetadata_TuongThichJsonCu()
+    {
+        var jsonMoi = """
+            {
+              "ok": true,
+              "shopId": 999,
+              "shopName": "Shop Mới",
+              "totalLiveCount": 25,
+              "skippedCount": 23,
+              "soLoiDoc": 0,
+              "items": [
+                { "kind": "live", "productId": "101", "sku": "SKU-1", "name": "Áo thun", "itemIdGoc": 777001, "bytes": 4096, "durationSec": 11.2 },
+                { "kind": "draft", "productId": "102", "sku": "SKU-2", "name": "Quần jean", "itemIdGoc": "777002", "bytes": "8192" }
+              ]
+            }
+            """;
+        var dsMoi = OrdersBridgeSession.DocDanhSachSpVideoList(
+            jsonMoi, out var ok, out var loi, out var loai, out var soLoiDoc,
+            out var shopIdNumeric, out var shopName, out var tongLive, out var soBoQua);
+        Assert.True(ok);
+        Assert.Null(loi);
+        Assert.Null(loai);
+        Assert.Equal(0, soLoiDoc);
+        Assert.Equal(999, shopIdNumeric);
+        Assert.Equal("Shop Mới", shopName);
+        Assert.Equal(25, tongLive);
+        Assert.Equal(23, soBoQua);
+        Assert.Equal(2, dsMoi.Count);
+        Assert.True(dsMoi[0].CoDuLieuPreplanned);
+        Assert.Equal("SKU-1", dsMoi[0].Sku);
+        Assert.Equal(777001, dsMoi[0].ItemIdGoc);
+        Assert.Equal(4096, dsMoi[0].Bytes);
+        Assert.Equal(11.2, dsMoi[0].DurationSec);
+        Assert.True(dsMoi[1].CoDuLieuPreplanned);
+        Assert.Equal(777002, dsMoi[1].ItemIdGoc);
+        Assert.Equal(8192, dsMoi[1].Bytes);
+
+        // JSON cũ chỉ có { kind, productId } vẫn đọc bình thường và CoDuLieuPreplanned = false
+        var jsonCu = """{ "ok": true, "items": [ { "kind": "live", "productId": "55" } ] }""";
+        var dsCu = OrdersBridgeSession.DocDanhSachSpVideoList(
+            jsonCu, out var okCu, out _, out _, out _,
+            out var sidCu, out var snCu, out var liveCu, out var skipCu);
+        Assert.True(okCu);
+        Assert.Null(sidCu);
+        Assert.Null(snCu);
+        Assert.Null(liveCu);
+        Assert.Null(skipCu);
+        Assert.Single(dsCu);
+        Assert.Equal("55", dsCu[0].ProductId);
+        Assert.False(dsCu[0].CoDuLieuPreplanned);
+    }
+
+    [Fact]
+    public async Task GanVideoMotShop_GuiDungPayloadPreplannedQuaWebSocket()
+    {
+        await using var b = await Ban.DungAsync();
+        var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        var shop = shops[0];
+        var preplanned = new KeHoachGanVideoPreplanned(
+            111,
+            shop.ShopName,
+            new[] { new SpCanGanVideo("live", "11", "SKU-11", "SP 11", 55511, 2048, 12.5) });
+
+        var gan = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(
+            shop, Khoa, new[] { "live:11" }, skipSync: true, preplanned: preplanned));
+        Assert.True(gan.Ok);
+        var goi = JsonDocument.Parse(b.GoiSellerApp[^1]).RootElement;
+        Assert.True(goi.GetProperty("skipSync").GetBoolean());
+        var pp = goi.GetProperty("preplanned");
+        Assert.Equal(111, pp.GetProperty("shopId").GetInt64());
+        var item = pp.GetProperty("items")[0];
+        Assert.Equal("live", item.GetProperty("kind").GetString());
+        Assert.Equal(11, item.GetProperty("productId").GetInt64());
+        Assert.Equal("SKU-11", item.GetProperty("sku").GetString());
+        Assert.Equal(55511, item.GetProperty("itemIdGoc").GetInt64());
+        Assert.Equal(2048, item.GetProperty("bytes").GetInt64());
+        Assert.Equal(12.5, item.GetProperty("durationSec").GetDouble());
+
+        // Quá 30 MB hoặc sai kiểu => CoDuLieuPreplanned = false
+        Assert.False(new SpCanGanVideo("live", "11", "SKU-11", "SP", 55511, SpCanGanVideo.TranBytesVideoPreplanned + 1).CoDuLieuPreplanned);
+        Assert.False(new SpCanGanVideo("other", "11", "SKU-11", "SP", 55511, 1024).CoDuLieuPreplanned);
+        Assert.False(new SpCanGanVideo("live", "11", "SKU-11", "SP", 55511, 1024, double.NaN).CoDuLieuPreplanned);
+        Assert.False(new SpCanGanVideo("live", "11", "SKU-11", "SP", SpCanGanVideo.MaxSafeJsInt + 1, 1024).CoDuLieuPreplanned);
+
+        // Lệch shopId với shop_info đã xác minh => bỏ preplanned, giữ đường itemIds
+        b.Phien.TuyChonXacMinh = new XuLyDonShopee.Core.Services.MoShop.TuyChonXacMinhShop(
+            TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(60));
+        var chenCu = b.Ext.Chen;
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "readSyncShop")
+            {
+                var tk = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new { action = "pageData", kind = "productShop", token = tk, data = new { ok = true, shopId = 111L, shopName = "Shop Một" } });
+                return true;
+            }
+            return chenCu is not null && await chenCu(a, n, g);
+        };
+        var preplannedLech = new KeHoachGanVideoPreplanned(
+            999,
+            shop.ShopName,
+            new[] { new SpCanGanVideo("live", "11", "SKU-11", "SP 11", 55511, 2048, 12.5) });
+        var ganLech = await ChoAsync(b.Phien.GanVideoMotShopTrenPhienDangMoAsync(
+            shop, Khoa, new[] { "live:11" },
+            khiXacMinhShop: (_, _, _) => { },
+            preplanned: preplannedLech));
+        Assert.True(ganLech.Ok);
+        var goiLech = JsonDocument.Parse(b.GoiSellerApp[^1]).RootElement;
+        Assert.Equal("111", goiLech.GetProperty("shopId").GetString());
+        Assert.False(goiLech.TryGetProperty("preplanned", out _));
+        Assert.Equal("live:11", goiLech.GetProperty("itemIds")[0].GetString());
+    }
+
     private static async Task<T> ChoAsync<T>(Task<T> t, int giay = 20)
     {
         var xong = await Task.WhenAny(t, Task.Delay(TimeSpan.FromSeconds(giay)));

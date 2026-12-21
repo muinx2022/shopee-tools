@@ -140,4 +140,36 @@ internal static class ChiaViecTienTrinh
         }
         return kq;
     }
+
+    /// <summary>
+    /// Chia danh sách SP của một shop cho <paramref name="soTienTrinhHoatDong"/> tiến trình đang hoạt động với trần mỗi lô <paramref name="soSpToiDaMoiLo"/>.
+    /// - Khi K trống, hoặc khi số tiến trình hoạt động &gt; 1 và tổng SP &lt;= m * K: chia đều thành tối đa m phần (mỗi phần chắc chắn &lt;= K, mọi tiến trình hoạt động đều có việc ngang nhau: vd 36 SP, N=3, K=50 → 12, 12, 12).
+    /// - Khi m == 1 hoặc tổng SP &gt; m * K: cắt theo lô tối đa K SP (<see cref="CatLoSp"/>) để không lô nào vượt trần K (vd 200 SP, N=3, K=50 → 50, 50, 50, 50; 50 SP, N=2, K=20 → 20, 20, 10).
+    /// </summary>
+    internal static List<ViecHangDoi> TaoHangViecSpChoShop(
+        string khoaShop,
+        IReadOnlyList<SpCanGan> ds,
+        int soTienTrinhHoatDong,
+        int? soSpToiDaMoiLo,
+        string hauToId = "")
+    {
+        ds ??= Array.Empty<SpCanGan>();
+        var m = Math.Max(1, soTienTrinhHoatDong);
+        if (soSpToiDaMoiLo is int han)
+        {
+            if (han < 1) throw new ArgumentOutOfRangeException(nameof(soSpToiDaMoiLo));
+            if (m > 1 && ds.Count <= (long)m * han)
+            {
+                return ChiaDeuSp(ds, m)
+                    .Select(p => new ViecHangDoi($"shop-{khoaShop}-phan-{p.ChiSo}{hauToId}", p, null))
+                    .ToList();
+            }
+            return CatLoSp(ds, han)
+                .Select(lo => new ViecHangDoi($"shop-{khoaShop}-lo-{lo.ChiSo}{hauToId}", null, lo))
+                .ToList();
+        }
+        return ChiaDeuSp(ds, m)
+            .Select(p => new ViecHangDoi($"shop-{khoaShop}-phan-{p.ChiSo}{hauToId}", p, null))
+            .ToList();
+    }
 }

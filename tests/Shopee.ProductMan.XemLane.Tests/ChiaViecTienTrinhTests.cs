@@ -81,4 +81,19 @@ public class ChiaViecTienTrinhTests
 
         Assert.False(ChiaViecTienTrinh.CanNhieuTienTrinh(ViecQuanLySp.XoaSpDangBan, 5, 50));
     }
+
+    [Theory]
+    [InlineData(36, 3, 50, new[] { 12, 12, 12 })]
+    [InlineData(70, 3, 50, new[] { 24, 23, 23 })]
+    [InlineData(200, 3, 50, new[] { 50, 50, 50, 50 })]
+    [InlineData(50, 2, 20, new[] { 20, 20, 10 })]
+    [InlineData(2, 3, 50, new[] { 1, 1 })]
+    [InlineData(36, 1, 10, new[] { 10, 10, 10, 6 })]
+    public void TaoHangViecSpChoShop_CanBangKhiNhoHonHoacBangMxK_VaCatLoKhiVuot(int tong, int n, int k, int[] kyVong)
+    {
+        var hang = ChiaViecTienTrinh.TaoHangViecSpChoShop("s1", Sp(tong), n, k);
+        Assert.Equal(kyVong, hang.Select(v => v.SpConLai.Count).ToArray());
+        Assert.Equal(tong, hang.Sum(v => v.SpConLai.Count));
+        Assert.All(hang, v => Assert.True(v.SpConLai.Count <= k));
+    }
 }

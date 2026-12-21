@@ -430,4 +430,52 @@ public class LanCauNoiTests : IDisposable
         Assert.Equal("https://banhang.shopee.vn/#_od_ws=47822", OrdersBridgeSession.DungStartUrl("https://banhang.shopee.vn/", 47822));
         Assert.Equal("https://banhang.shopee.vn/#_od_ws=47821", OrdersBridgeSession.DungStartUrl("https://banhang.shopee.vn/", 47821));
     }
+
+    [Fact]
+    public void KhopTienTrinhCanDon_VaBuildThoroughProcessFilter_BienDuongDanChat_BatCrashpad()
+    {
+        const string hoSo1 = @"C:\data\O'Brien\[abc]\xem-viec\1";
+        const string dau1 = "od-xv-w1";
+
+        Assert.True(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", $"\"C:\\Brave\\brave.exe\" --user-data-dir=\"{hoSo1}\"", hoSo1, dau1));
+        Assert.True(BrowserProfileGuard.KhopTienTrinhCanDon("crashpad_handler.exe", $"crashpad_handler.exe --database={hoSo1}\\Crashpad", hoSo1, dau1));
+        Assert.True(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", @"brave.exe --load-extension=C:\Temp\od-xv-w1-ext\abc", hoSo1, dau1));
+        Assert.True(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", @"brave.exe --load-extension=C:\Temp\od-xv-w1-sync\abc", hoSo1, dau1));
+
+        // Biên đường dẫn & biên dấu làn: 1 KHÔNG được khớp 10; crashpad chỉ khớp userDataDir.
+        Assert.False(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", $"\"C:\\Brave\\brave.exe\" --user-data-dir=\"{hoSo1}0\"", hoSo1, dau1));
+        Assert.False(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", @"brave.exe --load-extension=C:\Temp\od-xv-w10-ext\abc", hoSo1, dau1));
+        Assert.False(BrowserProfileGuard.KhopTienTrinhCanDon("crashpad_handler.exe", @"crashpad_handler.exe --database=C:\Temp\od-xv-w1-ext\Crashpad", hoSo1, dau1));
+        Assert.False(BrowserProfileGuard.KhopTienTrinhCanDon("explorer.exe", $"explorer.exe {hoSo1}", hoSo1, dau1));
+
+        var fKhongDau = BrowserProfileGuard.BuildThoroughProcessFilter(hoSo1, null);
+        Assert.DoesNotContain("\"", fKhongDau);
+        Assert.DoesNotContain("shopee-orders", fKhongDau, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("crashpad_handler.exe", fKhongDau);
+        Assert.Contains(@"O''Brien", fKhongDau);
+        Assert.Contains(@"\[abc]", fKhongDau);
+
+        var fCoDau = BrowserProfileGuard.BuildThoroughProcessFilter(hoSo1, dau1);
+        Assert.DoesNotContain("\"", fCoDau);
+        Assert.DoesNotContain("shopee-orders", fCoDau, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("crashpad_handler.exe", fCoDau);
+        Assert.Contains("od-xv-w1", fCoDau);
+        Assert.Contains(@"\x27", fCoDau);
+
+        // Cân bằng dấu nháy đơn (sau khi loại '' escaped) — không được đứt chuỗi PowerShell.
+        Assert.Equal(0, fKhongDau.Replace("''", "").Count(c => c == '\'') % 2);
+        Assert.Equal(0, fCoDau.Replace("''", "").Count(c => c == '\'') % 2);
+
+        // Input rỗng / chỉ dấu ngoặc kép / dấu gạch chéo / chèn nháy kép ở giữa → "$false" và Khop = false.
+        foreach (var bad in new[] { "", "\"\"", "\\", "///", "C:\\a\"b\\1", "C:\\a\nb\\1" })
+        {
+            Assert.Equal("$false", BrowserProfileGuard.BuildThoroughProcessFilter(bad, null));
+            Assert.False(BrowserProfileGuard.KhopTienTrinhCanDon("brave.exe", "brave.exe --user-data-dir=C:\\x", bad, null));
+        }
+
+        // Dấu làn chứa ký tự cấm bị loại bỏ (vẫn chỉ lọc theo hồ sơ).
+        var fDauCam = BrowserProfileGuard.BuildThoroughProcessFilter(hoSo1, "bad\"marker");
+        Assert.DoesNotContain("bad", fDauCam);
+        Assert.DoesNotContain("\"", fDauCam);
+    }
 }

@@ -183,7 +183,7 @@ const handle = async (msg, sender) => {
       return videoRunner.beat({ tabId: sender.tab.id, index: msg.index, sync: msg.sync, chain: msg.chain });
     case "SELLER_VIDEO_RESULT":
       if (!fromSeller(sender)) return { ok: false };
-      return videoRunner.result({ tabId: sender.tab.id, index: msg.index, status: msg.status, reason: msg.reason, shopChanged: msg.shopChanged, clicked: msg.clicked });
+      return videoRunner.result({ tabId: sender.tab.id, index: msg.index, status: msg.status, reason: msg.reason, shopChanged: msg.shopChanged, clicked: msg.clicked, confirmedHasVideo: msg.confirmedHasVideo === true });
     case "SELLER_VIDEO_SYNCED":
       if (!fromSeller(sender)) return { ok: false };
       return videoRunner.synced({ tabId: sender.tab.id, ok: msg.ok === true, text: msg.text });

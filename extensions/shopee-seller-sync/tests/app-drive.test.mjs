@@ -1362,3 +1362,111 @@ test("videoList: prepareVideo không trả items ⇒ không Ok", async () => {
   assert.equal(r.success, false);
   assert.match(String(r.reason), /không trả danh sách|không đếm được/);
 });
+
+test("videoList trả đủ shopId, shopName, totalLiveCount, skippedCount và trọn VideoJob trên items", async () => {
+  const fullItems = [
+    { kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12.5 },
+  ];
+  const t = dungDrive({
+    ops: {
+      prepareVideo: async () => ({
+        ok: true,
+        empty: false,
+        text: "đếm",
+        shopId: 777,
+        shopName: "Shop Test",
+        totalLiveCount: 5,
+        summary: { count: 1, shopId: 777, shopName: "Shop Test" },
+        items: fullItems,
+        skipped: [{ kind: "live", productId: "102", reason: "đã có video" }],
+      }),
+    },
+  });
+  await t.win.ban(lenh("videoList"));
+  await settle();
+  const b = lenh("videoListStatus");
+  await t.win.ban(b);
+  const r = traLoi(t.win, b.id);
+  assert.equal(r.success, true);
+  assert.equal(r.shopId, 777);
+  assert.equal(r.shopName, "Shop Test");
+  assert.equal(r.totalLiveCount, 5);
+  assert.equal(r.skippedCount, 1);
+  assert.deepEqual(plain(r.items), fullItems);
+});
+
+test("videoStart kèm preplanned: gọi thẳng startPreplannedVideo, 0 lần gọi prepareVideo; lỗi shop_info 403 báo rõ", async () => {
+  const startedPlans = [];
+  const t = dungDrive({
+    ops: {
+      startPreplannedVideo: async (plan, opt) => {
+        startedPlans.push({ plan, opt });
+        return { ok: true, started: true };
+      },
+      videoGet: async () => ({ active: false, report: { attached: 1, failed: 0, skipped: 0, unverified: 0, text: "ok" } }),
+    },
+  });
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop Test",
+    items: [{ kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12 }],
+  };
+  const a = lenh("videoStart", { preplanned, skipSync: true });
+  await t.win.ban(a);
+  const bat = traLoi(t.win, a.id);
+  assert.equal(bat.ok, true);
+  assert.equal(bat.started, true);
+  assert.equal(t.calls.includes("prepare"), false, "không được gọi prepareVideo khi có preplanned");
+  assert.equal(startedPlans.length, 1);
+  assert.deepEqual(plain(startedPlans[0].plan), preplanned);
+  assert.equal(startedPlans[0].opt.skipSync, true);
+
+  const s = lenh("videoStatus");
+  await t.win.ban(s);
+  assert.equal(traLoi(t.win, s.id).success, true);
+
+  // Lỗi từ startPreplannedVideo (ví dụ 429 hoặc 403 shop_info / lệch shop)
+  const tLoi = dungDrive({
+    ops: {
+      startPreplannedVideo: async () => ({ ok: false, error: "lỗi gọi Shopee / app: HTTP 403 [lệnh: /api/selleraccount/shop_info/]" }),
+    },
+  });
+  await tLoi.win.ban(lenh("videoStart", { preplanned }));
+  await settle();
+  const sLoi = lenh("videoStatus");
+  await tLoi.win.ban(sLoi);
+  const rLoi = traLoi(tLoi.win, sLoi.id);
+  assert.equal(rLoi.success, false);
+  assert.match(String(rLoi.reason), /HTTP 403/);
+  assert.match(String(rLoi.reason), /\/api\/selleraccount\/shop_info\//);
+
+  // Preplanned không hợp lệ (invalidPreplanned:true) kèm itemIds ⇒ tự fallback về videoPipeline(itemIds), không fail 0 SP.
+  const tFallback = dungDrive({
+    ops: {
+      startPreplannedVideo: async () => ({ ok: false, invalidPreplanned: true, error: "bộ đệm gắn video có SP không hợp lệ" }),
+      prepareVideo: async (opts) => {
+        tFallback.calls.push(["prepare-fallback", opts]);
+        return { ok: true, empty: false, text: "kế hoạch fallback", summary: { count: 1 } };
+      },
+      videoGet: async () => ({ active: false, report: { attached: 1, failed: 0, skipped: 0, unverified: 0, text: "ok" } }),
+    },
+  });
+  await tFallback.win.ban(lenh("videoStart", { itemIds: ["live:101"], preplanned, skipSync: true }));
+  await settle();
+  assert.equal(tFallback.calls.some((c) => Array.isArray(c) && c[0] === "prepare-fallback" && c[1]?.itemIds?.[0] === "live:101"), true);
+  assert.equal(tFallback.calls.some((c) => Array.isArray(c) && c[0] === "confirm" && c[2]?.skipSync === true), true);
+  const sFb = lenh("videoStatus");
+  await tFallback.win.ban(sFb);
+  assert.equal(traLoi(tFallback.win, sFb.id).success, true);
+});
+
+test("content.js startPreplannedVideo: kiểm isVideoJob + dùng readShopInfoSettled (vượt qua 403 tạm trên shop_info)", () => {
+  const i = CONTENT.indexOf("const startPreplannedVideo =");
+  assert.ok(i >= 0);
+  const j = CONTENT.indexOf("const stopVideo =", i);
+  assert.ok(j > i);
+  const body = CONTENT.slice(i, j);
+  assert.match(body, /core\.isVideoJob\(job\)/);
+  assert.match(body, /invalidPreplanned:\s*true/);
+  assert.match(body, /core\.readShopInfoSettled\(/);
+});

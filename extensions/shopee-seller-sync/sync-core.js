@@ -3097,7 +3097,7 @@
     problemGraceMs: 3000,              // thấy lỗi (response code ≠ 0 / thông báo đỏ) mà chưa có tin tốt thì chờ chừng này rồi mới kết luận lỗi
     stableChecks: 3,                   // trạng thái "xong xử lý" phải đúng liên tiếp chừng này lần kiểm …
     stableGapMs: 1000,                 // … cách nhau ít nhất chừng này (đo bằng deps.now), rồi mới bấm lưu
-    verifyTries: 3,                    // đọc lại get_product_info sau khi lưu (Shopee có thể chậm)
+    verifyTries: 6,                    // đọc lại get_product_info sau khi lưu (Shopee có thể chậm commit video_list — 5 nhịp nghỉ × 3s = 15s)
     verifyGapMs: 3000,
     pauseMinMs: 10000,                 // background nghỉ NGẪU NHIÊN 10–20 giây giữa hai SP đã làm thật (cho giống người làm, không chạy dồn dập)
     pauseMaxMs: 20000,
@@ -3227,10 +3227,19 @@
     try {
       return await once();
     } catch (e) {
-      if (!(e instanceof ShortReadError)) throw e;
-      deps.log?.(`${e.message} — thử lại cả lượt một lần`);
-      trangLive = 0;
-      return once();
+      if (e instanceof ShortReadError) {
+        deps.log?.(`${e.message} — thử lại cả lượt một lần`);
+        trangLive = 0;
+        return once();
+      }
+      if (/\bcode=10000\b/i.test(String(e?.message ?? "")) && !deps.cancelled?.()) {
+        deps.log?.(`${e.message} — nghỉ ngắn rồi thử lại cả lượt một lần`);
+        if (typeof deps.sleep === "function") await deps.sleep(2500);
+        if (deps.cancelled?.()) throw deps._cancelToken ?? e;
+        trangLive = 0;
+        return once();
+      }
+      throw e;
     }
   };
 
@@ -3286,16 +3295,60 @@
   /** HTTP 403 của fetchJson (message "HTTP 403" / FORBIDDEN_MSG) — không rơi về đường cũ. */
   const isForbiddenRead = (e) => e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG);
 
+  const findLackKeyInfoList = (raw) => {
+    if (!isObj(raw)) return null;
+    if (Array.isArray(raw.lack_of_key_information_issue_list)) return raw.lack_of_key_information_issue_list;
+    if (isObj(raw.content_quality) && Array.isArray(raw.content_quality.lack_of_key_information_issue_list)) {
+      return raw.content_quality.lack_of_key_information_issue_list;
+    }
+    return null;
+  };
+  const isVideoLackIssue = (it) => {
+    if (it === VIDEO_INCLUDE_TASK_ID || it === "25" || it === VIDEO_INCLUDE_TASK_NAME) return true;
+    if (!isObj(it)) return false;
+    return [it.id, it.issue_id, it.issue_type, it.task_id, it.code, it.type].some((v) => v === VIDEO_INCLUDE_TASK_ID || v === "25")
+      || [it.name, it.key, it.type, it.field].some((v) => v === VIDEO_INCLUDE_TASK_NAME);
+  };
+  const isKnownLackIssueShape = (it) => {
+    if (typeof it === "string") return !/video/i.test(it);
+    if (typeof it === "number") return Number.isInteger(it);
+    if (!isObj(it)) return false;
+    if ([it.name, it.key, it.type, it.field, it.desc, it.description, it.title].some((v) => typeof v === "string" && /video/i.test(v))) {
+      return false;
+    }
+    return [it.id, it.issue_id, it.issue_type, it.task_id, it.code]
+      .some((v) => Number.isInteger(v) || (typeof v === "string" && /^\d+$/.test(v)));
+  };
+  const isVideoConfirmedByNeedRow = (raw) => {
+    if (!isObj(raw)) return false;
+    if ((Array.isArray(raw.video_list) && raw.video_list.length > 0) || (Array.isArray(raw.videos) && raw.videos.length > 0)) return true;
+    const task = isObj(raw.content_quality) && Array.isArray(raw.content_quality.task_list)
+      ? raw.content_quality.task_list.find((t) => isObj(t) && (t.id === VIDEO_INCLUDE_TASK_ID || t.id === "25" || t.name === VIDEO_INCLUDE_TASK_NAME))
+      : null;
+    return task?.finished === true;
+  };
+
   /**
-   * Gợi ý video từ một dòng need_optimized: "missing" (task 25 finished false), "has" (finished true), "unknown" (thiếu content_quality / không có task 25 / kiểu lạ).
-   * Không đoán khi unknown — chỗ gọi rơi về get_product_info cho riêng SP đó.
+   * Gợi ý video từ một dòng need_optimized:
+   * - Đã có video_list/videos không rỗng hoặc task 25 finished === true → "has".
+   * - Có trường lack_of_key_information_issue_list: rỗng hoặc không chứa lỗi video (mọi phần tử nhận diện được) → "has" (kể cả khi task 90 ngày còn finished:false); chứa 25 / "video_include" → "missing"; khuôn lạ → "unknown".
+   * - Không có lack_of_key_information_issue_list (tương thích dữ liệu cũ): task 25 finished === false → "missing", còn lại → "unknown".
    */
   const needOptimizedVideoHint = (raw) => {
-    if (!isObj(raw) || !isObj(raw.content_quality) || !Array.isArray(raw.content_quality.task_list)) return "unknown";
-    const task = raw.content_quality.task_list.find((t) => isObj(t) && (t.id === VIDEO_INCLUDE_TASK_ID || t.id === "25" || t.name === VIDEO_INCLUDE_TASK_NAME));
-    if (!task) return "unknown";
-    if (task.finished === false) return "missing";
-    if (task.finished === true) return "has";
+    if (!isObj(raw)) return "unknown";
+    if ((Array.isArray(raw.video_list) && raw.video_list.length > 0) || (Array.isArray(raw.videos) && raw.videos.length > 0)) return "has";
+    const task = isObj(raw.content_quality) && Array.isArray(raw.content_quality.task_list)
+      ? raw.content_quality.task_list.find((t) => isObj(t) && (t.id === VIDEO_INCLUDE_TASK_ID || t.id === "25" || t.name === VIDEO_INCLUDE_TASK_NAME))
+      : null;
+    if (task?.finished === true) return "has";
+    const lackList = findLackKeyInfoList(raw);
+    if (lackList !== null) {
+      if (lackList.length === 0) return "has";
+      if (lackList.some(isVideoLackIssue)) return "missing";
+      if (lackList.every(isKnownLackIssueShape)) return "has";
+      return "unknown";
+    }
+    if (task?.finished === false) return "missing";
     return "unknown";
   };
 
@@ -3463,8 +3516,15 @@
         absentAsHasVideo++;
         skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" });
       };
+      // Suy đoán từ lack_of_key_information_issue_list: bỏ qua trong lượt này nhưng KHÔNG nhớ vĩnh viễn vào videoKnown.
+      let lackAsHasVideo = 0;
+      const skipLackHasVideo = (c) => {
+        lackAsHasVideo++;
+        skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" });
+      };
       // SP đang bán: đọc need_optimized một lần. null = chưa đọc / không có SP đang bán ready; Map = đọc được; false = lỗi thường → cả shop đi get_product_info.
       let needMap = null;
+      const needConfirmed = new Set();
       if (ready.some((c) => c.kind === "live" && !known.has(c.productId))) {
         try {
           const listed = await collectNeedOptimized(deps);
@@ -3475,7 +3535,15 @@
             const id = rawId(raw);
             if (id === null || needMap.has(id)) continue;
             needMap.set(id, needOptimizedVideoHint(raw));
+            if (isVideoConfirmedByNeedRow(raw)) needConfirmed.add(id);
           }
+          let hMissing = 0; let hHas = 0; let hUnknown = 0;
+          for (const h of needMap.values()) {
+            if (h === "missing") hMissing++;
+            else if (h === "has") hHas++;
+            else hUnknown++;
+          }
+          deps.log?.(`gắn video: need_optimized (${needMap.size} SP): missing=${hMissing}, has=${hHas}, unknown=${hUnknown}`);
           const vang = (r.liveItems ?? []).filter((i) => !needMap.has(i.id)).length;
           deps.log?.(`gắn video: ${vang} SP đang bán đã có video do vắng mặt trong danh sách cần cải thiện`);
         } catch (e) {
@@ -3498,7 +3566,11 @@
           const c = ready[i];
           if (known.has(c.productId)) { skipped.push({ productId: c.productId, sku: c.sku, name: c.name, kind: c.kind, reason: "đã có video" }); continue; }
           const hint = liveHint(c);
-          if (hint === "has") { skipHasVideo(c); continue; }
+          if (hint === "has") {
+            if (needConfirmed.has(c.productId)) skipHasVideo(c);
+            else skipLackHasVideo(c);
+            continue;
+          }
           if (hint === "absent") { skipAbsentHasVideo(c); continue; }
           const tranDot = deps.listAll === true ? Number.POSITIVE_INFINITY : VIDEO.maxPlanItems;
           if (items.length >= tranDot) {            // đủ một đợt: phần chưa kiểm KHÔNG vào skipped, chỉ đếm để báo "còn N SP"
@@ -3506,7 +3578,10 @@
               const x = ready[j];
               if (known.has(x.productId)) { skipped.push({ productId: x.productId, sku: x.sku, name: x.name, kind: x.kind, reason: "đã có video" }); continue; }
               const h = liveHint(x);
-              if (h === "has") skipHasVideo(x);
+              if (h === "has") {
+                if (needConfirmed.has(x.productId)) skipHasVideo(x);
+                else skipLackHasVideo(x);
+              }
               else if (h === "absent") skipAbsentHasVideo(x);
               else remaining++;
             }
@@ -3534,13 +3609,14 @@
       const end = await readShopInfo(deps.fetchJson, deps.cds);
       if (end.shopId !== r.shop.shopId) throw new SyncError(`shop đã đổi giữa lượt (đầu ${r.shop.shopId}, cuối ${end.shopId}) — huỷ`);
       if (absentAsHasVideo > 0) deps.log?.(`gắn video: ${absentAsHasVideo} SP đang bán bỏ qua vì vắng mặt trong danh sách cần cải thiện (không nhớ vào videoKnown)`);
+      if (lackAsHasVideo > 0) deps.log?.(`gắn video: ${lackAsHasVideo} SP đang bán bỏ qua nhờ lack_of_key_information_issue_list (không nhớ vào videoKnown)`);
       deps.log?.(`gắn video: sẽ gắn ${items.length} SP đang bán, bỏ qua ${skipped.length}`);
       return {
         ok: true,
         empty: items.length === 0,
         plan: {
           planId: newPlanId(), shopId: r.shop.shopId, shopName: r.shop.name, items, skipped,
-          liveCount: items.length, draftCount: 0, skipReasons: groupReasons(skipped), remaining,
+          liveCount: items.length, draftCount: 0, totalLiveCount: r.liveItems.length, skipReasons: groupReasons(skipped), remaining,
         },
       };
     } catch (e) {
@@ -3647,20 +3723,42 @@
     };
 
     say("Đang chờ ô video…");
-    const input = await waitUntil(() => ui.fileInput(), VIDEO.inputWaitMs, deps);
+    const waitStart = now();
+    let earlyInfo = null;
+    let earlyInfoChecked = false;
+    const slot = await waitUntil(async () => {
+      const inp = ui.fileInput();
+      if (inp) return { input: inp };
+      const domHint = ui.hasVideo();
+      if (!earlyInfoChecked && typeof deps.getInfo === "function" && (domHint || now() - waitStart >= 2500)) {
+        earlyInfoChecked = true;
+        try {
+          earlyInfo = await deps.getInfo(job.productId, job.kind === "draft");
+          if (earlyInfo && earlyInfo.videoCount > 0) return { confirmedHasVideo: true };
+        } catch (_) {
+          earlyInfo = null;
+        }
+      }
+      if (domHint && typeof deps.getInfo !== "function") return { domHasVideo: true };
+      return null;
+    }, VIDEO.inputWaitMs, deps);
     { const g = gone(); if (g) return g; }
-    if (!input) return failed(`không thấy ô video sau ${VIDEO.inputWaitMs / 1000} giây — nghi giao diện Shopee đổi`);
+    if (!slot) return failed(`không thấy ô video sau ${VIDEO.inputWaitMs / 1000} giây — nghi giao diện Shopee đổi`);
     if (deps.bridgePing && !(await deps.bridgePing())) return failed(BRIDGE_MISSING_MSG);   // cầu nối chưa nạp (tab chưa F5 sau khi cập nhật extension): không có tin response thì không xác nhận được lưu
 
     let shopId;
     try { shopId = await deps.readShop(); } catch (e) { return failed(`không kiểm được shop: ${trunc(e?.message || e, 120)}`); }
     if (shopId !== job.shopId) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${shopId})`, { shopChanged: true });
 
-    let info;
-    try { info = await deps.getInfo(job.productId, job.kind === "draft"); } catch (e) { return failed(`không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`); }
+    if (slot.domHasVideo) return skipped("đã có video");
+    let info = earlyInfo;
+    if (!info) {
+      try { info = await deps.getInfo(job.productId, job.kind === "draft"); } catch (e) { return failed(`không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`); }
+    }
     if (info.sku !== job.sku) return skipped(`SKU trên Shopee (${info.sku || "trống"}) khác kế hoạch (${job.sku}) — bỏ SP này`);
-    if (info.videoCount > 0) return skipped("đã có video");
-    if (ui.hasVideo()) return skipped("đã có video");
+    if (info.videoCount > 0) return { status: "skipped", reason: "đã có video", confirmedHasVideo: true };
+    if (slot.input && ui.hasVideo()) return skipped("đã có video");
+    const input = slot.input;
     { const g = gone() ?? wrongPage(); if (g) return g; }
 
     say("Đang tải video từ app…");
@@ -4024,7 +4122,7 @@
     const failedItems = failedList.map(idSp);
     const skippedItems = skippedList.map(idSp);
     const unverifiedItems = unverifiedList.map(idSp);
-    return { at, attached, failed: failedList.length, unverified: unverifiedList.length, skipped: skippedList.length, notDone, text, errors, skippedList, errorLines, unverifiedLines, skippedLines: videoSkipLines(skippedList), attachedItems, failedItems, skippedItems, unverifiedItems };
+    return { at, attached, failed: failedList.length, unverified: unverifiedList.length, skipped: skippedList.length, notDone, interrupted: run.interrupted ?? null, stopReason: run.stopReason ?? null, text, errors, skippedList, errorLines, unverifiedLines, skippedLines: videoSkipLines(skippedList), attachedItems, failedItems, skippedItems, unverifiedItems };
   };
 
   Object.defineProperty(globalThis, "__shopeeSellerSyncCore", {

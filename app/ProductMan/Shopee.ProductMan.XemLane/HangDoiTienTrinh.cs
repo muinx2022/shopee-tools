@@ -30,6 +30,10 @@ internal sealed class ViecHangDoi
     public PhanViecTienTrinh? Phan { get; }
     public LoSpTienTrinh? Lo { get; }
     public int SoLanGiao { get; set; }
+    /// <summary>True nếu lần giao hiện tại có tiến triển thật (vd trừ được ít nhất 1 SP khỏi SpConLai).</summary>
+    public bool CoTienTrienLanNay { get; set; }
+    /// <summary>True nếu lần giao hiện tại đã bước tới sát thời điểm gửi lệnh gắn SP (dùng để chốt đúng 1 lô cuối đồng bộ Hub).</summary>
+    internal bool DaBatDauGanLanNay { get; set; }
     /// <summary>SP chưa xong của việc này (Gắn video). Giao lại chỉ phần còn lại.</summary>
     public List<SpCanGan> SpConLai { get; }
     /// <summary>Shop chưa xong (Đồng bộ / Xoá bản nháp).</summary>
@@ -45,7 +49,7 @@ internal enum KetCucViecTienTrinh
 }
 
 /// <summary>Kết cục kèm lý do / loại lỗi để người dùng thấy captcha ở slot nào.</summary>
-internal readonly record struct KetQuaLamViec(KetCucViecTienTrinh KetCuc, string? LyDo = null, string? Loai = null)
+internal readonly record struct KetQuaLamViec(KetCucViecTienTrinh KetCuc, string? LyDo = null, string? Loai = null, bool CoTienTrien = false)
 {
     public static implicit operator KetQuaLamViec(KetCucViecTienTrinh kc) => new(kc);
 }
@@ -60,6 +64,7 @@ internal sealed class HangDoiTienTrinh
     private readonly object _khoa = new();
     private readonly Queue<ViecHangDoi> _hang = new();
     private readonly HashSet<string> _dangGiao = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ViecHangDoi> _viecDangGiao = new(StringComparer.Ordinal);
     private readonly HashSet<string> _daXong = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _soLanGiao = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _slotLoiGanNhat = new(StringComparer.Ordinal);
@@ -134,8 +139,11 @@ internal sealed class HangDoiTienTrinh
                     continue;
                 }
                 _dangGiao.Add(v.Id);
+                _viecDangGiao[v.Id] = v;
                 _dangChay++;
                 if (_dangChay > _maxDangChay) _maxDangChay = _dangChay;
+                v.CoTienTrienLanNay = false;
+                v.DaBatDauGanLanNay = false;
                 v.SoLanGiao = _soLanGiao.TryGetValue(v.Id, out var n) ? n + 1 : 1;
                 _soLanGiao[v.Id] = v.SoLanGiao;
                 lay = v;
@@ -160,21 +168,47 @@ internal sealed class HangDoiTienTrinh
         lock (_khoa)
         {
             _dangGiao.Remove(v.Id);
+            _viecDangGiao.Remove(v.Id);
             _daXong.Add(v.Id);
             if (_dangChay > 0) _dangChay--;
         }
     }
 
-    /// <summary>Việc chưa xong trả lại hàng, trừ khi đã giao quá <see cref="ChiaViecTienTrinh.TranGiaoLai"/> lần.</summary>
-    public bool BaoLoiGiaoLai(ViecHangDoi v, int slot = 0)
+    /// <summary>Đánh dấu lô <paramref name="v"/> đã bắt đầu gắn và trả true nếu vẫn còn lô chưa bắt đầu (chờ trong hàng hoặc đang giao mà chưa tới bước gửi lệnh).</summary>
+    public bool DanhDauBatDauGanVaConLoChuaBatDau(ViecHangDoi v)
+    {
+        lock (_khoa)
+        {
+            v.DaBatDauGanLanNay = true;
+            if (_hang.Count > 0) return true;
+            foreach (var kv in _viecDangGiao)
+            {
+                if (!ReferenceEquals(kv.Value, v) && !kv.Value.DaBatDauGanLanNay)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>Việc chưa xong trả lại hàng, trừ khi đã giao quá <see cref="ChiaViecTienTrinh.TranGiaoLai"/> lần không tiến triển.</summary>
+    public bool BaoLoiGiaoLai(ViecHangDoi v, int slot = 0, bool coTienTrien = false)
     {
         lock (_khoa)
         {
             _dangGiao.Remove(v.Id);
+            _viecDangGiao.Remove(v.Id);
             if (_dangChay > 0) _dangChay--;
             if (_daXong.Contains(v.Id)) return false;
-            var lan = _soLanGiao.TryGetValue(v.Id, out var n) ? n : v.SoLanGiao;
-            if (lan >= ChiaViecTienTrinh.TranGiaoLai) return false;
+            if (coTienTrien)
+            {
+                _soLanGiao[v.Id] = 0;
+                v.SoLanGiao = 0;
+            }
+            else
+            {
+                var lan = _soLanGiao.TryGetValue(v.Id, out var n) ? n : v.SoLanGiao;
+                if (lan >= ChiaViecTienTrinh.TranGiaoLai) return false;
+            }
             if (slot > 0) _slotLoiGanNhat[v.Id] = slot;
             _hang.Enqueue(v);
             return true;
@@ -186,6 +220,7 @@ internal sealed class HangDoiTienTrinh
         lock (_khoa)
         {
             _dangGiao.Remove(v.Id);
+            _viecDangGiao.Remove(v.Id);
             if (_dangChay > 0) _dangChay--;
         }
     }
@@ -234,21 +269,47 @@ internal sealed class HangDoiTienTrinh
             foreach (var s in slotTamNgat) hang.TamNgatSlot(s);
         }
 
-        async Task Worker(int slot)
+        TaskCompletionSource? congThucTe = null;
+        var n = Math.Max(1, soTienTrinh);
+        if (choSlotSau is not null && n > 1)
         {
-            if (hang.SlotTamNgat(slot)) return;
+            congThucTe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = choSlotSau.ContinueWith(_ => congThucTe.TrySetResult(), TaskScheduler.Default);
+            if (choSlotSau.IsCompleted) congThucTe.TrySetResult();
+        }
+
+        async Task Worker(int slot, ViecHangDoi? viecDau, bool daVaoVong)
+        {
+            if (hang.SlotTamNgat(slot))
+            {
+                if (viecDau is not null) hang.BaoLoiHetLuot(viecDau);
+                if (daVaoVong) hang.BaoSlotRoiVong(slot);
+                return;
+            }
             try
             {
-            if (slot > 1 && choSlotSau is not null)
+            if (!daVaoVong)
             {
-                try { await choSlotSau.WaitAsync(dung.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
+                if (slot > 1 && congThucTe is not null)
+                {
+                    try { await congThucTe.Task.WaitAsync(dung.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                }
+                hang.BaoSlotVaoVong(slot);
             }
-            hang.BaoSlotVaoVong(slot);
             while (!dung.IsCancellationRequested)
             {
                 if (hang.SlotTamNgat(slot)) return;
-                var v = hang.ThuLay(soTienTrinh, slot);
+                ViecHangDoi? v;
+                if (viecDau is not null)
+                {
+                    v = viecDau;
+                    viecDau = null;
+                }
+                else
+                {
+                    v = hang.ThuLay(soTienTrinh, slot);
+                }
                 if (v is null)
                 {
                     if (hang.HangTrongVaKhongAiChay) return;
@@ -307,7 +368,7 @@ internal sealed class HangDoiTienTrinh
                     return;
                 }
 
-                var giaoLai = hang.BaoLoiGiaoLai(v, slot);
+                var giaoLai = hang.BaoLoiGiaoLai(v, slot, kqLam.CoTienTrien || v.CoTienTrienLanNay);
                 if (giaoLai)
                     log?.Invoke($"[Tự động] tiến trình {slot} lỗi, giao lại việc {v.Id} cho tiến trình khác");
                 else
@@ -319,24 +380,62 @@ internal sealed class HangDoiTienTrinh
             }
             finally
             {
+                if (viecDau is not null) hang.BaoLoiHetLuot(viecDau);
                 hang.BaoSlotRoiVong(slot);
             }
         }
 
-        var n = Math.Max(1, soTienTrinh);
+        // Ưu tiên rút lô đầu tuần tự theo slot 1..N để:
+        // - Khi đủ việc (vd 36 SP, N=3 -> 12+12+12), mỗi slot chắc chắn nhận đúng 1 phần ngay từ đầu.
+        // - Khi ít việc (vd 1 SP, N=3), Slot 1 đang mở ấm sẵn nhận việc trước, tránh worker chưa mở Brave cướp mất.
+        // Khi choSlotSau chưa xong (ChoBaoGanThuCong), chỉ Slot 1 rút trước; Slot 2..N vẫn đợi cổng như cũ.
+        var loBanDau = new ViecHangDoi?[n];
+        var daVaoVongTruoc = new bool[n];
+        var coTheGiaoTruocTatCa = congThucTe is null || choSlotSau is null || choSlotSau.IsCompleted;
+        for (var i = 0; i < n; i++)
+        {
+            var slot = i + 1;
+            if (hang.SlotTamNgat(slot)) continue;
+            if (slot == 1 || coTheGiaoTruocTatCa)
+            {
+                hang.BaoSlotVaoVong(slot);
+                daVaoVongTruoc[i] = true;
+            }
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var slot = i + 1;
+            if (!daVaoVongTruoc[i]) continue;
+            loBanDau[i] = hang.ThuLay(soTienTrinh, slot);
+        }
+
         var workers = new Task[n];
         for (var i = 0; i < n; i++)
         {
             var slot = i + 1;
-            workers[i] = Task.Run(() => Worker(slot), CancellationToken.None);
+            var viecDau = loBanDau[i];
+            var daVao = daVaoVongTruoc[i];
+            workers[i] = Task.Run(() => Worker(slot, viecDau, daVao), CancellationToken.None);
         }
-        if (choSlotSau is not null && n > 1)
+        if (congThucTe is not null && choSlotSau is not null && n > 1)
         {
-            // Slot 1 xong mà chưa gửi lệnh gắn: huỷ hàng, slot 2…N thoát lúc còn chờ cổng — không dựng phiên.
+            // Slot 1 xong mà chưa gửi lệnh gắn:
+            // - Huỷ, dừng cả lượt, hàng trống hoặc đang ngừng rút lô mới (429/403) → huỷ để slot 2…N thoát ngay.
+            // - Ngược lại (slot 1 lỗi / tạm ngắt sớm khi hàng VẪN còn việc) → mở cổng cho slot 2…N tiếp nhận phần còn lại.
             await workers[0].ConfigureAwait(false);
             if (!choSlotSau.IsCompleted)
             {
-                try { dung.Cancel(); } catch { /* bỏ qua */ }
+                if (ct.IsCancellationRequested
+                    || Volatile.Read(ref dungCaLuot) != 0
+                    || hang.HangTrongVaKhongAiChay
+                    || hang.DangNgungRutLoMoi)
+                {
+                    try { dung.Cancel(); } catch { /* bỏ qua */ }
+                }
+                else
+                {
+                    congThucTe.TrySetResult();
+                }
             }
         }
         await Task.WhenAll(workers).ConfigureAwait(false);

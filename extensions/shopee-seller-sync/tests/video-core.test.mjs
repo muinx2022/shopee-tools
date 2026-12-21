@@ -1284,3 +1284,204 @@ test("need_optimized trang 2 bỏ products và tăng total từ 48 lên 96 → t
   assert.equal(r.plan.items.length, 49);
   assert.equal(infoCalls.length, 49);
 });
+
+test("VIDEO.verifyTries bằng 6; readLiveForVideo tự nghỉ 2.5s rồi retry 1 lần khi gặp code=10000; buildVideoReport giữ stopReason và interrupted", async () => {
+  assert.equal(VIDEO.verifyTries, 6);
+
+  let liveCalls = 0;
+  const sleeps = [];
+  const res = await core.readLiveForVideo({
+    cds: "cds-abc",
+    sleep: async (ms) => { sleeps.push(ms); },
+    random: () => 0,
+    log: () => {},
+    fetchJson: async (url) => {
+      const u = new URL(url);
+      if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 77, name: "Shop 10000" });
+      if (u.pathname.endsWith("/search_product_list")) {
+        liveCalls++;
+        if (liveCalls <= 2) throw new core.SyncError("live_all trang 1: code=10000 (Access limit)");
+        return ok({ products: [{ id: 1, name: "Live 1", parent_sku: "A1" }], page_info: { cursor: "", total: 1 } });
+      }
+      throw new Error("URL lạ " + url);
+    },
+  });
+  assert.equal(liveCalls, 3);
+  assert.deepEqual(sleeps, [2500]);
+  assert.equal(res.liveItems.length, 1);
+
+  // Huỷ rồi thì không retry code=10000
+  let cancelCalls = 0;
+  await assert.rejects(() => core.readLiveForVideo({
+    cds: "cds-abc",
+    cancelled: () => true,
+    sleep: async () => { throw new Error("không được ngủ khi đã huỷ"); },
+    random: () => 0,
+    log: () => {},
+    fetchJson: async (url) => {
+      const u = new URL(url);
+      if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 77, name: "Shop 10000" });
+      cancelCalls++;
+      throw new core.SyncError("live_all trang 1: code=10000 (Access limit)");
+    },
+  }), /code=10000/);
+  assert.equal(cancelCalls, 2);
+
+  const rep = core.buildVideoReport({
+    jobs: [{ sku: "A" }],
+    results: [],
+    stopReason: "3 SP lỗi liên tiếp — nghi giao diện Shopee đổi",
+    interrupted: "tab đã đóng",
+  }, 1);
+  assert.equal(rep.stopReason, "3 SP lỗi liên tiếp — nghi giao diện Shopee đổi");
+  assert.equal(rep.interrupted, "tab đã đóng");
+
+  const repClean = core.buildVideoReport({ jobs: [{ sku: "A" }], results: [] }, 1);
+  assert.equal(repClean.stopReason, null);
+  assert.equal(repClean.interrupted, null);
+});
+
+test("prepareAttachVideo trả totalLiveCount bằng tổng SP đang bán (gồm cả SP bỏ qua)", async () => {
+  const w = world({
+    live: [
+      { id: 1, sku: "A1" },
+      { id: 2, sku: "" },
+      { id: 3, sku: "A3" },
+      { id: 4, sku: "A4" },
+    ],
+    infoOf: (id) => ({ sku: undefined, videos: id === 4 ? 1 : 0 }),
+  });
+  const app = fakeApp((it) => (it.sku === "A3" ? { status: "skip", reason: "không có video" } : READY(it)));
+  const { deps } = mkDeps(w, app.videoPlan);
+  const r = await core.prepareAttachVideo(deps);
+  assert.equal(r.ok, true);
+  assert.equal(r.plan.liveCount, 1);
+  assert.equal(r.plan.totalLiveCount, 4);
+  assert.equal(r.plan.items.length, 1);
+  assert.equal(r.plan.skipped.length, 3);
+});
+
+test("needOptimizedVideoHint: ưu tiên lack_of_key_information_issue_list khi task 90 ngày còn finished:false; siết shape, bỏ quét sibling lạ và không nhớ vĩnh viễn suy đoán lackList vào videoKnown", async () => {
+  assert.equal(core.needOptimizedVideoHint({
+    content_quality: { task_list: [{ id: 25, name: "video_include", finished: false }] },
+    lack_of_key_information_issue_list: [],
+  }), "has");
+  assert.equal(core.needOptimizedVideoHint({
+    content_quality: { task_list: [{ id: 25, name: "video_include", finished: false }] },
+    lack_of_key_information_issue_list: [{ id: 12, name: "brand" }],
+  }), "has");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: [{ id: 25 }],
+  }), "missing");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: [25],
+  }), "missing");
+  assert.equal(core.needOptimizedVideoHint({
+    content_quality: { task_list: [], lack_of_key_information_issue_list: [{ issue_id: 25 }] },
+  }), "missing");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: [{ weird: true }],
+  }), "unknown");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: ["video_short"],
+  }), "unknown");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: [{ id: 99, desc: "thiếu video ngắn" }],
+  }), "unknown");
+  assert.equal(core.needOptimizedVideoHint({
+    lack_of_key_information_issue_list: [{ name: "brand" }],
+  }), "unknown");
+  assert.equal(core.needOptimizedVideoHint({
+    content_quality: { task_list: [{ id: 25, finished: false }] },
+    other: { lack_of_key_information_issue_list: [] },
+  }), "missing");
+  assert.equal(core.needOptimizedVideoHint({
+    content_quality: { task_list: [{ id: 25, finished: false }] },
+  }), "missing");
+  assert.equal(core.needOptimizedVideoHint({
+    video_list: [{ vid: "v1" }],
+    content_quality: { task_list: [{ id: 25, finished: false }] },
+  }), "has");
+
+  // End-to-end prepareAttachVideo: SP có task 25 finished:false nhưng lack_of_key_information_issue_list rỗng / lỗi khác → bỏ qua "đã có video" NHƯNG KHÔNG ghi videoKnown;
+  // chỉ task 25 finished:true hoặc video_list không rỗng mới ghi videoKnown.
+  const live = [
+    { id: 1, sku: "A1" },
+    { id: 2, sku: "A2" },
+    { id: 3, sku: "A3" },
+    { id: 4, sku: "A4" },
+    { id: 5, sku: "A5" },
+  ];
+  const needRows = [
+    { id: 1, content_quality: { task_list: [{ id: 25, finished: false }] }, lack_of_key_information_issue_list: [] },
+    { id: 2, content_quality: { task_list: [{ id: 25, finished: false }] }, lack_of_key_information_issue_list: [{ id: 25 }] },
+    { id: 3, content_quality: { task_list: [{ id: 25, finished: false }] }, lack_of_key_information_issue_list: [{ id: 99, name: "size_chart" }] },
+    { id: 4, content_quality: { task_list: [{ id: 25, finished: true }] }, lack_of_key_information_issue_list: [] },
+    { id: 5, video_list: [{ vid: "v5" }], content_quality: { task_list: [{ id: 25, finished: false }] } },
+  ];
+  const infoCalls = [];
+  const addedKnown = [];
+  const fetchJson = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 7, name: "Baby.Sneakers" });
+    if (u.pathname.endsWith("/search_product_list")) return ok({ products: live.map((l) => ({ id: l.id, name: l.sku, parent_sku: l.sku })), page_info: { cursor: "", total: live.length } });
+    if (u.pathname.endsWith("/search_need_optimized_product_list")) return ok({ products: needRows, page_info: { cursor: "", total: needRows.length } });
+    if (u.pathname === "/api/v3/product/get_product_info") { infoCalls.push(u.searchParams.get("product_id")); return ok({ product_info: { parent_sku: "X", video_list: [] } }); }
+    throw new Error("URL lạ " + url);
+  };
+  const logs = [];
+  const app = fakeApp((it) => READY(it));
+  const videoKnown = { get: async () => new Set(), add: async (shopId, ids) => { addedKnown.push([shopId, ids]); } };
+  const r = await core.prepareAttachVideo({ fetchJson, cds: "cds", sleep: async () => {}, random: () => 0, log: (m) => logs.push(m), videoPlan: app.videoPlan, videoKnown });
+  assert.equal(r.ok, true);
+  assert.deepEqual(plain(r.plan.items.map((i) => i.productId)), [2]);
+  assert.equal(infoCalls.length, 0);
+  assert.deepEqual(plain(addedKnown), [[7, [4, 5]]]);
+  assert.ok(logs.some((m) => m.includes("missing=1, has=4, unknown=0")), logs.join(" | "));
+  assert.ok(logs.some((m) => m.includes("2 SP đang bán bỏ qua nhờ lack_of_key_information_issue_list (không nhớ vào videoKnown)")), logs.join(" | "));
+});
+
+test("attachVideoStep: trang sửa không có file input chỉ thoát sớm khi API getInfo xác nhận videoCount > 0; Tỷ lệ 9:16 không dương tính giả", async () => {
+  // DOM nháy có video nhưng API nói 0 video ⇒ KHÔNG bỏ qua nhầm, chờ đủ 45s rồi báo failed
+  const domFalsePositive = await runStep("live", { inputAfter: null, existing: true, infoVideos: 0 });
+  assert.equal(domFalsePositive.r.status, "failed");
+  assert.match(domFalsePositive.r.reason, /không thấy ô video sau 45 giây/);
+  assert.ok(domFalsePositive.elapsed >= 45_000, `elapsed=${domFalsePositive.elapsed}`);
+
+  // DOM có video + API xác nhận 1 video ⇒ skipped + confirmedHasVideo:true ngay (<= 3000ms)
+  const byDomAndInfo = await runStep("live", { inputAfter: null, existing: true, infoVideos: 1 });
+  assert.deepEqual([byDomAndInfo.r.status, byDomAndInfo.r.reason, byDomAndInfo.r.confirmedHasVideo], ["skipped", "đã có video", true]);
+  assert.ok(byDomAndInfo.elapsed <= 3000, `elapsed=${byDomAndInfo.elapsed}`);
+
+  // DOM không khớp nhưng API xác nhận 1 video sau 2.5s ⇒ skipped + confirmedHasVideo:true (<= 3000ms)
+  const byInfo = await runStep("live", { inputAfter: null, existing: false, infoVideos: 1 });
+  assert.deepEqual([byInfo.r.status, byInfo.r.reason, byInfo.r.confirmedHasVideo], ["skipped", "đã có video", true]);
+  assert.ok(byInfo.elapsed <= 3000, `elapsed=${byInfo.elapsed}`);
+
+  // Khi không truyền deps.getInfo, DOM có video vẫn skip (không gắn confirmedHasVideo)
+  const byDomOnly = await runStep("live", { inputAfter: null, existing: true, deps: { getInfo: undefined } });
+  assert.deepEqual([byDomOnly.r.status, byDomOnly.r.reason], ["skipped", "đã có video"]);
+  assert.notEqual(byDomOnly.r.confirmedHasVideo, true);
+
+  // makeVideoUi.hasVideo KHÔNG khớp nhầm "Tỷ lệ: 9:16" hay chữ mm:ss thuần khi không có .video-duration / video / img
+  const makeEl = (text, children = {}) => ({
+    textContent: text,
+    querySelector: (sel) => children[sel] ?? null,
+    querySelectorAll: () => [],
+  });
+  const blockRatio = makeEl("Video sản phẩm Tỷ lệ: 9:16");
+  const blockTextTime = makeEl("Video sản phẩm 00:10");
+  const blockWithDurEl = makeEl("Video sản phẩm 00:10", { ".video-duration": {} });
+  const uiRatio = core.makeVideoUi({
+    document: { querySelector: (sel) => (sel === VIDEO_UI.block ? blockRatio : null), querySelectorAll: () => [] },
+  });
+  const uiTextTime = core.makeVideoUi({
+    document: { querySelector: (sel) => (sel === VIDEO_UI.block ? blockTextTime : null), querySelectorAll: () => [] },
+  });
+  const uiDurEl = core.makeVideoUi({
+    document: { querySelector: (sel) => (sel === VIDEO_UI.block ? blockWithDurEl : null), querySelectorAll: () => [] },
+  });
+  assert.equal(uiRatio.hasVideo(), false);
+  assert.equal(uiTextTime.hasVideo(), false);
+  assert.equal(uiDurEl.hasVideo(), true);
+});

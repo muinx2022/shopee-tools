@@ -1524,7 +1524,7 @@ public class TienTrinhHostTests
             var items = new[] { new SpCanGanVideo("live", OrdersBridgeSession.KhoaShop(shop) + "-1"), new SpCanGanVideo("live", OrdersBridgeSession.KhoaShop(shop) + "-2") };
             return Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
         };
-        rig.Host.ThanGanVideoTrenPhien = async (phien, shop, khoa, ids, _, khiDaGui, ct) =>
+        rig.Host.ThanGanVideoTrenPhien = async (phien, shop, khoa, ids, baoTienDo, khiDaGui, ct) =>
         {
             lock (khoaGan) khoaGan.Add(khoa);
             if (XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase))
@@ -1574,7 +1574,7 @@ public class TienTrinhHostTests
             return Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
         };
         var gan = new List<string>();
-        rig.Host.ThanGanVideoTrenPhien = async (phien, shop, khoa, ids, _, khiDaGui, ct) =>
+        rig.Host.ThanGanVideoTrenPhien = async (phien, shop, khoa, ids, baoTienDo, khiDaGui, ct) =>
         {
             var slot = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
             lock (gan) gan.Add($"{slot}:{OrdersBridgeSession.KhoaShop(shop)}");
@@ -3044,6 +3044,844 @@ public class TienTrinhHostTests
         Assert.Equal(kyVong33, shopDaDem.ToArray());
         Assert.Equal(33, shopDaGan.Count);
         Assert.Equal(kyVong33.OrderBy(x => x).ToArray(), shopDaGan.OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public async Task GanVideo_N2_Slot2LoiThuong_DongTrinhDuyetMoPhienMoiVaKhoaMoi_KhongTamNgat()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(12), XemLaneHost.GianCachVaoShopGanVideo);
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true,
+                [new SpCanGanVideo("live", "1"), new SpCanGanVideo("live", "2"), new SpCanGanVideo("live", "3")],
+                null, null, false));
+
+        var khoaSlot2 = new List<string>();
+        var dongTruocLan = new List<int>();
+        var taoWorkerTruocLan = new List<int>();
+        var phienSlot2 = new List<OrdersBridgeSession>();
+        var lanSlot2 = 0;
+
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, khoa, ids, _, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var slot = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            if (slot == 2)
+            {
+                var lan = Interlocked.Increment(ref lanSlot2);
+                lock (khoaSlot2)
+                {
+                    khoaSlot2.Add(khoa);
+                    phienSlot2.Add(phien);
+                    dongTruocLan.Add(rig.SoLanDongTrinhDuyetSach);
+                    taoWorkerTruocLan.Add(rig.Host.SoLanTaoPhienWorker);
+                }
+                if (lan <= 2)
+                {
+                    var spLoi = (ids ?? Array.Empty<string>()).Select(s =>
+                    {
+                        var c = s.IndexOf(':');
+                        return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s, "lỗi gắn giả lập");
+                    }).ToList();
+                    return new KetQuaGanVideoMotShop(false, "lỗi SP thường", "other", false,
+                        Array.Empty<SpGanVideoKetQua>(), spLoi, Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+                }
+            }
+            await Task.Delay(25, ct);
+            var daGan = (ids ?? Array.Empty<string>()).Select(s =>
+            {
+                var c = s.IndexOf(':');
+                return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s);
+            }).ToList();
+            return new KetQuaGanVideoMotShop(true, "xong", null, false, daGan, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 2, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.False(rig.Host.SlotTamNgatChoTest(2));
+        Assert.True(khoaSlot2.Count >= 2, $"cần ít nhất 2 lần giao cho slot 2, thực tế: {khoaSlot2.Count}");
+        Assert.NotEqual(khoaSlot2[0], khoaSlot2[1]);
+        Assert.False(ReferenceEquals(phienSlot2[0], phienSlot2[1]));
+        Assert.True(dongTruocLan[1] > dongTruocLan[0], "lỗi lô thường phải đóng trình duyệt worker trước lần giao kế");
+        Assert.True(taoWorkerTruocLan[1] > taoWorkerTruocLan[0], "lần giao kế phải tạo phiên worker mới");
+        Assert.Contains(rig.HoSoDongTrinh, h => h.Contains("xem-viec", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task GanVideo_N2_Slot1LoiThuong_ChiDongHoSoXem_MoLaiPhienMoiVaKhoaMoiKhopDemGanShopKe()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[]
+        {
+            new ShopListItem("1", "Shop Một", "shop.mot"),
+            new ShopListItem("2", "Shop Hai", "shop.hai"),
+        };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var khoaDem = new Dictionary<string, string?>(StringComparer.Ordinal);
+        rig.Host.ThanDemSpMotShopTienTrinh = (shop, _, _, _) =>
+        {
+            var kShop = OrdersBridgeSession.KhoaShop(shop);
+            lock (khoaDem) khoaDem[kShop] = rig.Host.KhoaTienTrinh1ChoTest;
+            var items = new[] { new SpCanGanVideo("live", kShop + "-1"), new SpCanGanVideo("live", kShop + "-2") };
+            return Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
+        };
+
+        var slot2DangChay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var choSlot2Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slot1DaLoi = 0;
+        var soLanTaoXemTruocLoi = 0;
+        List<string>? hoSoDongNgaySauSlot1Loi = null;
+        string? khoaGanSlot1Shop2 = null;
+
+        rig.Host.ThanGanVideoTrenPhien = async (phien, shop, khoa, ids, baoTienDo, khiDaGui, ct) =>
+        {
+            var kShop = OrdersBridgeSession.KhoaShop(shop);
+            var laWorker = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase);
+            khiDaGui();
+            if (kShop == "shop.mot" && !laWorker && Interlocked.CompareExchange(ref slot1DaLoi, 1, 0) == 0)
+            {
+                soLanTaoXemTruocLoi = rig.Host.SoLanTaoPhienXem;
+                await slot2DangChay.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                // Chụp danh sách hồ sơ đã đóng ngay khi slot 1 vừa đóng (trong lúc slot 2 vẫn đang chạy) để kiểm không đóng worker 2 đang chạy
+                _ = Task.Run(async () =>
+                {
+                    for (var i = 0; i < 200; i++)
+                    {
+                        List<string> snap;
+                        lock (rig.HoSoDongTrinh) snap = rig.HoSoDongTrinh.ToList();
+                        if (snap.Count > 0)
+                        {
+                            hoSoDongNgaySauSlot1Loi = snap;
+                            break;
+                        }
+                        await Task.Delay(10);
+                    }
+                    hoSoDongNgaySauSlot1Loi ??= rig.HoSoDongTrinh.ToList();
+                    choSlot2Xong.TrySetResult();
+                });
+                var spLoi = (ids ?? Array.Empty<string>()).Select(s =>
+                {
+                    var c = s.IndexOf(':');
+                    return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s, "lỗi slot 1");
+                }).ToList();
+                return new KetQuaGanVideoMotShop(false, "lỗi slot 1", "other", false,
+                    Array.Empty<SpGanVideoKetQua>(), spLoi, Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+            }
+            if (kShop == "shop.mot" && laWorker)
+            {
+                slot2DangChay.TrySetResult();
+                await choSlot2Xong.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            }
+            if (kShop == "shop.hai" && !laWorker)
+            {
+                khoaGanSlot1Shop2 = khoa;
+            }
+            await Task.Delay(40, ct);
+            var daGan = (ids ?? Array.Empty<string>()).Select(s =>
+            {
+                var c = s.IndexOf(':');
+                return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s);
+            }).ToList();
+            return new KetQuaGanVideoMotShop(true, "xong", null, false, daGan, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 2, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.NotNull(hoSoDongNgaySauSlot1Loi);
+        Assert.Contains(hoSoDongNgaySauSlot1Loi!, h => !h.Contains("xem-viec", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(hoSoDongNgaySauSlot1Loi!, h => h.Contains("xem-viec", StringComparison.OrdinalIgnoreCase));
+        Assert.True(rig.Host.SoLanTaoPhienXem > soLanTaoXemTruocLoi, "slot 1 phải mở phiên mới sau khi đóng vì lỗi");
+        Assert.False(string.IsNullOrEmpty(khoaDem["shop.mot"]));
+        Assert.False(string.IsNullOrEmpty(khoaDem["shop.hai"]));
+        Assert.NotEqual(khoaDem["shop.mot"], khoaDem["shop.hai"]);
+        Assert.NotNull(khoaGanSlot1Shop2);
+        Assert.Equal(khoaDem["shop.hai"], khoaGanSlot1Shop2);
+        Assert.Contains("xong 2/2 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GanVideo_N2_CaptchaVePickerFalse_KhongDongCuaSo()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, [new SpCanGanVideo("live", "1"), new SpCanGanVideo("live", "2")], null, null, false));
+        var dongLucCaptcha = -1;
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, _, _, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            await Task.Delay(25, ct);
+            var slot = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            if (slot == 2)
+            {
+                dongLucCaptcha = rig.SoLanDongTrinhDuyetSach;
+                return new KetQuaGanVideoMotShop(false, "captcha kèm không về picker", "captcha", true,
+                    Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>(),
+                    VePickerOk: false);
+            }
+            await Task.Delay(80, ct);
+            return new KetQuaGanVideoMotShop(true, "xong", null, false,
+                [new SpGanVideoKetQua("live", "1")], Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 2, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.Contains("captcha ở tiến trình 2", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.True(dongLucCaptcha >= 0);
+        Assert.Equal(dongLucCaptcha, rig.SoLanDongTrinhDuyetSach);
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_CaptchaVePickerFalse_KhongDongCuaSo()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = new[]
+        {
+            new ShopListItem("1", "Shop 1", "shop.1"),
+            new ShopListItem("2", "Shop 2", "shop.2"),
+        };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var dongLucCaptcha = -1;
+        rig.Host.ThanMotShopTrenPhien = async (phien, shop, _, _, _, _, _, _, ct) =>
+        {
+            await Task.Delay(20, ct);
+            var slot = XemRig.DuongHoSoPhien(phien).Contains("xem-viec\\2", StringComparison.OrdinalIgnoreCase)
+                || XemRig.DuongHoSoPhien(phien).Contains("xem-viec/2", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            if (slot == 2)
+            {
+                dongLucCaptcha = rig.SoLanDongTrinhDuyetSach;
+                return new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(OrdersBridgeSession.KhoaShop(shop), shop.ShopName, false, "captcha lúc upload", "captcha"),
+                    "captcha", "captcha lúc upload", true, VePickerOk: false);
+            }
+            await Task.Delay(80, ct);
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(OrdersBridgeSession.KhoaShop(shop), shop.ShopName, true, "ok"),
+                null, null, false, true);
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+        Assert.True(kq.Started);
+        Assert.Contains("captcha ở tiến trình 2", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.True(dongLucCaptcha >= 0);
+        Assert.Equal(dongLucCaptcha, rig.SoLanDongTrinhDuyetSach);
+    }
+
+    [Fact]
+    public async Task GanVideo_N1_LoiSpDauLo_XoayXuongCuoiDeThuSpChuaLamTruoc()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        var items = Enumerable.Range(1, 5).Select(i => new SpCanGanVideo("live", i.ToString())).ToArray();
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
+
+        var cacLuotIds = new List<string[]>();
+        rig.Host.ThanGanVideoTrenPhien = (_, _, _, ids, _, khiDaGui, _) =>
+        {
+            khiDaGui();
+            var ds = (ids ?? Array.Empty<string>()).ToArray();
+            lock (cacLuotIds) cacLuotIds.Add(ds);
+            if (cacLuotIds.Count == 1)
+            {
+                return Task.FromResult(new KetQuaGanVideoMotShop(
+                    false, "2 SP đầu lỗi", "other", false,
+                    Array.Empty<SpGanVideoKetQua>(),
+                    [new SpGanVideoKetQua("live", "1", "lỗi 1"), new SpGanVideoKetQua("live", "2", "lỗi 2")],
+                    Array.Empty<SpGanVideoKetQua>(),
+                    VePickerOk: true));
+            }
+            var daGan = ds.Select(s =>
+            {
+                var c = s.IndexOf(':');
+                return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s);
+            }).ToList();
+            return Task.FromResult(new KetQuaGanVideoMotShop(true, "xong", null, false, daGan, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>()));
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 1, soSpMoiTienTrinh: 5);
+        Assert.True(kq.Started);
+        Assert.True(cacLuotIds.Count >= 2);
+        Assert.Equal(["live:1", "live:2", "live:3", "live:4", "live:5"], cacLuotIds[0]);
+        Assert.Equal(["live:3", "live:4", "live:5", "live:1", "live:2"], cacLuotIds[1]);
+        Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GanVideo_N1_LoCoTienTrien_HonBaLanGiaoVanHoanTat100()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        var items = Enumerable.Range(1, 5).Select(i => new SpCanGanVideo("live", i.ToString())).ToArray();
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
+
+        var lan = 0;
+        TienDoVongTuDong? banCuoi = null;
+        rig.Host.TienDoVongDoi += b => banCuoi = b;
+        rig.Host.ThanGanVideoTrenPhien = (_, _, _, ids, _, khiDaGui, _) =>
+        {
+            khiDaGui();
+            Interlocked.Increment(ref lan);
+            var ds = (ids ?? Array.Empty<string>()).ToList();
+            var xong1 = ds[0];
+            var c = xong1.IndexOf(':');
+            var daGan = new[] { new SpGanVideoKetQua(c > 0 ? xong1[..c] : "live", c > 0 ? xong1[(c + 1)..] : xong1) };
+            if (ds.Count == 1)
+            {
+                return Task.FromResult(new KetQuaGanVideoMotShop(true, "xong", null, false,
+                    daGan, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>()));
+            }
+            var loi1 = ds[1];
+            var c2 = loi1.IndexOf(':');
+            var loiSp = new[] { new SpGanVideoKetQua(c2 > 0 ? loi1[..c2] : "live", c2 > 0 ? loi1[(c2 + 1)..] : loi1, "lỗi tạm") };
+            return Task.FromResult(new KetQuaGanVideoMotShop(false, "còn SP lỗi", "other", false,
+                daGan, loiSp, Array.Empty<SpGanVideoKetQua>(), VePickerOk: true));
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 1, soSpMoiTienTrinh: 5);
+        Assert.True(kq.Started);
+        Assert.Equal(5, lan);
+        Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(banCuoi);
+        Assert.Equal(TrangThaiShopTienDo.Xong, banCuoi!.Dong[0].TrangThai);
+        Assert.Contains("5/5", banCuoi.Dong[0].TomTat);
+    }
+
+    [Fact]
+    public async Task GanVideo_N1_ChuaXacMinhVaBoQuaKhongPhaiDaCoVideo_XoayXuongCuoiLo()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        var items = Enumerable.Range(1, 6).Select(i => new SpCanGanVideo("live", i.ToString())).ToArray();
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, items, null, null, false));
+
+        var cacLuotIds = new List<string[]>();
+        rig.Host.ThanGanVideoTrenPhien = (_, _, _, ids, baoTienDo, khiDaGui, _) =>
+        {
+            khiDaGui();
+            var ds = (ids ?? Array.Empty<string>()).ToArray();
+            lock (cacLuotIds) cacLuotIds.Add(ds);
+            if (cacLuotIds.Count == 1)
+            {
+                return Task.FromResult(new KetQuaGanVideoMotShop(
+                    false, "trộn đã gắn / đã có video / bỏ qua khác / chưa xác minh", "other", false,
+                    [new SpGanVideoKetQua("live", "1")],
+                    Array.Empty<SpGanVideoKetQua>(),
+                    [new SpGanVideoKetQua("live", "2", "đã có video"), new SpGanVideoKetQua("live", "3", "SKU trên Shopee lệch")],
+                    ChuaXacMinh: [new SpGanVideoKetQua("live", "4", "chưa xác minh")],
+                    VePickerOk: true));
+            }
+            var daGan = ds.Select(s =>
+            {
+                var c = s.IndexOf(':');
+                return new SpGanVideoKetQua(c > 0 ? s[..c] : "live", c > 0 ? s[(c + 1)..] : s);
+            }).ToList();
+            return Task.FromResult(new KetQuaGanVideoMotShop(true, "xong", null, false, daGan, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>()));
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 1, soSpMoiTienTrinh: 6);
+        Assert.True(kq.Started);
+        Assert.True(cacLuotIds.Count >= 2);
+        Assert.Equal(["live:1", "live:2", "live:3", "live:4", "live:5", "live:6"], cacLuotIds[0]);
+        Assert.Equal(["live:5", "live:6", "live:3", "live:4"], cacLuotIds[1]);
+        Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_KhongChepDuocHoSo_Shop1VePickerFalse_KhongTaoWorker_MoLaiTienTrinh1ChoShop2()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Host.HoSoXemConSongChoTest = _ => true;   // soChep == 0 → giảm còn 1 tiến trình trên hồ sơ xem
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = new[]
+        {
+            new ShopListItem("1", "Shop 1", "shop.1"),
+            new ShopListItem("2", "Shop 2", "shop.2"),
+        };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var soLanTaoXemTruocShop2 = 0;
+        OrdersBridgeSession? phienShop1 = null;
+        OrdersBridgeSession? phienShop2 = null;
+        var cacDuongHoSo = new List<string>();
+        rig.Host.ThanMotShopTrenPhien = (phien, shop, _, _, _, _, _, _, _) =>
+        {
+            var kShop = OrdersBridgeSession.KhoaShop(shop);
+            lock (cacDuongHoSo) cacDuongHoSo.Add(XemRig.DuongHoSoPhien(phien));
+            if (kShop == "shop.1")
+            {
+                phienShop1 = phien;
+                soLanTaoXemTruocShop2 = rig.Host.SoLanTaoPhienXem;
+                return Task.FromResult(new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(kShop, shop.ShopName, true, "ok"),
+                    null, null, false, VePickerOk: false));
+            }
+            phienShop2 = phien;
+            return Task.FromResult(new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(kShop, shop.ShopName, true, "ok"),
+                null, null, false, VePickerOk: true));
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+        Assert.True(kq.Started);
+        Assert.Equal(0, rig.Host.SoLanTaoPhienWorker);
+        Assert.All(cacDuongHoSo, p => Assert.DoesNotContain("xem-viec", p, StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(phienShop1);
+        Assert.NotNull(phienShop2);
+        Assert.False(ReferenceEquals(phienShop1, phienShop2));
+        Assert.True(rig.Host.SoLanTaoPhienXem > soLanTaoXemTruocShop2, "shop 2 phải mở lại Tiến trình 1 mới trên hồ sơ xem");
+        Assert.Contains("2/2 shop", kq.Message ?? "");
+    }
+
+    [Fact]
+    public async Task GanVideo_N3_BoDemPreplanned_CatDungLatCatVaGiaoLai()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        var spDem = Enumerable.Range(1, 3)
+            .Select(i => new SpCanGanVideo("live", (100 + i).ToString(), $"SKU-{i}", $"SP {i}", 9000 + i, 2048 + i, 10.5))
+            .ToList();
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, spDem, null, null, false,
+                ShopIdNumeric: 888, ShopName: "Shop Một", TongSpDangBan: 10, SoBoQua: 7));
+
+        var nhanLo = new List<(int Slot, KeHoachGanVideoPreplanned? Plan)>();
+        BoDemGanVideoShop? boDemChup = null;
+        var lanLoi = 0;
+        rig.Host.KhiChuanBiLoPreplannedChoTest = (slot, _, plan) =>
+        {
+            boDemChup ??= rig.Host.BoDemGanVideoHienTaiChoTest;
+            lock (nhanLo) nhanLo.Add((slot, plan));
+        };
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, ids, _, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var ds = (ids ?? Array.Empty<string>()).ToList();
+            if (ds.Contains("live:102") && Interlocked.CompareExchange(ref lanLoi, 1, 0) == 0)
+            {
+                return new KetQuaGanVideoMotShop(false, "lỗi tạm", "other", false,
+                    Array.Empty<SpGanVideoKetQua>(),
+                    new[] { new SpGanVideoKetQua("live", "102", "timeout") },
+                    Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+            }
+            await Task.Delay(30, ct);
+            var xong = ds.Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList();
+            return new KetQuaGanVideoMotShop(true, "xong", null, false, xong, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 3, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.NotNull(boDemChup);
+        Assert.Equal(10, boDemChup!.TongSpDangBan);
+        Assert.Equal(7, boDemChup!.SoBoQua);
+        Assert.Equal(888, boDemChup!.ShopIdNumeric);
+        Assert.Null(rig.Host.BoDemGanVideoHienTaiChoTest);
+        lock (nhanLo)
+        {
+            Assert.True(nhanLo.Count >= 4, $"cần ít nhất 4 lần cắt lô (3 gốc + 1 giao lại), thực tế: {nhanLo.Count}");
+            Assert.All(nhanLo, x =>
+            {
+                Assert.NotNull(x.Plan);
+                Assert.Equal(888, x.Plan!.ShopId);
+                Assert.All(x.Plan.Items, it => Assert.True(it.CoDuLieuPreplanned));
+            });
+            Assert.True(nhanLo.Count(x => x.Plan!.Items.Any(i => i.ProductId == "102")) >= 2);
+        }
+        Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GanVideo_N3_TienTrinh1LoiLienTiep_TamNgatSlot1_Slot2Va3LamNotVaDemShop2()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[]
+        {
+            new ShopListItem("1", "Shop Một", "shop.mot"),
+            new ShopListItem("2", "Shop Hai", "shop.hai"),
+        };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        rig.Host.ThanDemSpMotShopTienTrinh = (shop, _, _, _) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            var sl = k == "shop.mot" ? 6 : 3;
+            return Task.FromResult(new KetQuaDemSpGanVideo(true,
+                Enumerable.Range(1, sl).Select(j => new SpCanGanVideo("live", $"{k}-{j}")).ToList(),
+                null, null, false));
+        };
+
+        var lanSlot1 = 0;
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, ids, _, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var laWorker = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase);
+            if (!laWorker)
+            {
+                Interlocked.Increment(ref lanSlot1);
+                throw new InvalidOperationException("trình duyệt slot 1 sập");
+            }
+            await Task.Delay(60, ct);
+            var xong = (ids ?? Array.Empty<string>())
+                .Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList();
+            return new KetQuaGanVideoMotShop(true, "xong", null, false, xong, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 3, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.True(rig.Host.SlotTamNgatChoTest(1), "slot 1 lỗi liên tiếp khi còn slot 2 & 3 phải bị tạm ngắt");
+        Assert.Contains("xong 2/2 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Chuyển sang tiến trình 2 để đếm shop 2/2", rig.NhatCua("a@mail.com"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GanVideo_N2_GiuBraveKhoeKhiLoiDuLieuSpLe_VaGiaiPhongKhiLoiPhien()
+    {
+        // Phần A: 4 SP, N = 2, K = 2 -> mỗi tiến trình nhận đúng lô 2 SP.
+        // Lô 2 SP gắn xong 1 SP (nTru = 1), 1 SP lỗi dữ liệu, VePickerOk = true -> KHÔNG đóng trình duyệt.
+        using (var rig = new XemRig())
+        {
+            var id = rig.ThemTaiKhoan("a@mail.com");
+            rig.Chon(id);
+            TaoHoSoXemGia(rig, id);
+            var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+            rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+                Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+            rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+                Task.FromResult(new KetQuaDemSpGanVideo(true,
+                    [new SpCanGanVideo("live", "1"), new SpCanGanVideo("live", "2"), new SpCanGanVideo("live", "3"), new SpCanGanVideo("live", "4")],
+                    null, null, false));
+            var daLoi1 = 0;
+            rig.Host.ThanGanVideoTrenPhien = async (_, _, _, ids, _, khiDaGui, ct) =>
+            {
+                khiDaGui();
+                await Task.Delay(20, ct);
+                var ds = (ids ?? Array.Empty<string>()).ToList();
+                if (ds.Count == 2 && Interlocked.CompareExchange(ref daLoi1, 1, 0) == 0)
+                {
+                    var dau = ds[0][(ds[0].IndexOf(':') + 1)..];
+                    var hai = ds[1][(ds[1].IndexOf(':') + 1)..];
+                    return new KetQuaGanVideoMotShop(false, "video quá dung lượng", "other", false,
+                        [new SpGanVideoKetQua("live", dau)],
+                        [new SpGanVideoKetQua("live", hai, "video quá dung lượng")],
+                        Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+                }
+                return new KetQuaGanVideoMotShop(true, "xong", null, false,
+                    ds.Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList(),
+                    Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+            };
+            var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 2, soSpMoiTienTrinh: 2);
+            Assert.True(kq.Started);
+            Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("giải phóng triệt để", rig.NhatCua("a@mail.com"), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("gặp lỗi giữa chừng — đóng trình duyệt cũ", rig.NhatCua("a@mail.com"), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Phần B: Lô VePickerOk = false -> đóng sạch trình duyệt cũ trước khi mở phiên mới với khoá mới.
+        using (var rig = new XemRig())
+        {
+            var id = rig.ThemTaiKhoan("b@mail.com");
+            rig.Chon(id);
+            TaoHoSoXemGia(rig, id);
+            var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+            rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+                Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+            rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+                Task.FromResult(new KetQuaDemSpGanVideo(true,
+                    [new SpCanGanVideo("live", "1"), new SpCanGanVideo("live", "2")],
+                    null, null, false));
+            var khoaLan = new List<string>();
+            var dongTruoc = new List<int>();
+            var lan = 0;
+            rig.Host.ThanGanVideoTrenPhien = async (_, _, khoa, ids, _, khiDaGui, ct) =>
+            {
+                khiDaGui();
+                var cur = Interlocked.Increment(ref lan);
+                lock (khoaLan)
+                {
+                    khoaLan.Add(khoa);
+                    dongTruoc.Add(rig.SoLanDongTrinhDuyetSach);
+                }
+                if (cur == 1)
+                {
+                    return new KetQuaGanVideoMotShop(false, "mất picker", "other", false,
+                        Array.Empty<SpGanVideoKetQua>(),
+                        [new SpGanVideoKetQua("live", "1", "mất picker")],
+                        Array.Empty<SpGanVideoKetQua>(), VePickerOk: false);
+                }
+                await Task.Delay(20, ct);
+                return new KetQuaGanVideoMotShop(true, "xong", null, false,
+                    (ids ?? Array.Empty<string>()).Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList(),
+                    Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>(), VePickerOk: true);
+            };
+            var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 1, soSpMoiTienTrinh: 2);
+            Assert.True(kq.Started);
+            Assert.True(lan >= 2);
+            Assert.True(dongTruoc[1] > dongTruoc[0], "VePickerOk = false phải đóng trình duyệt cũ trước lần giao kế");
+            Assert.NotEqual(khoaLan[0], khoaLan[1]);
+        }
+    }
+
+    [Fact]
+    public async Task ChoBraveThoatAsync_WorkerKhongKiemCuaSoXem_ThoatNgayKhongCho5s()
+    {
+        using var rig = new XemRig();
+        var hoSoWorker = Path.Combine(Path.GetTempPath(), "xem-worker-test-" + Guid.NewGuid().ToString("N"));
+        rig.Host.HoSoXemConSongChoTest = _ => false;
+        // Giả lập Slot 1 đang mở qua _xemDangMo? Dùng kiểm chứng trực tiếp cờ kiemCuaSoXem:
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var ok = await rig.Host.ChoBraveThoatAsync(CancellationToken.None, hoSoWorker, cuaSo: null, kiemCuaSoXem: false);
+        sw.Stop();
+        Assert.True(ok);
+        Assert.Equal(0, rig.Host.SoLanHoiBraveConSongChoTest);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public void BoDemGanVideo_KhuTrungVaTuChoiShopIdVuotMaxSafeJsInt()
+    {
+        var shop = new ShopListItem("1", "Shop Một", "shop.mot");
+        var sp = new[]
+        {
+            new SpCanGanVideo("live", "101", "SKU-1", "SP 1", 9001, 2048, 10),
+            new SpCanGanVideo("live", "102", "SKU-2", "SP 2", 9002, 2048, 10),
+        };
+        var bd = BoDemGanVideoShop.TuKetQuaDem(shop, "shop.mot",
+            new KetQuaDemSpGanVideo(true, sp, null, null, false, ShopIdNumeric: 888, ShopName: "Shop Một"));
+        var lo = bd.LayKeHoachLo(["live:101", "live:101", "live:102"]);
+        Assert.NotNull(lo);
+        Assert.Equal(["101", "102"], lo!.Items.Select(x => x.ProductId).ToArray());
+
+        var bdTran = BoDemGanVideoShop.TuKetQuaDem(shop, "shop.mot",
+            new KetQuaDemSpGanVideo(true, sp, null, null, false, ShopIdNumeric: SpCanGanVideo.MaxSafeJsInt + 1, ShopName: "Shop Một"));
+        Assert.Null(bdTran.LayKeHoachLo(["live:101"]));
+    }
+
+    [Fact]
+    public async Task Slot1TamNgat_NghiGiuaShopVaDemBangSlot2_GiuNguyenTrangThaiTamNgat()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[]
+        {
+            new ShopListItem("1", "Shop Một", "shop.mot"),
+            new ShopListItem("2", "Shop Hai", "shop.hai"),
+        };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        rig.Host.ThanDemSpMotShopTienTrinh = (shop, _, _, _) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            var sl = k == "shop.mot" ? 6 : 2;
+            return Task.FromResult(new KetQuaDemSpGanVideo(true,
+                Enumerable.Range(1, sl).Select(j => new SpCanGanVideo("live", $"{k}-{j}")).ToList(),
+                null, null, false));
+        };
+
+        TienDoVongTuDong? snapKhiNghi = null;
+        TienDoVongTuDong? snapKhiDem2 = null;
+        TienDoVongTuDong? moiNhat = null;
+        rig.Host.TienDoVongDoi += b =>
+        {
+            moiNhat = b;
+            if (b.CacTienTrinh is { } ds1 && ds1.Any(s => s.Slot == 2 && s.TrangThai == "Đang nghỉ"))
+                snapKhiNghi = b;
+            if (b.CacTienTrinh is { } ds2 && ds2.Any(s => s.Slot == 2 && s.TrangThai == "Đang đếm SP"))
+                snapKhiDem2 = b;
+        };
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, ids, _, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var laWorker = XemRig.DuongHoSoPhien(phien).Contains("xem-viec", StringComparison.OrdinalIgnoreCase);
+            if (!laWorker) throw new InvalidOperationException("slot 1 sập");
+            await Task.Delay(50, ct);
+            return new KetQuaGanVideoMotShop(true, "xong", null, false,
+                (ids ?? Array.Empty<string>()).Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList(),
+                Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 3, soSpMoiTienTrinh: 1);
+        Assert.True(kq.Started);
+        Assert.NotNull(snapKhiNghi?.CacTienTrinh);
+        Assert.Equal("Tạm ngắt", snapKhiNghi!.CacTienTrinh!.First(s => s.Slot == 1).TrangThai);
+        Assert.Equal("Đang nghỉ", snapKhiNghi.CacTienTrinh!.First(s => s.Slot == 2).TrangThai);
+        Assert.Contains("tiến trình 2", snapKhiNghi.CacTienTrinh!.First(s => s.Slot == 3).ChiTiet);
+        Assert.NotNull(snapKhiDem2?.CacTienTrinh);
+        Assert.Equal("Tạm ngắt", snapKhiDem2!.CacTienTrinh!.First(s => s.Slot == 1).TrangThai);
+        Assert.Equal("Đang đếm SP", snapKhiDem2.CacTienTrinh!.First(s => s.Slot == 2).TrangThai);
+        Assert.Contains("tiến trình 2", snapKhiDem2.CacTienTrinh!.First(s => s.Slot == 3).ChiTiet);
+        _ = moiNhat;
+    }
+
+    [Fact]
+    public async Task GanVideo_N3_K50_Shop36Sp_ChiaDeu12SpChoCa3TienTrinh_KhongConSlotChoDem()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Baby.Sneakers", "baby.sneakers") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        var spDem = Enumerable.Range(1, 36)
+            .Select(i => new SpCanGanVideo("live", (1000 + i).ToString(), $"SKU-{i}", $"SP {i}", 9000 + i, 2048 + i, 10))
+            .ToList();
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, spDem, null, null, false,
+                ShopIdNumeric: 777, ShopName: "Baby.Sneakers", TongSpDangBan: 480, SoBoQua: 444));
+
+        var demTheoSlot = new Dictionary<int, int>();
+        var slotDaVao = new HashSet<int>();
+        var ca3DangGan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TienDoVongTuDong? moiNhat = null;
+        TienDoVongTuDong? chupKhiCa3Gan = null;
+        rig.Host.TienDoVongDoi += b => moiNhat = b;
+        rig.Host.KhiChuanBiLoPreplannedChoTest = (slot, _, plan) =>
+        {
+            Assert.NotNull(plan);
+            lock (demTheoSlot) demTheoSlot[slot] = plan!.Items.Count;
+        };
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, ids, baoTienDo, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var duong = XemRig.DuongHoSoPhien(phien);
+            var slot = duong.Contains(Path.Combine("xem-viec", "2"), StringComparison.OrdinalIgnoreCase) ? 2
+                : duong.Contains(Path.Combine("xem-viec", "3"), StringComparison.OrdinalIgnoreCase) ? 3
+                : 1;
+            baoTienDo(new TienDoQuanLySp(1, 1, "Baby.Sneakers", "Đang gắn video SP 1/12…"));
+            var du3 = false;
+            lock (slotDaVao)
+            {
+                slotDaVao.Add(slot);
+                du3 = slotDaVao.Count == 3;
+            }
+            if (du3)
+            {
+                chupKhiCa3Gan = moiNhat;
+                ca3DangGan.TrySetResult();
+            }
+            await ca3DangGan.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var ds = (ids ?? Array.Empty<string>())
+                .Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..]))
+                .ToList();
+            return new KetQuaGanVideoMotShop(true, "xong", null, false, ds, Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 3, soSpMoiTienTrinh: 50);
+        Assert.True(kq.Started);
+        Assert.Contains("xong 1/1 shop", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("chia 36 SP thành 3 phần (12+12+12 SP) cho 3 tiến trình", rig.NhatCua("a@mail.com"), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(3, demTheoSlot.Count);
+        Assert.Equal(12, demTheoSlot[1]);
+        Assert.Equal(12, demTheoSlot[2]);
+        Assert.Equal(12, demTheoSlot[3]);
+        Assert.NotNull(chupKhiCa3Gan?.CacTienTrinh);
+        Assert.Equal(3, chupKhiCa3Gan!.CacTienTrinh!.Count);
+        Assert.All(chupKhiCa3Gan.CacTienTrinh!, s =>
+        {
+            Assert.NotEqual("Chờ đếm SP", s.TrangThai);
+            Assert.NotEqual("Đã đếm xong", s.TrangThai);
+        });
+    }
+
+    [Fact]
+    public async Task GanVideo_N3_K50_Shop1Sp_Slot1NhanViec_Slot2Va3ChoShopKe()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = new[] { new ShopListItem("1", "Shop Một", "shop.mot") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+        rig.Host.ThanDemSpMotShopTienTrinh = (_, _, _, _) =>
+            Task.FromResult(new KetQuaDemSpGanVideo(true, [new SpCanGanVideo("live", "1")], null, null, false));
+
+        TienDoVongTuDong? chupKhiGan = null;
+        TienDoVongTuDong? moiNhat = null;
+        var slotNhan = new List<int>();
+        rig.Host.TienDoVongDoi += b => moiNhat = b;
+        rig.Host.ThanGanVideoTrenPhien = async (phien, _, _, ids, baoTienDo, khiDaGui, ct) =>
+        {
+            khiDaGui();
+            var duong = XemRig.DuongHoSoPhien(phien);
+            var slot = duong.Contains("xem-viec", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            lock (slotNhan) slotNhan.Add(slot);
+            baoTienDo(new TienDoQuanLySp(1, 1, "Shop Một", "Đang gắn 1 SP…"));
+            await Task.Delay(30, ct);
+            chupKhiGan = moiNhat;
+            return new KetQuaGanVideoMotShop(true, "xong", null, false,
+                (ids ?? Array.Empty<string>()).Select(s => new SpGanVideoKetQua("live", s[(s.IndexOf(':') + 1)..])).ToList(),
+                Array.Empty<SpGanVideoKetQua>(), Array.Empty<SpGanVideoKetQua>());
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoVideoAsync(id, null, default, soTienTrinh: 3, soSpMoiTienTrinh: 50);
+        Assert.True(kq.Started);
+        Assert.Equal([1], slotNhan);
+        Assert.Equal(0, rig.Host.SoLanTaoPhienWorker);
+        Assert.NotNull(chupKhiGan?.CacTienTrinh);
+        Assert.Equal("Chờ shop kế", chupKhiGan!.CacTienTrinh!.First(s => s.Slot == 2).TrangThai);
+        Assert.Equal("Chờ shop kế", chupKhiGan.CacTienTrinh!.First(s => s.Slot == 3).TrangThai);
     }
 
     private static void TaoHoSoXemGia(XemRig rig, long id)

@@ -118,7 +118,7 @@ export function chuTienDo(viec, r) {
  * HÀM CHẠY TRONG TRANG (executeScript, world ISOLATED) — phải TỰ CHỨA (được serialize độc lập). Bắn một tin cho Product Man và chờ câu trả lời cùng `id`; hết `hanMs` ⇒ `{ok:false, khongTraLoi:true}`.
  * Không đọc / ghi gì khác của trang.
  */
-export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync) {
+export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned) {
   return new Promise((resolve) => {
     const id = "ssapp-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
     let xong = false;
@@ -140,18 +140,23 @@ export function pageGuiLenhSellerApp(khoa, cmd, hanMs, shopId, itemIds, skipSync
     if (shopId) tin.shopId = shopId;
     if (Array.isArray(itemIds) && itemIds.length > 0) tin.itemIds = itemIds;
     if (skipSync === true) tin.skipSync = true;
+    if (preplanned && typeof preplanned === "object") tin.preplanned = preplanned;
     window.postMessage(tin, window.location.origin);
   });
 }
 
 /** Một lần bắn lệnh vào tab; mọi lỗi (tab đang chuyển trang, bị đóng, discard…) ⇒ null = "tạm thời không trả lời". */
-async function guiLenh(tabId, khoa, cmd, hanMs, shopId, itemIds, skipSync) {
+async function guiLenh(tabId, khoa, cmd, hanMs, shopId, itemIds, skipSync, preplanned) {
   try {
     const args = [khoa, cmd, hanMs];
-    if (shopId || (Array.isArray(itemIds) && itemIds.length > 0) || skipSync === true) {
+    const coPreplanned = preplanned && typeof preplanned === "object";
+    const coItemIds = Array.isArray(itemIds) && itemIds.length > 0;
+    if (coPreplanned) {
+      args.push(shopId || null, coItemIds ? itemIds : null, skipSync === true, preplanned);
+    } else if (shopId || coItemIds || skipSync === true) {
       args.push(shopId || null);
-      if ((Array.isArray(itemIds) && itemIds.length > 0) || skipSync === true) {
-        args.push(Array.isArray(itemIds) && itemIds.length > 0 ? itemIds : null);
+      if (coItemIds || skipSync === true) {
+        args.push(coItemIds ? itemIds : null);
         if (skipSync === true) args.push(true);
       }
     }
@@ -211,9 +216,19 @@ export async function doSellerApp(cmd) {
       if (Array.isArray(them.unverifiedItems)) data.unverifiedItems = them.unverifiedItems;
       if (Array.isArray(them.items)) data.items = them.items;
       if (Number.isFinite(them.soLoiDoc)) data.soLoiDoc = them.soLoiDoc;
+      if (Number.isSafeInteger(them.shopId) && them.shopId > 0) data.shopId = them.shopId;
+      if (typeof them.shopName === "string") data.shopName = them.shopName;
+      if (Number.isInteger(them.totalLiveCount) && them.totalLiveCount >= 0) data.totalLiveCount = them.totalLiveCount;
+      if (Number.isInteger(them.skippedCount) && them.skippedCount >= 0) data.skippedCount = them.skippedCount;
     }
     send({ action: "pageData", kind: "sellerAppKetQua", token, data });
   };
+  const metaVideoList = (r) => ({
+    ...(Number.isSafeInteger(r?.shopId) && r.shopId > 0 ? { shopId: r.shopId } : {}),
+    ...(typeof r?.shopName === "string" ? { shopName: r.shopName } : {}),
+    ...(Number.isInteger(r?.totalLiveCount) && r.totalLiveCount >= 0 ? { totalLiveCount: r.totalLiveCount } : {}),
+    ...(Number.isInteger(r?.skippedCount) && r.skippedCount >= 0 ? { skippedCount: r.skippedCount } : {}),
+  });
   const dsSpVideo = (r) => ({
     attachedItems: Array.isArray(r?.attachedItems) ? r.attachedItems : undefined,
     failedItems: Array.isArray(r?.failedItems) ? r.failedItems : undefined,
@@ -295,11 +310,11 @@ export async function doSellerApp(cmd) {
         const soLoiDoc = Number(ds.soLoiDoc) || 0;
         if (soLoiDoc > 0) {
           const ly = String(ds.reason || ds.error || `không đọc được thông tin ${soLoiDoc} SP`);
-          await chot(false, ly, ds.loai || phanLoaiLoi(ly), undefined, { items: ds.items, soLoiDoc, skippedItems: ds.skippedItems });
+          await chot(false, ly, ds.loai || phanLoaiLoi(ly), undefined, { items: ds.items, soLoiDoc, skippedItems: ds.skippedItems, ...metaVideoList(ds) });
           return;
         }
         run.items = ds.items;
-        await chot(true, `Còn ${run.items.length} SP cần gắn video.`, undefined, undefined, { items: run.items, soLoiDoc: 0, skippedItems: ds.skippedItems });
+        await chot(true, `Còn ${run.items.length} SP cần gắn video.`, undefined, undefined, { items: run.items, soLoiDoc: 0, skippedItems: ds.skippedItems, ...metaVideoList(ds) });
         return;
       }
       daGuiStart = true;
@@ -327,11 +342,11 @@ export async function doSellerApp(cmd) {
               if (soLoiDoc > 0) {
                 daGuiStart = false;
                 const ly = String(r.reason || r.error || `không đọc được thông tin ${soLoiDoc} SP`);
-                await chot(false, ly, r.loai || phanLoaiLoi(ly), undefined, { items: r.items, soLoiDoc, skippedItems: r.skippedItems });
+                await chot(false, ly, r.loai || phanLoaiLoi(ly), undefined, { items: r.items, soLoiDoc, skippedItems: r.skippedItems, ...metaVideoList(r) });
                 return;
               }
               run.items = r.items;
-              await chot(true, `Còn ${run.items.length} SP cần gắn video.`, undefined, undefined, { items: run.items, soLoiDoc: 0, skippedItems: r.skippedItems });
+              await chot(true, `Còn ${run.items.length} SP cần gắn video.`, undefined, undefined, { items: run.items, soLoiDoc: 0, skippedItems: r.skippedItems, ...metaVideoList(r) });
             } else {
               daGuiStart = false;
               const ly = String(r.reason || r.error || "không đếm được SP cần gắn video");
@@ -361,13 +376,14 @@ export async function doSellerApp(cmd) {
     // ── 2. start (trả ngay) ──
     const lenhStart = LENH_THEO_VIEC[viec][0];
     const itemIds = Array.isArray(cmd.itemIds) ? cmd.itemIds : null;
-    const coItemIds = Array.isArray(itemIds) && itemIds.length > 0;
+    const preplanned = viec === "video" && cmd.preplanned && typeof cmd.preplanned === "object" && Array.isArray(cmd.preplanned.items) && cmd.preplanned.items.length > 0 ? cmd.preplanned : null;
+    const coItemIds = (Array.isArray(itemIds) && itemIds.length > 0) || preplanned !== null;
     const skipSync = viec === "video" && cmd.skipSync === true;
     let soLanGuiStart = 0;
     let batDau = null;
     daGuiStart = true;
     for (let lan = 0; lan < 3 && !run.huy; lan++) {
-      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, VIEC_XOA.has(viec) ? shopYeuCau : null, viec === "video" ? itemIds : null, skipSync);
+      const r = await guiLenh(tabId, khoa, lenhStart, HAN_SELLER_APP.motTinMs, VIEC_XOA.has(viec) ? shopYeuCau : null, viec === "video" ? itemIds : null, skipSync, preplanned);
       soLanGuiStart++;
       if (r) { batDau = r; break; }
       await ngu(HAN_SELLER_APP.nhipPingMs);

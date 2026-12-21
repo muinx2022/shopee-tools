@@ -855,3 +855,53 @@ test("sellerApp video nothing: chuyển skippedItems / unverifiedItems về app"
   assert.deepEqual(ketQua()[0].data.skippedItems, [{ kind: "live", productId: "3", reason: "đã có video" }]);
   assert.deepEqual(ketQua()[0].data.unverifiedItems, [{ kind: "draft", productId: "4", reason: "chưa xác minh" }]);
 });
+
+test("sellerApp videoList chuyển tiếp shopId, shopName, totalLiveCount, skippedCount và VideoJob", async () => {
+  datLai();
+  const fullItems = [{ kind: "live", productId: "11", sku: "SKU-11", name: "SP 11", itemIdGoc: 901, bytes: 1024, durationSec: 9.5 }];
+  lapTrang((cmd) => {
+    if (cmd === "ping") return { ok: true, shopId: "777" };
+    if (cmd === "videoList") return { ok: true, started: true };
+    if (cmd === "videoListStatus") {
+      return {
+        ok: true, running: false, done: true, success: true,
+        items: fullItems, skippedItems: [], soLoiDoc: 0, remaining: 0,
+        shopId: 777, shopName: "Shop 777", totalLiveCount: 12, skippedCount: 11,
+      };
+    }
+    return { ok: false };
+  });
+  await sa.doSellerApp({ token: "vl-meta", viec: "videoList", khoa: KHOA });
+  const d = ketQua()[0].data;
+  assert.equal(d.ok, true);
+  assert.equal(d.shopId, 777);
+  assert.equal(d.shopName, "Shop 777");
+  assert.equal(d.totalLiveCount, 12);
+  assert.equal(d.skippedCount, 11);
+  assert.deepEqual(d.items, fullItems);
+});
+
+test("sellerApp video có preplanned: chuyển tiếp trọn vẹn qua executeScript và coi failed > 0 là thất bại", async () => {
+  datLai();
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop 777",
+    items: [{ kind: "live", productId: "11", sku: "SKU-11", name: "SP 11", itemIdGoc: 901, bytes: 1024, durationSec: 9.5 }],
+  };
+  let startArgs = null;
+  chrome.scripting.executeScript = async ({ func, args, world }) => {
+    assert.equal(func, sa.pageGuiLenhSellerApp);
+    assert.equal(world, "ISOLATED");
+    const cmd = args[1];
+    if (cmd === "ping") return [{ result: { ok: true, shopId: "777" } }];
+    if (cmd === "videoStart") {
+      startArgs = args;
+      return [{ result: { ok: true, started: true } }];
+    }
+    return [{ result: { ok: true, running: false, done: true, success: true, attached: 0, failed: 1, skipped: 0 } }];
+  };
+  await sa.doSellerApp({ token: "vid-preplanned", viec: "video", khoa: KHOA, skipSync: true, preplanned });
+  assert.deepEqual(startArgs[6], preplanned);
+  assert.equal(startArgs[5], true);
+  assert.equal(ketQua()[0].data.ok, false, "preplanned tương đương có itemIds nên failed > 0 phải ok:false");
+});

@@ -1216,7 +1216,15 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       const summary = core.summarizeVideoPlan(r.plan);
       if (r.plan.skipped.length > 0) console.log("[seller-sync]", "gắn video: bỏ qua (đủ danh sách):", core.videoSkipLines(r.plan.skipped).join(" | "));
       render(r.empty ? summary.text : `Sẵn sàng gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount}${summary.remaining > 0 ? `; còn ${summary.remaining} SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp` : ""} — bấm Xác nhận.`);
-      const items = (r.plan.items || []).map((it) => ({ kind: it.kind === "draft" ? "draft" : "live", productId: String(it.productId) }));
+      const items = (r.plan.items || []).map((it) => ({
+        kind: it.kind === "draft" ? "draft" : "live",
+        productId: String(it.productId),
+        sku: it.sku,
+        name: it.name ?? "",
+        itemIdGoc: it.itemIdGoc,
+        bytes: it.bytes,
+        durationSec: typeof it.durationSec === "number" ? it.durationSec : null,
+      }));
       const skipped = (r.plan.skipped || []).map((s) => ({
         kind: s.kind === "draft" ? "draft" : "live",
         productId: s.productId != null ? String(s.productId) : null,
@@ -1224,7 +1232,10 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
         name: s.name ?? "",
         reason: s.reason ?? null,
       }));
-      return { ok: true, empty: r.empty, text: summary.text, summary, items, skipped };
+      const totalLiveCount = Number.isInteger(r.plan.totalLiveCount)
+        ? r.plan.totalLiveCount
+        : (r.plan.items.length + r.plan.skipped.length + (r.plan.remaining || 0));
+      return { ok: true, empty: r.empty, text: summary.text, summary, shopId: r.plan.shopId, shopName: r.plan.shopName ?? "", totalLiveCount, items, skipped };
     } catch (e) {
       const error = e?.message || String(e);
       render(`✗ Lỗi: ${error}`);
@@ -1274,6 +1285,78 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       return { ok: true, started: true, text };
     } catch (e) {
       return refuse({ error: `không bắt đầu được lượt gắn video: ${e?.message || e}` });
+    } finally {
+      busy = false;
+      render();
+    }
+  };
+
+  /** Bước 2b (chạy thẳng từ bộ đệm của lượt nhiều tiến trình): xác nhận shop_info đúng shopId rồi gửi thẳng SELLER_VIDEO_START, KHÔNG quét lại danh sách SP. */
+  const startPreplannedVideo = async (preplannedPlan, { skipSync = false } = {}) => {
+    const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
+    if (reloadingNow) return refuse({ error: RELOADING_MSG });
+    if (busy || anyWriteRunning() || videoWorking) return refuse({ error: BUSY_MSG });
+    if ((await refreshVideoState()).active) return refuse({ error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" });
+    const shopId = Number(preplannedPlan?.shopId);
+    if (!Number.isSafeInteger(shopId) || shopId <= 0) return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video thiếu shopId hợp lệ" });
+    if (!Array.isArray(preplannedPlan?.items) || preplannedPlan.items.length === 0) return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video không có SP nào" });
+    const items = [];
+    const seen = new Set();
+    for (const it of preplannedPlan.items) {
+      const job = {
+        productId: Number(it?.productId),
+        sku: String(it?.sku ?? "").trim(),
+        kind: it?.kind === "draft" ? "draft" : "live",
+        name: String(it?.name ?? ""),
+        itemIdGoc: Number(it?.itemIdGoc),
+        bytes: Number(it?.bytes),
+        durationSec: typeof it?.durationSec === "number" && Number.isFinite(it.durationSec) ? it.durationSec : null,
+      };
+      if (!core.isVideoJob(job)) {
+        return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video có SP không hợp lệ" });
+      }
+      const key = `${job.kind}:${job.productId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(job);
+    }
+    if (items.length === 0) return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video không có SP nào" });
+    busy = true;
+    render("Đang bắt đầu lượt gắn video từ bộ đệm…");
+    try {
+      const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
+      const cds = cookies?.cds;
+      if (typeof cds !== "string" || !cds) return refuse({ error: "không đọc được cookie SPC_CDS — đăng nhập lại Seller Centre rồi thử lại" });
+      let shop;
+      try {
+        const settled = await core.readShopInfoSettled({ fetchJson: fetchJsonTimed, cds, getCds: readFreshCds, sleep, progress: (p) => render(p.text) });
+        shop = settled.shop;
+      } catch (e) {
+        const msg = e instanceof core.SyncError ? e.message : `lỗi gọi Shopee / app: ${core.describeErr(e)}`;
+        return refuse({ error: msg });
+      }
+      if (shop.shopId !== shopId) {
+        return refuse({ error: `sai shop — tab ở shop_id ${shop.shopId}, bộ đệm yêu cầu shop_id ${shopId} — không gắn video` });
+      }
+      const shopName = typeof preplannedPlan.shopName === "string" && preplannedPlan.shopName ? preplannedPlan.shopName : (shop.name ?? "");
+      const r = await send({
+        type: "SELLER_VIDEO_START",
+        autoContinue: false,
+        ...(skipSync === true ? { skipSync: true } : {}),
+        plan: { shopId, shopName, items, skipped: [], remaining: 0 },
+      });
+      if (!r?.ok) {
+        const h = r?.holder;
+        return refuse({ error: h ? heldMsg(h) : (r?.error || r?.reason || "background không trả lời") });
+      }
+      pending = null;
+      const text = `Đã bắt đầu gắn video cho ${r.total ?? items.length} SP của ${shopName} (shop_id ${shopId}) từ bộ đệm: tab này sẽ lần lượt chuyển sang trang sửa từng SP. Đừng đóng tab; có thể đóng popup, tiến độ hiện ở nút nổi góc dưới trái.`;
+      render(text);
+      await refreshVideoState();
+      startVideoPoll();
+      return { ok: true, started: true, text };
+    } catch (e) {
+      return refuse({ error: `không bắt đầu được lượt gắn video từ bộ đệm: ${e?.message || e}` });
     } finally {
       busy = false;
       render();
@@ -1409,7 +1492,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       busy = false;
     }
     console.log("[seller-sync]", `gắn video SP ${d.index + 1} (${d.job.sku}): ${res.status}${res.reason ? ` — ${res.reason}` : ""}`);
-    await send({ type: "SELLER_VIDEO_RESULT", index: d.index, status: res.status, reason: res.reason ?? null, shopChanged: res.shopChanged === true, clicked: res.clicked === true }).catch(() => {});
+    await send({ type: "SELLER_VIDEO_RESULT", index: d.index, status: res.status, reason: res.reason ?? null, shopChanged: res.shopChanged === true, clicked: res.clicked === true, confirmedHasVideo: res.confirmedHasVideo === true }).catch(() => {});
     render();
   };
 
@@ -1993,6 +2076,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       prepareVideo: (opts) => prepareVideo(opts),
       livePlanId: () => { const p = livePending(); return p?.kind === "video" ? p.plan.planId : null; },
       confirmVideo: (planId, o) => confirmVideo(planId, o),
+      startPreplannedVideo: (plan, o) => startPreplannedVideo(plan, o),
       cancelVideo: () => cancelVideo(),
       stopVideo: () => stopVideo(),
       prepareDelete: () => prepareDelete(),

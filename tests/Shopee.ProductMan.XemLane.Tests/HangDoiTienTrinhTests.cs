@@ -201,4 +201,103 @@ public class HangDoiTienTrinhTests
         }
         Assert.True(hang.DangNgungRutLoMoi);
     }
+
+    [Fact]
+    public async Task CoTienTrien_ResetTranGiaoLai_HonBaLanGiaoVanXong()
+    {
+        var hang = new HangDoiTienTrinh([new ViecHangDoi("v0", null, new LoSpTienTrinh(0, "s", "s", Array.Empty<SpCanGan>()))]);
+        var lan = 0;
+        var (xong, loi, dung, _) = await HangDoiTienTrinh.ChayAsync(hang, 1, (_, _, _) =>
+        {
+            var n = Interlocked.Increment(ref lan);
+            if (n <= 5)
+                return Task.FromResult(new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, CoTienTrien: true));
+            return Task.FromResult<KetQuaLamViec>(KetCucViecTienTrinh.Xong);
+        }, null, CancellationToken.None);
+
+        Assert.False(dung);
+        Assert.Equal(6, lan);
+        Assert.Equal(1, xong);
+        Assert.Equal(0, loi);
+        Assert.Contains("v0", hang.DaXong);
+    }
+
+    [Fact]
+    public async Task KhongTienTrien_DungTranBaLan_BoViec()
+    {
+        var hang = new HangDoiTienTrinh([new ViecHangDoi("v0", null, new LoSpTienTrinh(0, "s", "s", Array.Empty<SpCanGan>()))]);
+        var lan = 0;
+        var (xong, loi, dung, _) = await HangDoiTienTrinh.ChayAsync(hang, 1, (_, _, _) =>
+        {
+            Interlocked.Increment(ref lan);
+            return Task.FromResult(new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, CoTienTrien: false));
+        }, null, CancellationToken.None);
+
+        Assert.False(dung);
+        Assert.Equal(ChiaViecTienTrinh.TranGiaoLai, lan);
+        Assert.Equal(0, xong);
+        Assert.Equal(1, loi);
+        Assert.Empty(hang.DaXong);
+    }
+
+    [Fact]
+    public async Task CoTienTrienRoiKhongTienTrien_DemLaiTuDauDuBaLan()
+    {
+        var hang = new HangDoiTienTrinh([new ViecHangDoi("v0", null, new LoSpTienTrinh(0, "s", "s", Array.Empty<SpCanGan>()))]);
+        var lan = 0;
+        var (xong, loi, dung, _) = await HangDoiTienTrinh.ChayAsync(hang, 1, (_, _, _) =>
+        {
+            var n = Interlocked.Increment(ref lan);
+            return Task.FromResult(new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, CoTienTrien: n <= 2));
+        }, null, CancellationToken.None);
+
+        Assert.False(dung);
+        Assert.Equal(2 + ChiaViecTienTrinh.TranGiaoLai, lan);
+        Assert.Equal(0, xong);
+        Assert.Equal(1, loi);
+    }
+
+    [Fact]
+    public async Task ChoSlotSau_Slot1TamNgatKhiConViec_MoCongChoSlot2HoanTat()
+    {
+        var hang = new HangDoiTienTrinh(SauViec());
+        var cong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slot2Lam = 0;
+        var (xong, loi, dung, _) = await HangDoiTienTrinh.ChayAsync(
+            hang, 2,
+            (slot, _, _) =>
+            {
+                if (slot == 2) Interlocked.Increment(ref slot2Lam);
+                return Task.FromResult<KetQuaLamViec>(KetCucViecTienTrinh.Xong);
+            },
+            null,
+            CancellationToken.None,
+            choSlotSau: cong.Task,
+            slotTamNgat: new[] { 1 });
+
+        Assert.False(dung);
+        Assert.Equal(0, loi);
+        Assert.Equal(6, xong);
+        Assert.Equal(6, slot2Lam);
+    }
+
+    [Fact]
+    public void DanhDauBatDauGanVaConLoChuaBatDau_DungMotLoCuoiFalse()
+    {
+        // 3 lô được 3 worker ThuLay cùng lúc từ t=0 (hang rỗng) → 2 lô đầu true, lô cuối vào sau cùng false.
+        var hang = new HangDoiTienTrinh(SauViec().Take(3).ToList());
+        var v1 = hang.ThuLay(3, 1)!;
+        var v2 = hang.ThuLay(3, 2)!;
+        var v3 = hang.ThuLay(3, 3)!;
+        Assert.Equal(0, hang.SoViecConLai);
+        Assert.True(hang.DanhDauBatDauGanVaConLoChuaBatDau(v1));
+        Assert.True(hang.DanhDauBatDauGanVaConLoChuaBatDau(v2));
+        Assert.False(hang.DanhDauBatDauGanVaConLoChuaBatDau(v3));
+
+        // 1 lô duy nhất do slot 2 chạy (sau khi slot 1 tạm ngắt) → skipSync = false.
+        var hang1 = new HangDoiTienTrinh(SauViec().Take(1).ToList());
+        hang1.TamNgatSlot(1);
+        var chi1 = hang1.ThuLay(2, 2)!;
+        Assert.False(hang1.DanhDauBatDauGanVaConLoChuaBatDau(chi1));
+    }
 }

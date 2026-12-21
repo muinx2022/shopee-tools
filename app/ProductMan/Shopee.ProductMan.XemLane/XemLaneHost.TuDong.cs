@@ -450,6 +450,9 @@ public sealed partial class XemLaneHost
     public event Action<TienDoVongTuDong>? TienDoVongDoi;
 
     private readonly object _khoaBang = new();
+    private readonly object _khoaPhatTienDo = new();
+    private long _phienBanTienDo;
+    private long _phienBanDaPhat;
     private TienDoVongTuDong? _banTienDo;
     private List<ShopListItem> _shopSeChay = new();
     private readonly Dictionary<int, TrangThaiMotTienTrinh> _trangThaiSlot = new();
@@ -1046,11 +1049,19 @@ public sealed partial class XemLaneHost
             TienDoVongTuDong? ban = null;
             lock (_khoaBang)
             {
-                _trangThaiSlot[1] = new TrangThaiMotTienTrinh(1, trangThaiSlot1, "—", chiTietSlot1);
-                foreach (var k in _trangThaiSlot.Keys.Where(x => x > 1).ToList())
+                var slotsSong = _trangThaiSlot.Keys.OrderBy(x => x)
+                    .Where(x => _trangThaiSlot[x].TrangThai != "Tạm ngắt")
+                    .ToList();
+                var slotChinh = slotsSong.Contains(1) ? 1 : (slotsSong.Count > 0 ? slotsSong[0] : (int?)null);
+                var chiTietPhuThuc = slotChinh is > 1
+                    ? chiTietPhu.Replace("tiến trình 1", $"tiến trình {slotChinh}", StringComparison.Ordinal)
+                    : chiTietPhu;
+                foreach (var k in slotsSong)
                 {
-                    if (_trangThaiSlot[k].TrangThai != "Tạm ngắt")
-                        _trangThaiSlot[k] = new TrangThaiMotTienTrinh(k, trangThaiPhu, "—", chiTietPhu);
+                    if (k == slotChinh)
+                        _trangThaiSlot[k] = new TrangThaiMotTienTrinh(k, trangThaiSlot1, "—", chiTietSlot1);
+                    else
+                        _trangThaiSlot[k] = new TrangThaiMotTienTrinh(k, trangThaiPhu, "—", chiTietPhuThuc);
                 }
                 if (_banTienDo is not { DangChay: true } hien) return;
                 ban = SaoBang_NoLock(hien);
@@ -1195,22 +1206,38 @@ public sealed partial class XemLaneHost
     }
 
     private TienDoVongTuDong SaoBang_NoLock(TienDoVongTuDong ban)
-        => ban with
+    {
+        _phienBanTienDo++;
+        return ban with
         {
             Dong = (ban.Dong ?? Array.Empty<DongTienDoShop>()).ToArray(),
             CacTienTrinh = _trangThaiSlot.Count == 0
                 ? ban.CacTienTrinh
                 : _trangThaiSlot.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToArray(),
         };
+    }
 
     private void GoiTienDo(TienDoVongTuDong ban)
     {
         var h = TienDoVongDoi;
         if (h is null) return;
-        foreach (var d in h.GetInvocationList())
+        lock (_khoaPhatTienDo)
         {
-            try { ((Action<TienDoVongTuDong>)d)(ban); }
-            catch { /* người nghe hỏng không được làm hỏng lượt */ }
+            TienDoVongTuDong? moiNhat;
+            long ver;
+            lock (_khoaBang)
+            {
+                moiNhat = _banTienDo;
+                ver = _phienBanTienDo;
+            }
+            if (moiNhat is not null && ver <= _phienBanDaPhat) return;
+            if (moiNhat is not null) _phienBanDaPhat = ver;
+            var gui = moiNhat ?? ban;
+            foreach (var d in h.GetInvocationList())
+            {
+                try { ((Action<TienDoVongTuDong>)d)(gui); }
+                catch { /* người nghe hỏng không được làm hỏng lượt */ }
+            }
         }
     }
 
@@ -1264,7 +1291,7 @@ public sealed partial class XemLaneHost
     }
 
     /// <summary>Một shop đang đếm: <see cref="TrangThaiShopTienDo.DangLam"/>, các shop khác giữ nguyên. Đếm một cửa sổ nên không bật nhiều shop đang làm.</summary>
-    internal void BaoDangDemMotShop(int i, int nShop, ShopListItem shop, string? cauExt)
+    internal void BaoDangDemMotShop(int i, int nShop, ShopListItem shop, string? cauExt, int slotDem = 1)
     {
         var khoa = OrdersBridgeSession.KhoaShop(shop);
         var ten = shop.ShopName ?? "";
@@ -1276,11 +1303,11 @@ public sealed partial class XemLaneHost
             lock (_khoaBang)
             {
                 if (_banTienDo is not { DangChay: true } hien) return;
-                _trangThaiSlot[1] = new TrangThaiMotTienTrinh(1, "Đang đếm SP", string.IsNullOrWhiteSpace(ten) ? "—" : ten, tom);
-                foreach (var k in _trangThaiSlot.Keys.Where(x => x > 1).ToList())
+                _trangThaiSlot[slotDem] = new TrangThaiMotTienTrinh(slotDem, "Đang đếm SP", string.IsNullOrWhiteSpace(ten) ? "—" : ten, tom);
+                foreach (var k in _trangThaiSlot.Keys.Where(x => x != slotDem).ToList())
                 {
                     if (_trangThaiSlot[k].TrangThai != "Tạm ngắt")
-                        _trangThaiSlot[k] = new TrangThaiMotTienTrinh(k, "Chờ đếm SP", string.IsNullOrWhiteSpace(ten) ? "—" : ten, $"Chờ tiến trình 1 đếm xong shop {i}/{nShop}");
+                        _trangThaiSlot[k] = new TrangThaiMotTienTrinh(k, "Chờ đếm SP", string.IsNullOrWhiteSpace(ten) ? "—" : ten, $"Chờ tiến trình {slotDem} đếm xong shop {i}/{nShop}");
                 }
                 ban = SaoBang_NoLock(BangTienDoVong.DanhDauDangLam(hien, khoa, ten, cau, nhieuShopDangLam: false, tomTat: tom));
                 _banTienDo = ban;
@@ -1293,7 +1320,7 @@ public sealed partial class XemLaneHost
     }
 
     /// <summary>Đếm xong một shop: K = 0 thì Xong; còn lại về Chưa tới với tóm tắt số SP. Không ghi vòng.</summary>
-    internal void BaoXongDemMotShop(ShopListItem shop, int k)
+    internal void BaoXongDemMotShop(ShopListItem shop, int k, int slotDem = 1)
     {
         var khoa = OrdersBridgeSession.KhoaShop(shop);
         var ten = shop.ShopName ?? "";
@@ -1304,7 +1331,15 @@ public sealed partial class XemLaneHost
             lock (_khoaBang)
             {
                 if (_banTienDo is not { DangChay: true } hien) return;
-                _trangThaiSlot[1] = new TrangThaiMotTienTrinh(1, "Đã đếm xong", string.IsNullOrWhiteSpace(ten) ? "—" : ten, tom);
+                var tenHien = string.IsNullOrWhiteSpace(ten) ? "—" : ten;
+                _trangThaiSlot[slotDem] = new TrangThaiMotTienTrinh(slotDem, "Đã đếm xong", tenHien, tom);
+                foreach (var x in _trangThaiSlot.Keys.Where(s => s != slotDem).ToList())
+                {
+                    if (_trangThaiSlot[x].TrangThai == "Tạm ngắt") continue;
+                    _trangThaiSlot[x] = k > 0
+                        ? new TrangThaiMotTienTrinh(x, "Chuẩn bị gắn", tenHien, $"Đợi chia {k} SP từ bộ đệm…")
+                        : new TrangThaiMotTienTrinh(x, "Chờ shop kế", "—", "Shop không còn SP cần gắn");
+                }
                 ban = k <= 0
                     ? SaoBang_NoLock(BangTienDoVong.GhiKetQua(hien, khoa, ten, true, null, tom))
                     : SaoBang_NoLock(BangTienDoVong.TraVeChuaToi(hien, khoa, ten, tom));

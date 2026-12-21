@@ -3,8 +3,33 @@ using XuLyDonShopee.Core.Models;
 
 namespace XuLyDonShopee.Core.Services;
 
-/// <summary>Một SP còn cần gắn video, do lệnh <c>videoList</c> trả về.</summary>
-public sealed record SpCanGanVideo(string Kind, string ProductId);
+/// <summary>Một SP còn cần gắn video, do lệnh <c>videoList</c> trả về (mang trọn dữ liệu <c>VideoJob</c> nếu extension mới hỗ trợ).</summary>
+public sealed record SpCanGanVideo(
+    string Kind,
+    string ProductId,
+    string? Sku = null,
+    string? Name = null,
+    long? ItemIdGoc = null,
+    long? Bytes = null,
+    double? DurationSec = null)
+{
+    public const long TranBytesVideoPreplanned = 30L * 1024L * 1024L;
+    public const long MaxSafeJsInt = 9_007_199_254_740_991L;
+
+    public string KhoaSp => $"{(Kind == "draft" ? "draft" : "live")}:{ProductId}";
+
+    public bool CoDuLieuPreplanned =>
+        Kind is "live" or "draft"
+        && !string.IsNullOrWhiteSpace(Sku)
+        && ItemIdGoc is > 0 and <= MaxSafeJsInt
+        && Bytes is > 0 and <= TranBytesVideoPreplanned
+        && (DurationSec is null || (double.IsFinite(DurationSec.Value) && DurationSec.Value >= 0))
+        && long.TryParse(ProductId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+        && pid is > 0 and <= MaxSafeJsInt;
+}
+
+/// <summary>Gói kế hoạch gắn video đã nạp sẵn trong bộ đệm để gửi thẳng xuống extension (0 quét lại danh sách).</summary>
+public sealed record KeHoachGanVideoPreplanned(long ShopId, string? ShopName, IReadOnlyList<SpCanGanVideo> Items);
 
 /// <summary>Kết quả đếm SP cần gắn video của MỘT shop.</summary>
 public sealed record KetQuaDemSpGanVideo(
@@ -14,7 +39,11 @@ public sealed record KetQuaDemSpGanVideo(
     string? Loai,
     bool Captcha,
     int SoLoiDoc = 0,
-    bool VePickerOk = true);
+    bool VePickerOk = true,
+    long? ShopIdNumeric = null,
+    string? ShopName = null,
+    int? TongSpDangBan = null,
+    int? SoBoQua = null);
 
 /// <summary>Một SP trong kết quả gắn video (đã gắn / lỗi / bỏ qua).</summary>
 public sealed record SpGanVideoKetQua(string Kind, string ProductId, string? LyDo = null)
@@ -177,19 +206,30 @@ public sealed partial class OrdersBridgeSession
                     hanNhan: HanNhanLenhQuanLySp).ConfigureAwait(false);
                 daGuiLenh = false;
 
-                var items = DocDanhSachSpVideoList(json, out var ok, out var loi, out var loai, out var soLoiDoc);
+                var items = DocDanhSachSpVideoList(
+                    json, out var ok, out var loi, out var loai, out var soLoiDoc,
+                    out var shopIdNumeric, out var shopName, out var tongSpDangBan, out var soBoQua);
+                if (shopIdNumeric is null
+                    && long.TryParse(shopIdDaXacMinh, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var xmShopId)
+                    && xmShopId > 0)
+                {
+                    shopIdNumeric = xmShopId;
+                }
                 if (_channel.CaptchaSeen || loai == "captcha")
                 {
                     boQuaDongTab = true;
-                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? "captcha", "captcha", true, soLoiDoc);
+                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? "captcha", "captcha", true, soLoiDoc,
+                        ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
                     break;
                 }
                 if (ok && soLoiDoc > 0)
                 {
-                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? $"không đọc được thông tin {soLoiDoc} SP", loai ?? "other", false, soLoiDoc);
+                    kq = new KetQuaDemSpGanVideo(false, items, loi ?? $"không đọc được thông tin {soLoiDoc} SP", loai ?? "other", false, soLoiDoc,
+                        ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
                     break;
                 }
-                kq = new KetQuaDemSpGanVideo(ok, items, loi, loai, false, soLoiDoc);
+                kq = new KetQuaDemSpGanVideo(ok, items, loi, loai, false, soLoiDoc,
+                    ShopIdNumeric: shopIdNumeric, ShopName: shopName, TongSpDangBan: tongSpDangBan, SoBoQua: soBoQua);
 
                 if (lanThu == 0 && !kq.Ok && LaLoi403ShopInfo(kq.Loai, kq.Loi))
                 {
@@ -268,7 +308,8 @@ public sealed partial class OrdersBridgeSession
         Action? khiDaGuiLenhGanVideo = null,
         bool canHanNhanLenh = false,
         Action<ShopListItem, string, string?>? khiXacMinhShop = null,
-        bool skipSync = false)
+        bool skipSync = false,
+        KeHoachGanVideoPreplanned? preplanned = null)
     {
         _napProductMan = true;
         _appDriveKey = khoa;
@@ -324,17 +365,45 @@ public sealed partial class OrdersBridgeSession
 
                 var tcs = _channel.ArmSellerApp(token);
                 var coIds = itemIds is { Count: > 0 };
-                object lenh = (shopIdDaXacMinh is not null, coIds, skipSync) switch
+                var coPreplanned = preplanned is { ShopId: > 0 and <= SpCanGanVideo.MaxSafeJsInt, Items.Count: > 0 }
+                    && preplanned.Items.All(it => it.CoDuLieuPreplanned);
+                if (coPreplanned
+                    && shopIdDaXacMinh is not null
+                    && long.TryParse(shopIdDaXacMinh, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var xmId)
+                    && xmId != preplanned!.ShopId)
                 {
-                    (true, true, true) => new { action = "sellerApp", token, viec = "video", khoa, shopId = shopIdDaXacMinh, itemIds, skipSync = true },
-                    (true, true, false) => new { action = "sellerApp", token, viec = "video", khoa, shopId = shopIdDaXacMinh, itemIds },
-                    (true, false, true) => new { action = "sellerApp", token, viec = "video", khoa, shopId = shopIdDaXacMinh, skipSync = true },
-                    (true, false, false) => new { action = "sellerApp", token, viec = "video", khoa, shopId = shopIdDaXacMinh },
-                    (false, true, true) => new { action = "sellerApp", token, viec = "video", khoa, itemIds, skipSync = true },
-                    (false, true, false) => new { action = "sellerApp", token, viec = "video", khoa, itemIds },
-                    (false, false, true) => new { action = "sellerApp", token, viec = "video", khoa, skipSync = true },
-                    _ => new { action = "sellerApp", token, viec = "video", khoa },
+                    L($"[Gắn video] {shop.ShopName}: bỏ gói preplanned vì lệch shopId (bộ đệm {preplanned.ShopId}, shop_info {xmId}) — dùng đường itemIds.");
+                    coPreplanned = false;
+                }
+                var goiLenh = new Dictionary<string, object?>
+                {
+                    ["action"] = "sellerApp",
+                    ["token"] = token,
+                    ["viec"] = "video",
+                    ["khoa"] = khoa,
                 };
+                if (shopIdDaXacMinh is not null) goiLenh["shopId"] = shopIdDaXacMinh;
+                if (coIds) goiLenh["itemIds"] = itemIds;
+                if (skipSync) goiLenh["skipSync"] = true;
+                if (coPreplanned)
+                {
+                    goiLenh["preplanned"] = new
+                    {
+                        shopId = preplanned!.ShopId,
+                        shopName = !string.IsNullOrWhiteSpace(preplanned.ShopName) ? preplanned.ShopName : (shop.ShopName ?? ""),
+                        items = preplanned.Items.Select(it => new
+                        {
+                            kind = it.Kind == "draft" ? "draft" : "live",
+                            productId = long.Parse(it.ProductId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture),
+                            sku = it.Sku!.Trim(),
+                            name = it.Name ?? "",
+                            itemIdGoc = it.ItemIdGoc!.Value,
+                            bytes = it.Bytes!.Value,
+                            durationSec = it.DurationSec,
+                        }).ToList(),
+                    };
+                }
+                object lenh = goiLenh;
                 await _channel.SendAsync(lenh).ConfigureAwait(false);
                 daGuiLenh = true;
                 if (!daGoiMocGan)
@@ -476,14 +545,30 @@ public sealed partial class OrdersBridgeSession
 
     /// <summary>PURE — đọc mảng <c>items</c> của gói <c>videoList</c>. Thiếu <c>items</c> khi ok là lỗi.</summary>
     internal static IReadOnlyList<SpCanGanVideo> DocDanhSachSpVideoList(string? json, out bool ok, out string? loi, out string? loai)
-        => DocDanhSachSpVideoList(json, out ok, out loi, out loai, out _);
+        => DocDanhSachSpVideoList(json, out ok, out loi, out loai, out _, out _, out _, out _, out _);
 
     internal static IReadOnlyList<SpCanGanVideo> DocDanhSachSpVideoList(string? json, out bool ok, out string? loi, out string? loai, out int soLoiDoc)
+        => DocDanhSachSpVideoList(json, out ok, out loi, out loai, out soLoiDoc, out _, out _, out _, out _);
+
+    internal static IReadOnlyList<SpCanGanVideo> DocDanhSachSpVideoList(
+        string? json,
+        out bool ok,
+        out string? loi,
+        out string? loai,
+        out int soLoiDoc,
+        out long? shopIdNumeric,
+        out string? shopName,
+        out int? tongSpDangBan,
+        out int? soBoQua)
     {
         ok = false;
         loi = null;
         loai = null;
         soLoiDoc = 0;
+        shopIdNumeric = null;
+        shopName = null;
+        tongSpDangBan = null;
+        soBoQua = null;
         if (string.IsNullOrWhiteSpace(json))
         {
             loi = "extension không trả kết quả";
@@ -496,6 +581,13 @@ public sealed partial class OrdersBridgeSession
             ok = r.TryGetProperty("ok", out var o) && o.ValueKind == JsonValueKind.True;
             if (r.TryGetProperty("soLoiDoc", out var sld) && sld.ValueKind == JsonValueKind.Number && sld.TryGetInt32(out var nDoc))
                 soLoiDoc = nDoc;
+            shopIdNumeric = DocLongDuong(r, "shopId");
+            if (r.TryGetProperty("shopName", out var sn) && sn.ValueKind == JsonValueKind.String)
+                shopName = sn.GetString();
+            if (r.TryGetProperty("totalLiveCount", out var tlc) && tlc.ValueKind == JsonValueKind.Number && tlc.TryGetInt32(out var nLive) && nLive >= 0)
+                tongSpDangBan = nLive;
+            if (r.TryGetProperty("skippedCount", out var sc) && sc.ValueKind == JsonValueKind.Number && sc.TryGetInt32(out var nSkip) && nSkip >= 0)
+                soBoQua = nSkip;
             if (!ok)
             {
                 loi = r.TryGetProperty("tomTat", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : "không đếm được SP";
@@ -521,7 +613,15 @@ public sealed partial class OrdersBridgeSession
                         : p.ValueKind == JsonValueKind.Number ? p.GetRawText() : null;
                 }
                 if (string.IsNullOrWhiteSpace(pid)) continue;
-                ds.Add(new SpCanGanVideo(kind == "draft" ? "draft" : "live", pid!));
+                var sku = el.TryGetProperty("sku", out var skuEl) && skuEl.ValueKind == JsonValueKind.String ? skuEl.GetString()?.Trim() : null;
+                if (string.IsNullOrEmpty(sku)) sku = null;
+                var name = el.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String ? nameEl.GetString() : null;
+                var itemIdGoc = DocLongDuong(el, "itemIdGoc");
+                var bytes = DocLongDuong(el, "bytes");
+                double? durationSec = null;
+                if (el.TryGetProperty("durationSec", out var durEl) && durEl.ValueKind == JsonValueKind.Number && durEl.TryGetDouble(out var dVal) && double.IsFinite(dVal))
+                    durationSec = dVal;
+                ds.Add(new SpCanGanVideo(kind == "draft" ? "draft" : "live", pid!, sku, name, itemIdGoc, bytes, durationSec));
             }
             return ds;
         }
@@ -530,6 +630,17 @@ public sealed partial class OrdersBridgeSession
             loi = "extension trả kết quả không đọc được";
             return Array.Empty<SpCanGanVideo>();
         }
+    }
+
+    private static long? DocLongDuong(JsonElement obj, string propName)
+    {
+        if (!obj.TryGetProperty(propName, out var el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n) && n > 0) return n;
+        if (el.ValueKind == JsonValueKind.String
+            && long.TryParse(el.GetString(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var s)
+            && s > 0)
+            return s;
+        return null;
     }
 
     /// <summary>PURE — đọc gói <c>sellerAppKetQua</c> của việc video, gồm danh sách SP đã gắn / lỗi / bỏ qua nếu extension gửi.</summary>

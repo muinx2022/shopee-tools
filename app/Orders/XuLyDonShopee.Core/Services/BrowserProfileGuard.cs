@@ -23,8 +23,8 @@ internal static class BrowserProfileGuard
     /// <summary>Chuỗi nhận diện trình duyệt của cầu nối qua dòng lệnh (thư mục bản chép extension luôn chứa tên này).</summary>
     private const string BridgeExtensionMarker = "shopee-orders";
 
-    /// <summary>Trần chờ tiến trình PowerShell dọn hồ sơ (bản thân script tự dừng sau ~3,2s).</summary>
-    private const int TranChoDonMs = 10000;
+    /// <summary>Trần chờ tiến trình PowerShell dọn hồ sơ (12 nhịp × 400ms + taskkill cây tiến trình).</summary>
+    private const int TranChoDonMs = 15000;
 
     /// <summary>
     /// Giải phóng hồ sơ <paramref name="userDataDir"/>: kill mọi trình duyệt đang giữ nó (POLL tới khi chết hẳn)
@@ -50,6 +50,17 @@ internal static class BrowserProfileGuard
     internal static void FreeProfile(string userDataDir, LanCauNoi lan, Action<string>? log = null)
     {
         KillBrowsersOnProfile(userDataDir, (lan ?? LanCauNoi.Chinh).DauGiet, log);
+        ClearProfileSessionAndLocks(userDataDir);
+        XoaModelAiDaTai(userDataDir, log);
+    }
+
+    /// <summary>
+    /// Giải phóng triệt để hồ sơ: kill toàn bộ cây tiến trình trình duyệt + <c>crashpad_handler.exe</c> theo biên đường dẫn chặt
+    /// (và biên dấu làn <paramref name="dauGietThem"/> nếu có), xoá session + file khoá (thử lại nếu OS chưa kịp nhả handle) và model AI.
+    /// </summary>
+    internal static void FreeProfileThorough(string userDataDir, string? dauGietThem, Action<string>? log = null)
+    {
+        KillBrowsersOnProfile(userDataDir, dauGietThem, log);
         ClearProfileSessionAndLocks(userDataDir);
         XoaModelAiDaTai(userDataDir, log);
     }
@@ -107,28 +118,116 @@ internal static class BrowserProfileGuard
             .Replace("[", "`[")
             .Replace("'", "''");
 
-    /// <summary>Kill mọi tiến trình trình duyệt khớp <see cref="BuildProcessFilter"/> VÀ POLL tới khi hết (tối đa
-    /// ~3,2s), rồi đếm lại xem còn sót không. Vì sao POLL: kill là bất đồng bộ — phóng cửa sổ mới trong lúc tiến
+    private static bool CoKyTuCamTrongThamSo(string? value)
+        => !string.IsNullOrEmpty(value) && value.IndexOfAny(['"', '\r', '\n']) >= 0;
+
+    private static bool TryChuanHoaDuongDanHoSo(string? userDataDir, out string dir)
+    {
+        dir = string.Empty;
+        if (string.IsNullOrWhiteSpace(userDataDir)) return false;
+        var trimmed = userDataDir.Trim().Trim('"');
+        if (CoKyTuCamTrongThamSo(trimmed)) return false;
+        var norm = trimmed.TrimEnd('\\', '/');
+        if (norm.Length == 0) return false;
+        dir = norm;
+        return true;
+    }
+
+    private static string? LocDauGietHopLe(string? dauGietThem)
+        => string.IsNullOrEmpty(dauGietThem) || CoKyTuCamTrongThamSo(dauGietThem) ? null : dauGietThem;
+
+    private static bool LaKyTuChuSoHoacGach(char c)
+        => (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+
+    private static bool KhopMauCoBien(string commandLine, string target, Func<char, bool> laBienPhai)
+    {
+        if (string.IsNullOrEmpty(commandLine) || string.IsNullOrEmpty(target)) return false;
+        var pos = 0;
+        while (pos <= commandLine.Length - target.Length)
+        {
+            var idx = commandLine.IndexOf(target, pos, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            var leftOk = idx == 0 || !LaKyTuChuSoHoacGach(commandLine[idx - 1]);
+            var end = idx + target.Length;
+            var rightOk = end == commandLine.Length || laBienPhai(commandLine[end]);
+            if (leftOk && rightOk) return true;
+            pos = idx + 1;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Hàm THUẦN kiểm tra tiến trình có thuộc đúng hồ sơ <paramref name="userDataDir"/> (hoặc dấu làn <paramref name="dauGietThem"/>)
+    /// theo biên đường dẫn chặt, tránh giết nhầm <c>...\10</c> khi dọn <c>...\1</c> hoặc <c>od-xv-w10</c> khi dọn <c>od-xv-w1</c>.
+    /// </summary>
+    internal static bool KhopTienTrinhCanDon(string? processName, string? commandLine, string userDataDir, string? dauGietThem)
+    {
+        if (string.IsNullOrWhiteSpace(processName) || string.IsNullOrEmpty(commandLine)) return false;
+        if (!TryChuanHoaDuongDanHoSo(userDataDir, out var dir)) return false;
+        var laTrinhDuyet = processName.Equals("brave.exe", StringComparison.OrdinalIgnoreCase)
+            || processName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase)
+            || processName.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase);
+        var laCrashpad = processName.Equals("crashpad_handler.exe", StringComparison.OrdinalIgnoreCase);
+        if (!laTrinhDuyet && !laCrashpad) return false;
+
+        var cmdNorm = commandLine.Replace('/', '\\');
+        var dirNorm = dir.Replace('/', '\\');
+        var khopDir = KhopMauCoBien(cmdNorm, dirNorm, c => c is '"' or '\'' or '\\' || char.IsWhiteSpace(c));
+        if (khopDir) return true;
+        var dau = LocDauGietHopLe(dauGietThem);
+        if (laTrinhDuyet && dau is not null)
+        {
+            return KhopMauCoBien(commandLine, dau, c => !LaKyTuChuSoHoacGach(c));
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Mệnh đề lọc nâng cấp cho <c>Where-Object</c> dùng regex biên chặt + bắt cả <c>crashpad_handler.exe</c>.
+    /// CHỈ dùng nháy ĐƠN (dùng <c>\x22</c> cho <c>"</c> và <c>\x27</c> cho <c>'</c>) để an toàn tuyệt đối trong <c>-Command "..."</c>.
+    /// </summary>
+    internal static string BuildThoroughProcessFilter(string userDataDir, string? dauGietThem)
+    {
+        if (!TryChuanHoaDuongDanHoSo(userDataDir, out var dir)) return "$false";
+        var dirEscaped = System.Text.RegularExpressions.Regex.Escape(dir).Replace("'", "''").Replace(@"\\", @"[\\/]");
+        var dirRegex = @"(?<![0-9A-Za-z_])" + dirEscaped + @"(?=$|[\x22\x27\s\\/])";
+        var dieuKienDir = "$_.CommandLine -match '" + dirRegex + "'";
+        var dau = LocDauGietHopLe(dauGietThem);
+        if (dau is null)
+        {
+            return "$_.Name -in 'brave.exe','chrome.exe','msedge.exe','crashpad_handler.exe' -and (" + dieuKienDir + ")";
+        }
+        var dauRegex = @"(?<![0-9A-Za-z_])" + System.Text.RegularExpressions.Regex.Escape(dau).Replace("'", "''") + @"(?=$|[^0-9A-Za-z_])";
+        var dieuKienDau = "$_.CommandLine -match '" + dauRegex + "'";
+        return "(($_.Name -in 'brave.exe','chrome.exe','msedge.exe' -and (" + dieuKienDir + " -or " + dieuKienDau + "))"
+            + " -or ($_.Name -eq 'crashpad_handler.exe' -and " + dieuKienDir + "))";
+    }
+
+    /// <summary>Kill mọi tiến trình trình duyệt khớp <see cref="BuildThoroughProcessFilter"/> (cả cây tiến trình con qua taskkill /T)
+    /// VÀ POLL tới khi hết (tối đa ~4,8s), rồi đếm lại xem còn sót không. Vì sao POLL: kill là bất đồng bộ — phóng cửa sổ mới trong lúc tiến
     /// trình cũ chưa chết hẳn thì vẫn dính handoff (tiến trình mới thoát ngay). Windows-only (CIM), best-effort:
     /// nuốt lỗi nhưng BÁO qua <paramref name="log"/>.</summary>
     private static void KillBrowsersOnProfile(string userDataDir, string? dauGietThem, Action<string>? log)
     {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(userDataDir))
+        if (!OperatingSystem.IsWindows() || !TryChuanHoaDuongDanHoSo(userDataDir, out _))
         {
             return;
         }
         try
         {
-            var filter = BuildProcessFilter(userDataDir, dauGietThem);
-            // Vòng: liệt kê → nếu hết thì thoát; còn thì kill + chờ 400ms. Chạy tới 8 lần (~3.2s) để chắc chết hẳn.
+            var filter = BuildThoroughProcessFilter(userDataDir, dauGietThem);
+            if (filter == "$false") return;
+            // Vòng: liệt kê → nếu hết thì thoát; còn thì taskkill cây tiến trình gốc + Stop-Process + chờ 400ms. Chạy tới 12 lần (~4.8s).
             // Đếm PID KHÁC NHAU đã giết (một PID sống dai qua nhiều vòng vẫn chỉ tính 1) rồi đếm lại số còn sót —
             // "conlai>0" chính là tín hiệu bước dọn thất bại, phải hiện ra nhật ký.
             var cmd =
                 "$ids = @{}; " +
-                "for ($i=0; $i -lt 8; $i++) { " +
+                "for ($i=0; $i -lt 12; $i++) { " +
                 "$ps = Get-CimInstance Win32_Process | Where-Object { " + filter + " }; " +
                 "if (-not $ps) { break }; " +
-                "$ps | ForEach-Object { $ids[$_.ProcessId] = 1; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+                "$pset = @{}; $ps | ForEach-Object { $pset[[int]$_.ProcessId] = 1; $ids[[int]$_.ProcessId] = 1 }; " +
+                "$ps | Where-Object { -not $pset.ContainsKey([int]$_.ParentProcessId) } | ForEach-Object { taskkill.exe /F /T /PID $_.ProcessId *> $null }; " +
+                "$ps | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
                 "Start-Sleep -Milliseconds 400 }; " +
                 "$con = @(Get-CimInstance Win32_Process | Where-Object { " + filter + " }).Count; " +
                 // Chỉ dùng nháy ĐƠN trong script: cả lệnh đi vào -Command "..." nên nháy kép ở đây là mời lỗi tách tham số.
@@ -139,6 +238,7 @@ internal static class BrowserProfileGuard
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
             };
             using var p = System.Diagnostics.Process.Start(psi);
             if (p is null)
@@ -147,7 +247,8 @@ internal static class BrowserProfileGuard
                 return;
             }
 
-            var stdout = p.StandardOutput.ReadToEnd();
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
             if (!p.WaitForExit(TranChoDonMs))
             {
                 // Hết giờ mà PowerShell còn sống → giết luôn, đừng để rò tiến trình mỗi vòng.
@@ -157,7 +258,10 @@ internal static class BrowserProfileGuard
                 return;
             }
 
-            BaoCaoKetQuaDon(stdout, log);
+            var stdout = outTask.GetAwaiter().GetResult();
+            var stderr = errTask.GetAwaiter().GetResult();
+            var (daGiet, conLai) = DocKetQuaDon(stdout);
+            BaoCaoKetQuaDon(daGiet is null || conLai is null ? (!string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdout) : stdout, log);
         }
         catch (Exception ex)
         {
@@ -272,9 +376,22 @@ internal static class BrowserProfileGuard
                 try { System.IO.File.Delete(System.IO.Path.Combine(def, f)); } catch { /* bỏ qua */ }
             }
             try { System.IO.Directory.Delete(System.IO.Path.Combine(def, "Sessions"), true); } catch { /* bỏ qua */ }
-            foreach (var s in new[] { "SingletonLock", "SingletonCookie", "SingletonSocket" })
+            foreach (var s in new[] { "SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile" })
             {
-                try { System.IO.File.Delete(System.IO.Path.Combine(userDataDir, s)); } catch { /* bỏ qua */ }
+                var path = System.IO.Path.Combine(userDataDir, s);
+                for (var lan = 0; lan < 3; lan++)
+                {
+                    try
+                    {
+                        if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+                        break;
+                    }
+                    catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+                    {
+                        if (lan < 2) System.Threading.Thread.Sleep(100);
+                    }
+                    catch { break; }
+                }
             }
         }
         catch { /* bỏ qua */ }

@@ -244,4 +244,23 @@ public class BrowserProfileGuardTests
         Assert.Contains("mã thoát ?", msg);
         Assert.Contains("lần thử 1/2", msg);
     }
+
+    [Fact]
+    public void FreeProfileThorough_ChayTHATTrenWindows_DuongDanNhayDonNgoacVuong_VaDauLan_ThiImLang()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var goc = Path.Combine(Path.GetTempPath(), "hs O'Brien [x] " + Guid.NewGuid().ToString("N"));
+        var hoSo = Path.Combine(goc, "profiles", "12-brave");
+        try
+        {
+            Directory.CreateDirectory(hoSo);
+            var dong = new List<string>();
+            BrowserProfileGuard.FreeProfileThorough(hoSo, "od-xv-w1", dong.Add);
+            Assert.Empty(dong);
+        }
+        finally
+        {
+            try { Directory.Delete(goc, true); } catch { /* bỏ qua */ }
+        }
+    }
 }

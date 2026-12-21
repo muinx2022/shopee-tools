@@ -67,11 +67,11 @@ const begin = async (env, jobs, tab = 1) => {
   return runner;
 };
 /** Làm một SP qua đủ các tin của content: hello → (phase saving) → result. */
-const doJob = async (runner, index, jobs, { status = "attached", reason = null, tab = 1, shopChanged = false, clicked = false, save = true, noSaveResponse = false } = {}) => {
+const doJob = async (runner, index, jobs, { status = "attached", reason = null, tab = 1, shopChanged = false, clicked = false, confirmedHasVideo = false, save = true, noSaveResponse = false } = {}) => {
   const h = await runner.hello({ tabId: tab, url: urlOf(jobs[index]) });
   assert.equal(h.action, "work", JSON.stringify(h));
   if (save) await runner.phase({ tabId: tab, index, phase: "saving" });
-  return runner.result({ tabId: tab, index, status, reason, shopChanged, clicked, noSaveResponse });
+  return runner.result({ tabId: tab, index, status, reason, shopChanged, clicked, confirmedHasVideo, noSaveResponse });
 };
 
 test("bắt đầu lượt: background lấy khoá chung (kind attachVideo, chủ = tab) và chuyển TAB ĐÓ sang trang sửa SP đầu (đang bán /portal/product/<id>; bản nháp /portal/product/unpublished/<id>); lượt thứ hai / việc khác bị từ chối", async () => {
@@ -1426,4 +1426,52 @@ test("tải video truyền kèm job.productId sang app.file(shopId, itemIdGoc, p
     [7, 5001, 1001],
     [7, 5001, 1002],
   ]);
+});
+
+test("shrinkReport mức 2 vẫn giữ stopReason và interrupted khi chrome.storage.session chật", async () => {
+  const skippedPlan = Array.from({ length: 100 }, (_, i) => ({ productId: 90000 + i, sku: `SKIP-${i}`, name: `n${i}`, kind: "live", reason: "đã có video" }));
+  const jobs = [job(1), job(2)];
+  const env = mkEnv({ maxLen: { [REPORT_KEY]: 700 } });
+  const runner = env.make();
+  assert.equal((await runner.start({ tabId: 1, plan: { shopId: 7, shopName: "s", items: jobs, skipped: skippedPlan } })).ok, true);
+  await env.advance(400);
+  await runner.hello({ tabId: 1, url: urlOf(jobs[0]) });
+  await runner.stop();
+  await runner.result({ tabId: 1, index: 0, status: "failed", reason: "x" });
+  const st = await runner.status();
+  assert.equal(st.active, false);
+  assert.equal(st.report.truncated, true);
+  assert.equal(st.report.stopReason, "đã dừng theo yêu cầu");
+  assert.equal(st.report.interrupted, null);
+
+  const env2 = mkEnv({ maxLen: { [REPORT_KEY]: 700 } });
+  const r2 = env2.make();
+  assert.equal((await r2.start({ tabId: 1, plan: { shopId: 7, shopName: "s", items: jobs, skipped: skippedPlan } })).ok, true);
+  await env2.advance(400);
+  await r2.hello({ tabId: 1, url: urlOf(jobs[0]) });
+  await r2.tabClosed(1);
+  const st2 = await r2.status();
+  assert.equal(st2.active, false);
+  assert.equal(st2.report.truncated, true);
+  assert.match(st2.report.interrupted ?? "", /tab Seller Centre đã bị đóng/);
+});
+
+test("video-run: skipped 'đã có video' cho SP live chỉ ghi vào known khi confirmedHasVideo=true; thiếu cờ, lý do khác và bản nháp không ghi", async () => {
+  const added = [];
+  const known = { get: async () => new Set(), add: async (shopId, ids) => { added.push([shopId, ids]); } };
+  const env = mkEnv();
+  const runner = env.make(known);
+  const jobs = [job(1, "live"), job(2, "live"), job(3, "live"), job(4, "draft")];
+  assert.equal((await runner.start({ tabId: 1, plan: planOf(jobs) })).ok, true);
+  await env.advance(400);
+
+  await doJob(runner, 0, jobs, { status: "skipped", reason: "đã có video", confirmedHasVideo: true, save: false });
+  await env.advance(400);
+  await doJob(runner, 1, jobs, { status: "skipped", reason: "đã có video", confirmedHasVideo: false, save: false });
+  await env.advance(400);
+  await doJob(runner, 2, jobs, { status: "skipped", reason: "SKU trên Shopee (KHAC) khác kế hoạch (B3) — bỏ SP này", confirmedHasVideo: true, save: false });
+  await env.advance(400);
+  await doJob(runner, 3, jobs, { status: "skipped", reason: "đã có video", confirmedHasVideo: true, save: false });
+
+  assert.deepEqual(added, [[7, [1001]]]);
 });

@@ -129,7 +129,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       return { ...rep, errors: (rep.errors ?? []).slice(0, 50), errorLines: cut(rep.errorLines, 200), skippedLines: cut(rep.skippedLines, 200), unverifiedLines: cut(rep.unverifiedLines, 200),
         text: `${rep.text}\n(danh sách dài đã bị cắt vì hết dung lượng lưu tạm)`, truncated: true };
     }
-    return { at: rep.at, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, tabId: rep.tabId, delivered: false, errors: [], errorLines: [], skippedLines: [], unverifiedLines: [],
+    return { at: rep.at, attached: rep.attached, failed: rep.failed, unverified: rep.unverified ?? 0, skipped: rep.skipped, notDone: rep.notDone, interrupted: rep.interrupted ?? null, stopReason: rep.stopReason ?? null, tabId: rep.tabId, delivered: false, errors: [], errorLines: [], skippedLines: [], unverifiedLines: [],
       text: `${String(rep.text).split("\n").slice(0, 3).join("\n").slice(0, 600)}\n(báo cáo đã cắt gọn vì hết dung lượng lưu tạm)`, truncated: true };
   };
 
@@ -327,14 +327,14 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
   };
 
   /** Ghi kết quả một SP rồi quyết định: dừng (cờ dừng / 3 lỗi liên tiếp / shop đổi / hết hàng đợi) hay nghỉ rồi sang SP kế. */
-  const recordResult = async (run, { index, status, reason = null, shopChanged = false, clicked = false }) => {
+  const recordResult = async (run, { index, status, reason = null, shopChanged = false, clicked = false, confirmedHasVideo = false }) => {
     const job = run.jobs[index];
     // Bản nháp "đã bấm Hiển thị mà chưa xác minh được video" (status "unverified"): chưa có bằng chứng lỗi nên KHÔNG phải lỗi và KHÔNG tính vào đếm lỗi liên tiếp (không cộng, không xoá).
     run.activityAt = now();
     run.results.push({ index, sku: job.sku, kind: job.kind, productId: job.productId, status, reason: typeof reason === "string" ? trim(reason, 300) : null, at: now() });
     if (clicked || status === "attached") run.clicked = true;
-    // SP vừa gắn video xong: nhớ theo shop để lần lập kế hoạch sau bỏ qua không gọi Shopee (lỗi ghi nhớ không ảnh hưởng lượt).
-    if (status === "attached" && known) { try { await known.add(run.shopId, [job.productId]); } catch (_) { /* bỏ qua */ } }
+    // SP vừa gắn video xong (hoặc API xác nhận đã có video lúc chạy): nhớ theo shop để lần lập kế hoạch sau bỏ qua không gọi Shopee.
+    if ((status === "attached" || (status === "skipped" && reason === "đã có video" && confirmedHasVideo === true && job.kind === "live")) && known) { try { await known.add(run.shopId, [job.productId]); } catch (_) { /* bỏ qua */ } }
     if (status === "failed") run.fails += 1;
     else if (status === "attached") run.fails = 0;
     if (shopChanged) { run.shopChanged = true; run.stopReason ??= "shop đã đổi giữa lượt"; }
@@ -523,13 +523,13 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     }),
 
     /** Kết quả một SP từ content: status "attached" | "skipped" | "failed" | "unverified" (chỉ bản nháp). Chỉ nhận khi đang làm đúng SP đó (index khớp, phase working / saving) — tin cũ / trùng bị bỏ qua. */
-    result: ({ tabId, index, status, reason, shopChanged, clicked }) => serial(async () => {
+    result: ({ tabId, index, status, reason, shopChanged, clicked, confirmedHasVideo = false }) => serial(async () => {
       const run = await load();
       if (!owned(run, tabId, index) || (run.phase !== "working" && run.phase !== "saving")) return { ok: true, ignored: true };
       if (status !== "attached" && status !== "skipped" && status !== "failed" && status !== "unverified") return { ok: false, error: "status lạ" };
       // "chưa xác minh" chỉ có nghĩa với BẢN NHÁP vừa bấm Hiển thị; SP đang bán (có path lưu đã biết) mà tới đây thì là lỗi thường.
       if (status === "unverified" && run.jobs[index]?.kind !== "draft") status = "failed";
-      return recordResult(run, { index, status, reason, shopChanged: shopChanged === true, clicked: clicked === true });
+      return recordResult(run, { index, status, reason, shopChanged: shopChanged === true, clicked: clicked === true, confirmedHasVideo: confirmedHasVideo === true });
     }),
 
     /** Content đã đồng bộ lại Hub xong (kết thúc lượt) → dựng báo cáo, nhả khoá. Trả báo cáo để content hiện luôn. */
