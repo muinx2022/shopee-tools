@@ -3295,11 +3295,24 @@
   /** HTTP 403 của fetchJson (message "HTTP 403" / FORBIDDEN_MSG) — không rơi về đường cũ. */
   const isForbiddenRead = (e) => e instanceof Error && !(e instanceof SyncError) && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG);
 
+  const SIBLING_ISSUE_LIST_KEYS = Object.freeze(["image_issue_list", "other_issue_list", "wrong_information_issue_list"]);
   const findLackKeyInfoList = (raw) => {
     if (!isObj(raw)) return null;
     if (Array.isArray(raw.lack_of_key_information_issue_list)) return raw.lack_of_key_information_issue_list;
     if (isObj(raw.content_quality) && Array.isArray(raw.content_quality.lack_of_key_information_issue_list)) {
       return raw.content_quality.lack_of_key_information_issue_list;
+    }
+    const lackMissing = raw.lack_of_key_information_issue_list === undefined
+      && (!isObj(raw.content_quality) || raw.content_quality.lack_of_key_information_issue_list === undefined);
+    if (lackMissing) {
+      const siblingArrays = [];
+      for (const k of SIBLING_ISSUE_LIST_KEYS) {
+        if (Array.isArray(raw[k])) siblingArrays.push(raw[k]);
+        if (isObj(raw.content_quality) && Array.isArray(raw.content_quality[k])) siblingArrays.push(raw.content_quality[k]);
+      }
+      if (siblingArrays.some((a) => a.length > 0) && !siblingArrays.some((a) => a.some(isVideoLackIssue))) {
+        return [];
+      }
     }
     return null;
   };
@@ -3722,21 +3735,81 @@
       return failed(`trang đã đổi sang SP khác (đang ở ${trunc(where, 100)}, cần ${videoEditPath(job)}) — không làm gì thêm`);
     };
 
-    say("Đang chờ ô video…");
-    const waitStart = now();
+    const isHardReadFailure = (e) =>
+      e?.message === RATE_LIMIT_MSG
+      || isForbiddenRead(e)
+      || (!(e instanceof SyncError) && typeof e?.message === "string" && (/^HTTP 403\b/.test(e.message) || e.message === FORBIDDEN_MSG));
+    { const g = gone() ?? wrongPage(); if (g) return g; }
+
+    let shopChecked = false;
     let earlyInfo = null;
-    let earlyInfoChecked = false;
+    let lastInfoTryAt = null;
+    if (typeof deps.readShop === "function" || typeof deps.getInfo === "function") {
+      say("Đang kiểm thông tin SP…");
+      if (typeof deps.readShop === "function") {
+        try {
+          const preShopId = await deps.readShop();
+          if (preShopId !== job.shopId) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${preShopId})`, { shopChanged: true });
+          shopChecked = true;
+        } catch (e) {
+          if (isHardReadFailure(e)) return failed(`không kiểm được shop: ${trunc(e?.message || e, 120)}`);
+          /* lỗi đọc shop tạm lúc trang vừa mở: để kiểm lại sau */
+        }
+        { const g = gone(); if (g) return g; }
+      }
+      if ((shopChecked || typeof deps.readShop !== "function") && typeof deps.getInfo === "function") {
+        lastInfoTryAt = now();
+        try {
+          earlyInfo = await deps.getInfo(job.productId, job.kind === "draft");
+        } catch (e) {
+          if (isHardReadFailure(e)) return failed(`không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`);
+          earlyInfo = null;
+        }
+        { const g = gone(); if (g) return g; }
+        if (earlyInfo) {
+          if (earlyInfo.sku !== job.sku) return skipped(`SKU trên Shopee (${earlyInfo.sku || "trống"}) khác kế hoạch (${job.sku}) — bỏ SP này`);
+          if (earlyInfo.videoCount > 0) return { status: "skipped", reason: "đã có video", confirmedHasVideo: true };
+        }
+      }
+    }
+
+    say("Đang chờ ô video…");
+    let infoFailRetries = 0;
+    const MAX_INFO_FAIL_RETRIES = 3;
+    let domRechecked = false;
     const slot = await waitUntil(async () => {
       const inp = ui.fileInput();
       if (inp) return { input: inp };
       const domHint = ui.hasVideo();
-      if (!earlyInfoChecked && typeof deps.getInfo === "function" && (domHint || now() - waitStart >= 2500)) {
-        earlyInfoChecked = true;
-        try {
-          earlyInfo = await deps.getInfo(job.productId, job.kind === "draft");
-          if (earlyInfo && earlyInfo.videoCount > 0) return { confirmedHasVideo: true };
-        } catch (_) {
-          earlyInfo = null;
+      const needRetry = (earlyInfo === null && infoFailRetries < MAX_INFO_FAIL_RETRIES) || (earlyInfo !== null && domHint && !domRechecked);
+      if (typeof deps.getInfo === "function" && needRetry) {
+        const retryGapMs = earlyInfo !== null ? 2500 : 5000;
+        if (lastInfoTryAt === null || now() - lastInfoTryAt >= retryGapMs) {
+          lastInfoTryAt = now();
+          if (earlyInfo !== null) domRechecked = true;
+          else infoFailRetries += 1;
+          try {
+            if (!shopChecked && typeof deps.readShop === "function") {
+              const sId = await deps.readShop();
+              if (sId !== job.shopId) return { shopChangedTo: sId };
+              shopChecked = true;
+            }
+            const inf = await deps.getInfo(job.productId, job.kind === "draft");
+            if (inf) {
+              earlyInfo = inf;
+              if (inf.sku !== job.sku) return { skuMismatch: inf.sku };
+              if (inf.videoCount > 0) return { confirmedHasVideo: true };
+            }
+          } catch (e) {
+            if (isHardReadFailure(e)) {
+              return {
+                hardFail: !shopChecked
+                  ? `không kiểm được shop: ${trunc(e?.message || e, 120)}`
+                  : `không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`,
+              };
+            }
+            /* lỗi mạng tạm: thử lại ở nhịp kế */
+          }
         }
       }
       if (domHint && typeof deps.getInfo !== "function") return { domHasVideo: true };
@@ -3744,13 +3817,19 @@
     }, VIDEO.inputWaitMs, deps);
     { const g = gone(); if (g) return g; }
     if (!slot) return failed(`không thấy ô video sau ${VIDEO.inputWaitMs / 1000} giây — nghi giao diện Shopee đổi`);
+    if (slot.hardFail) return failed(slot.hardFail);
+    if ("shopChangedTo" in slot) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${slot.shopChangedTo})`, { shopChanged: true });
+    if ("skuMismatch" in slot) return skipped(`SKU trên Shopee (${slot.skuMismatch || "trống"}) khác kế hoạch (${job.sku}) — bỏ SP này`);
+    if (slot.confirmedHasVideo) return { status: "skipped", reason: "đã có video", confirmedHasVideo: true };
+    if (slot.domHasVideo) return skipped("đã có video");
     if (deps.bridgePing && !(await deps.bridgePing())) return failed(BRIDGE_MISSING_MSG);   // cầu nối chưa nạp (tab chưa F5 sau khi cập nhật extension): không có tin response thì không xác nhận được lưu
 
-    let shopId;
-    try { shopId = await deps.readShop(); } catch (e) { return failed(`không kiểm được shop: ${trunc(e?.message || e, 120)}`); }
-    if (shopId !== job.shopId) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${shopId})`, { shopChanged: true });
+    if (!shopChecked) {
+      let shopId;
+      try { shopId = await deps.readShop(); } catch (e) { return failed(`không kiểm được shop: ${trunc(e?.message || e, 120)}`); }
+      if (shopId !== job.shopId) return failed(`shop đã đổi giữa lượt (kế hoạch ${job.shopId}, bây giờ ${shopId})`, { shopChanged: true });
+    }
 
-    if (slot.domHasVideo) return skipped("đã có video");
     let info = earlyInfo;
     if (!info) {
       try { info = await deps.getInfo(job.productId, job.kind === "draft"); } catch (e) { return failed(`không đọc được thông tin SP: ${trunc(e?.message || e, 120)}`); }
@@ -3913,7 +3992,7 @@
       return `"${trunc(normText(b.textContent), 40)}"${off ? "[tắt]" : ""}${withClass && cls ? `{${trunc(cls, 50)}}` : ""}`;
     };
     return {
-      fileInput: () => doc.querySelector(VIDEO_UI.input),
+      fileInput: () => doc.querySelector(VIDEO_UI.input) ?? doc.querySelector('.video-manager input[type=file][accept*="video"], .video-manager input[type=file][accept*=".mp4"]'),
       /** Khối video đã có video: có thời lượng / thẻ video, hoặc có ảnh mà khối không còn chữ "Thêm video". */
       hasVideo: () => {
         const b = block();
@@ -4136,7 +4215,7 @@
       shouldReloadAfter, packReloadNote, unpackReloadNote, removeReloadNotes, RELOAD_NOTE_MAX_ITEMS, RELOAD_NOTE_KEY, RELOAD_NOTE_MAX_AGE_MS, RELOAD_DELAY_MS,
       judgeDeleteCurrent, parseDeleteUnconfirmed, checkUnconfirmedRequest, reconfirmDeleteLive,
       VIDEO_DUP_SKU_REASON, VIDEO_UNVERIFIED_REASON, verifyAfterSave, VIDEO, VIDEO_UI, VIDEO_SAVE_LABEL, VIDEO_LIST_URL, VIDEO_WATCH_PREFIX, VIDEO_WATCH_SKIP, VIDEO_LIVE_SAVE_SUFFIX, isSaveEventFor, videoSkuKey, normText, videoEditPath, videoEditUrl, videoUrlMatches, isVideoListUrl, isVideoJob, planVideoCandidates, matchVideoPlan,
-      readProductInfo, collectNeedOptimized, needOptimizedVideoHint, readLiveForVideo, makeVideoKnown, prepareAttachVideo, summarizeVideoPlan, videoSkipLines, videoLabel, waitUntil, isOkSaveEvent, verifyVideoSaved, attachVideoStep, makeVideoUi, parseBridgeEvent, makeBridgeEventLog,
+      readProductInfo, collectNeedOptimized, needOptimizedVideoHint, isForbiddenRead, readLiveForVideo, makeVideoKnown, prepareAttachVideo, summarizeVideoPlan, videoSkipLines, videoLabel, waitUntil, isOkSaveEvent, verifyVideoSaved, attachVideoStep, makeVideoUi, parseBridgeEvent, makeBridgeEventLog,
       bytesToBase64, base64ToBytes, chunkCount, assembleChunks, downloadVideoBytes, buildVideoReport,
     }),
   });

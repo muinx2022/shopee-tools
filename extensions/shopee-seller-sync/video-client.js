@@ -7,6 +7,7 @@ export const DEFAULT_APP_PORT = 17890;
 export const APP_SETTINGS_KEY = "appSettings";
 export const PLAN_TIMEOUT_MS = 120_000;
 export const FILE_TIMEOUT_MS = 120_000;
+export const KNOWN_TIMEOUT_MS = 3_000;
 /** Trần cỡ file nhận từ app (30 MB + dư): lớn hơn thì bỏ, không đọc nốt. */
 export const MAX_FILE_BYTES = 31 * 1024 * 1024;
 
@@ -99,6 +100,62 @@ export async function fetchVideoFile(cfg, settings, shopId, itemId, { productId 
     if (buf.length === 0) return { ok: false, kind: "bad", status: 200, reason: "App trả file video rỗng" };
     if (buf.length > MAX_FILE_BYTES) return { ok: false, kind: "bad", status: 200, reason: `App trả file video quá lớn (${buf.length} byte)` };
     return { ok: true, bytes: buf };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Đọc danh sách productId đã biết có video theo shop từ kho bền cục bộ của app: GET /api/video/known?shopId=.
+ * Lỗi mạng / app cũ chưa hỗ trợ / non-200 / thiếu token → trả { ok:false, ids:[] } (không ném).
+ */
+export async function getVideoKnown(cfg, settings, shopId, { fetchImpl = globalThis.fetch, timeoutMs = KNOWN_TIMEOUT_MS } = {}) {
+  const port = effectivePort(settings);
+  if (!configured(cfg) || !Number.isSafeInteger(shopId) || shopId <= 0) return { ok: false, ids: [] };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    let res;
+    try {
+      res = await fetchImpl(`${base(port)}/api/video/known?shopId=${encodeURIComponent(shopId)}`, {
+        method: "GET", headers: { "X-Api-Token": cfg.token.trim() }, signal: ctrl.signal,
+      });
+    } catch (_) { return { ok: false, ids: [] }; }
+    if (res.status !== 200) return { ok: false, ids: [] };
+    let json = null;
+    try { json = await res.json(); } catch (_) { return { ok: false, ids: [] }; }
+    if (!json || typeof json !== "object" || !Array.isArray(json.ids)) return { ok: false, ids: [] };
+    return { ok: true, ids: json.ids.filter((x) => Number.isSafeInteger(x) && x > 0) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ghi thêm productId đã biết có video theo shop vào kho bền cục bộ của app: POST /api/video/known { shopId, ids }.
+ * Lỗi mạng / app cũ chưa hỗ trợ / non-200 / thiếu token → trả { ok:false } (không ném).
+ */
+export async function postVideoKnown(cfg, settings, shopId, ids, { fetchImpl = globalThis.fetch, timeoutMs = KNOWN_TIMEOUT_MS } = {}) {
+  const port = effectivePort(settings);
+  const clean = Array.isArray(ids) ? ids.filter((x) => Number.isSafeInteger(x) && x > 0) : [];
+  if (!configured(cfg) || !Number.isSafeInteger(shopId) || shopId <= 0) return { ok: false };
+  if (clean.length === 0) return { ok: true, count: 0 };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    let res;
+    try {
+      res = await fetchImpl(`${base(port)}/api/video/known`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Api-Token": cfg.token.trim() },
+        body: JSON.stringify({ shopId, ids: clean }),
+        signal: ctrl.signal,
+      });
+    } catch (_) { return { ok: false }; }
+    if (res.status !== 200) return { ok: false };
+    let json = null;
+    try { json = await res.json(); } catch (_) { /* không bắt buộc */ }
+    return { ok: true, count: Number.isInteger(json?.count) ? json.count : clean.length };
   } finally {
     clearTimeout(timer);
   }

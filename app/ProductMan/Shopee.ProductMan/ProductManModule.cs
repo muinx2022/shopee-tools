@@ -241,7 +241,9 @@ public sealed class ProductManModule
                 configuredSource: videoSource is null ? null : ct => videoSource.GetStateAsync(ct));
             _ = Task.Run(() => { try { service.CleanCache(); } catch { /* dọn kho đệm là việc phụ */ } });
             (_videoServer, status) = VideoServerStarter.TryStart(service, token, port,
-                $"chưa cấu hình Hub nên không mở — cấu hình Hub ở Cài đặt của app rồi bấm \"Thử lại máy chủ video\" (file {HubClientConfigStore.Shared.FilePath}).", log);
+                $"chưa cấu hình Hub nên không mở — cấu hình Hub ở Cài đặt của app rồi bấm \"Thử lại máy chủ video\" (file {HubClientConfigStore.Shared.FilePath}).",
+                log,
+                knownStore: new VideoKnownStore(VideoKnownStore.DefaultPath(), log));
         }
         catch (Exception ex)
         {

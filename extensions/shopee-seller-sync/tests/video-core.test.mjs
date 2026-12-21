@@ -1441,12 +1441,106 @@ test("needOptimizedVideoHint: ưu tiên lack_of_key_information_issue_list khi t
   assert.ok(logs.some((m) => m.includes("2 SP đang bán bỏ qua nhờ lack_of_key_information_issue_list (không nhớ vào videoKnown)")), logs.join(" | "));
 });
 
+test("needOptimizedVideoHint: luật omitempty thực tế Shopee (có *_issue_list khác không rỗng, không chứa 25, bỏ khoá lack_of_key_information_issue_list) → has không ghi cứng videoKnown", async () => {
+  for (const key of ["image_issue_list", "other_issue_list", "wrong_information_issue_list"]) {
+    assert.equal(core.needOptimizedVideoHint({
+      content_quality: { task_list: [{ id: 25, finished: false }] },
+      [key]: [{ id: 9 }],
+    }), "has", key);
+    assert.equal(core.needOptimizedVideoHint({
+      content_quality: { task_list: [{ id: 25, finished: false }], [key]: [{ id: 9 }] },
+    }), "has", `content_quality.${key}`);
+    // Mảng anh em rỗng: không được suy diễn là omitempty → rơi về task_list ("missing")
+    assert.equal(core.needOptimizedVideoHint({
+      content_quality: { task_list: [{ id: 25, finished: false }] },
+      [key]: [],
+    }), "missing", `empty ${key}`);
+    // Mảng anh em có chứa lỗi video 25: tuyệt đối không suy thành "has"
+    assert.equal(core.needOptimizedVideoHint({
+      content_quality: { task_list: [{ id: 25, finished: false }] },
+      [key]: [{ id: 25 }],
+    }), "missing", `video-in-${key}`);
+  }
+  assert.equal(core.needOptimizedVideoHint({ id: 777 }), "unknown");
+
+  const live = [{ id: 10, sku: "S10" }, { id: 11, sku: "S11" }];
+  const needRows = [
+    { id: 10, content_quality: { task_list: [{ id: 25, finished: false }] }, image_issue_list: [{ id: 5 }] },
+    { id: 11, content_quality: { task_list: [{ id: 25, finished: false }] }, lack_of_key_information_issue_list: [{ id: 25 }] },
+  ];
+  const addedKnown = [];
+  const fetchJson = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/api/selleraccount/shop_info/") return ok({ shop_id: 7, name: "ShopOmitempty" });
+    if (u.pathname.endsWith("/search_product_list")) return ok({ products: live.map((l) => ({ id: l.id, name: l.sku, parent_sku: l.sku })), page_info: { cursor: "", total: live.length } });
+    if (u.pathname.endsWith("/search_need_optimized_product_list")) return ok({ products: needRows, page_info: { cursor: "", total: needRows.length } });
+    throw new Error("URL lạ " + url);
+  };
+  const app = fakeApp((it) => READY(it));
+  const videoKnown = { get: async () => new Set(), add: async (shopId, ids) => { addedKnown.push([shopId, ids]); } };
+  const r = await core.prepareAttachVideo({ fetchJson, cds: "cds", sleep: async () => {}, random: () => 0, log: () => {}, videoPlan: app.videoPlan, videoKnown });
+  assert.equal(r.ok, true);
+  assert.deepEqual(plain(r.plan.items.map((i) => i.productId)), [11]);
+  assert.deepEqual(plain(r.plan.skipped.filter((s) => s.productId === 10).map((s) => s.reason)), ["đã có video"]);
+  assert.deepEqual(plain(addedKnown), []);
+});
+
+test("attachVideoStep: kiểm readShop + getInfo ngay 0ms trước 'Đang chờ ô video…' và tự thử lại khi lỗi mạng lúc mở trang", async () => {
+  // SP đã có video: thoát ở 0ms và không bao giờ hiện "Đang chờ ô video…"
+  const msgs = [];
+  const instant = await runStep("live", { inputAfter: null, infoVideos: 1, deps: { progress: (t) => msgs.push(t) } });
+  assert.deepEqual([instant.r.status, instant.r.reason, instant.r.confirmedHasVideo], ["skipped", "đã có video", true]);
+  assert.equal(instant.elapsed, 0);
+  assert.equal(msgs.includes("Đang chờ ô video…"), false, msgs.join(" | "));
+  assert.ok(msgs.includes("Đang kiểm thông tin SP…"), msgs.join(" | "));
+
+  // getInfo lỗi ở t=0ms trên trang không có fileInput → tự thử lại và thoát sớm <= 5500ms khi API trả videoCount=1
+  let calls = 0;
+  const retry = await runStep("live", {
+    inputAfter: null,
+    existing: false,
+    deps: {
+      getInfo: async () => {
+        calls++;
+        if (calls === 1) throw new Error("mạng chập chờn lúc mở trang");
+        return { sku: "B77", videoCount: 1 };
+      },
+    },
+  });
+  assert.deepEqual([retry.r.status, retry.r.reason, retry.r.confirmedHasVideo], ["skipped", "đã có video", true]);
+  assert.ok(retry.elapsed <= 5500, `elapsed=${retry.elapsed}`);
+  assert.equal(calls, 2);
+
+  // readShop / getInfo gặp HTTP 429 hoặc HTTP 403 trên trang không có fileInput → thoát ngay tại 0ms, giữ nguyên thông báo lỗi, không bắn lặp 45s
+  for (const [label, patch] of [
+    ["getInfo 429", { getInfo: async () => { throw new Error(core.RATE_LIMIT_MSG); } }],
+    ["getInfo 403", { getInfo: async () => { throw new Error("HTTP 403"); } }],
+    ["readShop 429", { readShop: async () => { throw new Error(core.RATE_LIMIT_MSG); } }],
+    ["readShop 403", { readShop: async () => { throw new Error("HTTP 403"); } }],
+  ]) {
+    let infoCount = 0;
+    const wrapped = { ...patch };
+    if (wrapped.getInfo) {
+      const orig = wrapped.getInfo;
+      wrapped.getInfo = async (...a) => { infoCount++; return orig(...a); };
+    } else {
+      wrapped.getInfo = async () => { infoCount++; return { sku: "B77", videoCount: 0 }; };
+    }
+    const hard = await runStep("live", { inputAfter: null, deps: wrapped });
+    assert.equal(hard.r.status, "failed", label);
+    assert.equal(hard.elapsed, 0, label);
+    assert.match(hard.r.reason, label.includes("429") ? /429/ : /HTTP 403/, label);
+    assert.equal(infoCount, label.startsWith("readShop") ? 0 : 1, label);
+  }
+});
+
 test("attachVideoStep: trang sửa không có file input chỉ thoát sớm khi API getInfo xác nhận videoCount > 0; Tỷ lệ 9:16 không dương tính giả", async () => {
   // DOM nháy có video nhưng API nói 0 video ⇒ KHÔNG bỏ qua nhầm, chờ đủ 45s rồi báo failed
   const domFalsePositive = await runStep("live", { inputAfter: null, existing: true, infoVideos: 0 });
   assert.equal(domFalsePositive.r.status, "failed");
   assert.match(domFalsePositive.r.reason, /không thấy ô video sau 45 giây/);
   assert.ok(domFalsePositive.elapsed >= 45_000, `elapsed=${domFalsePositive.elapsed}`);
+  assert.ok(domFalsePositive.s.infoCalls.length <= 2, `infoCalls=${domFalsePositive.s.infoCalls.length}`);
 
   // DOM có video + API xác nhận 1 video ⇒ skipped + confirmedHasVideo:true ngay (<= 3000ms)
   const byDomAndInfo = await runStep("live", { inputAfter: null, existing: true, infoVideos: 1 });

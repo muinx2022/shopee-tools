@@ -49,7 +49,7 @@ globalThis.chrome = {
 
 // ── mạng giả (fetch toàn cục dùng bởi background: app Shopee Upload + Hub) ──
 let holdBatchPause = false;                                                                // true: nghỉ 60–120 giây giữa hai đợt chạy đúng thời gian thật (để test Dừng lúc đang nghỉ)
-const net = { planCalls: [], fileCalls: [], hubCalls: [], planFor: null, fileStatus: 200, appDown: false };
+const net = { planCalls: [], fileCalls: [], hubCalls: [], knownByShop: new Map(), planFor: null, fileStatus: 200, appDown: false };
 const BYTES = new Uint8Array(1_500_000).map((_, i) => (i * 13 + 5) & 255);                   // 1,5 MB → 2 mẩu
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
@@ -65,6 +65,20 @@ globalThis.fetch = async (url, init = {}) => {
       net.fileCalls.push({ port: u.port, token: init.headers["X-Api-Token"], shopId: u.searchParams.get("shopId"), itemId: u.searchParams.get("itemId") });
       if (net.fileStatus !== 200) return reply(net.fileStatus, { reason: "video đang ghi dở" });
       return reply(200, BYTES.buffer.slice(0));
+    }
+    if (u.pathname === "/api/video/known") {
+      if (init.method === "GET") {
+        const sid = Number(u.searchParams.get("shopId"));
+        return reply(200, { ids: [...(net.knownByShop.get(sid) ?? [])] });
+      }
+      if (init.method === "POST") {
+        const body = JSON.parse(init.body);
+        const sid = Number(body.shopId);
+        const s = net.knownByShop.get(sid) ?? new Set();
+        for (const id of body.ids ?? []) if (Number.isSafeInteger(id) && id > 0) { s.delete(id); s.add(id); }
+        net.knownByShop.set(sid, s);
+        return reply(200, { ok: true, count: s.size });
+      }
     }
   }
   if (u.hostname === "hub.test") {
@@ -261,6 +275,7 @@ const resetAll = async () => {
   local.m.clear();
   session.m.clear();
   net.planCalls.length = net.fileCalls.length = net.hubCalls.length = 0;
+  net.knownByShop.clear();
   net.planFor = null; net.fileStatus = 200; net.appDown = false;
   pages.length = 0;
   navs.length = 0;
@@ -935,4 +950,49 @@ test("TỰ CHẠY: Dừng (từ tab khác) lúc nghỉ giữa hai đợt → d�
   assert.deepEqual([...world.live.values()].map((p) => p.videos), [1, 1, 0, 0, 0]);
   assert.equal(net.planCalls.length, 1);
   assert.equal((await bg({ type: "SELLER_LOCK_ACQUIRE", kind: "sync" }, 2)).ok, true);
+});
+
+test("KHO BỀN /api/video/known: xoá sạch chrome.storage.local (mô phỏng đổi profile / thư mục extension) trong khi need_optimized vẫn trễ báo thiếu → lượt sau vẫn bỏ qua ngay, không mở trang sửa", async () => {
+  await resetAll();
+  const world = makeWorld();
+  world.addLive(3001, "K1", 0);
+  world.addLive(3002, "K2", 0);
+  const origSeller = world.seller;
+  world.seller = async (url) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith("/search_need_optimized_product_list")) {
+      // Mô phỏng Shopee trễ cập nhật: cả 2 SP luôn bị báo finished:false + lack_of_key_information_issue_list:[{id:25}]
+      const rows = [...world.live.values()].map((p) => ({
+        id: p.id, name: `SP ${p.id}`, parent_sku: p.sku,
+        content_quality: { task_list: [{ id: 25, name: "video_include", finished: false }] },
+        lack_of_key_information_issue_list: [{ id: 25 }],
+      }));
+      return { code: 0, message: "succ", data: { products: rows, page_info: { cursor: "", total: rows.length } } };
+    }
+    return origSeller(url);
+  };
+  startBrowser(world);
+  const list1 = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  const prep1 = await list1.call({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(prep1.ok, true, prep1.error);
+  const go1 = await list1.call({ type: "SELLER_VIDEO_CONFIRM", planId: prep1.summary.planId });
+  assert.equal(go1.ok, true, go1.error);
+  await finished();
+  await until(() => net.hubCalls.length >= 1, "đồng bộ Hub");
+  assert.deepEqual([...(net.knownByShop.get(7) ?? [])].sort((a, b) => a - b), [3001, 3002]);
+
+  // Mô phỏng mở Brave mới với thư mục extension / storage.local trống hoàn toàn
+  local.m.clear();
+  session.m.clear();
+  await local.set({ hubSettings: { url: "https://hub.test", token: "tok-hub" }, appSettings: { port: 18123 } });
+  navs.length = 0;
+
+  const list2 = loadPage(world, 1, LIST);
+  await sleepReal(20);
+  const prep2 = await list2.call({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(prep2.ok, true, prep2.error);
+  assert.equal(prep2.summary.count, 0);
+  assert.equal(prep2.summary.skippedCount, 2);
+  assert.equal(navs.length, 0);
 });

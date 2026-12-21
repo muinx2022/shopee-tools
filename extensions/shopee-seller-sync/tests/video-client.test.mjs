@@ -2,7 +2,7 @@
 // Chạy: node --test "extensions/shopee-seller-sync/tests/*.test.mjs" (từ gốc repo).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePort, effectivePort, postVideoPlan, fetchVideoFile, DEFAULT_APP_PORT, MAX_FILE_BYTES, APP_SETTINGS_KEY } from "../video-client.js";
+import { parsePort, effectivePort, postVideoPlan, fetchVideoFile, getVideoKnown, postVideoKnown, DEFAULT_APP_PORT, MAX_FILE_BYTES, APP_SETTINGS_KEY } from "../video-client.js";
 
 const CFG = { url: "https://hub.example", token: " tok-123 " };
 const res = (status, body, extra = {}) => ({
@@ -106,4 +106,34 @@ test("fetchVideoFile: GET http://127.0.0.1:<cổng>/api/video/file?shopId=&itemI
     "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894",
     "http://127.0.0.1:18000/api/video/file?shopId=7&itemId=46522336894",
   ]);
+});
+
+test("getVideoKnown / postVideoKnown: gửi X-Api-Token, lọc ID nguyên dương an toàn, lỗi mạng / 404 trả { ok:false } không ném", async () => {
+  const calls = [];
+  const fetchOk = async (url, init) => {
+    calls.push([url, init]);
+    if (init.method === "GET") return res(200, { ids: [101, 0, -3, "bad", 202.5, 303] });
+    return res(200, { ok: true, count: 2 });
+  };
+  const g = await getVideoKnown(CFG, { port: 18005 }, 7, { fetchImpl: fetchOk });
+  assert.deepEqual(g, { ok: true, ids: [101, 303] });
+  assert.equal(calls[0][0], "http://127.0.0.1:18005/api/video/known?shopId=7");
+  assert.equal(calls[0][1].headers["X-Api-Token"], "tok-123");
+
+  const p = await postVideoKnown(CFG, { port: 18005 }, 7, [101, -1, 0, "x", 202], { fetchImpl: fetchOk });
+  assert.deepEqual(p, { ok: true, count: 2 });
+  assert.equal(calls[1][0], "http://127.0.0.1:18005/api/video/known");
+  assert.equal(calls[1][1].method, "POST");
+  assert.equal(calls[1][1].headers["X-Api-Token"], "tok-123");
+  assert.deepEqual(JSON.parse(calls[1][1].body), { shopId: 7, ids: [101, 202] });
+
+  const empty = await postVideoKnown(CFG, {}, 7, [0, -2, "x"], { fetchImpl: async () => { throw new Error("không được gọi"); } });
+  assert.deepEqual(empty, { ok: true, count: 0 });
+  assert.deepEqual(await getVideoKnown({}, {}, 7, { fetchImpl: async () => { throw new Error("không được gọi"); } }), { ok: false, ids: [] });
+  assert.deepEqual(await postVideoKnown({}, {}, 7, [1], { fetchImpl: async () => { throw new Error("không được gọi"); } }), { ok: false });
+
+  assert.deepEqual(await getVideoKnown(CFG, {}, 7, { fetchImpl: async () => res(404, {}) }), { ok: false, ids: [] });
+  assert.deepEqual(await getVideoKnown(CFG, {}, 7, { fetchImpl: async () => { throw new TypeError("Failed to fetch"); } }), { ok: false, ids: [] });
+  assert.deepEqual(await postVideoKnown(CFG, {}, 7, [1], { fetchImpl: async () => res(404, {}) }), { ok: false });
+  assert.deepEqual(await postVideoKnown(CFG, {}, 7, [1], { fetchImpl: async () => { throw new TypeError("Failed to fetch"); } }), { ok: false });
 });

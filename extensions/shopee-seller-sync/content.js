@@ -1185,11 +1185,34 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   };
   /** Hỏi app Shopee Upload (qua background): kế hoạch video cho các SP đã đọc. */
   const videoPlan = (shopId, items) => send({ type: "SELLER_VIDEO_PLAN", shopId, items });
-  /** Nhớ id SP đã có video theo shop (chrome.storage.local, khoá videoKnown:<shopId>) — lần lập kế hoạch sau khỏi hỏi Shopee lại. Không có chrome.storage → không nhớ. */
-  const videoKnown = core.makeVideoKnown({
+  /** Nhớ id SP đã có video theo shop: background là đầu ghi chính (chrome.storage.local + kho bền cục bộ); content chỉ fallback cục bộ khi background không trả lời. */
+  const localVideoKnown = core.makeVideoKnown({
     get: async (k) => (await globalThis.chrome.storage.local.get(k))[k],
     set: async (k, v) => globalThis.chrome.storage.local.set({ [k]: v }),
   });
+  const videoKnown = {
+    get: async (shopId) => {
+      if (!Number.isSafeInteger(shopId) || shopId <= 0) return new Set();
+      try {
+        const r = await send({ type: "SELLER_VIDEO_KNOWN_GET", shopId });
+        if (r?.ok && Array.isArray(r.ids)) {
+          return new Set(r.ids.filter((x) => Number.isSafeInteger(x) && x > 0));
+        }
+      } catch (_) { /* fallback cục bộ khi môi trường không có background */ }
+      return localVideoKnown.get(shopId);
+    },
+    add: async (shopId, ids) => {
+      if (!Number.isSafeInteger(shopId) || shopId <= 0) return;
+      const clean = ids ? [...ids].filter((x) => Number.isSafeInteger(x) && x > 0) : [];
+      if (clean.length === 0) return;
+      let ok = false;
+      try {
+        const r = await send({ type: "SELLER_VIDEO_KNOWN_ADD", shopId, ids: clean });
+        ok = r?.ok === true;
+      } catch (_) { ok = false; }
+      if (!ok) await localVideoKnown.add(shopId, clean);
+    },
+  };
 
   /** Bước 1: đọc SP đang bán, hỏi app, kiểm video (need_optimized / get_product_info) → kế hoạch chờ Xác nhận. Bản nháp không gắn video. Chưa làm gì trên Shopee. */
   const prepareVideo = async (opts) => {
@@ -1454,6 +1477,26 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     render();
   };
 
+  /** Chỉ đọc lại SPC_CDS và thử lại khi gặp lỗi quyền/cookie (HTTP 403 / SPC_CDS) — không thử lại timeout hay HTTP 429. */
+  const makeFreshCdsRunner = (initialCds) => {
+    let curCds = initialCds ?? null;
+    return async (fn) => {
+      if (!curCds) curCds = await readFreshCds();
+      try {
+        return await fn(curCds);
+      } catch (e) {
+        const isCdsErr = core.isForbiddenRead?.(e) === true || /\bHTTP 403\b|SPC_CDS/i.test(String(e?.message || e));
+        if (!isCdsErr) throw e;
+        const next = await readFreshCds();
+        if (next && next !== curCds) {
+          curCds = next;
+          return await fn(curCds);
+        }
+        throw e;
+      }
+    };
+  };
+
   /** Làm MỘT SP background vừa giao (d = { index, shopId, job }) trên trang sửa đang mở, rồi báo kết quả. Lớp chặn thứ hai: URL trang này phải đúng trang sửa của SP đó. */
   const runVideoJob = async (d) => {
     if (videoWorking) return;           // lời gọi trùng cho việc ĐANG làm (lượt của nó sẽ tự báo kết quả) — báo lỗi ở đây sẽ ghi lỗi nhầm SP đang chạy bình thường
@@ -1472,12 +1515,12 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     let res;
     try {
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
-      const cds = cookies?.cds;
+      const withFreshCds = makeFreshCdsRunner(cookies?.cds);
       res = await core.attachVideoStep({
         ui: core.makeVideoUi({ document: globalThis.document, DataTransfer: globalThis.DataTransfer, File: globalThis.File, Event: globalThis.Event, getComputedStyle: typeof globalThis.getComputedStyle === "function" ? (el) => globalThis.getComputedStyle(el) : undefined }),
         events, bridgePing, getUrl: () => globalThis.location.href, aborted: () => lost,
-        readShop: async () => (await core.readShopInfo(fetchJsonTimed, cds)).shopId,
-        getInfo: (id, isDraft) => core.readProductInfo(fetchJsonTimed, cds, id, isDraft),
+        readShop: async () => (await withFreshCds((c) => core.readShopInfo(fetchJsonTimed, c))).shopId,
+        getInfo: (id, isDraft) => withFreshCds((c) => core.readProductInfo(fetchJsonTimed, c, id, isDraft)),
         fetchVideo: (j) => core.downloadVideoBytes(send, d.index, j.bytes),
         sleep, log: logTo(lines), progress: (t) => render(`Gắn video SP ${d.index + 1} (${d.job.sku}): ${t}`),
         onPhase: (phase) => send({ type: "SELLER_VIDEO_PHASE", index: d.index, phase }),
@@ -1515,9 +1558,9 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     let res;
     try {
       const cookies = await send({ type: "SELLER_SYNC_COOKIES" });
-      const cds = cookies?.cds;
+      const withFreshCds = makeFreshCdsRunner(cookies?.cds);
       // SP đang bán: luôn kiểm theo id của chính SP. Bản nháp: theo product_id trong response lưu (SP mới) nếu có; không có thì thử theo id nháp, không kết luận được → "chưa xác minh" (không phải lỗi).
-      res = await core.verifyAfterSave({ getInfo: (pid, isDraft) => core.readProductInfo(fetchJsonTimed, cds, pid, isDraft), sleep }, d.job, d.savedProductId ?? null);
+      res = await core.verifyAfterSave({ getInfo: (pid, isDraft) => withFreshCds((c) => core.readProductInfo(fetchJsonTimed, c, pid, isDraft)), sleep }, d.job, d.savedProductId ?? null);
     } catch (e) {
       res = { status: "failed", reason: `lỗi: ${e?.message || e}` };
     } finally {

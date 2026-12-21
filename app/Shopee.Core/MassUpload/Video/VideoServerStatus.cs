@@ -58,10 +58,10 @@ public static class VideoServerStarter
     /// <param name="noHubDetail">Câu báo khi chưa cấu hình Hub (chỉ user chỗ cấu hình).</param>
     /// <returns>Máy chủ đang chạy (null khi không mở được) + trạng thái để hiện.</returns>
     public static (VideoServer? Server, VideoServerStatus Status) TryStart(VideoService service, Func<string?> apiToken, int port, string noHubDetail,
-        Action<string>? log = null)
+        Action<string>? log = null, VideoKnownStore? knownStore = null)
     {
         if (string.IsNullOrWhiteSpace(apiToken())) return (null, VideoServerStatus.NoHub(port, noHubDetail));
-        var server = new VideoServer(service, apiToken, port, log);
+        var server = new VideoServer(service, apiToken, port, log, knownStore);
         var status = server.Start();
         if (status.IsRunning) return (server, status);
         server.Dispose();

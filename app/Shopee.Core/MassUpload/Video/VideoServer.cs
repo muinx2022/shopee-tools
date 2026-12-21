@@ -31,6 +31,7 @@ public sealed class VideoServer : IDisposable
     private readonly VideoService _service;
     private readonly Func<string?> _apiToken;
     private readonly Action<string>? _log;
+    private readonly VideoKnownStore _known;
     private readonly CancellationTokenSource _cts = new();
     /// <summary>Mỗi lúc tối đa 8 file video nằm trong bộ nhớ (trần số tiến trình gắn video). Chỉ bao bước đọc + gửi, KHÔNG bao bước kiểm / tải từ Hub.</summary>
     internal const int TranFileDongThoi = 8;
@@ -49,12 +50,13 @@ public sealed class VideoServer : IDisposable
     public bool IsRunning => _listener is { IsListening: true };
 
     /// <param name="apiToken">Token Hub hiện hành (đọc lại mỗi request). null / rỗng → không request nào qua được.</param>
-    public VideoServer(VideoService service, Func<string?> apiToken, int port = DefaultPort, Action<string>? log = null)
+    public VideoServer(VideoService service, Func<string?> apiToken, int port = DefaultPort, Action<string>? log = null, VideoKnownStore? knownStore = null)
     {
         _service = service;
         _apiToken = apiToken;
         Port = port;
         _log = log;
+        _known = knownStore ?? new VideoKnownStore();
     }
 
     /// <summary>Mở cổng. Không ném: cổng bị chiếm / không có quyền → <see cref="VideoServerState.PortBusy"/> / <see cref="VideoServerState.Error"/>.</summary>
@@ -140,6 +142,11 @@ public sealed class VideoServer : IDisposable
                 case "/api/video/file":
                     if (method != "GET") await MethodNotAllowedAsync(ctx, "GET").ConfigureAwait(false);
                     else await HandleFileAsync(ctx).ConfigureAwait(false);
+                    break;
+                case "/api/video/known":
+                    if (method == "GET") await HandleKnownGetAsync(ctx).ConfigureAwait(false);
+                    else if (method == "POST") await HandleKnownPostAsync(ctx).ConfigureAwait(false);
+                    else await MethodNotAllowedAsync(ctx, "GET, POST").ConfigureAwait(false);
                     break;
                 default:
                     await WriteJsonAsync(ctx, 404, new { error = "không có đường dẫn này" }).ConfigureAwait(false);
@@ -294,6 +301,48 @@ public sealed class VideoServer : IDisposable
         {
             _fileGate.Release();
         }
+    }
+
+    // ── GET / POST /api/video/known ──────────────────────────────────────────────────────────────────────────────────
+
+    private async Task HandleKnownGetAsync(HttpListenerContext ctx)
+    {
+        var query = HttpUtility.ParseQueryString(ctx.Request.Url?.Query ?? "");
+        if (!long.TryParse(query["shopId"], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var shopId) || shopId <= 0)
+        {
+            await WriteJsonAsync(ctx, 400, new { error = "thiếu hoặc sai shopId" }).ConfigureAwait(false);
+            return;
+        }
+        await WriteJsonAsync(ctx, 200, new { ids = _known.Get(shopId) }).ConfigureAwait(false);
+    }
+
+    private async Task HandleKnownPostAsync(HttpListenerContext ctx)
+    {
+        var body = await ReadBodyAsync(ctx.Request).ConfigureAwait(false);
+        if (body is null) { await WriteJsonAsync(ctx, 413, new { error = "body quá lớn" }).ConfigureAwait(false); return; }
+
+        JsonObject? root;
+        try { root = JsonNode.Parse(body) as JsonObject; }
+        catch (JsonException) { root = null; }
+        if (root is null) { await WriteJsonAsync(ctx, 400, new { error = "body không phải đối tượng JSON" }).ConfigureAwait(false); return; }
+
+        if (!TryLong(root["shopId"], out var shopId) || shopId <= 0)
+        { await WriteJsonAsync(ctx, 400, new { error = "thiếu hoặc sai shopId" }).ConfigureAwait(false); return; }
+        if (root["ids"] is not JsonArray arr)
+        { await WriteJsonAsync(ctx, 400, new { error = "thiếu ids" }).ConfigureAwait(false); return; }
+        if (arr.Count > VideoKnownStore.MaxIdsPerShop)
+        { await WriteJsonAsync(ctx, 400, new { error = $"tối đa {VideoKnownStore.MaxIdsPerShop} id một lần" }).ConfigureAwait(false); return; }
+
+        var ids = new List<long>(arr.Count);
+        foreach (var node in arr)
+        {
+            if (!TryLong(node, out var id) || id <= 0)
+            { await WriteJsonAsync(ctx, 400, new { error = "ids phải là mảng số nguyên dương" }).ConfigureAwait(false); return; }
+            ids.Add(id);
+        }
+
+        var count = _known.Add(shopId, ids);
+        await WriteJsonAsync(ctx, 200, new { ok = true, count }).ConfigureAwait(false);
     }
 
     // ── tiện ích ─────────────────────────────────────────────────────────────────────────────────────────────────────

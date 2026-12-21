@@ -3,7 +3,7 @@
 // Cookie chỉ đi về content script để gọi CHÍNH Shopee — không bao giờ gửi lên Hub.
 import { pushSnapshot, testHub, getDeletePending, getDeleteCurrent, getDeleteUnconfirmed, reportDeleteResult, claimDeleteRequest, createResultQueue, PENDING_RESULTS_KEY } from "./hub-client.js";
 import { createLockManager, memoryStore, HEARTBEAT_MS } from "./lock.js";
-import { postVideoPlan, fetchVideoFile, APP_SETTINGS_KEY } from "./video-client.js";
+import { postVideoPlan, fetchVideoFile, getVideoKnown, postVideoKnown, APP_SETTINGS_KEY } from "./video-client.js";
 import { createVideoRunner, ALARM_NAME as VIDEO_ALARM } from "./video-run.js";
 import { createAppConfig, APP_CONFIG_FILE, appConfigPermissionPattern, missingHostPermissionReason } from "./app-config.js";
 
@@ -28,15 +28,44 @@ const sessionKv = chrome.storage?.session
   }
   : (() => { const m = new Map(); return { get: async (k) => m.get(k) ?? null, set: async (k, v) => { if (v === null) m.delete(k); else m.set(k, v); } }; })();
 const appSettings = async () => (await chrome.storage.local.get(APP_SETTINGS_KEY))[APP_SETTINGS_KEY] || {};
+// Kho nhớ id SP đã có video theo shop: gộp chrome.storage.local + kho bền cục bộ của app (GET/POST /api/video/known) để sống sót khi đổi profile / thư mục extension.
+const localKnown = globalThis.__shopeeSellerSyncCore.makeVideoKnown({
+  get: async (k) => (await chrome.storage.local.get(k))[k],
+  set: async (k, v) => chrome.storage.local.set({ [k]: v }),
+});
+let knownChain = Promise.resolve();
+const serialKnown = (fn) => {
+  const p = knownChain.then(fn, fn);
+  knownChain = p.catch(() => {});
+  return p;
+};
+const sharedKnown = {
+  get: (shopId) => serialKnown(async () => {
+    const loc = await localKnown.get(shopId);
+    if (!Number.isSafeInteger(shopId) || shopId <= 0) return loc;
+    try {
+      const rem = await getVideoKnown(await hubSettings(), await appSettings(), shopId);
+      if (rem.ok && rem.ids.length > 0) {
+        await localKnown.add(shopId, rem.ids);
+        for (const id of rem.ids) loc.add(id);
+      }
+    } catch (_) { /* app cũ / mất kết nối: vẫn dùng bộ nhớ cục bộ */ }
+    return loc;
+  }),
+  add: (shopId, ids) => serialKnown(async () => {
+    if (!Number.isSafeInteger(shopId) || shopId <= 0) return;
+    const clean = ids ? [...ids].filter((x) => Number.isSafeInteger(x) && x > 0) : [];
+    if (clean.length === 0) return;
+    await localKnown.add(shopId, clean);
+    try { await postVideoKnown(await hubSettings(), await appSettings(), shopId, clean); } catch (_) { /* bỏ qua */ }
+  }),
+};
 const videoRunner = createVideoRunner({
   store: sessionKv, lock,
   app: { file: async (shopId, itemId, productId) => fetchVideoFile(await hubSettings(), await appSettings(), shopId, itemId, { productId }) },
   navigate: (tabId, url) => chrome.tabs.update(tabId, { url }),
-  // SP gắn video xong → nhớ id theo shop ở chrome.storage.local (cùng khoá videoKnown:<shopId> mà content.js đọc khi lập kế hoạch).
-  known: globalThis.__shopeeSellerSyncCore.makeVideoKnown({
-    get: async (k) => (await chrome.storage.local.get(k))[k],
-    set: async (k, v) => chrome.storage.local.set({ [k]: v }),
-  }),
+  // SP gắn video xong → nhớ id theo shop cả cục bộ lẫn kho bền của app (cùng khoá videoKnown:<shopId>).
+  known: sharedKnown,
   // Báo thức đánh thức service worker khi nghỉ 10–20 giây giữa hai SP (timer mất nếu service worker bị tắt giữa chừng) — xem ALARM_NAME ở video-run.js.
   alarms: chrome.alarms ? { set: (name, when) => chrome.alarms.create(name, { when }), clear: (name) => chrome.alarms.clear(name) } : null,
   log: (line) => console.log("[seller-sync]", line),
@@ -202,6 +231,13 @@ const handle = async (msg, sender) => {
     case "SELLER_VIDEO_LABELS":
       if (!fromSeller(sender)) return { ok: false, lines: [] };
       return videoRunner.labels({ which: msg.which === "errors" || msg.which === "unverified" ? msg.which : "skipped" });
+    case "SELLER_VIDEO_KNOWN_GET":
+      if (!fromSeller(sender) || !Number.isSafeInteger(msg.shopId) || msg.shopId <= 0) return { ok: false, ids: [] };
+      return { ok: true, ids: [...(await sharedKnown.get(msg.shopId))] };
+    case "SELLER_VIDEO_KNOWN_ADD":
+      if (!fromSeller(sender) || !Number.isSafeInteger(msg.shopId) || msg.shopId <= 0 || !Array.isArray(msg.ids)) return { ok: false };
+      await sharedKnown.add(msg.shopId, msg.ids);
+      return { ok: true };
     // Chế độ im lặng do app check đơn bật (app-config.json): content script không đọc được file trong gói extension nên hỏi ở đây. Chỉ đọc file cục bộ — không gọi mạng.
     case "SELLER_APP_MODE":
       {

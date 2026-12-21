@@ -34,9 +34,9 @@ public sealed class VideoServerTests(Xunit.Abstractions.ITestOutputHelper output
         return port;
     }
 
-    private VideoServer StartServer(Func<string?>? token = null)
+    private VideoServer StartServer(Func<string?>? token = null, VideoKnownStore? knownStore = null)
     {
-        var s = new VideoServer(_w.Service, token ?? (() => _token), FreePort(), _w.Logs.Add);
+        var s = new VideoServer(_w.Service, token ?? (() => _token), FreePort(), _w.Logs.Add, knownStore);
         _servers.Add(s);
         var status = s.Start();
         Assert.True(status.IsRunning, status.Text);
@@ -453,5 +453,42 @@ public sealed class VideoServerTests(Xunit.Abstractions.ITestOutputHelper output
             Assert.Equal(17890, port);
             Assert.NotNull(warning);
         }
+    }
+
+    // ── GET / POST /api/video/known ──────────────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Known_ThieuSaiToken401_SaiMethod405_ThamSoBodySai400_PostGetKhopDuLieu()
+    {
+        var path = Path.Combine(_w.Dir, "video-known.json");
+        var store = new VideoKnownStore(path);
+        var s = StartServer(knownStore: store);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(Req(s, HttpMethod.Get, "/api/video/known?shopId=7", token: null))).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(Req(s, HttpMethod.Post, "/api/video/known", token: "sai", body: "{\"shopId\":7,\"ids\":[1]}"))).Status);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await Send(Req(s, HttpMethod.Delete, "/api/video/known?shopId=7"))).Status);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Get, "/api/video/known"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Get, "/api/video/known?shopId=0"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Get, "/api/video/known?shopId=abc"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "not-json"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "{\"shopId\":0,\"ids\":[1]}"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "{\"shopId\":7}"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "{\"shopId\":7,\"ids\":[0]}"))).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "{\"shopId\":7,\"ids\":[\"abc\"]}"))).Status);
+
+        var (stPost, bodyPost) = await Send(Req(s, HttpMethod.Post, "/api/video/known", body: "{\"shopId\":1443095740,\"ids\":[51473269500,\"51473269501\"]}"));
+        Assert.Equal(HttpStatusCode.OK, stPost);
+        Assert.Equal(true, (bool?)JsonNode.Parse(bodyPost)?["ok"]);
+        Assert.Equal(2, (int?)JsonNode.Parse(bodyPost)?["count"]);
+
+        var (stGet, bodyGet) = await Send(Req(s, HttpMethod.Get, "/api/video/known?shopId=1443095740"));
+        Assert.Equal(HttpStatusCode.OK, stGet);
+        var ids = JsonNode.Parse(bodyGet)!["ids"]!.AsArray().Select(n => (long)n!).ToArray();
+        Assert.Equal([51473269500L, 51473269501L], ids);
+
+        // Bền trên đĩa sau khi nạp lại VideoKnownStore
+        var reloaded = new VideoKnownStore(path);
+        Assert.Equal([51473269500L, 51473269501L], reloaded.Get(1443095740));
     }
 }
