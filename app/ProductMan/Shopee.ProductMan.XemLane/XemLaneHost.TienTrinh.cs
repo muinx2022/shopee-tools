@@ -296,6 +296,17 @@ public sealed partial class XemLaneHost
                 return cauCuoi;
             }
 
+            if (viec == ViecQuanLySp.Video)
+            {
+                var (proxyOk, proxyLoi) = await BatDauPhienProxyGanVideoAsync(email, n, cts.Token);
+                if (!proxyOk)
+                {
+                    cauCuoi = proxyLoi ?? "Không khởi tạo được proxy cho lượt Gắn video.";
+                    Log(email, "[Tự động Product Man] " + cauCuoi);
+                    return cauCuoi;
+                }
+            }
+
             ChuanBiTienTrinhKetQua chuanBi;
             if (ThanChuanBiTienTrinh is { } gia)
             {
@@ -622,6 +633,7 @@ public sealed partial class XemLaneHost
             {
                 DongMoiWorkerTienTrinh();
                 try { DongCuaSoHoSoXem(); } catch { /* đóng cửa sổ đếm / tiến trình 1 là best-effort */ }
+                if (viec == ViecQuanLySp.Video) KetThucPhienProxyGanVideo();
             }
             DonPipelineUploadLuot();
             _dangNhieuTienTrinh = false;
@@ -763,6 +775,14 @@ public sealed partial class XemLaneHost
                 if (i > 0) await NghiGiuaShopVideoAsync(cts.Token);
 
                 var slotDemBanDau = !SlotTamNgatChoTest(1) ? 1 : (TimSlotKhoeDeDem(n) ?? 1);
+                var (chonProxyOk, loiChonProxy) = await ChonProxyChoShopGanVideoAsync(slotDemBanDau, shop, email, cts.Token, soRelayCungShop: Math.Max(1, n));
+                if (!chonProxyOk)
+                {
+                    dungCa = true;
+                    lyDoDung = loiChonProxy ?? $"Không có proxy hoạt động cho shop {shop.ShopName}.";
+                    DatDungTienTrinh("other", lyDoDung);
+                    break;
+                }
                 Log(email, $"[Tự động Product Man] Đếm shop {iDem}/{shops.Count}: {shop.ShopName}");
                 BaoDangDemMotShop(iDem, shops.Count, shop, null, slotDemBanDau);
                 _boDemGanVideoHienTai = null;
@@ -2205,7 +2225,8 @@ public sealed partial class XemLaneHost
             m => Log(email, $"[Worker {slot}] " + m),
             _svc.InvoiceDir, acc?.PickupAddress,
             layCauHinhHub: () => _svc.LayCauHinhHub(),
-            lan: LanCauNoi.XemWorker(slot));
+            lan: LanCauNoi.XemWorker(slot),
+            layProxyServer: () => LayProxyUrlChoWorker(slot));
         Interlocked.Increment(ref _soLanTaoPhienWorker);
         lock (_khoaWorker)
         {
@@ -3221,6 +3242,7 @@ public sealed partial class XemLaneHost
             catch { /* bỏ qua */ }
         }
         if (coDong) BaoCoDoiCuaSo();
+        KetThucPhienProxyGanVideoNeuKhongConCuaSo();
     }
 
     private void KhoiTaoTienDoLuot(bool chiaShop, int tongSp, IReadOnlyList<ShopListItem> shops, IReadOnlyList<SpCanGan> dsSp)

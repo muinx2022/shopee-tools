@@ -18,10 +18,11 @@ public sealed record ZoomOption(double Value)
 /// </summary>
 public sealed partial class UnifiedSettingsViewModel : ObservableObject
 {
-    public UnifiedSettingsViewModel(SettingsViewModel suite, OrdersSettingsViewModel? orders)
+    public UnifiedSettingsViewModel(SettingsViewModel suite, OrdersSettingsViewModel? orders, ProxySettingsViewModel? proxy = null)
     {
         Suite = suite;
         Orders = orders;
+        Proxy = proxy ?? new ProxySettingsViewModel();
 
         Zooms = Array.ConvertAll(UiZoomStore.Steps, v => new ZoomOption(v));
         _selectedZoom = NearestZoom(UiZoom.Current);
@@ -32,6 +33,9 @@ public sealed partial class UnifiedSettingsViewModel : ObservableObject
 
     /// <summary>Cài đặt Shopee Suite (đồng bộ Hub · phiên bản/cập nhật).</summary>
     public SettingsViewModel Suite { get; }
+
+    /// <summary>Cài đặt kho Proxy dùng chung (Gắn video + Scrape Data).</summary>
+    public ProxySettingsViewModel Proxy { get; }
 
     /// <summary>Cài đặt module Đơn hàng (trình duyệt · thư mục phiếu · chu kỳ · GSheet). null nếu module không chạy.</summary>
     public OrdersSettingsViewModel? Orders { get; }

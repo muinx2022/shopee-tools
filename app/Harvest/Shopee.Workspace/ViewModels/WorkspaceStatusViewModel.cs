@@ -20,7 +20,7 @@ public sealed partial class WorkspaceStatusViewModel : ObservableObject
     {
         Refresh();
         AccountStore.Shared.Changed += () => UiThread.Post(Refresh);
-        KiotProxyPoolStore.Shared.Changed += () => UiThread.Post(Refresh);
+        SharedProxyConfigStore.Shared.Changed += () => UiThread.Post(Refresh);
     }
 
     /// <summary>Đọc lại số liệu từ các kho dùng chung. Best-effort.</summary>
@@ -34,7 +34,7 @@ public sealed partial class WorkspaceStatusViewModel : ObservableObject
             ShopeeAccountText = failed > 0
                 ? $"{active}/{all.Count} acc Shopee ({failed} failed)"
                 : $"{all.Count} acc Shopee";
-            ProxyText = $"{KiotProxyPoolStore.Shared.Count} proxy";
+            ProxyText = $"{SharedProxyConfigStore.Shared.Count} proxy";
             OnPropertyChanged(nameof(MachineText));
         }
         catch { }

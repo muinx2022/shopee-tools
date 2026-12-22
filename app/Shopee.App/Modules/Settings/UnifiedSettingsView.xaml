@@ -5,7 +5,7 @@
              xmlns:b="clr-namespace:Shopee.Suite.Behaviors">
 
     <!-- Màn "Cài đặt" DUY NHẤT của app: MỘT tiêu đề, MỘT hệ style (Theme của suite), MỖI PHẦN MỘT TAB.
-         4 tab THEO THỨ TỰ: Giao diện · Đơn hàng · Đồng bộ Hub · Phiên bản & cập nhật.
+         5 tab THEO THỨ TỰ: Giao diện · Proxy · Đơn hàng · Đồng bộ Hub · Phiên bản & cập nhật.
          Dải tab dùng bộ tab con DÙNG CHUNG của theme (`subtabs` — segmented control: viên trắng nổi trong khay xám),
          KHÔNG phải TabItem gạch-chân mặc định.
          DataContext = UnifiedSettingsViewModel ⇒ MỌI binding phải prefix `Suite.` (VM cài đặt suite) hoặc
@@ -34,7 +34,7 @@
             <StackPanel Grid.Column="0" Margin="0,0,16,0">
                 <TextBlock Text="Cài đặt" Style="{StaticResource h1}" />
                 <TextBlock Style="{StaticResource caption}" Margin="0,3,0,0"
-                           Text="Giao diện · Đơn hàng · đồng bộ Hub · cập nhật. Cấu hình AI và prompt đặt trên Hub." />
+                           Text="Giao diện · Proxy · Đơn hàng · đồng bộ Hub · cập nhật. Cấu hình AI và prompt đặt trên Hub." />
             </StackPanel>
             <!-- Chip trạng thái của các thao tác cài đặt suite (tên máy / kết nối Hub).
                  Mẫu này là NGUỒN của style dùng chung `headerStatusChip` (Themes/Theme.xaml) — 4 màn kia đã
@@ -72,7 +72,109 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- ══════════ TAB 2: ĐƠN HÀNG (ẩn khi module không chạy — Orders có thể NULL) ══════════ -->
+            <!-- ══════════ TAB 2: PROXY (dùng chung Gắn video & Scrape Data) ══════════ -->
+            <TabItem Header="Proxy"
+                     IsSelected="{Binding Proxy.ChonTabProxy, Mode=TwoWay}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel MaxWidth="920" HorizontalAlignment="Left" Margin="0,12,0,0">
+                        <Border Style="{StaticResource card}" Padding="18">
+                            <StackPanel>
+                                <TextBlock Text="Kho Proxy dùng chung" Style="{StaticResource h2}" />
+                                <TextBlock Style="{StaticResource caption}" Margin="0,4,0,12" TextWrapping="Wrap"
+                                           Text="Áp dụng cho Gắn video (Product Man) và Scrape Data (Harvest). Để trống = Gắn video chạy trực tiếp qua IP máy. Khi có nhiều proxy, các shop lần lượt xoay vòng theo danh sách; KiotProxy được tự động gia hạn trước khi hết 30 phút." />
+
+                                <TextBlock Text="Danh sách proxy (mỗi dòng 1 KiotProxy key hoặc proxy tĩnh)" Style="{StaticResource caption}" />
+                                <TextBox Margin="0,4,0,6" Height="160" AcceptsReturn="True" TextWrapping="NoWrap"
+                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                         FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                         Text="{Binding Proxy.ProxyText, UpdateSourceTrigger=PropertyChanged}"
+                                         b:WatermarkAssist.Watermark="key-kiot-1&#x0a;1.2.3.4:8080 (hoặc http://host:port)&#x0a;1.2.3.4:8080:user:pass (Gắn video hỗ trợ; Harvest bỏ qua auth)&#x0a;socks5://user:pass@1.2.3.5:1080 (Gắn video hỗ trợ; Harvest bỏ qua auth)" />
+
+                                <TextBlock Text="{Binding Proxy.SummaryText}" Style="{StaticResource caption}" Margin="0,2,0,0" TextWrapping="Wrap" />
+
+                                <Border Margin="0,8,0,0" Padding="10,8" CornerRadius="6"
+                                        Background="{StaticResource DangerBgBrush}"
+                                        Visibility="{Binding Proxy.ValidationError, Converter={StaticResource StringToVis}}">
+                                    <TextBlock Text="{Binding Proxy.ValidationError}"
+                                               Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" />
+                                </Border>
+
+                                <Border Margin="0,8,0,0" Padding="10,8" CornerRadius="6"
+                                        Background="{StaticResource WarningBgBrush}"
+                                        Visibility="{Binding Proxy.WarningText, Converter={StaticResource StringToVis}}">
+                                    <TextBlock Text="{Binding Proxy.WarningText}"
+                                               Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap" />
+                                </Border>
+
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Vùng KiotProxy" Style="{StaticResource caption}" />
+                                        <ComboBox MinWidth="150" Margin="0,4,0,0"
+                                                  ItemsSource="{Binding Proxy.RegionOptions}"
+                                                  SelectedItem="{Binding Proxy.SelectedRegion, Mode=TwoWay}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Loại mặc định (khi không ghi http:// / socks5://)" Style="{StaticResource caption}" />
+                                        <ComboBox MinWidth="150" Margin="0,4,0,0"
+                                                  ItemsSource="{Binding Proxy.ProxyTypeOptions}"
+                                                  SelectedItem="{Binding Proxy.SelectedProxyType, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                    <Button Style="{StaticResource primary}" MinWidth="110" Command="{Binding Proxy.SaveCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <c:PathIcon Data="{StaticResource IconSave}" />
+                                            <TextBlock Text="Lưu" Style="{StaticResource btnLabel}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Margin="10,0,0,0" Content="Kiểm tra proxy" Command="{Binding Proxy.TestProxiesCommand}"
+                                            ToolTip="Kiểm tra KiotProxy key (gọi /current, chưa có thì /new) và thử kết nối TCP tới proxy tĩnh." />
+                                    <Button Margin="10,0,0,0" Command="{Binding Proxy.ReloadCommand}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <c:PathIcon Data="{StaticResource IconSync}" />
+                                            <TextBlock Text="Nạp lại" Style="{StaticResource btnLabel}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+
+                                <TextBlock Text="{Binding Proxy.SavedMessage}" Margin="0,10,0,0" TextWrapping="Wrap"
+                                           Visibility="{Binding Proxy.SavedMessage, Converter={StaticResource StringToVis}}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource SuccessBrush}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Proxy.IsSavedError}" Value="True">
+                                                    <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <Border Margin="0,10,0,0" Padding="10,8" CornerRadius="6"
+                                        Background="{StaticResource SubtleBrush}"
+                                        Visibility="{Binding Proxy.TestResultText, Converter={StaticResource StringToVis}}">
+                                    <TextBlock Text="{Binding Proxy.TestResultText}"
+                                               FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                               TextWrapping="Wrap" />
+                                </Border>
+
+                                <TextBlock Margin="0,12,0,0" Style="{StaticResource caption}" TextWrapping="Wrap"
+                                           Text="{Binding Proxy.ConfigPath, StringFormat=File lưu cấu hình dùng chung: {0}}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- ══════════ TAB 3: ĐƠN HÀNG (ẩn khi module không chạy — Orders có thể NULL) ══════════ -->
             <!-- Binding CLASSIC + gate Visibility theo HasOrders (Orders có thể null khi module không chạy).
                  Đường bind giữ nguyên prefix `Orders.` như bản Avalonia; đã ĐO thực tế: Orders=null KHÔNG
                  đổ dòng "System.Windows.Data Error" nào (WPF coi mắt xích null trong PropertyPath là giá

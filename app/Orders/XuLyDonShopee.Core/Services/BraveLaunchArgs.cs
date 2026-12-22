@@ -112,8 +112,10 @@ public static class BraveLaunchArgs
     /// <param name="userDataDir">Thư mục hồ sơ persistent riêng cho tài khoản.</param>
     /// <param name="remoteDebuggingPort">Cổng CDP; truyền <c>0</c> để Chromium tự chọn cổng trống
     /// (đọc lại cổng thật từ file <c>DevToolsActivePort</c>).</param>
+    private const string ProxyBypassList = "--proxy-bypass-list=localhost;127.0.0.1;[::1];<local>";
+
     public static IReadOnlyList<string> BuildBraveArgs(
-        string userDataDir, int remoteDebuggingPort, string? extensionPath = null)
+        string userDataDir, int remoteDebuggingPort, string? extensionPath = null, string? proxyServer = null)
     {
         // Có extension → thêm DisableLoadExtensionCommandLineSwitch để Chrome/Brave 137+ CHO PHÉP --load-extension
         // (khớp cách module Search làm). Không có ext → giữ danh sách cũ.
@@ -139,6 +141,11 @@ public static class BraveLaunchArgs
             // tab phiếu không mở ra (không bắt được để tải/in). Cho phép popup để tab phiếu luôn mở.
             .Add("--disable-popup-blocking");
 
+        if (!string.IsNullOrWhiteSpace(proxyServer))
+        {
+            b.ProxyServer(proxyServer.Trim()).Add(ProxyBypassList);
+        }
+
         // Nạp extension (POC né anti-bot: thao tác Seller Centre bằng extension thay Playwright). Đường dẫn
         // do tầng gọi phân giải (thư mục extension đã giải nén). Không có → không nạp (giữ hành vi cũ).
         if (coExtension)
@@ -150,12 +157,13 @@ public static class BraveLaunchArgs
     }
 
     /// <summary>
-    /// Dựng args cho đường POC "mở sạch": KHÔNG --remote-debugging-port (không mở endpoint CDP), KHÔNG proxy,
+    /// Dựng args cho đường POC "mở sạch": KHÔNG --remote-debugging-port (không mở endpoint CDP), proxy tùy chọn (mặc định không),
     /// CÓ --load-extension + start URL ở cuối. Mục tiêu: trình duyệt giống hệt bản mở tay (không có kênh CDP để
     /// anti-bot soi / để Playwright attach), extension tự điều hướng + tự bắn trusted click qua chrome.debugger.
     /// </summary>
-    public static IReadOnlyList<string> BuildCleanPocArgs(string userDataDir, string extensionPath, string startUrl)
-        => BuildCleanPocArgs(userDataDir, new[] { extensionPath }, startUrl);
+    public static IReadOnlyList<string> BuildCleanPocArgs(
+        string userDataDir, string extensionPath, string startUrl, string? proxyServer = null)
+        => BuildCleanPocArgs(userDataDir, new[] { extensionPath }, startUrl, proxyServer);
 
     /// <summary>
     /// Như bản một extension nhưng nạp NHIỀU extension: <c>--load-extension=a,b</c> (Chromium nhận danh sách ngăn
@@ -163,7 +171,7 @@ public static class BraveLaunchArgs
     /// Đường dẫn chứa dấu phẩy sẽ bị Chromium tách đôi; thư mục bản chép luôn dưới <c>%TEMP%</c> do app đặt tên.
     /// </summary>
     public static IReadOnlyList<string> BuildCleanPocArgs(
-        string userDataDir, IReadOnlyList<string> extensionPaths, string startUrl)
+        string userDataDir, IReadOnlyList<string> extensionPaths, string startUrl, string? proxyServer = null)
     {
         if (extensionPaths is null || extensionPaths.Count == 0)
         {
@@ -171,8 +179,8 @@ public static class BraveLaunchArgs
         }
 
         // POC LUÔN nạp extension → luôn kèm DisableLoadExtensionCommandLineSwitch. KHÁC BuildBraveArgs: bỏ hẳn
-        // --remote-debugging-port (không mở endpoint CDP) và bỏ nhánh proxy; thêm startUrl positional ở cuối.
-        return BraveArgs.WindowRaw(userDataDir)
+        // --remote-debugging-port (không mở endpoint CDP); chỉ gắn proxy khi caller truyền vào; thêm startUrl positional ở cuối.
+        var b = BraveArgs.WindowRaw(userDataDir)
             .AddRange(KhongBopTaiNguyenNen)
             .DisableFeatures(DisableFeaturesCoBan, ChoPhepLoadExtension)
             // Hồ sơ POC cũng bền → chặn component updater (đường cài model AI 4 GB), xem BuildBraveArgs.
@@ -180,7 +188,14 @@ public static class BraveLaunchArgs
             .Add(KhongGietTrinhDuyetKhiGpuChet)
             .Add("--lang=vi-VN")
             .Add("--disable-popup-blocking")
-            .LoadExtension(string.Join(",", extensionPaths))
+            .LoadExtension(string.Join(",", extensionPaths));
+
+        if (!string.IsNullOrWhiteSpace(proxyServer))
+        {
+            b.ProxyServer(proxyServer.Trim()).Add(ProxyBypassList);
+        }
+
+        return b
             // startUrl positional cuối cùng — mở URL kiểu người dùng (KHÔNG phải CDP navigation).
             .StartUrl(startUrl)
             .BuildList();

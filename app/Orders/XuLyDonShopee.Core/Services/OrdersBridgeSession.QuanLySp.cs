@@ -361,6 +361,15 @@ public sealed partial class OrdersBridgeSession
         {
             ct.ThrowIfCancellationRequested();
             var shop = shops[i];
+            if (TruocMoiShopQuanLySpAsync is { } truocShop)
+            {
+                var loiTruocShop = await truocShop(shop, ct).ConfigureAwait(false);
+                if (loiTruocShop is not null)
+                {
+                    ShopGayDungLuotNay = KhoaShop(shop);
+                    return (loiTruocShop, KhoaShop(shop));
+                }
+            }
             var kc = await ChayMotShopQuanLySpAsync(shops, i, laThuLai: false, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
             ThemKetQua(kc.Mot);
             var viTriKq = ketQua.Count - 1;
@@ -459,6 +468,15 @@ public sealed partial class OrdersBridgeSession
                 }
                 if (daThuMot) { await NghiGiuaShopQuanLySpAsync(viec, ct, text => BaoTienDo(viTriShop, shop.ShopName, text)).ConfigureAwait(false); }
                 daThuMot = true;
+                if (TruocMoiShopQuanLySpAsync is { } truocShopLai)
+                {
+                    var loiTruocShopLai = await truocShopLai(shop, ct).ConfigureAwait(false);
+                    if (loiTruocShopLai is not null)
+                    {
+                        ShopGayDungLuotNay = KhoaShop(shop);
+                        return (loiTruocShopLai, KhoaShop(shop));
+                    }
+                }
                 var kc = await ChayMotShopQuanLySpAsync(shops, viTriShop, laThuLai: true, viec, khoa, nhan, tienDo, khiXacMinhShop, mucTieuXoaLive, fileUploadTheoShop, uploadPipeline, ct, khiDaGuiLenhGanVideo).ConfigureAwait(false);
                 ThayKetQua(viTriKq, kc.Mot);
 

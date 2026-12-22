@@ -279,7 +279,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         }
 
         // Cửa sổ xem của CHÍNH tài khoản này còn sống ⇒ KHÔNG phóng lại (phóng lại = giết nó): người dùng hay dùng cửa sổ này cho việc thủ công dài.
-        if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId && !_xemChoXoaNhap)
+        // Cửa sổ mang quyền xoá hoặc đang gắn proxy Gắn video thì không được dùng lại cho "Mở list shop" (phải đi IP máy).
+        if (dungLaiCuaSoCungTaiKhoan && CuaSoHoSoXemDangMo && _xemTaiKhoan == accountId && !_xemChoXoaNhap && !_xemMoVoiProxy)
         {
             DuaCuaSoXemLenTruoc(_xemCuaSo);
             const string nhat = "Cửa sổ xem của tài khoản này đang mở — đưa lên trước, KHÔNG mở lại (muốn mở mới thì bấm 'Đóng list shop' trước).";
@@ -382,6 +383,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
                 _xemCuaSo = null;
                 _xemTaiKhoan = null;
                 _xemChoXoaNhap = false;
+                _xemMoVoiProxy = false;
+                KetThucPhienProxyGanVideoNeuKhongConCuaSo();
                 DonTamLanXemNenSau();
             }
             BaoCoDoiCuaSo();
@@ -415,6 +418,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         try { _xemCts?.Cancel(); } catch { /* bỏ qua */ }
         DongMoiWorkerTienTrinh();
         DongCuaSoHoSoXemCu();
+        KetThucPhienProxyGanVideoNeuKhongConCuaSo();
         DonTamLanXemNenSau();
     }
 
@@ -455,7 +459,9 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
         _xemCuaSo = null;
         _xemTaiKhoan = null;
         _xemChoXoaNhap = false;   // cửa sổ mang quyền xoá đã đóng / quên chủ: lượt kế phải mở bản mới (không cờ)
+        _xemMoVoiProxy = false;
         _duongHoSoXem = null;
+        KetThucPhienProxyGanVideoNeuKhongConCuaSo();
         BaoCoDoiCuaSo();
     }
 
@@ -487,7 +493,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
             {
                 if (!ReferenceEquals(_xemCuaSo, p)) { return; }
                 _xemCuaSo = null;
-                if (!_xemDangMo) { _xemTaiKhoan = null; _xemChoXoaNhap = false; }
+                if (!_xemDangMo) { _xemTaiKhoan = null; _xemChoXoaNhap = false; _xemMoVoiProxy = false; }
+                KetThucPhienProxyGanVideoNeuKhongConCuaSo();
                 BaoCoDoiCuaSo();
                 DonTamLanXemNenSau();
             });
@@ -519,7 +526,8 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
             layCauHinhHub: () => _svc.LayCauHinhHub(),
             onProductCountRead: (shopLogin, tongSp, gioiHanSp) =>
                 _svc.OnProductCount(accountId, shopLogin, tongSp, gioiHanSp, m => Log(email, m)),
-            lan: LanCauNoi.Xem);
+            lan: LanCauNoi.Xem,
+            layProxyServer: LayProxyUrlChoPhienXem);
         Interlocked.Increment(ref _soLanTaoPhienXem);
         PhienCauNoiDuocDungChoTest?.Invoke(phien);
         return phien;
@@ -555,6 +563,7 @@ public sealed partial class XemLaneHost : IMoShopXuLy, ICuaSoXemGuard, IDisposab
             HuyQuanLySp();
             DongMoiWorkerTienTrinh();
             if (NganXemDangDung) { DongCuaSoHoSoXem(); }
+            KetThucPhienProxyGanVideo();
         }
         catch { /* bỏ qua khi thoát */ }
     }

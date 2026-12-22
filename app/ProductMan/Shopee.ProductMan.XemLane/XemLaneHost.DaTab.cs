@@ -233,6 +233,14 @@ public sealed partial class XemLaneHost
                 return cauCuoi;
             }
 
+            var (proxyOk, proxyLoi) = await BatDauPhienProxyGanVideoAsync(email, m, cts.Token);
+            if (!proxyOk)
+            {
+                cauCuoi = proxyLoi ?? "Không khởi tạo được proxy cho lượt Gắn video.";
+                Log(email, "[Tự động Product Man] " + cauCuoi);
+                return cauCuoi;
+            }
+
             ChuanBiTienTrinhKetQua chuanBi;
             if (m == 1)
             {
@@ -450,6 +458,17 @@ public sealed partial class XemLaneHost
                         _khoaShopDangGan = khoaShop;
                         _spShopDangGan = 0;
                     }
+                }
+
+                var (chonProxyOk, loiChonProxy) = await ChonProxyChoShopGanVideoAsync(profileSlot, shop, email, ct);
+                if (!chonProxyOk)
+                {
+                    var lyProxy = loiChonProxy ?? $"Không có proxy hoạt động cho shop {shop.ShopName}.";
+                    DatDungTienTrinh("other", lyProxy);
+                    var motProxyLoi = new KetQuaQuanLySpMotShop(khoaShop, shop.ShopName ?? "", false, lyProxy, "other");
+                    lock (ketShop) ketShop[khoaShop] = motProxyLoi;
+                    GhiKetQuaTienDo(motProxyLoi);
+                    return new KetQuaLamViec(KetCucViecTienTrinh.DungCaLuot, lyProxy, "other");
                 }
 
                 BoDemGanVideoShop? boDemShop = null;
@@ -1327,6 +1346,7 @@ public sealed partial class XemLaneHost
             {
                 DongMoiWorkerTienTrinh();
                 try { DongCuaSoHoSoXem(); } catch { /* best-effort */ }
+                KetThucPhienProxyGanVideo();
             }
             _dangNhieuTienTrinh = false;
             if (!_giuCuaSoCaptcha)
@@ -1555,6 +1575,13 @@ public sealed partial class XemLaneHost
                 await _khoaKhoiDongWorker.WaitAsync(ct);
                 try
                 {
+                    var (proxyProfileOk, loiProxyProfile) = await ChuanBiProxyChoProfileGanVideoAsync(profileSlot, ct);
+                    if (!proxyProfileOk)
+                    {
+                        var lyProxyProfile = loiProxyProfile ?? $"Không có proxy khả dụng cho profile {profileSlot}.";
+                        DatDungTienTrinh("other", lyProxyProfile);
+                        return (false, null, null, new KetQuaLamViec(KetCucViecTienTrinh.DungCaLuot, lyProxyProfile, "other"));
+                    }
                     for (var t = 1; t <= kTab; t++)
                         CapNhatSlotDaTab(m, kTab, profileSlot, t, "Đang vào picker", shop.ShopName, "Khởi động cửa sổ trình duyệt…", phat: t == kTab);
                     var (_, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, false, ct);

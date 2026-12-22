@@ -681,7 +681,8 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Action<string?>? luuShopDaCheckCuoi = null,
         Func<HubExtensionConfig?>? layCauHinhHub = null,
         Action<string, int?, int?>? onProductCountRead = null,
-        LanCauNoi? lan = null)
+        LanCauNoi? lan = null,
+        Func<string?>? layProxyServer = null)
     {
         _userDataDir = userDataDir;
         _lan = lan ?? LanCauNoi.Chinh;
@@ -694,6 +695,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
         _layShopDaCheckCuoi = layShopDaCheckCuoi;
         _luuShopDaCheckCuoi = luuShopDaCheckCuoi;
         _layCauHinhHub = layCauHinhHub;
+        LayProxyServer = layProxyServer;
 
         _taoFlow = kenh => new ShopFlowRunner(kenh, log, invoiceDir, _province, syncCallback, finalDoneSns,
             onOrderPrepared, returnCountLast, saveReturnCount, saveReturnCodes, layDonThieuPhieu,
@@ -745,6 +747,22 @@ public sealed partial class OrdersBridgeSession : IDisposable
         _flow.PickupFailedShop = null;
     }
 
+    /// <summary>Hàm cung cấp địa chỉ proxy cục bộ (vd <c>http://127.0.0.1:port</c>) khi phóng trình duyệt. Null = đi trực tiếp IP máy.</summary>
+    internal Func<string?>? LayProxyServer { get; set; }
+
+    /// <summary>Hook chạy trước khi mở từng shop trong <see cref="ChayQuanLySpMoiShopAsync"/> (vd xoay vòng proxy Gắn video). Trả chuỗi lỗi để dừng cả lượt.</summary>
+    public Func<ShopListItem, CancellationToken, Task<string?>>? TruocMoiShopQuanLySpAsync { get; set; }
+
+    /// <summary>Ghi lại <c>proxyServer</c> ở từng lần phóng trong <see cref="StartBridgeAndLaunch"/> (cho unit test).</summary>
+    internal List<string?> LanPhongProxyServer { get; } = new();
+
+    private string? LayProxyServerAnToan()
+    {
+        if (LayProxyServer is null) return null;
+        var raw = LayProxyServer.Invoke();
+        return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+    }
+
     // ── Khởi động cầu + mở trình duyệt sạch tại startUrl (kèm hash cổng WS) ─────────────────────────────
     private void StartBridgeAndLaunch(string baseUrl)
     {
@@ -769,9 +787,11 @@ public sealed partial class OrdersBridgeSession : IDisposable
         LanPhongXoaNhap.Add(choXoaNhap);
         var choXoaLive = nap && khoaDieuKhien is not null && _choPhepXoaLive;
         LanPhongXoaLive.Add(choXoaLive);
+        var proxyServer = LayProxyServerAnToan();
+        LanPhongProxyServer.Add(proxyServer);
         Process = _launcherChoTest is not null
             ? _launcherChoTest(startUrl)
-            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap, choXoaLive);
+            : OrdersBridgeLauncher.Launch(_userDataDir, startUrl, _log, nap ? LayCauHinhHubAnToan() : null, nap, _lan, khoaDieuKhien, choXoaNhap, choXoaLive, proxyServer);
         TheoDoiTrinhDuyetThoat(Process);
     }
 
@@ -2799,7 +2819,7 @@ public sealed partial class OrdersBridgeSession : IDisposable
             TienDoMoShop("Cookie hồ sơ hết hạn — đang đăng nhập lại tài khoản phụ (có thể cần bạn nhập mã xác minh trong cửa sổ trình duyệt vừa mở).");
             L("Đăng nhập Nền tảng tài khoản phụ bằng trình duyệt điều khiển (Playwright)...");
             var svc = new ShopeeLoginService();
-            session = await svc.OpenAsync(_userDataDir, ct, _log).ConfigureAwait(false);
+            session = await svc.OpenAsync(_userDataDir, ct, _log, LayProxyServerAnToan()).ConfigureAwait(false);
             entered = await session.TryLoginSubaccountAsync(
                 login.User, login.Pass, login.VerifyEmail, login.VerifyEmailPassword, _log, ct).ConfigureAwait(false);
         }

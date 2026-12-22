@@ -191,6 +191,19 @@ internal sealed class SessionMonitor : IDisposable
                 return;
             }
 
+            // Chủ động gia hạn trước khi IP KiotProxy chạm mốc 30 phút.
+            // Chỉ kích hoạt khi !_host.IsRunnerLoopActive: pha "waiting" vẫn chạy song song tải ảnh gốc (RunSourceImagesSafeAsync)
+            // và kiểm captcha trước link kế (CheckBeforeNextLinkAsync), trong khi RestartWithFreshProxyAsync relaunch Brave
+            // trực tiếp mà không dừng/resume vòng runner nên gọi lúc đó sẽ cắt ngang lượt scrape đang chạy.
+            if (!_host.IsRunnerLoopActive && KiotProxyClient.ShouldProactivelyRenew(config.KiotProxyKey, TimeSpan.FromMinutes(3)))
+            {
+                _restarting = true;
+                _host.Log("Proxy Kiot sắp hết hạn 30 phút (<= 3 phút) — chủ động làm mới IP...");
+                try { await _host.RestartWithFreshProxyAsync().ConfigureAwait(false); }
+                catch (Exception rfEx) { _host.Log($"Proactive refresh: {rfEx.Message}"); }
+                return;
+            }
+
             Dictionary<string, object> current;
             try
             {

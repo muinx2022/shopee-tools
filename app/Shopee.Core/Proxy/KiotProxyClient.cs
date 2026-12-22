@@ -126,7 +126,9 @@ public static class KiotProxyClient
             throw new InvalidOperationException($"KiotProxy new {(int)response.StatusCode}: {ExtractError(json)}");
 
         var newResult = ParseProxyResponse(json);
-        CurrentProxyCache[key] = new CachedCurrentProxy { Data = newResult, FetchedAt = DateTimeOffset.UtcNow };
+        var now = DateTimeOffset.UtcNow;
+        CurrentProxyCache[key] = new CachedCurrentProxy { Data = newResult, FetchedAt = now };
+        KeyLeaseExpiresAt[key] = ComputeLeaseExpiry(newResult, now, DefaultLeaseLifetime);
         return newResult;
     }
 
@@ -139,9 +141,38 @@ public static class KiotProxyClient
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCurrentProxy> CurrentProxyCache = new(StringComparer.Ordinal);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> KeyLeaseExpiresAt = new(StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> KeyGates = new(StringComparer.Ordinal);
     private static readonly TimeSpan CurrentProxyCacheTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CurrentProxyGraceTtl = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan DefaultLeaseLifetime = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan ConservativeCurrentLifetime = TimeSpan.FromMinutes(24);
+
+    /// <summary>True nếu key Kiot đã có mốc hạn sống trong phiên và còn lại &lt;= <paramref name="leadTime"/>.</summary>
+    public static bool ShouldProactivelyRenew(string? key, TimeSpan leadTime)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        return KeyLeaseExpiresAt.TryGetValue(key.Trim(), out var expiresAt)
+               && expiresAt - DateTimeOffset.UtcNow <= leadTime;
+    }
+
+    private static DateTimeOffset ComputeLeaseExpiry(Dictionary<string, object> data, DateTimeOffset now, TimeSpan fallback)
+    {
+        // Chỉ đọc "ttl" (hạn sống IP tính bằng giây). KHÔNG đọc "ttc" (cooldown đổi IP 60–180s).
+        if (TryGetTtlSeconds(data, out var ttlSeconds))
+            return now + TimeSpan.FromSeconds(ttlSeconds);
+        return now + fallback;
+    }
+
+    private static bool TryGetTtlSeconds(Dictionary<string, object> data, out double seconds)
+    {
+        seconds = 0;
+        if (!data.TryGetValue("ttl", out var raw)) return false;
+        if (raw is long l && l is > 0 and <= 3600) { seconds = l; return true; }
+        if (raw is int i && i is > 0 and <= 3600) { seconds = i; return true; }
+        if (raw is double d && d is > 0 and <= 3600) { seconds = d; return true; }
+        return false;
+    }
 
     /// <summary>Lấy IP HIỆN HÀNH (sticky ~30') của <paramref name="key"/> (gọi /current). Ném nếu key chưa
     /// kích hoạt / IP hết hạn → caller fallback sang <see cref="GetNewProxyAsync"/>.</summary>
@@ -184,7 +215,12 @@ public static class KiotProxyClient
             }
 
             var result = ParseProxyResponse(json);
-            CurrentProxyCache[key] = new CachedCurrentProxy { Data = result, FetchedAt = DateTimeOffset.UtcNow };
+            var fetchedAt = DateTimeOffset.UtcNow;
+            CurrentProxyCache[key] = new CachedCurrentProxy { Data = result, FetchedAt = fetchedAt };
+            if (TryGetTtlSeconds(result, out var ttlSeconds))
+                KeyLeaseExpiresAt[key] = fetchedAt + TimeSpan.FromSeconds(ttlSeconds);
+            else if (!KeyLeaseExpiresAt.ContainsKey(key))
+                KeyLeaseExpiresAt[key] = fetchedAt + ConservativeCurrentLifetime;
             return result;
         }
         finally
@@ -200,6 +236,7 @@ public static class KiotProxyClient
         if (string.IsNullOrWhiteSpace(key)) return false;
 
         CurrentProxyCache.TryRemove(key, out _);
+        KeyLeaseExpiresAt.TryRemove(key, out _);
 
         var url = $"https://api.kiotproxy.com/api/v1/proxies/out?key={Uri.EscapeDataString(key)}";
         log?.Invoke($"KiotProxy /out: Giải phóng proxy cho key {key[..Math.Min(8, key.Length)]}…");
@@ -219,7 +256,11 @@ public static class KiotProxyClient
     public static void InvalidateCache(string? key)
     {
         if (!string.IsNullOrWhiteSpace(key))
-            CurrentProxyCache.TryRemove(key.Trim(), out _);
+        {
+            var k = key.Trim();
+            CurrentProxyCache.TryRemove(k, out _);
+            KeyLeaseExpiresAt.TryRemove(k, out _);
+        }
     }
 
     /// <summary>

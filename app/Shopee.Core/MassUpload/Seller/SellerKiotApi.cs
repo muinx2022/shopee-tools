@@ -5,7 +5,7 @@ namespace Shopee.Core.MassUpload.Seller;
 
 /// <summary>Dữ liệu proxy Kiot trả về (<c>data</c> của <c>/proxies/new</c> và <c>/proxies/current</c>).</summary>
 public sealed record KiotProxyData(string? Host, int HttpPort, int Socks5Port, string? Http, string? Socks5, string? RealIp,
-    long NextRequestAtMs)
+    long NextRequestAtMs, int? TtlSeconds = null)
 {
     /// <summary>Endpoint theo kiểu: ưu tiên trường <c>http</c>/<c>socks5</c> ("host:port"), không có thì host + cổng.</summary>
     public (string Host, int Port)? Endpoint(ProxyScheme scheme)
@@ -72,14 +72,14 @@ public sealed class SellerKiotApi
     public Task<KiotCallResult> NewAsync(string key, string? region, CancellationToken ct)
     {
         region = string.IsNullOrWhiteSpace(region) ? "random" : region.Trim();
-        return CallAsync($"{BaseUrl}new?key={Uri.EscapeDataString(key)}&region={Uri.EscapeDataString(region)}", ct);
+        return CallAsync($"{BaseUrl}new?key={Uri.EscapeDataString(key)}&region={Uri.EscapeDataString(region)}", ct, key);
     }
 
     /// <summary>Proxy đang gắn với key (không đổi IP).</summary>
     public Task<KiotCallResult> CurrentAsync(string key, CancellationToken ct) =>
-        CallAsync($"{BaseUrl}current?key={Uri.EscapeDataString(key)}", ct);
+        CallAsync($"{BaseUrl}current?key={Uri.EscapeDataString(key)}", ct, key);
 
-    private async Task<KiotCallResult> CallAsync(string url, CancellationToken ct)
+    private async Task<KiotCallResult> CallAsync(string url, CancellationToken ct, string? keyToMask = null)
     {
         string body;
         int status;
@@ -92,8 +92,19 @@ public sealed class SellerKiotApi
             body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) { return new KiotCallResult(null, null, ex.Message, null); }
+        catch (Exception ex) { return new KiotCallResult(null, null, MaskKey(ex.Message, keyToMask), null); }
         return Parse(status, body) with { ServerTime = serverTime };
+    }
+
+    private static string MaskKey(string message, string? key)
+    {
+        if (string.IsNullOrEmpty(message) || string.IsNullOrEmpty(key)) return message;
+        var masked = "…" + SellerAccountStore.Tail(key);
+        var sanitized = message.Replace(key, masked, StringComparison.Ordinal);
+        var escaped = Uri.EscapeDataString(key);
+        if (!string.Equals(escaped, key, StringComparison.Ordinal))
+            sanitized = sanitized.Replace(escaped, masked, StringComparison.OrdinalIgnoreCase);
+        return sanitized;
     }
 
     /// <summary>Đọc phản hồi (hàm thuần). HTTP lỗi mà body là JSON thì vẫn lấy <c>error</c>/<c>message</c> trong body.</summary>
@@ -115,9 +126,13 @@ public sealed class SellerKiotApi
             }
             if (!root.TryGetProperty("data", out var d) || d.ValueKind != JsonValueKind.Object)
                 return new KiotCallResult(null, code, "Kiot không trả data.", null);
+            // Chỉ đọc "ttl" (hạn sống IP tính bằng giây). TUYỆT ĐỐI KHÔNG đọc "ttc" (Time To Change = cooldown 60–180s).
+            var rawTtl = Int(d, "ttl");
+            int? ttlSeconds = rawTtl is > 0 and <= 3600 ? rawTtl : null;
             var data = new KiotProxyData(
                 Str(d, "host"), Int(d, "httpPort"), Int(d, "socks5Port"), Str(d, "http"), Str(d, "socks5"),
-                Str(d, "realIpAddress"), d.TryGetProperty("nextRequestAt", out var nr) && nr.TryGetInt64(out var n) ? n : 0);
+                Str(d, "realIpAddress"), d.TryGetProperty("nextRequestAt", out var nr) && nr.TryGetInt64(out var n) ? n : 0,
+                ttlSeconds);
             return new KiotCallResult(data, null, null, null);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)

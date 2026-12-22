@@ -271,7 +271,15 @@ public sealed partial class ShellViewModel : ObservableObject
             thuMucTrangThai: ProductManPaths.UploadDir,
             taiKhoanDangChayMarketing: TaiKhoanPmDangChayMarketing,
             layCauHinhUploadSp: LayCauHinhUploadSp,
-            taoBoXuatAutoUpload: TaoBoXuatAutoUpload));
+            taoBoXuatAutoUpload: TaoBoXuatAutoUpload,
+            layCauHinhProxyGanVideo: () =>
+            {
+                var store = Shopee.Core.Proxy.SharedProxyConfigStore.Shared;
+                var cfg = store.Load();
+                if (store.LoadError is { Length: > 0 } err)
+                    throw new InvalidOperationException(err);
+                return cfg;
+            }));
         PmAccounts.Guard = XemLane;
 
         if (ordersVm is not null && ordersServices is not null)
@@ -331,6 +339,14 @@ public sealed partial class ShellViewModel : ObservableObject
         Harvest = new HarvestModule(new HarvestModuleOptions
         {
             OpenAppSettings = () => { if (settingsTabRef is not null) SelectedTab = settingsTabRef; },
+            OpenProxySettings = () =>
+            {
+                if (settingsTabRef is not null)
+                {
+                    unifiedSettings.Proxy.ChonTabProxy = true;
+                    SelectedTab = settingsTabRef;
+                }
+            },
         });
         var hvScreen = new RibbonScreenItem("Scrape Data", AppIcons.CloudDownload, Harvest.Tab, toolTip: "Lấy dữ liệu SP Shopee từ file Excel danh sách link · lưu lên Hub");
         var harvestTab = new RibbonTab("Scrape Data", new List<RibbonGroup>

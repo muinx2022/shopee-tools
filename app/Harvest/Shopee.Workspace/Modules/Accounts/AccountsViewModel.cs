@@ -53,8 +53,12 @@ public sealed partial class AccountsViewModel : ObservableObject
 
     [ObservableProperty] private string _status = "";
 
-    /// <summary>Nội dung kho KiotProxy dùng chung (mỗi dòng 1 key/host:port) — bind vào textbox.</summary>
-    [ObservableProperty] private string _proxyPoolText = "";
+    private readonly Action? _openProxySettings;
+
+    /// <summary>Tóm tắt trạng thái kho Proxy dùng chung (cấu hình tại Cài đặt → Proxy).</summary>
+    [ObservableProperty] private string _sharedProxySummary = "";
+
+    public bool HasOpenProxySettings => _openProxySettings is not null;
 
     /// <summary>Form "Check tài khoản" — giữ 1 instance để phiên check đang chạy không mất khi đóng/mở lại cửa sổ.</summary>
     public CheckAccountViewModel CheckAccount { get; } = new();
@@ -64,15 +68,16 @@ public sealed partial class AccountsViewModel : ObservableObject
     // gom vào ObservableProjection). KHÔNG guard id-set: Reload còn tính lại số hiển thị/tổng/lỗi mỗi lần.
     private readonly ObservableProjection<ShopeeAccount, AccountItemViewModel> _projection;
 
-    public AccountsViewModel()
+    public AccountsViewModel(Action? openProxySettings = null)
     {
+        _openProxySettings = openProxySettings;
         _projection = new ObservableProjection<ShopeeAccount, AccountItemViewModel>(
             Items, FilteredAccounts, a => new AccountItemViewModel(a),
             x => x.Model.Id, a => a.Id, () => Selected, v => Selected = v);
         Reload();
-        LoadProxyPool();
-        // Kho proxy đổi (Lưu tay hoặc client tự nhận từ Hub) → cập nhật textbox.
-        KiotProxyPoolStore.Shared.Changed += () => UiThread.Post(LoadProxyPool);
+        RefreshSharedProxySummary();
+        // Kho proxy dùng chung đổi → cập nhật dòng tóm tắt.
+        SharedProxyConfigStore.Shared.Changed += () => UiThread.Post(RefreshSharedProxySummary);
         // Tự làm mới khi kho chung thay đổi (vd: Check Shopee Account lưu tk mới vào).
         AccountStore.Shared.Changed += () => UiThread.Post(Reload);
         // Cột "Tình trạng" cập nhật khi Scrape/Search bắt đầu/kết thúc/mượn/nhả tk — chỉ refresh cột, không reload cả list.
@@ -84,18 +89,17 @@ public sealed partial class AccountsViewModel : ObservableObject
         foreach (var it in Items) it.RefreshUsage();
     }
 
-    private void LoadProxyPool() => ProxyPoolText = string.Join(Environment.NewLine, KiotProxyPoolStore.Shared.Keys);
-
-    /// <summary>Lưu kho KiotProxy dùng chung (mỗi dòng 1 entry). Máy Hub tự đẩy lên → client tự nhận.</summary>
-    [RelayCommand]
-    private void SaveProxyPool()
+    private void RefreshSharedProxySummary()
     {
-        var entries = (ProxyPoolText ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (KiotProxyPoolStore.Shared.ReplaceAll(entries))
-            Status = $"Đã lưu kho proxy: {KiotProxyPoolStore.Shared.Count} proxy (xoay vòng cho acc lúc chạy).";
-        else
-            Status = "Lưu kho proxy thất bại.";
+        var count = SharedProxyConfigStore.Shared.Count;
+        var cfg = SharedProxyConfigStore.Shared.Current;
+        SharedProxySummary = count == 0
+            ? "Chưa cấu hình proxy dùng chung — bấm \"Cấu hình Proxy…\" để thiết lập (dùng chung với Gắn video)."
+            : $"Đang có {count} proxy dùng chung (vùng: {cfg.Region}, loại mặc định: {cfg.ProxyType}) — dùng chung với Gắn video.";
     }
+
+    [RelayCommand]
+    private void OpenProxySettings() => _openProxySettings?.Invoke();
 
     private bool SaveStore(string success, string failure)
     {
@@ -494,14 +498,14 @@ public sealed partial class AccountsViewModel : ObservableObject
     private void ReloadFromDb()
     {
         AccountStore.Shared.Reload();
-        KiotProxyPoolStore.Shared.Reload();
+        SharedProxyConfigStore.Shared.Reload();
         Reload();  // Rebuild Items
-        LoadProxyPool();
+        RefreshSharedProxySummary();
         // Cập nhật banner ReadOnlyReason
         OnPropertyChanged(nameof(IsReadOnlyMode));
         OnPropertyChanged(nameof(IsFullEditMode));
         OnPropertyChanged(nameof(ReadOnlyReason));
-        Status = $"Đã nạp lại: {AccountStore.Shared.Accounts.Count} tài khoản, {KiotProxyPoolStore.Shared.Count} proxy.";
+        Status = $"Đã nạp lại: {AccountStore.Shared.Accounts.Count} tài khoản, {SharedProxyConfigStore.Shared.Count} proxy dùng chung.";
     }
     private static List<string> SplitLines(string text) => (text ?? "")
         .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)

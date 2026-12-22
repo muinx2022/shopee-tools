@@ -88,16 +88,22 @@
                 </StackPanel>
             </Border>
 
-            <!-- 5. Kho tài khoản Shopee & Proxy (file kho riêng của Harvest). -->
+            <!-- 5. Kho tài khoản Shopee & Proxy (file kho riêng của Harvest + dẫn nhanh Cài đặt → Proxy). -->
             <Border Style="{StaticResource group}" DataContext="{Binding General}">
                 <StackPanel>
                     <TextBlock Style="{StaticResource groupTitle}" Text="Kho tài khoản Shopee &amp; Proxy" />
-                    <TextBlock Text="Kho tài khoản + proxy của Scrape Data:" Margin="0,0,0,4" />
+                    <TextBlock Text="Kho tài khoản của Scrape Data:" Margin="0,0,0,4" />
                     <TextBox Text="{Binding ShopeeDbPath, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="11" Margin="0,0,0,8" />
+                    <TextBlock Text="Kho Proxy dùng chung (Cài đặt → Proxy):" Margin="0,0,0,4" />
+                    <TextBox Text="{Binding SharedProxyConfigPath, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="11" Margin="0,0,0,8" />
                     <TextBlock Text="{Binding StoreStatus}" Margin="0,0,0,4" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding LockStatus}" TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}" Margin="0,0,0,8"
                                Visibility="{Binding LockStatus, Converter={StaticResource StringToVis}}" />
-                    <Button Content="Nạp lại" Command="{Binding ReloadStoreCommand}" HorizontalAlignment="Left" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="Nạp lại" Command="{Binding ReloadStoreCommand}" Margin="0,0,8,0" />
+                        <Button Content="Cấu hình Proxy…" Command="{Binding OpenProxySettingsPageCommand}"
+                                IsEnabled="{Binding HasOpenProxySettings}" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

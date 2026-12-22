@@ -116,27 +116,24 @@
                                Visibility="{Binding IsErrorFilter, Converter={StaticResource BoolToVis}}" />
                 </StackPanel>
 
-                <!-- Kho KiotProxy dùng chung — xoay vòng gán cho acc lúc chạy (standalone sửa; client nhận) -->
-                <Border DockPanel.Dock="Bottom" Style="{StaticResource card}" Padding="12,10" Margin="0,10,0,0"
-                        IsEnabled="{Binding IsFullEditMode}">
-                    <StackPanel>
-                        <Grid>
-                            <TextBlock Text="Kho KiotProxy dùng chung (xoay vòng lúc chạy)"
-                                       Style="{StaticResource h2}" VerticalAlignment="Center" />
-                            <Button HorizontalAlignment="Right" Style="{StaticResource primary}"
-                                    MinWidth="110" Command="{Binding SaveProxyPoolCommand}">
-                                <StackPanel Orientation="Horizontal">
-                                    <c:PathIcon Data="{StaticResource IconSave}" />
-                                    <TextBlock Style="{StaticResource btnLabel}" Text="Lưu proxy" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                        <TextBlock Style="{StaticResource caption}" Margin="0,2,0,6" TextWrapping="Wrap"
-                                   Text="Mỗi dòng 1 KiotProxy key hoặc host:port. Lúc chạy: acc thứ i → proxy thứ (i mod số proxy). Kho proxy lưu riêng trong Scrape Data (harvest\accounts.json)." />
-                        <TextBox Style="{StaticResource mono}" Height="90" AcceptsReturn="True" TextWrapping="NoWrap"
-                                 VerticalScrollBarVisibility="Auto"
-                                 Text="{Binding ProxyPoolText, UpdateSourceTrigger=PropertyChanged}" />
-                    </StackPanel>
+                <!-- Proxy dùng chung (cấu hình tập trung tại Cài đặt → Proxy) -->
+                <Border DockPanel.Dock="Bottom" Style="{StaticResource card}" Padding="12,10" Margin="0,10,0,0">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource primary}"
+                                MinWidth="136" VerticalAlignment="Center" Margin="12,0,0,0"
+                                Command="{Binding OpenProxySettingsCommand}"
+                                IsEnabled="{Binding HasOpenProxySettings}"
+                                ToolTip="Mở màn Cài đặt → Proxy để cấu hình kho proxy dùng chung cho Scrape Data và Gắn video.">
+                            <StackPanel Orientation="Horizontal">
+                                <c:PathIcon Data="{StaticResource IconSync}" />
+                                <TextBlock Style="{StaticResource btnLabel}" Text="Cấu hình Proxy…" />
+                            </StackPanel>
+                        </Button>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Proxy dùng chung (Cài đặt → Proxy)" Style="{StaticResource h2}" />
+                            <TextBlock Text="{Binding SharedProxySummary}" Style="{StaticResource caption}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </DockPanel>
                 </Border>
 
                 <Border Style="{StaticResource card}" ClipToBounds="True">

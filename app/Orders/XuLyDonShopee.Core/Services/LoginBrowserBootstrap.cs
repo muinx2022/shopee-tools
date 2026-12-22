@@ -34,7 +34,7 @@ internal static class LoginBrowserBootstrap
     /// </summary>
     internal static async Task<(Process Process, IBrowser Browser, IBrowserContext Context)> LaunchAndConnectAsync(
         IPlaywright playwright, string userDataDir, CancellationToken ct,
-        Action<string>? log = null)
+        Action<string>? log = null, string? proxyServer = null)
     {
         // Không có đường lùi: thiếu Brave là lỗi thật, ném ngay kèm câu chỉ chỗ tải.
         var exePath = BrowserLocator.RequireBraveExecutable();
@@ -46,7 +46,7 @@ internal static class LoginBrowserBootstrap
             // vòng trước fork sang PID khác nên handle ta giữ đã HasExited (kill trượt), app crash lần chạy trước.
             // KHÔNG match 'shopee-orders': ở đây chỉ cần hồ sơ CỦA MÌNH rảnh, đừng cướp cửa sổ của phiên khác.
             donHoSo: _ => BrowserProfileGuard.FreeProfile(userDataDir, alsoMatchBridgeExtension: false, log),
-            phongLan: lan => LaunchOnceAsync(playwright, exePath, userDataDir, lan, ct),
+            phongLan: lan => LaunchOnceAsync(playwright, exePath, userDataDir, lan, ct, proxyServer),
             choTruocKhiThuLai: lan =>
             {
                 log?.Invoke($"Mở trình duyệt đăng nhập hỏng ở lần {lan} (hồ sơ đang bị giữ) — dọn lại rồi thử lần kế.");
@@ -93,7 +93,7 @@ internal static class LoginBrowserBootstrap
     /// Hỏng sau khi đã phóng thì tự dọn tiến trình trước khi ném (bên gọi chưa cầm được handle nào).
     /// </summary>
     private static async Task<(Process Process, IBrowser Browser, IBrowserContext Context)> LaunchOnceAsync(
-        IPlaywright playwright, string exePath, string userDataDir, int lan, CancellationToken ct)
+        IPlaywright playwright, string exePath, string userDataDir, int lan, CancellationToken ct, string? proxyServer = null)
     {
         // Đọc cổng CDP thật từ DevToolsActivePort → xóa file cũ để tránh đọc nhầm cổng phiên trước.
         var portFile = Path.Combine(userDataDir, "DevToolsActivePort");
@@ -102,7 +102,7 @@ internal static class LoginBrowserBootstrap
         // Launch Brave/Chromium với cổng 0 (Chromium tự chọn cổng trống, ghi vào DevToolsActivePort).
         // Trình duyệt điều khiển (Playwright) chỉ dùng để đăng nhập subaccount → KHÔNG nạp extension.
         // Phóng qua BrowserProcessStarter (Suite rót Job Object → chết theo app khi force-kill).
-        var launchArgs = BraveLaunchArgs.BuildBraveArgs(userDataDir, 0, extensionPath: null);
+        var launchArgs = BraveLaunchArgs.BuildBraveArgs(userDataDir, 0, extensionPath: null, proxyServer: proxyServer);
         var process = BrowserProcessStarter.StartOrFallback(exePath, launchArgs);
         process.EnableRaisingEvents = true;
 

@@ -103,6 +103,12 @@ internal sealed class DichVuGia : IXemLaneServices
     public Func<AutoUploadPlan, IAutoUploadRunner?>? TaoBoXuat { get; set; }
 
     public IAutoUploadRunner? TaoBoXuatAutoUpload(AutoUploadPlan plan) => TaoBoXuat?.Invoke(plan);
+
+    public Shopee.Core.Proxy.SharedProxyConfig? CauHinhProxyGanVideo { get; set; }
+    public Exception? LayCauHinhProxyGanVideoLoi { get; set; }
+
+    public Shopee.Core.Proxy.SharedProxyConfig? LayCauHinhProxyGanVideo()
+        => LayCauHinhProxyGanVideoLoi is { } ex ? throw ex : CauHinhProxyGanVideo;
 }
 
 /// <summary>Giàn giáo: host thật trên dịch vụ giả; chỗ nối test (thân việc, dọn tạm, đưa lên trước) đã rót bản giả.</summary>

@@ -14,20 +14,30 @@ namespace Shopee.Workspace.Infrastructure;
 /// </summary>
 public static class ShopeeAccountSpecFactory
 {
-    /// <summary>Proxy XOAY VÒNG từ kho KiotProxy dùng chung (ghi đè proxy gắn sẵn của acc); kho rỗng → giữ
-    /// proxy của acc (fallback). Bộ ba này giống hệt ở cả Scrape lẫn Search.</summary>
-    private static (string Kiot, string Manual) ResolveProxy(ShopeeAccount a)
+    /// <summary>Proxy XOAY VÒNG từ kho Proxy dùng chung (ghi đè proxy gắn sẵn của acc; kho rỗng → giữ
+    /// proxy của acc).</summary>
+    private static (string Kiot, string Manual, string Region, string ProxyType) ResolveProxy(ShopeeAccount a)
     {
-        var pooled = KiotProxyPoolStore.Shared.ProxyForAccount(a.Id);
-        return (pooled?.KiotKey ?? a.KiotProxyKey, pooled?.Manual ?? a.ManualProxy);
+        var pooled = SharedProxyConfigStore.Shared.ProxyForHarvestAccount(a.Id);
+        if (pooled is { } p)
+        {
+            var hasExplicitScheme = !string.IsNullOrEmpty(p.Manual) && p.Manual.Contains("://", StringComparison.Ordinal);
+            var useSharedType = !string.IsNullOrEmpty(p.KiotKey) || !hasExplicitScheme;
+            return (
+                p.KiotKey,
+                p.Manual,
+                !string.IsNullOrEmpty(p.KiotKey) ? p.Region : a.Region,
+                useSharedType ? p.ProxyType : a.ProxyType);
+        }
+        return (a.KiotProxyKey, a.ManualProxy, a.Region, a.ProxyType);
     }
 
     /// <summary>Spec cho engine Scrape (v31). Profile: dùng <see cref="ResolveScrapeProfileDir"/>.</summary>
     public static ScrapeAccountSpec ToScrapeSpec(ShopeeAccount a, string sheet)
     {
-        var (kiot, manual) = ResolveProxy(a);
+        var (kiot, manual, region, proxyType) = ResolveProxy(a);
         return new(a.Id, a.DisplayName, a.ShopeeAccountLogin, a.OpenWithShopeeAccount,
-            kiot, a.Region, a.ProxyType, manual, a.RequireProxy, sheet,
+            kiot, region, proxyType, manual, a.RequireProxy, sheet,
             ResolveScrapeProfileDir(a));
     }
 

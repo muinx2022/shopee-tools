@@ -28,6 +28,9 @@ public sealed class HarvestModuleOptions
     /// <summary>Mở Cài đặt của app (đổi URL / token Hub). Shell gán.</summary>
     public Action? OpenAppSettings { get; init; }
 
+    /// <summary>Mở thẳng tab Cài đặt → Proxy dùng chung. Shell gán.</summary>
+    public Action? OpenProxySettings { get; init; }
+
     /// <summary>false = KHÔNG đụng Brave / outbox / session (test dựng module chỉ để thử mutex + ViewModel).</summary>
     public bool StartEngine { get; init; } = true;
 
@@ -180,7 +183,7 @@ public sealed class HarvestModule
             (_o.CurrentHubConfig ?? CoordinationRuntime.ResolveClientConfig)());
         Tab.HubNotice = notice;
 
-        var main = new HarvestMainViewModel(notice, _o.OpenAppSettings);
+        var main = new HarvestMainViewModel(notice, _o.OpenAppSettings, _o.OpenProxySettings);
         main.Scrape.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(Modules.Scrape.ScrapeViewModel.IsBusy)) { _busyFlag = main.Scrape.IsBusy; Tab.IsRunning = _busyFlag; }

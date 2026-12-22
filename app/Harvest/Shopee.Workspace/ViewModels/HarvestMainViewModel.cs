@@ -48,13 +48,14 @@ public sealed partial class HarvestMainViewModel : ObservableObject
 
     [ObservableProperty] private string _jobStatusText = "Rảnh — không có job";
 
-    public HarvestMainViewModel(string? hubMismatchNotice = null, Action? openAppSettings = null)
+    public HarvestMainViewModel(string? hubMismatchNotice = null, Action? openAppSettings = null, Action? openProxySettings = null)
     {
         Scrape = new ScrapeViewModel();
-        Accounts = new AccountsViewModel();
+        Accounts = new AccountsViewModel(openProxySettings);
         Status = new WorkspaceStatusViewModel();
         Harvest = new HarvestViewModel(Scrape);
         Settings = new HarvestSettingsViewModel(new HarvestHubViewModel(mismatchNotice: hubMismatchNotice) { OpenAppSettings = openAppSettings });
+        Settings.General.OpenProxySettings = openProxySettings;
         Harvest.OpenHubSettings = openAppSettings;
 
         Pages.Add(new HarvestNavItem("Lấy dữ liệu", Harvest, "Chọn file Excel danh sách link · lấy dữ liệu SP Shopee · lưu lên Hub"));

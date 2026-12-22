@@ -65,4 +65,7 @@ public interface IXemLaneServices
 
     /// <summary>Tạo bộ xuất / ghép Excel của Product Man cho lượt Auto Upload theo kế hoạch đã chọn trên form. Mặc định null (test không cần).</summary>
     IAutoUploadRunner? TaoBoXuatAutoUpload(AutoUploadPlan plan) => null;
+
+    /// <summary>Cấu hình Proxy dùng chung cho lượt Gắn video (đọc tươi khi bắt đầu lượt). Mặc định null (chạy trực tiếp IP máy).</summary>
+    Shopee.Core.Proxy.SharedProxyConfig? LayCauHinhProxyGanVideo() => null;
 }

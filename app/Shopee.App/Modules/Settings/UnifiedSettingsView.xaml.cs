@@ -2,7 +2,7 @@ using System.Windows.Controls;
 
 namespace Shopee.Suite.Modules.Settings;
 
-/// <summary>Màn "Cài đặt" DUY NHẤT của app — 4 tab: Giao diện · Đơn hàng · Đồng bộ Hub · Phiên bản &amp;
+/// <summary>Màn "Cài đặt" DUY NHẤT của app — 5 tab: Giao diện · Proxy · Đơn hàng · Đồng bộ Hub · Phiên bản &amp;
 /// cập nhật. Gần như thuần binding; code-behind chỉ có
 /// đúng một việc: hạ cờ chọn tab khi rời màn (xem ctor).</summary>
 public partial class UnifiedSettingsView : UserControl
@@ -22,6 +22,7 @@ public partial class UnifiedSettingsView : UserControl
             if (DataContext is UnifiedSettingsViewModel vm)
             {
                 vm.Suite.ChonTabPhienBan = false;
+                vm.Proxy.ChonTabProxy = false;
             }
         };
     }

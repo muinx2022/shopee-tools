@@ -170,7 +170,7 @@ public class ShopeeLoginService
     /// (message tiếng Việt) nếu không mở được.
     /// </summary>
     public async Task<ILoginSession> OpenAsync(
-        string userDataDir, CancellationToken ct = default, Action<string>? log = null)
+        string userDataDir, CancellationToken ct = default, Action<string>? log = null, string? proxyServer = null)
     {
         IPlaywright? playwright = null;
         Process? process = null;
@@ -182,7 +182,7 @@ public class ShopeeLoginService
 
             IBrowserContext context;
             (process, browser, context) = await LoginBrowserBootstrap
-                .LaunchAndConnectAsync(playwright, userDataDir, ct, log).ConfigureAwait(false);
+                .LaunchAndConnectAsync(playwright, userDataDir, ct, log, proxyServer).ConfigureAwait(false);
 
             var page = context.Pages.Count > 0
                 ? context.Pages[0]

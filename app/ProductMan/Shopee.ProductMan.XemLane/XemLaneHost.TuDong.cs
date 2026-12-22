@@ -654,6 +654,7 @@ public sealed partial class XemLaneHost
         if (LaViecCoBangTienDo(viec)) BatDauBangTienDo(ten, email, BangTienDoVong.CauDangMoListShop);
         PhatTuDongDoiNeuDoi(coTruoc);
         _viecDangChay = viec;
+        _giuCuaSoCaptcha = false;
         Log(email, $"[Tự động Product Man] {ten}: đóng cửa sổ xem cũ (nếu có), mở lại list shop rồi chạy lần lượt từng shop.", vaoLogProductMan: false);   // dòng mở lượt vào log Product Man là cauBatDau bên dưới (một lần)
 
         string? cauCuoi = null;
@@ -681,6 +682,17 @@ public sealed partial class XemLaneHost
                 return cauCuoi;
             }
 
+            if (viec == ViecQuanLySp.Video)
+            {
+                var (proxyOk, proxyLoi) = await BatDauPhienProxyGanVideoAsync(email, 1, cts.Token);
+                if (!proxyOk)
+                {
+                    cauCuoi = proxyLoi ?? "Không khởi tạo được proxy cho lượt Gắn video.";
+                    Log(email, "[Tự động Product Man] " + cauCuoi);
+                    return cauCuoi;
+                }
+            }
+
             var khoa = OrdersBridgeSession.SinhKhoaDieuKhien();
             KetCuc? ketCuc = null;
             moChoXoaNhap = viec is ViecQuanLySp.XoaNhap or ViecQuanLySp.XoaSpDangBan;
@@ -692,6 +704,14 @@ public sealed partial class XemLaneHost
                 {
                     // Cửa sổ xem này được mở RIÊNG cho lượt Xoá bản nháp (launcher ghi cờ deleteDrafts): đánh dấu để không dùng lại cho việc khác + để đóng khi xong.
                     _xemChoXoaNhap = viec is ViecQuanLySp.XoaNhap or ViecQuanLySp.XoaSpDangBan;
+                    if (viec == ViecQuanLySp.Video)
+                    {
+                        phien.TruocMoiShopQuanLySpAsync = async (shop, shopCt) =>
+                        {
+                            var (ok, loiProxy) = await ChonProxyChoShopGanVideoAsync(1, shop, email, shopCt);
+                            return ok ? null : (loiProxy ?? $"Không có proxy hoạt động cho shop {shop.ShopName}.");
+                        };
+                    }
                     // Token của khung xem (đóng cửa sổ / Dừng của khung) VÀ token riêng của lượt Quản lý SP (mọi nút Dừng).
                     using var lienKet = CancellationTokenSource.CreateLinkedTokenSource(ctKhung, cts.Token);
                     var ct = lienKet.Token;
@@ -907,6 +927,7 @@ public sealed partial class XemLaneHost
             {
                 try { DongCuaSoHoSoXem(); } catch { /* đóng là best-effort */ }
             }
+            if (viec == ViecQuanLySp.Video && !CuaSoHoSoXemDangMo && !_giuCuaSoCaptcha) KetThucPhienProxyGanVideo();
             if (ReferenceEquals(_quanLySpCts, cts)) { _quanLySpCts = null; _quanLySpAccountId = null; }
             _viecDangChay = null;
             var biDung = cts.IsCancellationRequested;

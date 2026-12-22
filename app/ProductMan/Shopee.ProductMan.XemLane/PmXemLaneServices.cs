@@ -22,6 +22,7 @@ public sealed class PmXemLaneServices : IXemLaneServices
     private readonly Func<long, bool>? _taiKhoanDangChayMarketing;
     private readonly Func<UploadCatalog?>? _layCauHinhUploadSp;
     private readonly Func<AutoUploadPlan, IAutoUploadRunner?>? _taoBoXuatAutoUpload;
+    private readonly Func<Shopee.Core.Proxy.SharedProxyConfig?>? _layCauHinhProxyGanVideo;
     private readonly string? _thuMucNhatKy;
     private readonly string? _thuMucTrangThai;
 
@@ -33,7 +34,8 @@ public sealed class PmXemLaneServices : IXemLaneServices
         string? thuMucTrangThai = null,
         Func<long, bool>? taiKhoanDangChayMarketing = null,
         Func<UploadCatalog?>? layCauHinhUploadSp = null,
-        Func<AutoUploadPlan, IAutoUploadRunner?>? taoBoXuatAutoUpload = null)
+        Func<AutoUploadPlan, IAutoUploadRunner?>? taoBoXuatAutoUpload = null,
+        Func<Shopee.Core.Proxy.SharedProxyConfig?>? layCauHinhProxyGanVideo = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _taiKhoanDangChon = taiKhoanDangChon;
@@ -43,6 +45,7 @@ public sealed class PmXemLaneServices : IXemLaneServices
         _taiKhoanDangChayMarketing = taiKhoanDangChayMarketing;
         _layCauHinhUploadSp = layCauHinhUploadSp;
         _taoBoXuatAutoUpload = taoBoXuatAutoUpload;
+        _layCauHinhProxyGanVideo = layCauHinhProxyGanVideo;
     }
 
     public string BaseDir => _store.BaseDir;
@@ -93,4 +96,7 @@ public sealed class PmXemLaneServices : IXemLaneServices
         try { return _taoBoXuatAutoUpload?.Invoke(plan); }
         catch { return null; }
     }
+
+    public Shopee.Core.Proxy.SharedProxyConfig? LayCauHinhProxyGanVideo()
+        => _layCauHinhProxyGanVideo?.Invoke();
 }

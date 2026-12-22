@@ -18,7 +18,7 @@ internal static class OrdersBridgeLauncher
     /// <param name="lan">Làn cầu nối (null = <see cref="LanCauNoi.Chinh"/>): quyết định thư mục tạm, cổng vá vào bản chép và
     /// dấu giết trình duyệt. Làn Xem chạy song song với check đơn nên KHÔNG được dọn/giết thứ của làn Chính.</param>
     public static System.Diagnostics.Process? Launch(string userDataDir, string startUrl,
-        Action<string>? log = null, HubExtensionConfig? hub = null, bool napProductMan = false, LanCauNoi? lan = null, string? appDriveKey = null, bool deleteDrafts = false, bool deleteLive = false)
+        Action<string>? log = null, HubExtensionConfig? hub = null, bool napProductMan = false, LanCauNoi? lan = null, string? appDriveKey = null, bool deleteDrafts = false, bool deleteLive = false, string? proxyServer = null)
     {
         lan ??= LanCauNoi.Chinh;
         var srcExt = BraveLaunchArgs.ResolveOrdersBridgeExtension()
@@ -43,7 +43,7 @@ internal static class OrdersBridgeLauncher
         // Tắt "Hỏi nơi lưu mỗi lần tải" của hồ sơ này trước khi Brave đọc Preferences. Không đụng cookie.
         BrowserProfileGuard.TatHoiSaveTaiXuong(userDataDir);
 
-        return PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt);
+        return PocCleanLauncher.Open(userDataDir, startUrl, duongDanExt, proxyServer);
     }
 
     /// <summary>

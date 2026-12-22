@@ -97,9 +97,15 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
     }
 
     // ---- Kho tài khoản ----
-    /// <summary>File kho tài khoản + proxy của Harvest (chỉ hiển thị).</summary>
+    /// <summary>File kho tài khoản của Harvest (chỉ hiển thị).</summary>
     public bool ShowShopeeAccountPoolSettings => true;
     public string ShopeeDbPath => Path.Combine(SuitePaths.WorkspaceModuleDir("harvest"), "accounts.json");
+    public string SharedProxyConfigPath => SharedProxyConfigStore.Shared.FilePath;
+    public Action? OpenProxySettings { get; set; }
+    public bool HasOpenProxySettings => OpenProxySettings is not null;
+
+    [RelayCommand]
+    private void OpenProxySettingsPage() => OpenProxySettings?.Invoke();
 
     [ObservableProperty] private string _storeStatus = "";
     public string? LockStatus => AccountStore.Shared.LoadError;
@@ -107,7 +113,7 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
     public void RefreshStoreStatus()
     {
         var when = DateTime.Now.ToString("HH:mm");
-        StoreStatus = $"Nạp {AccountStore.Shared.Accounts.Count} tk, {KiotProxyPoolStore.Shared.Count} proxy lúc {when}.";
+        StoreStatus = $"Nạp {AccountStore.Shared.Accounts.Count} tk, {SharedProxyConfigStore.Shared.Count} proxy dùng chung lúc {when}.";
         OnPropertyChanged(nameof(LockStatus));
     }
 
@@ -115,7 +121,7 @@ public sealed partial class LocalSettingsViewModel : ObservableObject
     private void ReloadStore()
     {
         AccountStore.Shared.Reload();
-        KiotProxyPoolStore.Shared.Reload();
+        SharedProxyConfigStore.Shared.Reload();
         RefreshStoreStatus();
     }
 }
