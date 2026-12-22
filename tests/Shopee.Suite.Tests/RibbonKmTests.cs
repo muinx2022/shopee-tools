@@ -54,27 +54,30 @@ public class RibbonKmTests
     }
 
     [StaFact]
-    public void TaoNhomTaiKhoanMarketing_DungBonNut_VaMoiIconTraRaHinhThat()
+    public void TaoNhomTaiKhoanMarketing_DungNamNut_VaMoiIconTraRaHinhThat()
     {
         NapTuDienIcon();
 
+        var chonTatCa = new LenhGia();
         var chay = new LenhGia();
         var them = new LenhGia();
         var sua = new LenhGia();
         var xoa = new LenhGia();
-        var nhom = ShellViewModel.TaoNhomTaiKhoanMarketing(chay, them, sua, xoa);
+        var nhom = ShellViewModel.TaoNhomTaiKhoanMarketing(chonTatCa, chay, them, sua, xoa);
 
         Assert.Equal("Tài khoản", nhom.Title);
         var actions = nhom.Items.OfType<RibbonActionItem>().ToList();
-        Assert.Equal(4, actions.Count);
-        Assert.Equal("Chạy đã chọn", actions[0].Title);
-        Assert.Same(chay, actions[0].Command);
-        Assert.Equal("Thêm", actions[1].Title);
-        Assert.Same(them, actions[1].Command);
-        Assert.Equal("Sửa", actions[2].Title);
-        Assert.Same(sua, actions[2].Command);
-        Assert.Equal("Xóa", actions[3].Title);
-        Assert.Same(xoa, actions[3].Command);
+        Assert.Equal(5, actions.Count);
+        Assert.Equal("Chọn tất cả", actions[0].Title);
+        Assert.Same(chonTatCa, actions[0].Command);
+        Assert.Equal("Chạy", actions[1].Title);
+        Assert.Same(chay, actions[1].Command);
+        Assert.Equal("Thêm", actions[2].Title);
+        Assert.Same(them, actions[2].Command);
+        Assert.Equal("Sửa", actions[3].Title);
+        Assert.Same(sua, actions[3].Command);
+        Assert.Equal("Xóa", actions[4].Title);
+        Assert.Same(xoa, actions[4].Command);
         foreach (var item in actions)
         {
             Assert.NotNull(item.Icon);

@@ -272,7 +272,7 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
             DatTrangThai(ketLuan.TrangThai);
             ketCuc = new KetCucMarketing(KieuKetCucMarketing.HoanTat, ketLuan.Nhat, DungChuoi: ketLuan.DungChuoi);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             var cau = $"Đã dừng {ThuongHoaChuDau(tenViec)}.";
             GhiLog(email, cau);

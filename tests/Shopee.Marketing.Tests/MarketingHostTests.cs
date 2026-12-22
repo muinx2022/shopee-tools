@@ -433,4 +433,280 @@ public sealed class MarketingHostTests
         Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
         Assert.False(lichChay);
     }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_ChayLanLuotDungCauHinhTungAcc_VaPhatTaiKhoanXong()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("acc1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("acc2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("acc3@shop.vn");
+
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, ChonKm: true, ChonCombo: false, ChonFlash: true, LichTuDong: false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, ChonKm: false, ChonCombo: true, ChonFlash: false, LichTuDong: false));
+        svc.SaveSelection(new MarketingChonChay(acc3.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc1.Id) with { PhanTram = 15, FlashPhanTramGiam = 12, FlashSoLuongThamGia = 7 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc2.Id) with { ComboLoai = 2, ComboMuaSl = 2, ComboGiam = 30, ComboGioiHan = 50 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc3.Id) with { PhanTram = 25 });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var buoc = new List<string>();
+        var taiKhoanDaXong = new List<(long Id, bool DangBan, long? DangChayId)>();
+        host.TaiKhoanXong += id => taiKhoanDaXong.Add((id, host.DangBanChay, host.TaiKhoanDangChay));
+
+        host.ThanChayFlash = (_, login, ts, _, _, _) =>
+        {
+            buoc.Add($"{login.User}:Flash:{ts.PhanTramGiam}:{ts.SoLuongThamGia}");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayKm = (_, login, ts, _, _, _) =>
+        {
+            buoc.Add($"{login.User}:KM:{ts.PhanTram}");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayCombo = (_, login, ts, _, _, _) =>
+        {
+            buoc.Add($"{login.User}:Combo:{ts.Loai}:{ts.MuaSl}:{ts.Giam}:{ts.GioiHan}");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id, acc3.Id, acc1.Id });
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Equal(new[]
+        {
+            "acc1@shop.vn:Flash:12:7",
+            "acc1@shop.vn:KM:15",
+            "acc2@shop.vn:Combo:2:2:30:50",
+            "acc3@shop.vn:KM:25",
+        }, buoc);
+        Assert.Equal(new[] { acc1.Id, acc2.Id, acc3.Id }, taiKhoanDaXong.Select(e => e.Id).ToArray());
+        Assert.All(taiKhoanDaXong, e => Assert.Null(e.DangChayId));
+        Assert.False(taiKhoanDaXong[^1].DangBan);
+        Assert.False(host.DangBanChay);
+        Assert.Null(host.TaiKhoanDangChay);
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_AccBiBoQua_KhongBaoGioGanTaiKhoanDangChay()
+    {
+        using var svc = new FakeMarketingServices();
+        var accChuaTick = svc.ThemTaiKhoan("skip-empty@shop.vn");
+        var accBanPm = svc.ThemTaiKhoan("skip-pm@shop.vn");
+        var accLoiCfg = svc.ThemTaiKhoan("skip-cfg@shop.vn");
+        var accOk = svc.ThemTaiKhoan("run-ok@shop.vn");
+
+        svc.SaveSelection(new MarketingChonChay(accChuaTick.Id, false, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accBanPm.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accLoiCfg.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accOk.Id, true, false, false, false));
+
+        svc.TaiKhoanBanProductMan.Add(accBanPm.Id);
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(accLoiCfg.Id) with { PhanTram = 0 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(accOk.Id) with { PhanTram = 15 });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var daThayDangChay = new List<long>();
+        host.CuaSoDoi += () =>
+        {
+            if (host.TaiKhoanDangChay is long id)
+            {
+                daThayDangChay.Add(id);
+            }
+        };
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+            Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[]
+        {
+            accChuaTick.Id, accBanPm.Id, accLoiCfg.Id, accOk.Id
+        });
+
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.DoesNotContain(accChuaTick.Id, daThayDangChay);
+        Assert.DoesNotContain(accBanPm.Id, daThayDangChay);
+        Assert.DoesNotContain(accLoiCfg.Id, daThayDangChay);
+        Assert.Contains(accOk.Id, daThayDangChay);
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_OperationCanceledNoiBo_CoiLaLoiVaChayTiepAccKe()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("timeout@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("next-ok@shop.vn");
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, true, false, false, false));
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var daChay = new List<string>();
+        host.ThanChayKm = (_, login, _, _, _, _) =>
+        {
+            daChay.Add(login.User);
+            if (string.Equals(login.User, acc1.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new OperationCanceledException("timeout nội bộ");
+            }
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id });
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Contains("hoàn tất 1", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("lỗi 1", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(new[] { "timeout@shop.vn", "next-ok@shop.vn" }, daChay);
+        Assert.False(host.DangBanChay);
+        Assert.Null(host.TaiKhoanDangChay);
+    }
+
+    [Fact]
+    public async Task ChayDaChonVaChayNhieu_KhiLichTuDongDangChay_BiTuChoiDangBan()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("sched@shop.vn");
+        svc.SaveSelection(new MarketingChonChay(acc.Id, true, false, false, true));
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc.Id) with { TuDong = true });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var lichDaVao = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var choLichXong = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        host.ChayVongTuDongChoTest = async (_, _) =>
+        {
+            lichDaVao.TrySetResult(true);
+            await choLichXong.Task;
+        };
+
+        var bayGio = new DateTime(2026, 12, 15, 11, 0, 0);
+        host.GioHienTai = () => bayGio;
+
+        var taskLich = host.ChayNhipLichKmAsync(bayGio);
+        await lichDaVao.Task;
+
+        try
+        {
+            var kqDon = await host.ChayDaChonAsync(acc.Id, true, false, false);
+            Assert.Equal(KieuKetCucMarketing.DangBan, kqDon.Kieu);
+            Assert.Contains("lịch tự động", kqDon.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+
+            var kqNhieu = await host.ChayNhieuTaiKhoanAsync(new[] { acc.Id });
+            Assert.Equal(KieuKetCucMarketing.DangBan, kqNhieu.Kieu);
+            Assert.Contains("lịch tự động", kqNhieu.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            choLichXong.TrySetResult(true);
+            await taskLich;
+        }
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_BoQuaAccLoiHoacBan_VanChayTiepAccKe()
+    {
+        using var svc = new FakeMarketingServices();
+        var accChuaTick = svc.ThemTaiKhoan("empty@shop.vn");
+        var accBanPm = svc.ThemTaiKhoan("busy-pm@shop.vn");
+        var accLoiCfg = svc.ThemTaiKhoan("badcfg@shop.vn");
+        var accCaptcha = svc.ThemTaiKhoan("captcha@shop.vn");
+        var accOk = svc.ThemTaiKhoan("ok@shop.vn");
+
+        svc.SaveSelection(new MarketingChonChay(accChuaTick.Id, false, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accBanPm.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accLoiCfg.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(accCaptcha.Id, true, true, false, false));
+        svc.SaveSelection(new MarketingChonChay(accOk.Id, true, false, false, false));
+
+        svc.TaiKhoanBanProductMan.Add(accBanPm.Id);
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(accLoiCfg.Id) with { PhanTram = 0 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(accCaptcha.Id) with { PhanTram = 10 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(accOk.Id) with { PhanTram = 20 });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var buoc = new List<string>();
+        var taiKhoanDaXong = new List<long>();
+        host.TaiKhoanXong += id => taiKhoanDaXong.Add(id);
+
+        host.ThanChayKm = (_, login, ts, _, _, _) =>
+        {
+            buoc.Add($"{login.User}:KM:{ts.PhanTram}");
+            var captcha = string.Equals(login.User, accCaptcha.Email, StringComparison.OrdinalIgnoreCase);
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), Captcha: captcha, Loi: null));
+        };
+        host.ThanChayCombo = (_, login, _, _, _, _) =>
+        {
+            buoc.Add($"{login.User}:Combo");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[]
+        {
+            accChuaTick.Id, accBanPm.Id, accLoiCfg.Id, accCaptcha.Id, accOk.Id
+        });
+
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Contains("hoàn tất 1", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("bỏ qua 2", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("lỗi 2", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        // Acc captcha dừng ngay sau KM (không chạy Combo), nhưng accOk vẫn chạy hoàn tất.
+        Assert.Equal(new[] { "captcha@shop.vn:KM:10", "ok@shop.vn:KM:20" }, buoc);
+        Assert.Equal(new[] { accCaptcha.Id, accOk.Id }, taiKhoanDaXong);
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_BamDungGiuaChung_DungToanBoHangDoi_VaChanLich()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("first@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("second@shop.vn");
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, true, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, true, false, false, false));
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc1.Id) with { TuDong = true });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var daMo = new List<string>();
+        var lichChay = false;
+        host.ChayVongTuDongChoTest = (_, _) =>
+        {
+            lichChay = true;
+            return Task.CompletedTask;
+        };
+        host.ThanChayKm = async (_, login, _, _, _, ct) =>
+        {
+            daMo.Add(login.User);
+            await host.ChayNhipLichKmAsync(new DateTime(2026, 12, 15, 11, 0, 0));
+            host.Dung();
+            ct.ThrowIfCancellationRequested();
+            return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+        };
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id });
+        Assert.Equal(KieuKetCucMarketing.BiHuy, kq.Kieu);
+        Assert.True(kq.DungChuoi);
+        Assert.Equal(new[] { "first@shop.vn" }, daMo);
+        Assert.False(lichChay);
+        Assert.False(host.DangBanChay);
+        Assert.Null(host.TaiKhoanDangChay);
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_TatCaChuaTickMuc_TraLoiNgay()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("n1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("n2@shop.vn");
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, false, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, false, false, false, false));
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var daMoPhien = false;
+        host.PhienCauNoiDuocDungChoTest = _ => daMoPhien = true;
+        host.ThanChayKm = (_, _, _, _, _, _) => throw new InvalidOperationException("Không được chạy KM");
+        host.ThanChayCombo = (_, _, _, _, _, _) => throw new InvalidOperationException("Không được chạy Combo");
+        host.ThanChayFlash = (_, _, _, _, _, _) => throw new InvalidOperationException("Không được chạy Flash");
+
+        var kq = await host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id });
+        Assert.Equal(KieuKetCucMarketing.Loi, kq.Kieu);
+        Assert.False(daMoPhien);
+        Assert.False(host.DangBanChay);
+    }
 }

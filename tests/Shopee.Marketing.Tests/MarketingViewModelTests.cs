@@ -372,7 +372,209 @@ public sealed class MarketingViewModelTests
         System.Windows.DependencyProperty property,
         object value)
     {
-        return template.Triggers.OfType<System.Windows.Trigger>()
+        var trigger = template.Triggers.OfType<System.Windows.Trigger>()
             .FirstOrDefault(t => t.Property == property && Equals(t.Value, value));
+        return trigger;
+    }
+
+    [Fact]
+    public void TickNhieuTaiKhoan_DongBoChonTatCa_GiuTickQuaSearch_VaDonKhiXoa()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("alpha@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("beta@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("gamma@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        Assert.Equal(0, vm.SelectedTickCount);
+        Assert.False(vm.HasSelectedTicks);
+        Assert.Equal(string.Empty, vm.SelectedTickSummary);
+        Assert.False(vm.IsAllVisibleSelected);
+        Assert.True(vm.CanChonTatCa);
+        Assert.False(vm.CanChayCacTaiKhoanDaChon);
+
+        // Tick từng dòng
+        vm.Accounts[0].IsSelected = true;
+        Assert.Equal(1, vm.SelectedTickCount);
+        Assert.True(vm.HasSelectedTicks);
+        Assert.Equal("Đã chọn 1/3", vm.SelectedTickSummary);
+        Assert.False(vm.IsAllVisibleSelected);
+        Assert.True(vm.CanChayCacTaiKhoanDaChon);
+
+        // SearchText ẩn alpha -> giữ tick bền trong bộ nhớ và báo rõ số tick đang ẩn
+        vm.SearchText = "beta";
+        Assert.Single(vm.Accounts);
+        Assert.Equal(acc2.Id, vm.Accounts[0].Id);
+        Assert.Equal(0, vm.SelectedTickCount);
+        Assert.Equal(1, vm.HiddenTickCount);
+        Assert.True(vm.HasSelectedTicks);
+        Assert.Equal("+1 đã chọn đang ẩn", vm.SelectedTickSummary);
+        Assert.False(vm.IsAllVisibleSelected);
+        Assert.False(vm.CanChayCacTaiKhoanDaChon);
+
+        // IsAllVisibleSelected set true -> chỉ tick các dòng đang hiển thị (beta), báo "(+1 ẩn)"
+        vm.IsAllVisibleSelected = true;
+        Assert.Equal(1, vm.SelectedTickCount);
+        Assert.Equal(1, vm.HiddenTickCount);
+        Assert.Equal("Đã chọn 1/1 (+1 ẩn)", vm.SelectedTickSummary);
+        Assert.True(vm.IsAllVisibleSelected);
+        Assert.True(vm.Accounts[0].IsSelected);
+
+        // Xóa search -> cả alpha (nhớ từ trước) lẫn beta đều còn tick, không còn tick ẩn
+        vm.SearchText = string.Empty;
+        Assert.Equal(3, vm.Accounts.Count);
+        Assert.Equal(2, vm.SelectedTickCount);
+        Assert.Equal(0, vm.HiddenTickCount);
+        Assert.True(vm.Accounts.First(r => r.Id == acc1.Id).IsSelected);
+        Assert.True(vm.Accounts.First(r => r.Id == acc2.Id).IsSelected);
+        Assert.False(vm.Accounts.First(r => r.Id == acc3.Id).IsSelected);
+        Assert.Equal("Đã chọn 2/3", vm.SelectedTickSummary);
+
+        // ChonTatCaCommand lần 1: tick hết cả 3; lần 2: bỏ hết cả 3
+        vm.ChonTatCaCommand.Execute(null);
+        Assert.Equal(3, vm.SelectedTickCount);
+        Assert.True(vm.IsAllVisibleSelected);
+        Assert.Equal("Đã chọn 3/3", vm.SelectedTickSummary);
+
+        vm.ChonTatCaCommand.Execute(null);
+        Assert.Equal(0, vm.SelectedTickCount);
+        Assert.False(vm.IsAllVisibleSelected);
+        Assert.False(vm.HasSelectedTicks);
+
+        // IsAllVisibleSelected = false khi đang tick 1 vài dòng -> bỏ hết
+        vm.Accounts[0].IsSelected = true;
+        vm.Accounts[2].IsSelected = true;
+        vm.IsAllVisibleSelected = false;
+        Assert.Equal(0, vm.SelectedTickCount);
+
+        // Xóa tài khoản đang tick -> dọn sạch khỏi _tickedAccountIds
+        vm.Accounts[0].IsSelected = true;
+        vm.SelectedRow = vm.Accounts[0];
+        vm.XacNhan = (_, _) => true;
+        vm.XoaTaiKhoanCommand.Execute(null);
+        Assert.Equal(2, vm.Accounts.Count);
+        Assert.Equal(0, vm.SelectedTickCount);
+        Assert.False(vm.CanChayCacTaiKhoanDaChon);
+    }
+
+    [Fact]
+    public async Task ChayCacTaiKhoanDaChonCommand_CanhBaoKhiChuaTickMuc_VaChayDungThuTu()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("one@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("two@shop.vn");
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, false, false, false, false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, false, false, false, false));
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        var thongBao = new List<(string Msg, string Title, bool IsError)>();
+        vm.ThongBao = (m, t, e) => thongBao.Add((m, t, e));
+
+        vm.Accounts[0].IsSelected = true;
+        vm.Accounts[1].IsSelected = true;
+
+        var daMo = new List<string>();
+        bool? canChayNhieuTrongLucChay = null;
+        bool? canChayDonTrongLucChay = null;
+        host.ThanChayKm = (_, login, ts, _, _, _) =>
+        {
+            canChayNhieuTrongLucChay = vm.CanChayCacTaiKhoanDaChon;
+            canChayDonTrongLucChay = vm.CanChayDaChon;
+            daMo.Add($"{login.User}:KM:{ts.PhanTram}");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayCombo = (_, login, ts, _, _, _) =>
+        {
+            daMo.Add($"{login.User}:Combo:{ts.Giam}");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        // Chưa acc nào tick chương trình -> cảnh báo qua ThongBao, không mở Brave
+        await vm.ChayCacTaiKhoanDaChonCommand.ExecuteAsync(null);
+        var tb = Assert.Single(thongBao);
+        Assert.True(tb.IsError);
+        Assert.Contains("chưa tick chương trình", tb.Msg, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(daMo);
+
+        // Thiết lập chương trình riêng cho từng acc -> chạy đúng thứ tự hiển thị
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, ChonKm: false, ChonCombo: true, ChonFlash: false, LichTuDong: false));
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc1.Id) with { PhanTram = 18 });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc2.Id) with { ComboLoai = 2, ComboMuaSl = 2, ComboGiam = 22, ComboGioiHan = 30 });
+        vm.SelectedRow = vm.Accounts[0];
+        vm.ChonKm = true;
+        Assert.True(vm.CanChayCacTaiKhoanDaChon);
+        Assert.True(vm.CanChayDaChon);
+
+        await vm.ChayCacTaiKhoanDaChonCommand.ExecuteAsync(null);
+        Assert.False(canChayNhieuTrongLucChay);
+        Assert.False(canChayDonTrongLucChay);
+        Assert.True(vm.CanChayCacTaiKhoanDaChon);
+        Assert.True(vm.CanChayDaChon);
+        Assert.Equal(new[] { "one@shop.vn:KM:18", "two@shop.vn:Combo:22" }, daMo);
+        Assert.False(host.DangBanChay);
+    }
+
+    [StaFact]
+    public void DungThatMarketingView_CoCheckBoxChonTatCaVaTungDong_O1024x640()
+    {
+        using var svc = new FakeMarketingServices();
+        svc.ThemTaiKhoan("first@shop.vn");
+        svc.ThemTaiKhoan("second@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        var view = new MarketingView { DataContext = vm };
+        view.Measure(new System.Windows.Size(1024, 640));
+        view.Arrange(new System.Windows.Rect(0, 0, 1024, 640));
+        view.UpdateLayout();
+
+        var allCheckBoxes = TimTatCaCheckBox(view).ToList();
+        var chonTatCaCb = allCheckBoxes.FirstOrDefault(cb => string.Equals(cb.Content as string, "Chọn tất cả", StringComparison.Ordinal));
+        Assert.NotNull(chonTatCaCb);
+
+        var rowCheckBoxes = allCheckBoxes.Where(cb => cb.DataContext is MarketingAccountRow).ToList();
+        Assert.Equal(2, rowCheckBoxes.Count);
+
+        var rowTextBlocks = TimTatCaVisual<System.Windows.Controls.TextBlock>(view)
+            .Where(tb => tb.DataContext is MarketingAccountRow)
+            .ToList();
+        foreach (var row in vm.Accounts)
+        {
+            var emailTb = rowTextBlocks.FirstOrDefault(tb =>
+                ReferenceEquals(tb.DataContext, row) && string.Equals(tb.Text, row.Email, StringComparison.Ordinal));
+            Assert.NotNull(emailTb);
+            Assert.IsType<System.Windows.Controls.Grid>(System.Windows.Media.VisualTreeHelper.GetParent(emailTb!));
+            Assert.Equal(row.Email, emailTb.ToolTip);
+
+            var summaryTb = rowTextBlocks.FirstOrDefault(tb =>
+                ReferenceEquals(tb.DataContext, row) && string.Equals(tb.Text, row.ActiveSummary, StringComparison.Ordinal));
+            Assert.NotNull(summaryTb);
+            Assert.Equal(row.ActiveSummary, summaryTb!.ToolTip);
+        }
+    }
+
+    private static IEnumerable<System.Windows.Controls.CheckBox> TimTatCaCheckBox(System.Windows.DependencyObject root)
+        => TimTatCaVisual<System.Windows.Controls.CheckBox>(root);
+
+    private static IEnumerable<T> TimTatCaVisual<T>(System.Windows.DependencyObject root)
+        where T : System.Windows.DependencyObject
+    {
+        var n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < n; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T matched)
+            {
+                yield return matched;
+            }
+            foreach (var sub in TimTatCaVisual<T>(child))
+            {
+                yield return sub;
+            }
+        }
     }
 }

@@ -440,7 +440,8 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             new RibbonGroup("Màn hình", new object[] { mktScreen }),
             TaoNhomTaiKhoanMarketing(
-                MarketingVm.ChayDaChonCommand,
+                MarketingVm.ChonTatCaCommand,
+                MarketingVm.ChayCacTaiKhoanDaChonCommand,
                 MarketingVm.ThemTaiKhoanCommand,
                 MarketingVm.SuaTaiKhoanCommand,
                 MarketingVm.XoaTaiKhoanCommand),
@@ -586,15 +587,17 @@ public sealed partial class ShellViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Dựng nhóm ribbon "Tài khoản" của tab Marketing: Chạy đã chọn · Thêm · Sửa · Xóa.
+    /// Dựng nhóm ribbon "Tài khoản" của tab Marketing: Chọn tất cả · Chạy · Thêm · Sửa · Xóa.
     /// </summary>
     internal static RibbonGroup TaoNhomTaiKhoanMarketing(
-        ICommand chayDaChon, ICommand them, ICommand sua, ICommand xoa)
+        ICommand chonTatCa, ICommand chay, ICommand them, ICommand sua, ICommand xoa)
     {
         return new RibbonGroup("Tài khoản", new object[]
         {
-            new RibbonActionItem("Chạy đã chọn", "IconPlay", chayDaChon,
-                "Chạy tuần tự các chương trình đã tick (ưu tiên Flash Sale → KM của Shop → Combo Khuyến Mãi)"),
+            new RibbonActionItem("Chọn tất cả", "IconCheckAll", chonTatCa,
+                "Chọn / bỏ chọn toàn bộ Subaccount Marketing đang hiển thị"),
+            new RibbonActionItem("Chạy", "IconPlay", chay,
+                "Chạy lần lượt các Subaccount đang tick theo cấu hình KM / Combo / Flash Sale riêng của từng tài khoản"),
             new RibbonActionItem("Thêm", "IconAdd", them,
                 "Thêm Subaccount Marketing mới"),
             new RibbonActionItem("Sửa", "IconEdit", sua,

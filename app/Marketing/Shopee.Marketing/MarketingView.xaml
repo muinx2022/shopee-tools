@@ -141,6 +141,21 @@
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                          ToolTip="Tìm tài khoản theo email/login" />
 
+                <DockPanel DockPanel.Dock="Top" Margin="2,0,2,8" LastChildFill="False">
+                    <CheckBox DockPanel.Dock="Left"
+                              Content="Chọn tất cả"
+                              VerticalAlignment="Center"
+                              IsEnabled="{Binding CanChonTatCa}"
+                              IsChecked="{Binding IsAllVisibleSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                              ToolTip="Chọn hoặc bỏ chọn toàn bộ Subaccount đang hiển thị" />
+                    <TextBlock DockPanel.Dock="Right"
+                               Text="{Binding SelectedTickSummary}"
+                               FontSize="11"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               Visibility="{Binding HasSelectedTicks, Converter={StaticResource BoolToVis}}" />
+                </DockPanel>
+
                 <ListBox ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedRow}"
                          BorderThickness="0" Background="Transparent"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -176,22 +191,40 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center"
-                                             Fill="#2E8B57"
-                                             Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
-                                    <TextBlock Text="{Binding Email}" FontSize="12.5" FontWeight="Medium"
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox Grid.Column="0"
+                                          Margin="0,1,8,0"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                          ToolTip="Tick để chạy tài khoản này khi bấm Chạy trên Ribbon" />
+                                <StackPanel Grid.Column="1">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Grid.Column="0" Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                 Fill="#2E8B57"
+                                                 Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Email}" FontSize="12.5" FontWeight="Medium"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Email}"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    </Grid>
+                                    <TextBlock Text="{Binding ActiveSummary}" FontSize="10.5" Margin="0,2,0,0"
                                                TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                               ToolTip="{Binding ActiveSummary}"
+                                               Foreground="{DynamicResource TextMutedBrush}" />
+                                    <TextBlock Text="{Binding Note}" FontSize="10.5" Margin="0,1,0,0"
+                                               TextTrimming="CharacterEllipsis" FontStyle="Italic"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               Visibility="{Binding HasNote, Converter={StaticResource BoolToVis}}" />
                                 </StackPanel>
-                                <TextBlock Text="{Binding ActiveSummary}" FontSize="10.5" Margin="0,2,0,0"
-                                           Foreground="{DynamicResource TextMutedBrush}" />
-                                <TextBlock Text="{Binding Note}" FontSize="10.5" Margin="0,1,0,0"
-                                           TextTrimming="CharacterEllipsis" FontStyle="Italic"
-                                           Foreground="{DynamicResource TextMutedBrush}"
-                                           Visibility="{Binding HasNote, Converter={StaticResource BoolToVis}}" />
-                            </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>

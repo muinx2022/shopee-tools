@@ -16,12 +16,22 @@ namespace Shopee.Marketing;
 /// <summary>Một dòng tài khoản ở cột trái màn Marketing.</summary>
 public partial class MarketingAccountRow : ObservableObject
 {
-    public MarketingAccountRow(Account account, bool isRunning, string activeSummary, int shopCount = 0)
+    private readonly Action<MarketingAccountRow, bool>? _onTickChanged;
+
+    public MarketingAccountRow(
+        Account account,
+        bool isRunning,
+        string activeSummary,
+        int shopCount = 0,
+        bool isSelected = false,
+        Action<MarketingAccountRow, bool>? onTickChanged = null)
     {
         Account = account;
         _isRunning = isRunning;
         _activeSummary = activeSummary;
         _shopCount = shopCount;
+        _isSelected = isSelected;
+        _onTickChanged = onTickChanged;
     }
 
     public Account Account { get; }
@@ -33,6 +43,9 @@ public partial class MarketingAccountRow : ObservableObject
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private string _activeSummary;
     [ObservableProperty] private int _shopCount;
+    [ObservableProperty] private bool _isSelected;
+
+    partial void OnIsSelectedChanged(bool value) => _onTickChanged?.Invoke(this, value);
 }
 
 /// <summary>Một dòng trong bảng theo dõi 4 cột: <c>Tên shop | KM | Combo | Flash Sale</c>.</summary>
@@ -106,7 +119,9 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     private List<Account> _all = new();
     private bool _isRefreshing;
     private bool _dangNapCauHinhChon;
+    private bool _dangCapNhatTickHangLoat;
     private DateTime _ngayCoiLaHomNay;
+    private readonly HashSet<long> _tickedAccountIds = new();
     private readonly Dictionary<long, (string ShopLabel, LoaiChuongTrinh Loai, bool DangChay)> _shopDangChay = new();
 
     /// <summary>CHỖ NỐI TEST: mở hộp thoại thêm/sửa Subaccount Marketing.</summary>
@@ -165,6 +180,42 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     public bool CanXoaTaiKhoan => CanManageAccounts && SelectedRow is not null
         && !(_host.TaiKhoanDangChay == SelectedRow.Id && _host.NganMarketingDangDung);
     public bool CanChayDaChon => SelectedRow is not null && !_host.DangBanChay && (ChonKm || ChonCombo || ChonFlash);
+    public int SelectedTickCount => Accounts.Count(r => r.IsSelected);
+    public int HiddenTickCount
+    {
+        get
+        {
+            if (_tickedAccountIds.Count == 0) { return 0; }
+            var visibleIds = new HashSet<long>(Accounts.Select(r => r.Id));
+            return _tickedAccountIds.Count(id => !visibleIds.Contains(id));
+        }
+    }
+    public bool HasSelectedTicks => SelectedTickCount > 0 || HiddenTickCount > 0;
+    public string SelectedTickSummary
+    {
+        get
+        {
+            var visible = SelectedTickCount;
+            var hidden = HiddenTickCount;
+            if (visible > 0 && hidden > 0) { return $"Đã chọn {visible}/{Accounts.Count} (+{hidden} ẩn)"; }
+            if (visible > 0) { return $"Đã chọn {visible}/{Accounts.Count}"; }
+            if (hidden > 0) { return $"+{hidden} đã chọn đang ẩn"; }
+            return string.Empty;
+        }
+    }
+    public bool CanChonTatCa => Accounts.Count > 0;
+    public bool CanChayCacTaiKhoanDaChon => !_host.DangBanChay && Accounts.Any(r => r.IsSelected);
+
+    public bool IsAllVisibleSelected
+    {
+        get => Accounts.Count > 0 && Accounts.All(r => r.IsSelected);
+        set
+        {
+            if (_dangCapNhatTickHangLoat) { return; }
+            SetAllVisibleTicks(value);
+        }
+    }
+
     public bool CanStop => _host.DangBanChay;
     public bool CanCloseWindow => _host.NganMarketingDangDung || _host.DangBanChay;
 
@@ -223,6 +274,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     {
         var keepId = SelectedRow?.Id;
         _all = _svc.GetAccounts().ToList();
+        _tickedAccountIds.RemoveWhere(id => !_all.Any(a => a.Id == id));
         OnPropertyChanged(nameof(AccountCount));
         RefreshAccountList(keepId);
         NapLuaChonVaLichCuaSelected();
@@ -237,6 +289,14 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         _isRefreshing = true;
         try
         {
+            var validIds = new HashSet<long>(_all.Select(a => a.Id));
+            foreach (var r in Accounts)
+            {
+                if (!validIds.Contains(r.Id)) { continue; }
+                if (r.IsSelected) { _tickedAccountIds.Add(r.Id); }
+                else { _tickedAccountIds.Remove(r.Id); }
+            }
+
             var q = (SearchText ?? string.Empty).Trim();
             var filtered = q.Length == 0
                 ? _all
@@ -252,7 +312,9 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
                     acc,
                     isRunning: _host.DangBanChay && _host.TaiKhoanDangChay == acc.Id,
                     activeSummary: TomTatVongBat(cf, sel, shopCount),
-                    shopCount: shopCount));
+                    shopCount: shopCount,
+                    isSelected: _tickedAccountIds.Contains(acc.Id),
+                    onTickChanged: OnRowTickChanged));
             }
 
             SelectedRow = (selectId is long id ? Accounts.FirstOrDefault(r => r.Id == id) : null)
@@ -261,7 +323,42 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         finally
         {
             _isRefreshing = false;
+            ThongBaoDoiTick();
         }
+    }
+
+    private void OnRowTickChanged(MarketingAccountRow row, bool isSelected)
+    {
+        if (isSelected) { _tickedAccountIds.Add(row.Id); }
+        else { _tickedAccountIds.Remove(row.Id); }
+        if (!_dangCapNhatTickHangLoat) { ThongBaoDoiTick(); }
+    }
+
+    private void SetAllVisibleTicks(bool target)
+    {
+        _dangCapNhatTickHangLoat = true;
+        try
+        {
+            foreach (var r in Accounts) { r.IsSelected = target; }
+        }
+        finally
+        {
+            _dangCapNhatTickHangLoat = false;
+        }
+        ThongBaoDoiTick();
+    }
+
+    private void ThongBaoDoiTick()
+    {
+        OnPropertyChanged(nameof(SelectedTickCount));
+        OnPropertyChanged(nameof(HiddenTickCount));
+        OnPropertyChanged(nameof(HasSelectedTicks));
+        OnPropertyChanged(nameof(SelectedTickSummary));
+        OnPropertyChanged(nameof(IsAllVisibleSelected));
+        OnPropertyChanged(nameof(CanChonTatCa));
+        OnPropertyChanged(nameof(CanChayCacTaiKhoanDaChon));
+        ChonTatCaCommand.NotifyCanExecuteChanged();
+        ChayCacTaiKhoanDaChonCommand.NotifyCanExecuteChanged();
     }
 
     internal static string TomTatVongBat(KmConfig cf)
@@ -275,9 +372,14 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
 
     internal static string TomTatVongBat(KmConfig cf, MarketingChonChay sel, int soShop)
     {
+        var mucChon = new List<string>(3);
+        if (sel.ChonKm) { mucChon.Add("KM"); }
+        if (sel.ChonCombo) { mucChon.Add("Combo"); }
+        if (sel.ChonFlash) { mucChon.Add("Flash"); }
+        var chonText = mucChon.Count == 0 ? "Chưa chọn mục" : "Chọn: " + string.Join("·", mucChon);
         var auto = TomTatVongBat(cf);
         var autoFull = (cf.TuDong || cf.ComboBat) ? $"{auto} ({cf.SoNgay}n)" : auto;
-        return $"{soShop} shop · {autoFull}";
+        return $"{soShop} shop · {chonText} · {autoFull}";
     }
 
     private void NapLuaChonVaLichCuaSelected(bool giuSoNgayDangGo = false)
@@ -526,6 +628,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         }
 
         _host.XoaTienDoTaiKhoan(row.Id);
+        _tickedAccountIds.Remove(row.Id);
         Reload();
     }
 
@@ -550,6 +653,41 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         var res = _svc.ImportFromCheckDon();
         Reload();
         ThongBao(res.Message, "Nhập từ Check Đơn", false);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanChonTatCa))]
+    private void ChonTatCa()
+    {
+        var target = !(Accounts.Count > 0 && Accounts.All(r => r.IsSelected));
+        SetAllVisibleTicks(target);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanChayCacTaiKhoanDaChon))]
+    private async Task ChayCacTaiKhoanDaChonAsync()
+    {
+        var ids = Accounts.Where(r => r.IsSelected).Select(r => r.Id).ToList();
+        if (ids.Count == 0) { return; }
+
+        var coMucNao = ids.Any(id =>
+        {
+            var sel = _svc.GetSelection(id);
+            return sel.ChonKm || sel.ChonCombo || sel.ChonFlash;
+        });
+        if (!coMucNao)
+        {
+            ThongBao(
+                "Các Subaccount đã chọn đều chưa tick chương trình nào (KM của Shop, Combo Khuyến Mãi, hoặc Flash Sale).\nHãy chọn từng tài khoản để tick chương trình cần chạy trước.",
+                "Chạy Marketing",
+                true);
+            return;
+        }
+
+        await _host.ChayNhieuTaiKhoanAsync(ids);
+        SyncAccountBadges();
+        RebuildConfigSummary();
+        LoadShopRows();
+        RebuildLogText();
+        NotifyCommands();
     }
 
     [RelayCommand(CanExecute = nameof(CanChayDaChon))]
@@ -602,6 +740,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         MoFormKmCommand.NotifyCanExecuteChanged();
         DungCommand.NotifyCanExecuteChanged();
         DongCuaSoCommand.NotifyCanExecuteChanged();
+        ThongBaoDoiTick();
     }
 
     private void SyncAccountBadges()

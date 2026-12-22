@@ -201,13 +201,14 @@ public sealed partial class MarketingHost
             return new KetCucMarketing(KieuKetCucMarketing.BiChanTinhNang, cauChan);
         }
 
-        if (DangBanChay)
+        string? viecBanTruoc;
+        lock (_stateLock) { viecBanTruoc = LayViecDangBanLocked(); }
+        if (viecBanTruoc is not null)
         {
-            var viec = TenViecDangChay;
-            var cau = $"Marketing đang chạy {viec ?? "một lượt khác"} — đợi xong hoặc bấm Dừng.";
+            var cau = $"Marketing đang chạy {viecBanTruoc} — đợi xong hoặc bấm Dừng.";
             GhiLog(email, cau);
             DatTrangThai(cau);
-            return new KetCucMarketing(KieuKetCucMarketing.DangBan, viec);
+            return new KetCucMarketing(KieuKetCucMarketing.DangBan, viecBanTruoc);
         }
 
         if (_svc.TaiKhoanDangBanBenProductMan(accountId))
@@ -218,70 +219,31 @@ public sealed partial class MarketingHost
             return new KetCucMarketing(KieuKetCucMarketing.BanBenProductMan, cau);
         }
 
-        // Kiểm tra trước thông số toàn bộ mục đã tick trước khi mở Brave.
-        var bayGio = GioHienTai();
-        var cf = _svc.KmConfig.Get(accountId);
-        var soShop = _svc.Results.GetShops(accountId).Count;
-
-        if (chonFlash)
+        var loiThamSo = KiemTraThamSoCacMucDaChon(accountId, chonKm, chonCombo, chonFlash, GioHienTai());
+        if (loiThamSo is not null)
         {
-            var loiFlash = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
-            if (loiFlash is not null)
-            {
-                GhiLog(email, loiFlash);
-                DatTrangThai(loiFlash);
-                return new KetCucMarketing(KieuKetCucMarketing.Loi, loiFlash);
-            }
-        }
-        if (chonKm)
-        {
-            var tsKm = DungThamSoKm(cf, bayGio);
-            var loiKm = KmDialogViewModel.KiemTraForm(tsKm.Ten, tsKm.Gio, tsKm.PhanTram, cf.TuDong, cf.SoNgay)
-                        ?? KmDialogViewModel.KiemTraMocTuongLai(tsKm.NgayBatDau, tsKm.Gio, bayGio, soShop);
-            if (loiKm is not null)
-            {
-                GhiLog(email, loiKm);
-                DatTrangThai(loiKm);
-                return new KetCucMarketing(KieuKetCucMarketing.Loi, loiKm);
-            }
-        }
-        if (chonCombo)
-        {
-            var tsCombo = DungThamSoCombo(cf, bayGio);
-            var loiCombo = KmDialogViewModel.KiemTraFormCombo(
-                               tsCombo.Ten, tsCombo.Gio, tsCombo.Loai, tsCombo.MuaSl, tsCombo.Giam, tsCombo.GioiHan)
-                           ?? KmDialogViewModel.KiemTraMocTuongLai(
-                               tsCombo.NgayBatDau, tsCombo.Gio, bayGio,
-                               KmLichTuDong.SoShopSeChay(soShop, LoaiChuongTrinh.Combo));
-            if (loiCombo is not null)
-            {
-                GhiLog(email, loiCombo);
-                DatTrangThai(loiCombo);
-                return new KetCucMarketing(KieuKetCucMarketing.Loi, loiCombo);
-            }
+            GhiLog(email, loiThamSo);
+            DatTrangThai(loiThamSo);
+            return new KetCucMarketing(KieuKetCucMarketing.Loi, loiThamSo);
         }
 
-        var thuTu = new List<LoaiChuongTrinh>(3);
-        if (chonFlash) { thuTu.Add(LoaiChuongTrinh.FlashSale); }
-        if (chonKm) { thuTu.Add(LoaiChuongTrinh.ChuongTrinhShop); }
-        if (chonCombo) { thuTu.Add(LoaiChuongTrinh.Combo); }
+        var thuTu = XepThuTuMucDaChon(chonKm, chonCombo, chonFlash);
 
         var ctsChuoi = new CancellationTokenSource();
         string? viecDangBan = null;
+        var daGiu = false;
         lock (_stateLock)
         {
-            if (_dangChay || _dangChayChuoiTay)
-            {
-                viecDangBan = _tenViec;
-            }
-            else
+            viecDangBan = LayViecDangBanLocked();
+            if (viecDangBan is null)
             {
                 _dangChayChuoiTay = true;
                 _ctsChuoiTay = ctsChuoi;
                 _taiKhoanDangChay = accountId;
+                daGiu = true;
             }
         }
-        if (viecDangBan is not null)
+        if (!daGiu)
         {
             ctsChuoi.Dispose();
             var cau = $"Marketing đang chạy {viecDangBan} — đợi xong hoặc bấm Dừng.";
@@ -291,75 +253,9 @@ public sealed partial class MarketingHost
         }
         BaoCuaSoDoi();
 
-        var tomTat = new List<string>(thuTu.Count);
         try
         {
-            GhiLog(email, $"Chạy đã chọn ({thuTu.Count} mục): {string.Join(" → ", thuTu.Select(TenViecVong))}.");
-
-            foreach (var loai in thuTu)
-            {
-                if (ctsChuoi.IsCancellationRequested)
-                {
-                    var cauHuy = "Đã dừng chuỗi chạy đã chọn.";
-                    GhiLog(email, cauHuy);
-                    DatTrangThai(cauHuy);
-                    return new KetCucMarketing(KieuKetCucMarketing.BiHuy, cauHuy, DungChuoi: true);
-                }
-
-                var bayGioMuc = GioHienTai();
-                var cfTuoi = _svc.KmConfig.Get(accountId);
-                KetCucMarketing kqMuc;
-
-                switch (loai)
-                {
-                    case LoaiChuongTrinh.FlashSale:
-                    {
-                        var ngayDich = KmLichTuDong.NgayDichFlash(bayGioMuc);
-                        var tsFlash = new ThamSoFlashSale(ngayDich, cfTuoi.FlashPhanTramGiam, cfTuoi.FlashSoLuongThamGia);
-                        var hanFlash = KmLichTuDong.HanChotLuotTuDong(bayGioMuc, LoaiChuongTrinh.FlashSale);
-                        var boQua = _tienDo.LayTapXongFlash(accountId, DateOnly.FromDateTime(ngayDich));
-                        kqMuc = await ChayFlashSaleAsync(accountId, email, tsFlash, hanFlash, boQua, tuChuoiTay: true);
-                        break;
-                    }
-                    case LoaiChuongTrinh.ChuongTrinhShop:
-                    {
-                        var tsKm = DungThamSoKm(cfTuoi, bayGioMuc);
-                        kqMuc = await ChayKmAsync(accountId, email, tsKm, hanChot: null, tuChuoiTay: true);
-                        break;
-                    }
-                    case LoaiChuongTrinh.Combo:
-                    {
-                        var tsCombo = DungThamSoCombo(cfTuoi, bayGioMuc);
-                        kqMuc = await ChayComboAsync(accountId, email, tsCombo, hanChot: null, tuChuoiTay: true);
-                        break;
-                    }
-                    default:
-                        continue;
-                }
-
-                if (kqMuc.DungChuoi
-                    || kqMuc.Kieu is KieuKetCucMarketing.BiHuy
-                        or KieuKetCucMarketing.BanBenProductMan
-                        or KieuKetCucMarketing.KhongCoTaiKhoan
-                        or KieuKetCucMarketing.BiChanTinhNang
-                        or KieuKetCucMarketing.Loi
-                    || ctsChuoi.IsCancellationRequested)
-                {
-                    var cauDung = $"Chạy đã chọn DỪNG sau {TenViecVong(loai)} — không chạy mục kế tiếp. Lý do: {kqMuc.ThongDiep}";
-                    GhiLog(email, cauDung);
-                    DatTrangThai(cauDung);
-                    return kqMuc.Kieu == KieuKetCucMarketing.HoanTat
-                        ? new KetCucMarketing(KieuKetCucMarketing.Loi, cauDung, DungChuoi: true)
-                        : kqMuc;
-                }
-
-                tomTat.Add($"{TenViecVong(loai)}: xong");
-            }
-
-            var ket = $"Chạy đã chọn kết thúc ({string.Join(" · ", tomTat)}).";
-            GhiLog(email, ket);
-            DatTrangThai(ket);
-            return new KetCucMarketing(KieuKetCucMarketing.HoanTat, ket);
+            return await ChayChuoiMucCuaMotTaiKhoanAsync(accountId, email, thuTu, ctsChuoi.Token);
         }
         finally
         {
@@ -381,6 +277,374 @@ public sealed partial class MarketingHost
             BaoCuaSoDoi();
             try { TaiKhoanXong?.Invoke(accountId); } catch { /* bỏ qua */ }
         }
+    }
+
+    /// <summary>
+    /// Chạy lần lượt nhiều Subaccount theo đúng thứ tự <paramref name="accountIds"/>, dùng cấu hình KM / Combo /
+    /// Flash Sale và danh sách chương trình đã tick riêng của từng tài khoản. Bỏ qua tài khoản không còn tồn tại,
+    /// bị chặn tính năng, chưa tick chương trình nào, đang bận Product Man, lỗi cấu hình hoặc lỗi khi chạy để tiếp
+    /// tục sang tài khoản kế tiếp; bấm <see cref="Dung"/> sẽ dừng ngay toàn bộ hàng đợi.
+    /// </summary>
+    public async Task<KetCucMarketing> ChayNhieuTaiKhoanAsync(IReadOnlyList<long> accountIds)
+    {
+        var dsId = (accountIds ?? throw new ArgumentNullException(nameof(accountIds))).Distinct().ToList();
+        if (dsId.Count == 0)
+        {
+            const string cau = "Chưa chọn Subaccount nào để chạy.";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.Loi, cau);
+        }
+
+        string? viecBanTruoc;
+        lock (_stateLock) { viecBanTruoc = LayViecDangBanLocked(); }
+        if (viecBanTruoc is not null)
+        {
+            var cau = $"Marketing đang chạy {viecBanTruoc} — đợi xong hoặc bấm Dừng.";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.DangBan, viecBanTruoc);
+        }
+
+        var coTaiKhoanTonTai = false;
+        var coMucNao = false;
+        foreach (var id in dsId)
+        {
+            var accCheck = _svc.GetAccount(id);
+            if (accCheck is null) { continue; }
+            coTaiKhoanTonTai = true;
+            var selCheck = _svc.GetSelection(id);
+            if (selCheck.ChonKm || selCheck.ChonCombo || selCheck.ChonFlash)
+            {
+                coMucNao = true;
+                break;
+            }
+        }
+        if (!coTaiKhoanTonTai)
+        {
+            const string cau = "Các Subaccount đã chọn không còn trong danh sách.";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.Loi, cau);
+        }
+        if (!coMucNao)
+        {
+            const string cau = "Các Subaccount đã chọn đều chưa tick chương trình nào (KM của Shop, Combo Khuyến Mãi, hoặc Flash Sale).";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.Loi, cau);
+        }
+
+        var ctsChuoi = new CancellationTokenSource();
+        string? viecDangBan = null;
+        var daGiu = false;
+        lock (_stateLock)
+        {
+            viecDangBan = LayViecDangBanLocked();
+            if (viecDangBan is null)
+            {
+                _dangChayChuoiTay = true;
+                _ctsChuoiTay = ctsChuoi;
+                _taiKhoanDangChay = null;
+                daGiu = true;
+            }
+        }
+        if (!daGiu)
+        {
+            ctsChuoi.Dispose();
+            var cau = $"Marketing đang chạy {viecDangBan} — đợi xong hoặc bấm Dừng.";
+            GhiLog(null, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.DangBan, viecDangBan);
+        }
+        BaoCuaSoDoi();
+
+        var soHoanTat = 0;
+        var soBoQua = 0;
+        var soLoi = 0;
+        long? taiKhoanChoPhatXongCuoi = null;
+        try
+        {
+            try
+            {
+                GhiLog(null, $"Bắt đầu chạy lần lượt {dsId.Count} Subaccount.");
+
+                for (var i = 0; i < dsId.Count; i++)
+                {
+                    var accountId = dsId[i];
+                    var mocLo = $"[{i + 1}/{dsId.Count}]";
+                    if (ctsChuoi.IsCancellationRequested)
+                    {
+                        var cauHuy = $"{mocLo} Đã dừng chuỗi chạy nhiều Subaccount.";
+                        GhiLog(null, cauHuy);
+                        DatTrangThai(cauHuy);
+                        return new KetCucMarketing(KieuKetCucMarketing.BiHuy, cauHuy, DungChuoi: true);
+                    }
+
+                    var acc = _svc.GetAccount(accountId);
+                    if (acc is null)
+                    {
+                        soBoQua++;
+                        var cauBoQua = $"{mocLo} Bỏ qua tài khoản #{accountId}: không còn trong danh sách.";
+                        GhiLog(null, cauBoQua);
+                        DatTrangThai(cauBoQua);
+                        continue;
+                    }
+
+                    var sel = _svc.GetSelection(accountId);
+                    if (VaoThangBanHang.CauChanTinhNang(acc.KieuDangNhap, "KM / Combo / Flash Sale") is { } cauChan)
+                    {
+                        soBoQua++;
+                        var cauBoQua = $"{mocLo} Bỏ qua: {cauChan}";
+                        GhiLog(acc.Email, cauBoQua);
+                        DatTrangThai(cauBoQua);
+                        continue;
+                    }
+
+                    if (!sel.ChonKm && !sel.ChonCombo && !sel.ChonFlash)
+                    {
+                        soBoQua++;
+                        var cauBoQua = $"{mocLo} Bỏ qua: chưa tick chương trình nào (KM / Combo / Flash Sale).";
+                        GhiLog(acc.Email, cauBoQua);
+                        DatTrangThai(cauBoQua);
+                        continue;
+                    }
+
+                    if (_svc.TaiKhoanDangBanBenProductMan(accountId))
+                    {
+                        soBoQua++;
+                        var cauBoQua = $"{mocLo} Bỏ qua: tài khoản đang mở/chạy bên Product Man.";
+                        GhiLog(acc.Email, cauBoQua);
+                        DatTrangThai(cauBoQua);
+                        continue;
+                    }
+
+                    var loiThamSo = KiemTraThamSoCacMucDaChon(accountId, sel.ChonKm, sel.ChonCombo, sel.ChonFlash, GioHienTai());
+                    if (loiThamSo is not null)
+                    {
+                        soLoi++;
+                        var cauLoi = $"{mocLo} Bỏ qua do lỗi cấu hình: {loiThamSo}";
+                        GhiLog(acc.Email, cauLoi);
+                        DatTrangThai(cauLoi);
+                        continue;
+                    }
+
+                    var thuTu = XepThuTuMucDaChon(sel.ChonKm, sel.ChonCombo, sel.ChonFlash);
+                    lock (_stateLock) { _taiKhoanDangChay = accountId; }
+                    BaoCuaSoDoi();
+
+                    KetCucMarketing? kqAcc = null;
+                    try
+                    {
+                        kqAcc = await ChayChuoiMucCuaMotTaiKhoanAsync(accountId, acc.Email, thuTu, ctsChuoi.Token, mocLo + " ");
+                    }
+                    finally
+                    {
+                        var conCuaSoAcc = CuaSoDangMo;
+                        lock (_stateLock)
+                        {
+                            if (!conCuaSoAcc)
+                            {
+                                _cuaSo = null;
+                                _taiKhoanDangChay = null;
+                            }
+                        }
+                        BaoCuaSoDoi();
+
+                        var hoanPhatSauFinally = i == dsId.Count - 1
+                            || ctsChuoi.IsCancellationRequested
+                            || kqAcc is null
+                            || kqAcc.Kieu == KieuKetCucMarketing.BiHuy;
+                        if (hoanPhatSauFinally)
+                        {
+                            taiKhoanChoPhatXongCuoi = accountId;
+                        }
+                        else
+                        {
+                            try { TaiKhoanXong?.Invoke(accountId); } catch { /* bỏ qua */ }
+                        }
+                    }
+
+                    if (ctsChuoi.IsCancellationRequested || kqAcc.Kieu == KieuKetCucMarketing.BiHuy)
+                    {
+                        var cauHuy = $"{mocLo} Đã dừng chuỗi chạy nhiều Subaccount.";
+                        GhiLog(acc.Email, cauHuy);
+                        DatTrangThai(cauHuy);
+                        return new KetCucMarketing(KieuKetCucMarketing.BiHuy, cauHuy, DungChuoi: true);
+                    }
+
+                    if (kqAcc.Kieu != KieuKetCucMarketing.HoanTat || kqAcc.DungChuoi)
+                    {
+                        soLoi++;
+                        var cauLoi = $"{mocLo} Dừng tài khoản này — chuyển sang tài khoản kế tiếp. Lý do: {kqAcc.ThongDiep}";
+                        GhiLog(acc.Email, cauLoi);
+                        DatTrangThai(cauLoi);
+                        continue;
+                    }
+
+                    soHoanTat++;
+                }
+
+                var ket = $"Chạy {dsId.Count} Subaccount kết thúc (hoàn tất {soHoanTat}, bỏ qua {soBoQua}, lỗi {soLoi}).";
+                GhiLog(null, ket);
+                DatTrangThai(ket);
+                return soHoanTat > 0
+                    ? new KetCucMarketing(KieuKetCucMarketing.HoanTat, ket)
+                    : new KetCucMarketing(KieuKetCucMarketing.Loi, ket);
+            }
+            finally
+            {
+                bool shouldClean;
+                var conCuaSo = CuaSoDangMo;
+                lock (_stateLock)
+                {
+                    _dangChayChuoiTay = false;
+                    if (ReferenceEquals(_ctsChuoiTay, ctsChuoi)) { _ctsChuoiTay = null; }
+                    shouldClean = !_dangChay && !conCuaSo;
+                    if (shouldClean)
+                    {
+                        _cuaSo = null;
+                        _taiKhoanDangChay = null;
+                    }
+                }
+                try { ctsChuoi.Dispose(); } catch { /* bỏ qua */ }
+                if (shouldClean) { DonTamNenSau(); }
+                BaoCuaSoDoi();
+            }
+        }
+        finally
+        {
+            if (taiKhoanChoPhatXongCuoi is long idCuoi)
+            {
+                try { TaiKhoanXong?.Invoke(idCuoi); } catch { /* bỏ qua */ }
+            }
+        }
+    }
+
+    private string? LayViecDangBanLocked()
+        => (_dangChay || _dangChayChuoiTay || _dangChayTuDong)
+            ? (_tenViec ?? (_dangChayTuDong ? "lịch tự động" : "chuỗi chạy tay"))
+            : null;
+
+    private static List<LoaiChuongTrinh> XepThuTuMucDaChon(bool chonKm, bool chonCombo, bool chonFlash)
+    {
+        var thuTu = new List<LoaiChuongTrinh>(3);
+        if (chonFlash) { thuTu.Add(LoaiChuongTrinh.FlashSale); }
+        if (chonKm) { thuTu.Add(LoaiChuongTrinh.ChuongTrinhShop); }
+        if (chonCombo) { thuTu.Add(LoaiChuongTrinh.Combo); }
+        return thuTu;
+    }
+
+    private string? KiemTraThamSoCacMucDaChon(
+        long accountId, bool chonKm, bool chonCombo, bool chonFlash, DateTime bayGio)
+    {
+        var cf = _svc.KmConfig.Get(accountId);
+        var soShop = _svc.Results.GetShops(accountId).Count;
+
+        if (chonFlash)
+        {
+            var loiFlash = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
+            if (loiFlash is not null) { return loiFlash; }
+        }
+        if (chonKm)
+        {
+            var tsKm = DungThamSoKm(cf, bayGio);
+            var loiKm = KmDialogViewModel.KiemTraForm(tsKm.Ten, tsKm.Gio, tsKm.PhanTram, cf.TuDong, cf.SoNgay)
+                        ?? KmDialogViewModel.KiemTraMocTuongLai(tsKm.NgayBatDau, tsKm.Gio, bayGio, soShop);
+            if (loiKm is not null) { return loiKm; }
+        }
+        if (chonCombo)
+        {
+            var tsCombo = DungThamSoCombo(cf, bayGio);
+            var loiCombo = KmDialogViewModel.KiemTraFormCombo(
+                               tsCombo.Ten, tsCombo.Gio, tsCombo.Loai, tsCombo.MuaSl, tsCombo.Giam, tsCombo.GioiHan)
+                           ?? KmDialogViewModel.KiemTraMocTuongLai(
+                               tsCombo.NgayBatDau, tsCombo.Gio, bayGio,
+                               KmLichTuDong.SoShopSeChay(soShop, LoaiChuongTrinh.Combo));
+            if (loiCombo is not null) { return loiCombo; }
+        }
+        return null;
+    }
+
+    private async Task<KetCucMarketing> ChayChuoiMucCuaMotTaiKhoanAsync(
+        long accountId,
+        string email,
+        IReadOnlyList<LoaiChuongTrinh> thuTu,
+        CancellationToken ctChuoi,
+        string? tienToLo = null)
+    {
+        var prefix = tienToLo ?? string.Empty;
+        var tomTat = new List<string>(thuTu.Count);
+        GhiLog(email, $"{prefix}Chạy đã chọn ({thuTu.Count} mục): {string.Join(" → ", thuTu.Select(TenViecVong))}.");
+
+        foreach (var loai in thuTu)
+        {
+            if (ctChuoi.IsCancellationRequested)
+            {
+                var cauHuy = $"{prefix}Đã dừng chuỗi chạy đã chọn.";
+                GhiLog(email, cauHuy);
+                DatTrangThai(cauHuy);
+                return new KetCucMarketing(KieuKetCucMarketing.BiHuy, cauHuy, DungChuoi: true);
+            }
+
+            var bayGioMuc = GioHienTai();
+            var cfTuoi = _svc.KmConfig.Get(accountId);
+            KetCucMarketing kqMuc;
+
+            switch (loai)
+            {
+                case LoaiChuongTrinh.FlashSale:
+                {
+                    var ngayDich = KmLichTuDong.NgayDichFlash(bayGioMuc);
+                    var tsFlash = new ThamSoFlashSale(ngayDich, cfTuoi.FlashPhanTramGiam, cfTuoi.FlashSoLuongThamGia);
+                    var hanFlash = KmLichTuDong.HanChotLuotTuDong(bayGioMuc, LoaiChuongTrinh.FlashSale);
+                    var boQua = _tienDo.LayTapXongFlash(accountId, DateOnly.FromDateTime(ngayDich));
+                    kqMuc = await ChayFlashSaleAsync(accountId, email, tsFlash, hanFlash, boQua, tuChuoiTay: true);
+                    break;
+                }
+                case LoaiChuongTrinh.ChuongTrinhShop:
+                {
+                    var tsKm = DungThamSoKm(cfTuoi, bayGioMuc);
+                    kqMuc = await ChayKmAsync(accountId, email, tsKm, hanChot: null, tuChuoiTay: true);
+                    break;
+                }
+                case LoaiChuongTrinh.Combo:
+                {
+                    var tsCombo = DungThamSoCombo(cfTuoi, bayGioMuc);
+                    kqMuc = await ChayComboAsync(accountId, email, tsCombo, hanChot: null, tuChuoiTay: true);
+                    break;
+                }
+                default:
+                    continue;
+            }
+
+            if (kqMuc.DungChuoi
+                || kqMuc.Kieu is KieuKetCucMarketing.BiHuy
+                    or KieuKetCucMarketing.BanBenProductMan
+                    or KieuKetCucMarketing.KhongCoTaiKhoan
+                    or KieuKetCucMarketing.BiChanTinhNang
+                    or KieuKetCucMarketing.Loi
+                || ctChuoi.IsCancellationRequested)
+            {
+                var cauDung = $"{prefix}Chạy đã chọn DỪNG sau {TenViecVong(loai)} — không chạy mục kế tiếp. Lý do: {kqMuc.ThongDiep}";
+                GhiLog(email, cauDung);
+                DatTrangThai(cauDung);
+                if (ctChuoi.IsCancellationRequested && kqMuc.Kieu != KieuKetCucMarketing.BiHuy)
+                {
+                    return new KetCucMarketing(KieuKetCucMarketing.BiHuy, cauDung, DungChuoi: true);
+                }
+                return kqMuc.Kieu == KieuKetCucMarketing.HoanTat
+                    ? new KetCucMarketing(KieuKetCucMarketing.Loi, cauDung, DungChuoi: true)
+                    : kqMuc;
+            }
+
+            tomTat.Add($"{TenViecVong(loai)}: xong");
+        }
+
+        var ket = $"{prefix}Chạy đã chọn kết thúc ({string.Join(" · ", tomTat)}).";
+        GhiLog(email, ket);
+        DatTrangThai(ket);
+        return new KetCucMarketing(KieuKetCucMarketing.HoanTat, ket);
     }
 
     internal Task<KetCucMarketing> ChayKmAsync(long accountId, string email, ThamSoKm thamSo, DateTime? hanChot = null, bool tuChuoiTay = false)
