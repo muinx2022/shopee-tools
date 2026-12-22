@@ -503,7 +503,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
   const activeStatusOf = (run) => {
     const c = counts(run);
     return {
-      active: true, phase: run.phase, index: run.index, total: run.jobs.length, sku: run.jobs[run.index]?.sku ?? null, tabId: run.tabId, stopping: run.stop === true, ...c, text: progressText(run), report: null,
+      active: true, runId: run.id, multiTab: run.multiTab === true, phase: run.phase, index: run.index, total: run.jobs.length, sku: run.jobs[run.index]?.sku ?? null, tabId: run.tabId, stopping: run.stop === true, ...c, text: progressText(run), report: null,
       // Lượt tự chạy: content cần biết khi nào tới lúc lập kế hoạch đợt kế (phase "planning") và loại những SP nào ra khỏi kế hoạch.
       chain: run.chain?.on ? { batch: run.chain.batch, shopId: run.shopId, ...(Array.isArray(run.chain.includeIds) ? { includeIds: run.chain.includeIds } : {}), ...(run.phase === "planning" ? { excludeIds: chainExcluded(run) } : {}) } : null,
     };
@@ -590,7 +590,7 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
       if (isMulti) await addActiveTab(tabId);
       go(tabId, core.videoEditUrl(jobs[0]), slot);
       armWatch(run);
-      return { ok: true, total: jobs.length };
+      return { ok: true, total: jobs.length, runId: run.id };
     }),
 
     /** Lượt tự chạy, phase "planning": content (trang danh sách) báo kế hoạch đợt kế { shopId, shopName, items, skipped, remaining } hoặc lỗi lập kế hoạch (error). Kế hoạch hợp lệ có SP → chạy đợt kế luôn (KHÔNG có bước xác nhận);
@@ -743,20 +743,22 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
     status: (opts = {}) => serial(async () => {
       let single = await loadSingle();
       if (isActive(single) && await handleStall(single)) single = await loadSingle();
-      if (isActive(single)) return activeStatusOf(single);
 
       if (Number.isSafeInteger(opts?.tabId)) {
         const tid = opts.tabId;
+        if (isActive(single) && single.tabId === tid) return activeStatusOf(single);
         let tr = await loadTab(tid);
         if (isActive(tr) && await handleStall(tr)) tr = await loadTab(tid);
         if (isActive(tr)) return activeStatusOf(tr);
+        const otherExtra = isActive(single) ? { otherSingle: activeStatusOf(single) } : {};
         const tabRep = await loadReportTab(tid);
-        if (tabRep) return { active: false, report: slimReport(tabRep) };
+        if (tabRep) return { active: false, report: slimReport(tabRep), ...otherExtra };
         const singleRep = await loadReportSingle();
-        if (singleRep && singleRep.tabId === tid) return { active: false, report: slimReport(singleRep) };
-        return { active: false, report: null };
+        if (singleRep && singleRep.tabId === tid) return { active: false, report: slimReport(singleRep), ...otherExtra };
+        return { active: false, report: null, ...otherExtra };
       }
 
+      if (isActive(single)) return activeStatusOf(single);
       const tabIds = await loadTabs();
       for (const tid of tabIds) {
         let tr = await loadTab(tid);
@@ -776,12 +778,15 @@ export function createVideoRunner({ store, lock, app, navigate, now = Date.now, 
           return { ok: true, lines: linesOf(rep, which) };
         }
         const sr = await loadSingle();
-        if (isActive(sr)) {
+        if (isActive(sr) && sr.tabId === tabId) {
           const rep = core.buildVideoReport(reportInput(sr, (await store.get(SKIPPED_KEY)) ?? []), now());
           return { ok: true, lines: linesOf(rep, which) };
         }
         const tabRep = await loadReportTab(tabId);
         if (tabRep) return { ok: true, lines: linesOf(tabRep, which) };
+        const singleRep = await loadReportSingle();
+        if (singleRep && singleRep.tabId === tabId) return { ok: true, lines: linesOf(singleRep, which) };
+        return { ok: false, lines: [], error: "chưa có báo cáo gắn video nào" };
       }
       const sr = await loadSingle();
       if (isActive(sr)) {

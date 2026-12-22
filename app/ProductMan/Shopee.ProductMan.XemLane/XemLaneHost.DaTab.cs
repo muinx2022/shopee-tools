@@ -15,8 +15,8 @@ namespace Shopee.ProductMan.XemLane;
 /// Gắn video 2 tầng: <b>M Profile (Shop song song) × K Tab / Shop</b>.
 /// <list type="bullet">
 /// <item>Tầng ngoài: hàng đợi cấp Shop với tối đa <c>M</c> profile Brave độc lập (mỗi profile rút 1 shop riêng, không chờ nhau đếm SP).</item>
-/// <item>Tầng trong: trong mỗi shop đang mở sẵn, mở tối đa <c>K</c> tab song song rút lô từ bộ đệm cục bộ <see cref="BoDemGanVideoShop"/> của riêng shop đó (<c>multiTab = true</c>, <c>skipSync = true</c>).</item>
-/// <item>Chốt cuối mỗi shop: đóng toàn bộ tab phụ <c>2..K</c>, chạy đúng 1 lần <c>sync</c> lên Hub trên Tab 1 (nếu có SP thật sự được gắn mới), rồi đóng Tab 1 về trang chọn shop <c>/portal/shop</c>.</item>
+/// <item>Tầng trong: trong mỗi shop đang mở sẵn, <see cref="BoDieuKhienSpGanVideo"/> quản lý 2 mảng (Mảng 1: SP cần up; Mảng 2: ID đã up xong). Tối đa <c>K</c> tab song song tự rút từng 1 SP từ <c>Mảng 1 \ Mảng 2</c> (<c>multiTab = true</c>, <c>skipSync = true</c>), tab nhanh không phải chờ tab chậm.</item>
+/// <item>Chốt cuối mỗi shop: tiến trình/tab hoàn tất cuối cùng chạy đúng 1 lần <c>sync</c> lên Hub trực tiếp trên tab đang mở (nếu có SP thật sự được gắn mới), rồi đóng các tab phụ <c>2..K</c> và đóng Tab 1 về trang chọn shop <c>/portal/shop</c>.</item>
 /// <item>Trường hợp <c>M = 1</c> (<c>1 Profile × K Tab</c>): mở đúng 1 phiên <see cref="MoTrenHoSoXemAsync"/>, không chép hồ sơ <c>xem-viec</c>, không đóng rồi mở lại Brave.</item>
 /// </list>
 /// </summary>
@@ -24,6 +24,21 @@ public sealed partial class XemLaneHost
 {
     /// <summary>Giãn cách ngắn khi mở các tab phụ (<c>tabSlot &gt;= 2</c>) lần đầu trong một shop trên trình duyệt thật để không dồn request cùng mili-giây.</summary>
     internal static TimeSpan GianCachMoTabGanVideo { get; set; } = TimeSpan.FromSeconds(2.0);
+
+    /// <summary>Thời gian nghỉ tối thiểu giữa hai SP liên tiếp trên cùng một tab (chống 429).</summary>
+    internal static TimeSpan GianCachNghiGiuaSpToiThieu { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Thời gian nghỉ tối đa giữa hai SP liên tiếp trên cùng một tab (chống 429).</summary>
+    internal static TimeSpan GianCachNghiGiuaSpToiDa { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>CHỖ NỐI TEST: thay thế nhịp nghỉ giữa hai SP trên cùng tab <c>(profileSlot, tabSlot, shop, thoiGianNghi, ct)</c>.</summary>
+    internal Func<int, int, ShopListItem, TimeSpan, CancellationToken, Task>? NghiGiuaSpTrenTabDaTabChoTest { get; set; }
+
+    /// <summary>CHỖ NỐI TEST: quan sát bộ điều khiển 2 mảng ngay khi host khởi tạo cho một shop.</summary>
+    internal Action<ShopListItem, BoDieuKhienSpGanVideo>? KhiTaoBoDieuKhienSpChoTest { get; set; }
+
+    /// <summary>CHỖ NỐI TEST: quan sát tab hoàn tất cuối cùng được giao đồng bộ Hub cuối shop <c>(profileSlot, tabSlotDongBo, shop, canDongBoHub)</c>.</summary>
+    internal Action<int, int, ShopListItem, bool>? KhiChotDongBoTrenTabCuoiChoTest { get; set; }
 
     /// <summary>CHỖ NỐI TEST: mở shop &amp; đếm <c>videoList</c> giữ tab cho <c>(profileSlot, shop, ct)</c>.</summary>
     internal Func<int, ShopListItem, CancellationToken, Task<KetQuaMoVaDemSpGanVideo>>? ThanDemVaGiuShopDaTab { get; set; }
@@ -124,11 +139,16 @@ public sealed partial class XemLaneHost
         return m <= 1 ? "Tab 1" : $"P{profileSlot} (1 tab)";
     }
 
+    private static string ChuTienTrinhDongBoDaTab(int m, int kTab, int profileSlot, int tabSlotDongBo)
+    {
+        if (kTab <= 1) return profileSlot.ToString(CultureInfo.InvariantCulture);
+        return m <= 1 ? $"Tab {tabSlotDongBo}" : $"P{profileSlot} · Tab {tabSlotDongBo}";
+    }
+
     private async Task<string?> ChayGanVideoDaProfileDaTabAsync(
         long accountId,
         int soProfileM,
-        int soTabK,
-        int? soSpMoiTabL)
+        int soTabK)
     {
         var vm = _luotTuDong;
         if (vm is null || vm.AccountId != accountId)
@@ -151,13 +171,13 @@ public sealed partial class XemLaneHost
         const ViecQuanLySp viec = ViecQuanLySp.Video;
         var email = acc.Email;
         var ten = viec.TenViec();
-        var (m, kTab, lSp) = NhoTienTrinh.KepCauHinhGanVideo(soProfileM, soTabK, soSpMoiTabL);
+        var (m, kTab, _) = NhoTienTrinh.KepCauHinhGanVideo(soProfileM, soTabK, null);
         var coVong = VongTuDong.CoVong(viec);
         var coTruoc = DangChayTuDong;
 
         _soTienTrinhLuot = m;
         _soTabMoiShopLuot = kTab;
-        _soSpMoiTienTrinhLuot = lSp;
+        _soSpMoiTienTrinhLuot = null;
 
         vm.BatDau(viec);
         BatDauBangTienDoDaTab(ten, email, BangTienDoVong.CauDangMoListShop, m, kTab);
@@ -202,7 +222,7 @@ public sealed partial class XemLaneHost
         _shopDangLamTheoSlot.Clear();
 
         var moTaMoLuot = kTab > 1 ? $"{m} profile × {kTab} tab/shop" : $"{m} tiến trình";
-        Log(email, $"[Tự động Product Man] {ten}: mở lượt {moTaMoLuot}, {(lSp is int ll ? ll + " SP / tab" : "chia đều")}.");
+        Log(email, $"[Tự động Product Man] {ten}: mở lượt {moTaMoLuot} (2 mảng điều khiển, rút từng SP).");
 
         string? cauCuoi = null;
         using var cts = new CancellationTokenSource();
@@ -683,6 +703,8 @@ public sealed partial class XemLaneHost
 
                 var soSpXongShop = 0;
                 var soSpDaGanMoiThucTe = 0;
+                var tongMang1 = dsSp.Count;
+                var tabSlotCuoiShop = 1;
                 var khoaLoiShop = new object();
                 string? loaiLoiShop = null;
                 string? tomTatLoiShop = null;
@@ -697,24 +719,39 @@ public sealed partial class XemLaneHost
                 }
                 else
                 {
-                    // ── BƯỚC 2: Dựng bộ đệm CỤC BỘ của riêng shop này (an toàn tuyệt đối khi M profile chạy M shop song song) ──
+                    // ── BƯỚC 2: Dựng bộ đệm CỤC BỘ & bộ điều khiển 2 mảng của riêng shop này (an toàn tuyệt đối khi M profile chạy M shop song song) ──
                     var verifiedFallback = demKq.ShopIdDaXacMinh;
                     if (string.IsNullOrWhiteSpace(verifiedFallback))
                         _svc.Results.DocSpShopIdTheoTaiKhoan(accountId).TryGetValue(khoaShop, out verifiedFallback);
                     boDemShop = BoDemGanVideoShop.TuKetQuaDem(shop, khoaShop, demKq.Dem, verifiedFallback);
 
-                    Log(email, demKq.Dem.TongSpDangBan is int tongLive
-                        ? $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: bộ đệm {tongLive} SP đang bán, cần gắn {dsSp.Count} SP" + (demKq.Dem.SoBoQua is int bq ? $" (bỏ qua {bq})" : "")
-                        : $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: cần gắn {dsSp.Count} SP");
+                    var boDieuKhien = new BoDieuKhienSpGanVideo(dsSp);
+                    tongMang1 = boDieuKhien.MangSpCanUp.Count;
+                    if (tongMang1 != dsSp.Count)
+                    {
+                        var deltaKhuTrung = tongMang1 - dsSp.Count;
+                        lock (_khoaTienDoLuot)
+                        {
+                            _spTongLuot.TryGetValue(khoaShop, out var tongCu);
+                            var tongMoi = Math.Max(0, tongCu + deltaKhuTrung);
+                            _spTongLuot[khoaShop] = tongMoi;
+                            _tongSpLuot = Math.Max(0, _tongSpLuot + deltaKhuTrung);
+                            if (m == 1) _spShopDangGan = tongMoi;
+                        }
+                        Interlocked.Add(ref tongSpCanGan, deltaKhuTrung);
+                    }
+                    KhiTaoBoDieuKhienSpChoTest?.Invoke(shop, boDieuKhien);
 
-                    // ── BƯỚC 3: Chia lô SP & chạy song song tối đa K tab trên cùng phiên đang mở ──
-                    var soTabThuc = Math.Min(kTab, dsSp.Count);
-                    var hangViecSp = ChiaViecTienTrinh.TaoHangViecSpChoShop(khoaShop, dsSp, soTabThuc, lSp);
-                    var soTabChay = Math.Max(1, Math.Min(soTabThuc, hangViecSp.Count));
-                    Log(email, $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: chia {dsSp.Count} SP thành {hangViecSp.Count} lô ({string.Join("+", hangViecSp.Select(x => x.SpConLai.Count))} SP) cho {soTabChay} tab.");
+                    Log(email, demKq.Dem.TongSpDangBan is int tongLive
+                        ? $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: bộ đệm {tongLive} SP đang bán, cần gắn {tongMang1} SP" + (demKq.Dem.SoBoQua is int bq ? $" (bỏ qua {bq})" : "")
+                        : $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: cần gắn {tongMang1} SP");
+
+                    // ── BƯỚC 3: Rút từng 1 SP từ Mảng 1 \ Mảng 2 trên tối đa K tab song song ──
+                    var soTabChay = Math.Max(1, Math.Min(kTab, tongMang1));
+                    Log(email, $"[Tự động Product Man] [P{profileSlot}] {shop.ShopName}: khởi chạy 2 mảng điều khiển ({tongMang1} SP, rút từng SP) trên {soTabChay} tab.");
 
                     for (var tDu = soTabChay + 1; tDu <= kTab; tDu++)
-                        CapNhatSlotDaTab(m, kTab, profileSlot, tDu, "Chờ shop kế", "—", $"Shop chỉ có {dsSp.Count} SP — chờ shop kế…", phat: false);
+                        CapNhatSlotDaTab(m, kTab, profileSlot, tDu, "Chờ shop kế", "—", $"Shop chỉ có {tongMang1} SP — chờ shop kế…", phat: false);
                     BaoTienDoLuot();
 
                     void GhiLoiCucBo(string? loai, string? tomTat)
@@ -740,185 +777,333 @@ public sealed partial class XemLaneHost
                     var tabPhuDaMo = new HashSet<int>();
                     var phienChetGiuaShop = 0;
 
-                    async Task<(bool DungShop, string? LyDoShop)> ChayHangLoTrenCacTabAsync(List<ViecHangDoi> dsLo, int soTab)
+                    async Task<(bool DungShop, string? LyDoShop, int TabSlotCuoi)> ChayHaiMangTrenCacTabAsync(BoDieuKhienSpGanVideo bdk, int soTab)
                     {
-                        var hangSp = new HangDoiTienTrinh(dsLo);
+                        using var ctsDungShop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        using var ctsNghiSp = CancellationTokenSource.CreateLinkedTokenSource(ctsDungShop.Token);
+                        var khoaDungShop = new object();
+                        var dungTrongDot = false;
+                        string? lyDoTrongDot = null;
+                        var tabSlotCuoi = 1;
 
-                        async Task<KetQuaLamViec> LamLoTrenTabAsync(int tabSlot, ViecHangDoi vSp, CancellationToken ctTab)
+                        void DatDungDot(string lyDo)
+                        {
+                            lock (khoaDungShop)
+                            {
+                                if (!dungTrongDot)
+                                {
+                                    dungTrongDot = true;
+                                    lyDoTrongDot = lyDo;
+                                }
+                            }
+                        }
+
+                        for (var t = 1; t <= soTab; t++)
+                            bdk.BaoTabVaoShop(t);
+
+                        async Task ChayMotTabAsync(int tabSlot)
                         {
                             var globalSlot = SlotDaTab(profileSlot, tabSlot, kTab);
-                            var ids = vSp.SpConLai.Select(x => x.KhoaSp).ToList();
-                            if (ids.Count == 0) return KetCucViecTienTrinh.Xong;
-
-                            if (tabSlot >= 2 && canGianCachMoTab)
+                            try
                             {
-                                var canCho = false;
-                                lock (tabPhuDaMo) canCho = tabPhuDaMo.Add(tabSlot);
-                                if (canCho)
+                                // Giãn cách mở tab phụ lần đầu TRƯỚC khi rút SP để không giữ khoá SP trong lúc đợi mở tab
+                                if (tabSlot >= 2 && canGianCachMoTab)
                                 {
-                                    CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang mở tab", shop.ShopName, "Đợi giãn cách mở tab phụ…", phat: true);
-                                    await khoaMoTabPhu.WaitAsync(ctTab);
+                                    var canCho = false;
+                                    lock (tabPhuDaMo) canCho = tabPhuDaMo.Add(tabSlot);
+                                    if (canCho)
+                                    {
+                                        if (!bdk.ConSpChuaAiLay || ctsDungShop.IsCancellationRequested)
+                                            return;
+                                        CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang mở tab", shop.ShopName, "Đợi giãn cách mở tab phụ…", phat: true);
+                                        await khoaMoTabPhu.WaitAsync(ctsDungShop.Token);
+                                        try
+                                        {
+                                            if (!bdk.ConSpChuaAiLay || ctsDungShop.IsCancellationRequested)
+                                            {
+                                                CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Chờ xong shop", shop.ShopName, "Đã hoàn tất phần việc", phat: true);
+                                                return;
+                                            }
+                                            await ChoGianCachVaoShopAsync(GianCachMoTabGanVideo, ctsDungShop.Token);
+                                        }
+                                        finally
+                                        {
+                                            khoaMoTabPhu.Release();
+                                        }
+                                    }
+                                }
+
+                                while (!ctsDungShop.IsCancellationRequested)
+                                {
+                                    var lay = bdk.ThuLaySpTiepTheo(tabSlot);
+                                    if (lay.TrangThai == TrangThaiLaySp.HetViec)
+                                    {
+                                        CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Chờ xong shop", shop.ShopName, "Đã hoàn tất phần việc", phat: false);
+                                        break;
+                                    }
+
+                                    if (lay.TrangThai == TrangThaiLaySp.ChoTabKhac)
+                                    {
+                                        var chiTietCho = lay.DangNhuongTabKhac
+                                            ? $"Nhường SP lỗi cho tab khác thử lại (đã xong {bdk.SoIdDaUpXong}/{tongMang1} SP)…"
+                                            : $"Hết SP chờ (đã xong {bdk.SoIdDaUpXong}/{tongMang1} SP) — đợi tiến trình cuối hoàn tất…";
+                                        CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, lay.DangNhuongTabKhac ? "Chờ đổi tab" : "Chờ xong shop", shop.ShopName, chiTietCho, phat: true);
+                                        try
+                                        {
+                                            if (lay.TinHieuCho is not null)
+                                                await lay.TinHieuCho.WaitAsync(ctsDungShop.Token);
+                                            else
+                                                await bdk.DoiThayDoiAsync(ctsDungShop.Token);
+                                        }
+                                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                                        {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+
+                                    var sp = lay.Sp;
+                                    var idSp = sp.KhoaSp;
+                                    var ids = new[] { idSp };
+                                    KetQuaGanVideoMotShop gan;
+                                    bool daNhanLenh = false;
                                     try
                                     {
-                                        await ChoGianCachVaoShopAsync(GianCachMoTabGanVideo, ctTab);
+                                        var preplanned = boDemShop.LayKeHoachLo(ids, demKq.ShopIdDaXacMinh);
+                                        KhiChuanBiLoPreplannedChoTest?.Invoke(globalSlot, shop, preplanned);
+
+                                        DangKyTabDangGanShop(globalSlot, khoaShop);
+                                        CapNhatSlotDaTab(
+                                            m, kTab, profileSlot, tabSlot,
+                                            "Đang gắn video",
+                                            shop.ShopName,
+                                            $"SP {lay.ViTri1Based}/{tongMang1} ({idSp}) — đã xong {bdk.SoIdDaUpXong}/{tongMang1}",
+                                            phat: false);
+                                        CapNhatDongShopDangLam(khoaShop, chiaShop: false);
+
+                                        bool canHan;
+                                        lock (_khoaWorker) canHan = !_phienDaNhanLenhSellerApp.Contains(profileSlot);
+
+                                        void BaoTienDoTab(string text)
+                                        {
+                                            daNhanLenh = true;
+                                            if (!string.IsNullOrWhiteSpace(text))
+                                                CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang gắn video", shop.ShopName, $"[SP {lay.ViTri1Based}/{tongMang1}] {text}");
+                                            GhiNhanSpDangGanTuTienDo(khoaShop, globalSlot, text, ids.Length);
+                                        }
+
+                                        try
+                                        {
+                                            if (ThanGanVideoTrenTab is { } ganGia)
+                                            {
+                                                gan = await ganGia(profileSlot, tabSlot, shop, ids, preplanned, BaoTienDoTab, ctsDungShop.Token);
+                                            }
+                                            else
+                                            {
+                                                gan = await phien!.GanVideoTrenTabShopDangMoAsync(
+                                                    shop,
+                                                    khoaSlot,
+                                                    tabSlot,
+                                                    ids,
+                                                    preplanned,
+                                                    demKq.ShopIdDaXacMinh,
+                                                    ctsDungShop.Token,
+                                                    tienDo: BaoTienDoTab,
+                                                    canHanNhanLenh: canHan,
+                                                    skipSync: true);
+                                            }
+                                        }
+                                        finally
+                                        {
+                                            XoaSpDangGanCuaSlot(khoaShop, globalSlot);
+                                            GoDangKyTabDangGanShop(globalSlot, khoaShop);
+                                        }
+
+                                        if (gan.Ok || daNhanLenh || gan.CoDanhSach)
+                                        {
+                                            lock (_khoaWorker) _phienDaNhanLenhSellerApp.Add(profileSlot);
+                                        }
+
+                                        if (gan.Captcha || gan.Loai == "captcha")
+                                        {
+                                            _giuCuaSoCaptcha = true;
+                                            var lyCap = $"captcha ở P{profileSlot} Tab {tabSlot}: {gan.TomTat}";
+                                            DatDungTienTrinh("captcha", gan.TomTat);
+                                            DatDungDot(lyCap);
+                                            bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong: false, khongTinhLanLoi: true, ngungRutMoi: true);
+                                            ctsDungShop.Cancel();
+                                            break;
+                                        }
+
+                                        if (LaDungCaLuotTheoLoai(gan.Loai, gan.TomTat))
+                                        {
+                                            var loaiDung = SuyLoaiDung(gan.Loai, gan.TomTat);
+                                            DatDungTienTrinh(loaiDung, gan.TomTat);
+                                            DatDungDot($"{loaiDung} ở P{profileSlot} Tab {tabSlot}: {gan.TomTat}");
+                                            bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong: false, khongTinhLanLoi: true, ngungRutMoi: true);
+                                            ctsDungShop.Cancel();
+                                            break;
+                                        }
+
+                                        if (gan.DaGan.Count > 0)
+                                        {
+                                            Interlocked.Add(ref soSpDaGanMoiThucTe, gan.DaGan.Count);
+                                            lock (khoaChuaSync) shopCoSpMoiChuaSync.Add(khoaShop);
+                                        }
+
+                                        var daUpXong = gan.DaGan.Any(x => string.Equals(x.KhoaSp, idSp, StringComparison.Ordinal))
+                                            || gan.BoQua.Any(x => x.LaDaCoVideo && string.Equals(x.KhoaSp, idSp, StringComparison.Ordinal));
+
+                                        if (!gan.Ok && !boQuaPhienThat)
+                                        {
+                                            if (Volatile.Read(ref phienChetGiuaShop) != 0)
+                                            {
+                                                var kqBaoChetTruoc = bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong, khongTinhLanLoi: true, ngungRutMoi: true);
+                                                if (kqBaoChetTruoc.DaThemVaoMang2)
+                                                {
+                                                    Interlocked.Increment(ref soSpXongShop);
+                                                    CongSpXongShopDaTab(khoaShop, shop.ShopName, 1);
+                                                }
+                                                if (kqBaoChetTruoc.LaTienTrinhCuoiCung)
+                                                    Volatile.Write(ref tabSlotCuoi, tabSlot);
+                                                ctsNghiSp.Cancel();
+                                                break;
+                                            }
+
+                                            var kenhChetTab = false;
+                                            try { kenhChetTab = !phien!.KenhConSong && !await phien.ChoKenhSongLaiAsync(ctsDungShop.Token); }
+                                            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
+                                            catch (OperationCanceledException) { throw; }
+                                            catch { kenhChetTab = true; }
+                                            if (kenhChetTab)
+                                            {
+                                                Volatile.Write(ref phienChetGiuaShop, 1);
+                                                var kqBaoChet = bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong, khongTinhLanLoi: true, ngungRutMoi: true);
+                                                if (kqBaoChet.DaThemVaoMang2)
+                                                {
+                                                    Interlocked.Increment(ref soSpXongShop);
+                                                    CongSpXongShopDaTab(khoaShop, shop.ShopName, 1);
+                                                }
+                                                if (kqBaoChet.LaTienTrinhCuoiCung)
+                                                    Volatile.Write(ref tabSlotCuoi, tabSlot);
+                                                ctsNghiSp.Cancel();
+                                                CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Mất kết nối", shop.ShopName, "Trình duyệt/kênh cầu nối đã đóng — ngừng rút thêm SP", phat: true);
+                                                break;
+                                            }
+                                        }
+
+                                        if (!daUpXong)
+                                        {
+                                            if (gan.LoiSp.Count > 0)
+                                            {
+                                                var mau = string.Join("; ", gan.LoiSp.Take(3).Select(x =>
+                                                    string.IsNullOrWhiteSpace(x.LyDo) ? x.KhoaSp : $"{x.KhoaSp}: {x.LyDo}"));
+                                                Log(email, $"[Tự động Product Man] {shop.ShopName} (P{profileSlot} Tab {tabSlot}): {gan.LoiSp.Count} SP lỗi ({mau})");
+                                            }
+
+                                            GhiLoiCucBo(gan.Loai, gan.TomTat);
+                                            GhiNhanLoiShopVideo(khoaShop, gan.Loai, gan.TomTat);
+
+                                            if (gan.Loai is "rate-limit" or "forbidden")
+                                            {
+                                                var kqBao429 = bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong: false, khongTinhLanLoi: true, ngungRutMoi: true);
+                                                if (kqBao429.LaTienTrinhCuoiCung)
+                                                    Volatile.Write(ref tabSlotCuoi, tabSlot);
+                                                ctsNghiSp.Cancel();
+                                                CapNhatSlotDaTab(
+                                                    m, kTab, profileSlot, tabSlot,
+                                                    "Shopee từ chối",
+                                                    shop.ShopName,
+                                                    gan.Loai == "rate-limit" ? "Gặp HTTP 429 — ngừng rút thêm SP" : "Gặp HTTP 403 — ngừng rút thêm SP",
+                                                    phat: true);
+                                                break;
+                                            }
+                                        }
+
+                                        var kqBao = bdk.BaoKetQuaMotSp(tabSlot, idSp, daUpXong);
+                                        if (kqBao.DaThemVaoMang2)
+                                        {
+                                            Interlocked.Increment(ref soSpXongShop);
+                                            CongSpXongShopDaTab(khoaShop, shop.ShopName, 1);
+                                        }
+                                        if (kqBao.LaTienTrinhCuoiCung)
+                                        {
+                                            Volatile.Write(ref tabSlotCuoi, tabSlot);
+                                            ctsNghiSp.Cancel();
+                                            break;
+                                        }
+
+                                        // Nhịp nghỉ chống 429 giữa các SP trên cùng tab (chỉ khi gắn thật và Mảng 1 còn SP chưa ai lấy)
+                                        var canNghiGiuaSp = (!boQuaPhienThat && ThanGanVideoTrenTab is null) || NghiGiuaSpTrenTabDaTabChoTest is not null;
+                                        var laBoQuaNhanh = daUpXong && gan.DaGan.Count == 0 && gan.LoiSp.Count == 0 && gan.ChuaXacMinhSp.Count == 0;
+                                        if (canNghiGiuaSp && !laBoQuaNhanh && bdk.ConSpChuaAiLay && !ctsNghiSp.IsCancellationRequested)
+                                        {
+                                            var minMs = (long)Math.Max(0, GianCachNghiGiuaSpToiThieu.TotalMilliseconds);
+                                            var maxMs = (long)Math.Max(minMs, GianCachNghiGiuaSpToiDa.TotalMilliseconds);
+                                            var delayMs = maxMs > minMs ? Random.Shared.NextInt64(minMs, maxMs + 1) : minMs;
+                                            var thoiGianNghi = TimeSpan.FromMilliseconds(delayMs);
+                                            try
+                                            {
+                                                if (NghiGiuaSpTrenTabDaTabChoTest is { } nghiSpGia)
+                                                {
+                                                    CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang tạm nghỉ", shop.ShopName, $"Đang tạm nghỉ giữa các SP — đã xong {bdk.SoIdDaUpXong}/{tongMang1} SP");
+                                                    await nghiSpGia(profileSlot, tabSlot, shop, thoiGianNghi, ctsNghiSp.Token);
+                                                }
+                                                else
+                                                {
+                                                    var conLai = thoiGianNghi;
+                                                    while (conLai > TimeSpan.Zero && !ctsNghiSp.IsCancellationRequested && bdk.ConSpChuaAiLay)
+                                                    {
+                                                        var conGiay = Math.Max(1, (int)Math.Ceiling(conLai.TotalSeconds));
+                                                        CapNhatSlotDaTab(
+                                                            m, kTab, profileSlot, tabSlot,
+                                                            "Đang gắn video",
+                                                            shop.ShopName,
+                                                            $"Đang tạm nghỉ giữa các SP (còn {conGiay} giây) — đã xong {bdk.SoIdDaUpXong}/{tongMang1} SP");
+                                                        var buoc = conLai > TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : conLai;
+                                                        await Task.Delay(buoc, ctsNghiSp.Token);
+                                                        conLai -= buoc;
+                                                    }
+                                                }
+                                            }
+                                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                                            {
+                                                // Đợt vừa hết SP hoặc cần dừng sớm — quay lại kiểm tra điều kiện vòng lặp
+                                            }
+                                        }
                                     }
                                     finally
                                     {
-                                        khoaMoTabPhu.Release();
+                                        bdk.DamBaoTraSpNeuConGiu(tabSlot, idSp);
                                     }
                                 }
                             }
-
-                            if (hangSp.DangNgungRutLoMoi)
-                                return KetCucViecTienTrinh.LoiGiaoLai;
-
-                            var preplanned = boDemShop.LayKeHoachLo(ids, demKq.ShopIdDaXacMinh);
-                            KhiChuanBiLoPreplannedChoTest?.Invoke(globalSlot, shop, preplanned);
-
-                            DangKyTabDangGanShop(globalSlot, khoaShop);
-                            CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang gắn video", shop.ShopName, $"Lô {ids.Count} SP", phat: false);
-                            CapNhatDongShopDangLam(khoaShop, chiaShop: false);
-
-                            bool canHan;
-                            lock (_khoaWorker) canHan = !_phienDaNhanLenhSellerApp.Contains(profileSlot);
-                            var daNhanLenh = false;
-
-                            void BaoTienDoTab(string text)
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                             {
-                                daNhanLenh = true;
-                                if (!string.IsNullOrWhiteSpace(text))
-                                    CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Đang gắn video", shop.ShopName, text);
-                                GhiNhanSpDangGanTuTienDo(khoaShop, globalSlot, text);
+                                // Một tab khác đã kích hoạt dừng shop (captcha/lỗi chặn cả lượt)
                             }
-
-                            KetQuaGanVideoMotShop gan;
-                            try
+                            catch
                             {
-                                if (ThanGanVideoTrenTab is { } ganGia)
-                                {
-                                    gan = await ganGia(profileSlot, tabSlot, shop, ids, preplanned, BaoTienDoTab, ctTab);
-                                }
-                                else
-                                {
-                                    gan = await phien!.GanVideoTrenTabShopDangMoAsync(
-                                        shop,
-                                        khoaSlot,
-                                        tabSlot,
-                                        ids,
-                                        preplanned,
-                                        demKq.ShopIdDaXacMinh,
-                                        ctTab,
-                                        tienDo: BaoTienDoTab,
-                                        canHanNhanLenh: canHan,
-                                        skipSync: true);
-                                }
+                                ctsDungShop.Cancel();
+                                throw;
                             }
                             finally
                             {
-                                XoaSpDangGanCuaSlot(khoaShop, globalSlot);
-                                GoDangKyTabDangGanShop(globalSlot, khoaShop);
+                                bdk.BaoTabRoiShop(tabSlot);
                             }
-
-                            if (gan.Ok || daNhanLenh || gan.CoDanhSach)
-                            {
-                                lock (_khoaWorker) _phienDaNhanLenhSellerApp.Add(profileSlot);
-                            }
-
-                            if (gan.Captcha || gan.Loai == "captcha")
-                            {
-                                _giuCuaSoCaptcha = true;
-                                var lyCap = $"captcha ở P{profileSlot} Tab {tabSlot}: {gan.TomTat}";
-                                DatDungTienTrinh("captcha", gan.TomTat);
-                                return new KetQuaLamViec(KetCucViecTienTrinh.DungCaLuot, lyCap, "captcha");
-                            }
-
-                            if (LaDungCaLuotTheoLoai(gan.Loai, gan.TomTat))
-                            {
-                                var loaiDung = SuyLoaiDung(gan.Loai, gan.TomTat);
-                                DatDungTienTrinh(loaiDung, gan.TomTat);
-                                return new KetQuaLamViec(KetCucViecTienTrinh.DungCaLuot, $"{loaiDung} ở P{profileSlot} Tab {tabSlot}: {gan.TomTat}", loaiDung);
-                            }
-
-                            if (gan.DaGan.Count > 0)
-                            {
-                                Interlocked.Add(ref soSpDaGanMoiThucTe, gan.DaGan.Count);
-                                lock (khoaChuaSync) shopCoSpMoiChuaSync.Add(khoaShop);
-                            }
-
-                            var nTru = TruSpDaXongKhoiViec(vSp, khoaShop, gan);
-                            if (nTru > 0)
-                            {
-                                vSp.CoTienTrienLanNay = true;
-                                Interlocked.Add(ref soSpXongShop, nTru);
-                                CongSpXongShopDaTab(khoaShop, shop.ShopName, nTru);
-                            }
-
-                            if (!gan.Ok && !boQuaPhienThat)
-                            {
-                                if (Volatile.Read(ref phienChetGiuaShop) != 0)
-                                    return new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, gan.TomTat, gan.Loai, CoTienTrien: false);
-
-                                var kenhChetTab = false;
-                                try { kenhChetTab = !phien!.KenhConSong && !await phien.ChoKenhSongLaiAsync(ctTab); }
-                                catch (OperationCanceledException) { throw; }
-                                catch { kenhChetTab = true; }
-                                if (kenhChetTab)
-                                {
-                                    Volatile.Write(ref phienChetGiuaShop, 1);
-                                    hangSp.NgungRutLoMoi();
-                                    CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Mất kết nối", shop.ShopName, "Trình duyệt/kênh cầu nối đã đóng — ngừng rút thêm lô", phat: true);
-                                    return new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, gan.TomTat, gan.Loai, CoTienTrien: false);
-                                }
-                            }
-
-                            if (gan.LoiSp.Count > 0)
-                            {
-                                var mau = string.Join("; ", gan.LoiSp.Take(3).Select(x =>
-                                    string.IsNullOrWhiteSpace(x.LyDo) ? x.KhoaSp : $"{x.KhoaSp}: {x.LyDo}"));
-                                Log(email, $"[Tự động Product Man] {shop.ShopName} (P{profileSlot} Tab {tabSlot}): {gan.LoiSp.Count} SP lỗi ({mau})");
-                            }
-
-                            if (vSp.SpConLai.Count == 0)
-                            {
-                                CapNhatSlotDaTab(m, kTab, profileSlot, tabSlot, "Chờ việc kế", shop.ShopName, "Đã xong lô SP", phat: false);
-                                CapNhatDongShopDangLam(khoaShop, chiaShop: false);
-                                return KetCucViecTienTrinh.Xong;
-                            }
-
-                            GhiLoiCucBo(gan.Loai, gan.TomTat);
-                            GhiNhanLoiShopVideo(khoaShop, gan.Loai, gan.TomTat);
-
-                            if (gan.Loai is "rate-limit" or "forbidden")
-                            {
-                                hangSp.NgungRutLoMoi();
-                                CapNhatSlotDaTab(
-                                    m, kTab, profileSlot, tabSlot,
-                                    "Shopee từ chối",
-                                    shop.ShopName,
-                                    gan.Loai == "rate-limit" ? "Gặp HTTP 429 — ngừng rút thêm lô" : "Gặp HTTP 403 — ngừng rút thêm lô",
-                                    phat: true);
-                                return new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, gan.TomTat, gan.Loai, vSp.CoTienTrienLanNay);
-                            }
-
-                            CapNhatSlotDaTab(
-                                m, kTab, profileSlot, tabSlot,
-                                "Chờ đổi lô",
-                                shop.ShopName,
-                                $"Còn {vSp.SpConLai.Count} SP lỗi — giao lại trong shop",
-                                phat: true);
-                            return new KetQuaLamViec(KetCucViecTienTrinh.LoiGiaoLai, gan.TomTat, gan.Loai, vSp.CoTienTrienLanNay);
                         }
 
-                        var (_, _, dung, lyDo) = await HangDoiTienTrinh.ChayAsync(
-                            hangSp,
-                            soTab,
-                            LamLoTrenTabAsync,
-                            msg => Log(email, msg.StartsWith("[Tự động]", StringComparison.Ordinal) ? "[Tự động Product Man]" + msg["[Tự động]".Length..] : msg),
-                            ct);
-                        return (dung, lyDo);
+                        var cacTask = Enumerable.Range(1, soTab)
+                            .Select(t => Task.Run(() => ChayMotTabAsync(t)))
+                            .ToArray();
+                        await Task.WhenAll(cacTask);
+                        ct.ThrowIfCancellationRequested();
+
+                        var slotCuoi = bdk.TabSlotCuoiCung ?? Volatile.Read(ref tabSlotCuoi);
+                        return (dungTrongDot, lyDoTrongDot, slotCuoi);
                     }
 
-                    (dungShop, lyDoShop) = await ChayHangLoTrenCacTabAsync(hangViecSp, soTabChay);
+                    (dungShop, lyDoShop, tabSlotCuoiShop) = await ChayHaiMangTrenCacTabAsync(boDieuKhien, soTabChay);
                     ct.ThrowIfCancellationRequested();
 
                     if (!dungShop && Volatile.Read(ref phienChetGiuaShop) != 0)
@@ -935,7 +1120,7 @@ public sealed partial class XemLaneHost
                     }
 
                     // Nếu gặp 429 giữa lúc gắn trên shop này và được phép chờ nguội thử lại 1 lần ngay trong shop đang mở
-                    if (!dungShop && Volatile.Read(ref soSpXongShop) < dsSp.Count)
+                    if (!dungShop && Volatile.Read(ref soSpXongShop) < tongMang1)
                     {
                         string? loaiHien;
                         lock (khoaLoiShop) loaiHien = loaiLoiShop;
@@ -958,15 +1143,14 @@ public sealed partial class XemLaneHost
                             await ChoNguoiProfileDaTabAsync(m, kTab, profileSlot, OrdersBridgeSession.ChoSauRateLimit, ct);
                             lock (khoaLoiShop) { loaiLoiShop = null; tomTatLoiShop = null; }
                             lock (_khoaLoaiLoiShopVideo) { _loaiLoiShopVideo.Remove(khoaShop); _tomTatLoiShopVideo.Remove(khoaShop); }
-                            var conLai = hangViecSp.SelectMany(x => x.SpConLai).ToList();
-                            if (conLai.Count > 0)
+                            boDieuKhien.MoLaiSauChoNguoi();
+                            var soConLai = boDieuKhien.SoSpConChuaGiaiQuyet;
+                            if (soConLai > 0)
                             {
-                                var soTabLai = Math.Min(kTab, conLai.Count);
-                                hangViecSp = ChiaViecTienTrinh.TaoHangViecSpChoShop(khoaShop, conLai, soTabLai, lSp, "-lai");
-                                var soTabChayLai = Math.Max(1, Math.Min(soTabLai, hangViecSp.Count));
-                                for (var tDu = soTabChayLai + 1; tDu <= kTab; tDu++)
-                                    CapNhatSlotDaTab(m, kTab, profileSlot, tDu, "Chờ shop kế", "—", $"Shop chỉ còn {conLai.Count} SP — chờ shop kế…", phat: false);
-                                (dungShop, lyDoShop) = await ChayHangLoTrenCacTabAsync(hangViecSp, soTabChayLai);
+                                var soTabLai = Math.Max(1, Math.Min(kTab, soConLai));
+                                for (var tDu = soTabLai + 1; tDu <= kTab; tDu++)
+                                    CapNhatSlotDaTab(m, kTab, profileSlot, tDu, "Chờ shop kế", "—", $"Shop chỉ còn {soConLai} SP — chờ shop kế…", phat: false);
+                                (dungShop, lyDoShop, tabSlotCuoiShop) = await ChayHaiMangTrenCacTabAsync(boDieuKhien, soTabLai);
                                 ct.ThrowIfCancellationRequested();
 
                                 if (!dungShop && Volatile.Read(ref phienChetGiuaShop) != 0)
@@ -986,7 +1170,7 @@ public sealed partial class XemLaneHost
                     }
                 }
 
-                // ── BƯỚC 4: Đóng toàn bộ tab phụ 2..K, đồng bộ Hub chốt cuối 1 lần trên Tab 1, rồi đóng Tab 1 về picker ──
+                // ── BƯỚC 4: Đồng bộ Hub chốt cuối 1 lần trên tiến trình/tab hoàn tất cuối cùng, rồi đóng tab phụ 2..K và Tab 1 về picker ──
                 var vePickerOk = true;
                 var capKhiKetShop = false;
                 var canDongBoHub = false;
@@ -998,28 +1182,43 @@ public sealed partial class XemLaneHost
                     bool coSpChuaSync;
                     lock (khoaChuaSync) coSpChuaSync = shopCoSpMoiChuaSync.Contains(khoaShop);
                     canDongBoHub = (Volatile.Read(ref soSpDaGanMoiThucTe) > 0 || coSpChuaSync) && !dungShop;
-                    CapNhatSlotDaTab(
-                        m, kTab, profileSlot, 1,
-                        canDongBoHub ? "Đang đồng bộ Hub" : "Đang đóng shop",
-                        shop.ShopName,
-                        canDongBoHub ? "Đóng tab phụ & đồng bộ SP lên Hub…" : "Đóng các tab shop về trang chọn shop…",
-                        phat: kTab == 1);
-                    for (var t = 2; t <= kTab; t++)
-                        CapNhatSlotDaTab(m, kTab, profileSlot, t, "Chờ shop kế", "—", "Đã đóng tab phụ", phat: t == kTab);
+                    var slotDongBo = canDongBoHub ? Math.Clamp(tabSlotCuoiShop, 1, Math.Max(1, kTab)) : 1;
+                    KhiChotDongBoTrenTabCuoiChoTest?.Invoke(profileSlot, slotDongBo, shop, canDongBoHub);
+                    for (var t = 1; t <= kTab; t++)
+                    {
+                        if (t == slotDongBo)
+                        {
+                            CapNhatSlotDaTab(
+                                m, kTab, profileSlot, t,
+                                canDongBoHub ? "Đang đồng bộ Hub" : "Đang đóng shop",
+                                shop.ShopName,
+                                canDongBoHub ? "Tiến trình cuối đang đồng bộ SP lên Hub…" : "Đóng các tab shop về trang chọn shop…",
+                                phat: t == kTab);
+                        }
+                        else
+                        {
+                            CapNhatSlotDaTab(
+                                m, kTab, profileSlot, t,
+                                "Chờ shop kế",
+                                "—",
+                                canDongBoHub ? $"Đã xong phần việc — chờ Tab {slotDongBo} đồng bộ Hub…" : "Đã đóng tab phụ",
+                                phat: t == kTab);
+                        }
+                    }
                     if (canDongBoHub)
                     {
                         int xongTam, tongTam;
                         lock (_khoaTienDoLuot)
                         {
                             var xCur = Volatile.Read(ref soSpXongShop);
-                            tongTam = _spTongLuot.TryGetValue(khoaShop, out var tL) && tL > 0 ? tL : dsSp.Count;
+                            tongTam = _spTongLuot.TryGetValue(khoaShop, out var tL) && tL > 0 ? tL : tongMang1;
                             xongTam = _spXongLuot.TryGetValue(khoaShop, out var xL) && xL > xCur ? xL : xCur;
                         }
                         CapNhatTomTatShopDaTab(
                             khoaShop,
                             shop.ShopName,
                             tongTam > 0 ? $"đang đồng bộ Hub ({xongTam}/{tongTam} SP)…" : "đang đồng bộ Hub…",
-                            ChuTienTrinhDemDaTab(m, kTab, profileSlot));
+                            ChuTienTrinhDongBoDaTab(m, kTab, profileSlot, slotDongBo));
                     }
 
                     if (ThanKetThucShopDaTab is { } ketGia)
@@ -1050,7 +1249,8 @@ public sealed partial class XemLaneHost
                             demKq.ShopIdDaXacMinh,
                             canDongBoHub,
                             ct,
-                            text => CapNhatSlotDaTab(m, kTab, profileSlot, 1, "Đang đồng bộ Hub", shop.ShopName, text));
+                            text => CapNhatSlotDaTab(m, kTab, profileSlot, slotDongBo, "Đang đồng bộ Hub", shop.ShopName, text),
+                            tabSlotDongBo: slotDongBo);
                         vePickerOk = kqKet.VePickerOk;
                         capKhiKetShop = kqKet.Captcha;
                         syncOk = !canDongBoHub || kqKet.SyncOk;
@@ -1090,10 +1290,10 @@ public sealed partial class XemLaneHost
                 int xongSpBaoCao;
                 lock (_khoaTienDoLuot)
                 {
-                    tongSpBaoCao = _spTongLuot.TryGetValue(khoaShop, out var tLuot) && tLuot > 0 ? tLuot : dsSp.Count;
+                    tongSpBaoCao = _spTongLuot.TryGetValue(khoaShop, out var tLuot) && tLuot > 0 ? tLuot : tongMang1;
                     xongSpBaoCao = _spXongLuot.TryGetValue(khoaShop, out var xLuot) && xLuot > xongSpCuoi ? xLuot : xongSpCuoi;
                 }
-                if (xongSpCuoi >= dsSp.Count && tongSpBaoCao > xongSpBaoCao)
+                if (xongSpCuoi >= tongMang1 && tongSpBaoCao > xongSpBaoCao)
                     xongSpBaoCao = tongSpBaoCao;
 
                 if (canDongBoHub && !syncOk)
@@ -1122,7 +1322,7 @@ public sealed partial class XemLaneHost
 
                 // ── BƯỚC 5: Ghi kết quả shop vào vòng & bảng tiến độ, nghỉ trước shop kế ──
                 KetQuaQuanLySpMotShop mot;
-                if (xongSpCuoi >= dsSp.Count && (!canDongBoHub || syncOk))
+                if (xongSpCuoi >= tongMang1 && (!canDongBoHub || syncOk))
                 {
                     var tomXong = tongSpBaoCao > 0
                         ? $"gắn xong {xongSpBaoCao}/{tongSpBaoCao} SP"
@@ -1144,7 +1344,7 @@ public sealed partial class XemLaneHost
                     }
 
                     string tomGanLoi;
-                    if (xongSpCuoi >= dsSp.Count)
+                    if (xongSpCuoi >= tongMang1)
                     {
                         loaiGan = syncLoai ?? "other";
                         tomGanLoi = tongSpBaoCao > 0

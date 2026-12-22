@@ -122,8 +122,6 @@ public sealed partial class MainViewModel
 
     [ObservableProperty] private string _ganVideoSoTabMoiShopText = "1";
 
-    [ObservableProperty] private string _ganVideoSoSpMoiTienTrinhText = "";
-
     [ObservableProperty] private string _ganVideoShopSearchText = "";
 
     [ObservableProperty] private string _ganVideoChan = "";
@@ -217,7 +215,6 @@ public sealed partial class MainViewModel
             var nho = auto.DocNhoCauHinhGanVideo();
             GanVideoSoTienTrinhText = nho.SoTienTrinh.ToString(CultureInfo.InvariantCulture);
             GanVideoSoTabMoiShopText = nho.SoTabMoiShop.ToString(CultureInfo.InvariantCulture);
-            GanVideoSoSpMoiTienTrinhText = nho.SoSpMoiTienTrinh is int k ? k.ToString(CultureInfo.InvariantCulture) : "";
         }
         catch { /* đọc hỏng giữ mặc định */ }
 
@@ -771,7 +768,7 @@ public sealed partial class MainViewModel
             GanVideoTrangThai = AutoRunResult.NoCheckOrders;
             return;
         }
-        if (!DocBaOGanVideo(GanVideoSoTienTrinhText, GanVideoSoTabMoiShopText, GanVideoSoSpMoiTienTrinhText, out var m, out var kTab, out var lSp, out var loiO))
+        if (!DocCauHinhGanVideo(GanVideoSoTienTrinhText, GanVideoSoTabMoiShopText, out var m, out var kTab, out var loiO))
         {
             GanVideoTrangThai = loiO!;
             GhiLogTuDong("[Tự động] " + loiO);
@@ -837,7 +834,7 @@ public sealed partial class MainViewModel
             }
         }
 
-        try { auto.GhiNhoCauHinhGanVideo(m, kTab, lSp); } catch { /* nhớ là phụ */ }
+        try { auto.GhiNhoCauHinhGanVideo(m, kTab, null); } catch { /* nhớ là phụ */ }
         if (!UploadNhieuShopDangChay)
             UploadNhieuShopSoTienTrinhText = m.ToString(CultureInfo.InvariantCulture);
 
@@ -873,7 +870,7 @@ public sealed partial class MainViewModel
         GanVideoBangTienDo.Clear();
         ThongBaoBangGanVideo();
         var moTaLuong = kTab > 1 ? $"{m} profile × {kTab} tab/shop" : $"{m} tiến trình";
-        GanVideoTomTatBang = $"{acc.Email} — Đang mở list shop… ({moTaLuong}{(lSp is int kk ? $", {kk} SP/tab" : ", chia đều")})";
+        GanVideoTomTatBang = $"{acc.Email} — Đang mở list shop… ({moTaLuong})";
 
         try
         {
@@ -887,7 +884,7 @@ public sealed partial class MainViewModel
                 cts.Token,
                 m,
                 kTab,
-                lSp,
+                null,
                 chiChay);
             GanVideoTrangThai = r.Message ?? "";
         }
@@ -1038,17 +1035,14 @@ public sealed partial class MainViewModel
         return soProfile <= 1 ? $"Tab {tabSlot}" : $"P{profileSlot} · Tab {tabSlot}";
     }
 
-    internal static bool DocBaOGanVideo(
+    internal static bool DocCauHinhGanVideo(
         string? chuProfile,
         string? chuTab,
-        string? chuSp,
         out int soProfile,
         out int soTabMoiShop,
-        out int? soSpMoiTab,
         out string? loi)
     {
         soTabMoiShop = 1;
-        soSpMoiTab = null;
         if (!DocSoTienTrinh(chuProfile, out soProfile, out loi))
             return false;
 
@@ -1067,17 +1061,6 @@ public sealed partial class MainViewModel
             return false;
         }
 
-        var rawSp = (chuSp ?? "").Trim();
-        if (rawSp.Length == 0) return true;
-        if (!int.TryParse(rawSp, NumberStyles.Integer, CultureInfo.InvariantCulture, out var lSp) || lSp < 1)
-        {
-            loi = "SP / tab để trống (chia đều) hoặc là số nguyên từ 1 trở lên.";
-            return false;
-        }
-        soSpMoiTab = lSp;
         return true;
     }
-
-    internal static bool DocHaiOGanVideo(string? chuN, string? chuK, out int soTienTrinh, out int? soSpMoiTienTrinh, out string? loi)
-        => DocBaOGanVideo(chuN, "1", chuK, out soTienTrinh, out _, out soSpMoiTienTrinh, out loi);
 }

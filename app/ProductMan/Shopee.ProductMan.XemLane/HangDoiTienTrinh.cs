@@ -79,6 +79,20 @@ internal sealed class HangDoiTienTrinh
         foreach (var v in viec) _hang.Enqueue(v);
     }
 
+    /// <summary>Thêm việc mới vào hàng đợi (an toàn luồng, bỏ qua nếu id đã xong / đang giao / đang chờ).</summary>
+    public bool ThemViecMoi(ViecHangDoi v)
+    {
+        lock (_khoa)
+        {
+            if (_daXong.Contains(v.Id)
+                || _dangGiao.Contains(v.Id)
+                || _hang.Any(x => string.Equals(x.Id, v.Id, StringComparison.Ordinal)))
+                return false;
+            _hang.Enqueue(v);
+            return true;
+        }
+    }
+
     public int SoViecConLai
     {
         get { lock (_khoa) return _hang.Count; }

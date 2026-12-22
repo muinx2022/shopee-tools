@@ -48,10 +48,6 @@ internal static class ChiaViecTienTrinh
     internal static bool LaDuongMotCuaSo(int soTienTrinh, int? soSpMoiTienTrinh)
         => soTienTrinh == 1 && soSpMoiTienTrinh is null;
 
-    /// <summary>M = 1 profile, K = 1 tab/shop và ô SP/tab trống: đường một cửa sổ một tab cũ.</summary>
-    internal static bool LaDuongMotCuaSoDaTab(int soProfile, int soTabMoiShop, int? soSpMoiTab)
-        => soProfile == 1 && soTabMoiShop == 1 && soSpMoiTab is null;
-
     /// <summary>Nhãn dòng trạng thái trực tiếp cho (profileSlot, tabSlot). Null = để UI hiện <c>"Tiến trình {Slot}"</c>.</summary>
     internal static string? NhanSlotGanVideo(int soProfile, int soTabMoiShop, int profileSlot, int tabSlot)
     {

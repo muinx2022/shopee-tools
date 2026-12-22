@@ -1214,16 +1214,19 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     },
   };
 
+  const manualVideoView = (st = videoState) => (st?.active === true ? st : (st?.otherSingle?.active === true ? st.otherSingle : st));
   /** Bước 1: đọc SP đang bán, hỏi app, kiểm video (need_optimized / get_product_info) → kế hoạch chờ Xác nhận. Bản nháp không gắn video. Chưa làm gì trên Shopee. */
   const prepareVideo = async (opts) => {
     if (reloadingNow) { render(`✗ ${RELOADING_MSG}`); return { ok: false, error: RELOADING_MSG }; }
     if (busy || anyWriteRunning() || videoWorking) { render(`✗ ${BUSY_MSG}`); return { ok: false, error: BUSY_MSG }; }
-    if ((await refreshVideoState()).active) { const error = "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video"; render(`✗ ${error}`); return { ok: false, error }; }
+    const includeIds = Array.isArray(opts?.itemIds) && opts.itemIds.length > 0 ? opts.itemIds.map(String) : null;
+    const listAll = opts?.listAll === true;
+    const appDriven = listAll || includeIds !== null || opts?.multiTab === true;
+    const stNow = await refreshVideoState();
+    if (stNow.active || (!listAll && stNow.otherSingle?.active === true)) { const error = "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video"; render(`✗ ${error}`); return { ok: false, error }; }
     busy = true;
     pending = null;
     const token = ++prepareTokens.video;
-    const includeIds = Array.isArray(opts?.itemIds) && opts.itemIds.length > 0 ? opts.itemIds.map(String) : null;
-    const listAll = opts?.listAll === true;
     render("Đang đọc SP đang bán rồi hỏi app Shopee Upload về video…");
     const lines = [];
     try {
@@ -1235,10 +1238,14 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       });
       if (token !== prepareTokens.video) { render("Đã huỷ — không gắn video."); return { ok: false, error: "đã huỷ trong lúc đọc", cancelled: true }; }
       if (!r.ok) { render(`✗ Không lập được kế hoạch gắn video: ${r.error}`); return { ok: false, error: r.error }; }
-      pending = { kind: "video", plan: r.plan, at: Date.now(), includeIds };       // kể cả kế hoạch rỗng: để còn chép được danh sách bỏ qua
+      if (!listAll) pending = { kind: "video", plan: r.plan, at: Date.now(), includeIds, ...(appDriven ? { appDriven: true } : {}) };       // kể cả kế hoạch rỗng: để còn chép được danh sách bỏ qua
       const summary = core.summarizeVideoPlan(r.plan);
       if (r.plan.skipped.length > 0) console.log("[seller-sync]", "gắn video: bỏ qua (đủ danh sách):", core.videoSkipLines(r.plan.skipped).join(" | "));
-      render(r.empty ? summary.text : `Sẵn sàng gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount}${summary.remaining > 0 ? `; còn ${summary.remaining} SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp` : ""} — bấm Xác nhận.`);
+      render(listAll
+        ? (r.empty ? summary.text : `Đã đếm xong ${summary.count} SP cần gắn video của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount}.`)
+        : appDriven
+          ? (r.empty ? summary.text : `Đã lập kế hoạch gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount} — đang tự động bắt đầu…`)
+          : (r.empty ? summary.text : `Sẵn sàng gắn video cho ${summary.count} SP của ${summary.shopName ?? ""} (shop_id ${summary.shopId}); bỏ qua ${summary.skippedCount}${summary.remaining > 0 ? `; còn ${summary.remaining} SP chưa kiểm — chạy lại sau khi xong đợt này để gắn tiếp` : ""} — bấm Xác nhận.`));
       const items = (r.plan.items || []).map((it) => ({
         kind: it.kind === "draft" ? "draft" : "live",
         productId: String(it.productId),
@@ -1305,7 +1312,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       const text = `Đã bắt đầu gắn video cho ${r.total} SP của ${plan.shopName ?? ""} (shop_id ${plan.shopId}): tab này sẽ lần lượt chuyển sang trang sửa từng SP.${autoContinue === true ? " Hết đợt sẽ tự nghỉ rồi chạy tiếp các đợt sau đến hết (bấm Dừng gắn video để ngừng)." : ""} Đừng đóng tab; có thể đóng popup, tiến độ hiện ở nút nổi góc dưới trái.`;
       render(text);
       await refreshVideoState();
-      return { ok: true, started: true, text };
+      return { ok: true, started: true, text, ...(typeof r.runId === "string" ? { runId: r.runId } : {}) };
     } catch (e) {
       return refuse({ error: `không bắt đầu được lượt gắn video: ${e?.message || e}` });
     } finally {
@@ -1319,7 +1326,8 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     const refuse = (extra) => { render(`✗ ${extra.error}`); return { ok: false, ...extra }; };
     if (reloadingNow) return refuse({ error: RELOADING_MSG });
     if (busy || anyWriteRunning() || videoWorking) return refuse({ error: BUSY_MSG });
-    if ((await refreshVideoState()).active) return refuse({ error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" });
+    const stPre = await refreshVideoState();
+    if (stPre.active || stPre.otherSingle?.active === true) return refuse({ error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" });
     const shopId = Number(preplannedPlan?.shopId);
     if (!Number.isSafeInteger(shopId) || shopId <= 0) return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video thiếu shopId hợp lệ" });
     if (!Array.isArray(preplannedPlan?.items) || preplannedPlan.items.length === 0) return refuse({ invalidPreplanned: true, error: "bộ đệm gắn video không có SP nào" });
@@ -1378,7 +1386,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       render(text);
       await refreshVideoState();
       startVideoPoll();
-      return { ok: true, started: true, text };
+      return { ok: true, started: true, text, ...(typeof r.runId === "string" ? { runId: r.runId } : {}) };
     } catch (e) {
       return refuse({ error: `không bắt đầu được lượt gắn video từ bộ đệm: ${e?.message || e}` });
     } finally {
@@ -1400,16 +1408,17 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
   const videoSummaryOf = (plan) => core.summarizeVideoPlan(plan);
   const videoStatus = async () => {
     const st = await refreshVideoState();
+    const vView = manualVideoView(st);
     const p = livePending();
     return {
-      running: st.active === true, stopping: st.stopping === true, progress: st.active ? st.text : null, report: st.active ? null : (st.report ?? null),
-      pending: p?.kind === "video" ? videoSummaryOf(p.plan) : null,
+      running: vView.active === true, stopping: vView.stopping === true, progress: vView.active ? vView.text : null, report: vView.active ? null : (st.report ?? null),
+      pending: p?.kind === "video" && p.appDriven !== true ? videoSummaryOf(p.plan) : null,
     };
   };
   /** Danh sách để chép: "skipped" = SP bị bỏ qua (kế hoạch đang chờ nếu có, không thì báo cáo cuối); "errors" = SP lỗi của lượt cuối. Mỗi dòng "SKU<TAB>lý do". */
   const videoLabels = async (which) => {
     const p = livePending();
-    if (which === "skipped" && p?.kind === "video") return { ok: true, lines: core.videoSkipLines(p.plan.skipped) };
+    if (which === "skipped" && p?.kind === "video" && p.appDriven !== true) return { ok: true, lines: core.videoSkipLines(p.plan.skipped) };
     try { return await send({ type: "SELLER_VIDEO_LABELS", which: which === "errors" || which === "unverified" ? which : "skipped" }); } catch (e) { return { ok: false, lines: [], error: e?.message || String(e) }; }
   };
 
@@ -1913,7 +1922,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     document.body.appendChild(host);
   };
   /** Có panel xác nhận đang mở hoặc lượt nào đang chạy (đồng bộ / xoá / hiển thị / xoá SP theo yêu cầu / gắn video) — lúc đó dock KHÔNG được thu gọn. */
-  const foldEngaged = () => busy || anyWriteRunning() || videoState.active === true || !delPanel.hidden || !pubPanel.hidden || !lPanel.hidden || !vPanel.hidden;
+  const foldEngaged = () => busy || anyWriteRunning() || manualVideoView().active === true || !delPanel.hidden || !pubPanel.hidden || !lPanel.hidden || !vPanel.hidden;
   /** Áp trạng thái thu gọn lên dock. Đang có panel / lượt chạy mà đang thu gọn ⇒ tự mở (và nhớ là đã mở, để sau khi tải lại trang thấy luôn kết quả). */
   const applyFold = () => {
     if (!foldBtn) return;
@@ -1972,7 +1981,7 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
       }
       delPanel.hidden = false;
     }
-    const vp = p?.kind === "video" ? p : null;
+    const vp = p?.kind === "video" && p.appDriven !== true ? p : null;
     if (!vp) { vPanel.hidden = true; vPanelPlanId = null; }
     else {
       if (vPanelPlanId !== vp.plan.planId) {
@@ -2043,14 +2052,15 @@ Shopee đang giới hạn tần suất — chờ ${PUBLISH_SYNC_RETRY_MS / 1000}
     lReconf.disabled = busy || noShop;
     lConfirm.disabled = busy || noShop;
     lCancel.disabled = busy || noShop;
-    vBtn.disabled = busy || noShop || videoState.active === true;
+    const vView = manualVideoView();
+    vBtn.disabled = busy || noShop || vView.active === true;
     vConfirm.disabled = busy || noShop;
     vCancel.disabled = busy || noShop;
-    vStopBtn.hidden = videoState.active !== true;
-    vStopBtn.disabled = videoState.stopping === true;
-    vStopBtn.textContent = videoState.stopping === true ? "Đang dừng…" : "Dừng gắn video";
-    vErrBtn.hidden = videoState.active === true || !(videoState.report?.errorCount > 0);
-    vUnvBtn.hidden = videoState.active === true || !(videoState.report?.unverified > 0);
+    vStopBtn.hidden = vView.active !== true;
+    vStopBtn.disabled = vView.stopping === true;
+    vStopBtn.textContent = vView.stopping === true ? "Đang dừng…" : "Dừng gắn video";
+    vErrBtn.hidden = vView.active === true || !(videoState.report?.errorCount > 0);
+    vUnvBtn.hidden = vView.active === true || !(videoState.report?.unverified > 0);
     lStop.hidden = !deleteLiveSession.running;
     lStop.disabled = deleteLiveSession.stopping;
     lStop.textContent = deleteLiveSession.stopping ? "Đang dừng…" : "Dừng xoá SP";

@@ -319,6 +319,167 @@ public sealed class AutoUploadDialogViewModelTests : IDisposable
         Assert.Equal("120", moi.StockPerVariationText);
     }
 
+    [Fact]
+    public async Task DangDocSheetBatDongBo_CanStartFalse_XongMoiTrue()
+    {
+        var tcs = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new AutoUploadDialogViewModel(
+            accountId: 7,
+            accountEmail: "acc@test.vn",
+            shops: [("s1", "Shop A", "Shop A", "shop_a", null, 1001L, null, null, false)],
+            initialWorkbookPath: _workbook,
+            initialSingleSheetMode: false,
+            initialSharedSheet: "",
+            initialFromRow: "",
+            initialToRow: "",
+            initialDropOutOfStock: false,
+            initialCategory: "Thời Trang Nữ",
+            prerequisiteError: null,
+            listSheets: (_, _) => tcs.Task,
+            pickWorkbook: _ => null);
+
+        Assert.True(vm.IsLoadingSheets);
+        Assert.False(vm.CanStart);
+        Assert.Contains("Đang đọc", vm.ValidationMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(vm.BuildPlan());
+
+        tcs.SetResult(["Shop A"]);
+        await Task.Yield();
+        for (var i = 0; i < 20 && vm.IsLoadingSheets; i++) await Task.Delay(10);
+
+        Assert.False(vm.IsLoadingSheets);
+        Assert.True(vm.CanStart, vm.ValidationMessage);
+        Assert.NotNull(vm.BuildPlan());
+    }
+
+    [Fact]
+    public async Task LoiDocSheet_HoacKhongCoSheet_CanStartFalse_KeCaCheDoMotSheetChung()
+    {
+        var vmLoi = new AutoUploadDialogViewModel(
+            accountId: 7,
+            accountEmail: "acc@test.vn",
+            shops: [("s1", "Shop A", "Shop A", "shop_a", null, 1001L, null, null, false)],
+            initialWorkbookPath: _workbook,
+            initialSingleSheetMode: true,
+            initialSharedSheet: "Sheet1",
+            initialFromRow: "",
+            initialToRow: "",
+            initialDropOutOfStock: false,
+            initialCategory: "Thời Trang Nữ",
+            prerequisiteError: null,
+            listSheets: (_, _) => Task.FromException<IReadOnlyList<string>>(new IOException("file bị khoá")),
+            pickWorkbook: _ => null);
+        await vmLoi.LoadSheetsAsync();
+
+        Assert.False(vmLoi.IsLoadingSheets);
+        Assert.False(vmLoi.CanStart);
+        Assert.Contains("Không đọc được sheet", vmLoi.ValidationMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(vmLoi.BuildPlan());
+
+        var vmRong = new AutoUploadDialogViewModel(
+            accountId: 7,
+            accountEmail: "acc@test.vn",
+            shops: [("s1", "Shop A", "Shop A", "shop_a", null, 1001L, null, null, false)],
+            initialWorkbookPath: _workbook,
+            initialSingleSheetMode: true,
+            initialSharedSheet: "Sheet1",
+            initialFromRow: "",
+            initialToRow: "",
+            initialDropOutOfStock: false,
+            initialCategory: "Thời Trang Nữ",
+            prerequisiteError: null,
+            listSheets: (_, _) => Task.FromResult<IReadOnlyList<string>>([]),
+            pickWorkbook: _ => null);
+        await vmRong.LoadSheetsAsync();
+
+        Assert.False(vmRong.IsLoadingSheets);
+        Assert.False(vmRong.CanStart);
+        Assert.Contains("không có sheet", vmRong.ValidationMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(vmRong.BuildPlan());
+    }
+
+    [Fact]
+    public async Task XoaTrangSheetChonTay_BuildPlanKhongFallbackSavedSheet_VaDatSheetClearedByUser()
+    {
+        var vm = new AutoUploadDialogViewModel(
+            accountId: 7,
+            accountEmail: "acc@test.vn",
+            shops:
+            [
+                ("s1", "Shop A", "Shop A", "shop_a", null, 1001L, null, "Shop A", false),
+                ("s2", "Shop B", "Shop B", "shop_b", null, 1002L, null, "Shop B", false),
+            ],
+            initialWorkbookPath: _workbook,
+            initialSingleSheetMode: false,
+            initialSharedSheet: "",
+            initialFromRow: "",
+            initialToRow: "",
+            initialDropOutOfStock: false,
+            initialCategory: "Thời Trang Nữ",
+            prerequisiteError: null,
+            listSheets: (_, _) => Task.FromResult<IReadOnlyList<string>>(["Shop A", "Shop B"]),
+            pickWorkbook: _ => null);
+        await vm.LoadSheetsAsync();
+
+        vm.SelectedShop = vm.FilteredShops.Single(s => s.AccountFormId == "s1");
+        vm.SelectedShopSheet = "";
+
+        Assert.True(vm.CanStart, vm.ValidationMessage);
+        var plan = vm.BuildPlan()!;
+        var targetA = plan.Shops.Single(s => s.AccountFormId == "s1");
+        var targetB = plan.Shops.Single(s => s.AccountFormId == "s2");
+        Assert.Null(targetA.Sheet);
+        Assert.True(targetA.SheetClearedByUser);
+        Assert.Equal("Shop B", targetB.Sheet);
+        Assert.False(targetB.SheetClearedByUser);
+    }
+
+    [Fact]
+    public void XongShop_CoTomTatLoi_RoundTripKhongLechCot_VaChepTrangThai()
+    {
+        var tinDangBan = AutoUploadTienDoTin.DangShop("Shop\u0001A", "shop\r\na", "id\u00011");
+        Assert.True(AutoUploadTienDoTin.Doc(tinDangBan, out var dangD, out _, out var tenD, out var loginD, out var idD, out _));
+        Assert.True(dangD);
+        Assert.Equal("Shop A", tenD);
+        Assert.Equal("shop a", loginD);
+        Assert.Equal("id 1", idD);
+
+        var tinKhongId = AutoUploadTienDoTin.XongShop(false, "Shop B", "shop_b", null, "403\r\nforbidden\u0001x");
+        Assert.True(AutoUploadTienDoTin.Doc(tinKhongId, out var dang, out var ok, out var ten, out var login, out var idForm, out var tomTat));
+        Assert.False(dang);
+        Assert.False(ok);
+        Assert.Equal("Shop B", ten);
+        Assert.Equal("shop_b", login);
+        Assert.Equal("", idForm);
+        Assert.Equal("403 forbidden x", tomTat);
+
+        var vm = TaoVm();
+        Assert.True(vm.NhanTinTienDo(AutoUploadTienDoTin.DangShop("Shop B", "shop_b", "s2")));
+        Assert.True(vm.NhanTinTienDo(tinKhongId));
+        Assert.False(vm.FilteredShops[1].DangUpload);
+        Assert.False(vm.FilteredShops[1].DaUploadXong);
+        Assert.True(vm.FilteredShops[1].UploadBiLoi);
+        Assert.Equal("403 forbidden x", vm.FilteredShops[1].TomTatUpload);
+
+        var moi = TaoVm();
+        moi.ChepODaChonTu(vm);
+        Assert.True(moi.FilteredShops[1].UploadBiLoi);
+        Assert.Equal("403 forbidden x", moi.FilteredShops[1].TomTatUpload);
+
+        Assert.True(vm.NhanTinTienDo(AutoUploadTienDoTin.XongShop(true, "Shop B", "shop_b", "s2", "thử lại: ok")));
+        Assert.True(vm.FilteredShops[1].DaUploadXong);
+        Assert.False(vm.FilteredShops[1].UploadBiLoi);
+        Assert.Equal("", vm.FilteredShops[1].TomTatUpload);
+
+        Assert.True(vm.NhanTinTienDo(AutoUploadTienDoTin.XongShop(false, "Shop B", "shop_b", "s2", "")));
+        Assert.True(vm.FilteredShops[1].UploadBiLoi);
+        Assert.Equal("Upload lỗi", vm.FilteredShops[1].TomTatUpload);
+
+        vm.XoaTienDoUpload();
+        Assert.False(vm.FilteredShops[1].UploadBiLoi);
+        Assert.Equal("", vm.FilteredShops[1].TomTatUpload);
+    }
+
     private async Task<AutoUploadDialogViewModel> TaoVmHopLe()
     {
         var vm = new AutoUploadDialogViewModel(

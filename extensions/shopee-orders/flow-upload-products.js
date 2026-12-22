@@ -268,14 +268,21 @@ export function pageChonDanhMucCap1(categoryName) {
   };
 }
 
+/** Gắn mốc nhận diện vào `window` trước khi reload để chắc chắn không đọc nhầm DOM cũ trước lúc trang unload. */
+export function pageDatMocTruocReload(marker) {
+  window.__pmReloadMarker = marker;
+  return true;
+}
+
 /**
  * Gắn vào trang (world MAIN) TRƯỚC khi bấm Tải về.
  * Shopee tạo `<a download href="blob:...">` rồi click — Brave hiện hộp Save As vì extension không gắn được
  * target browser để gọi `Browser.setDownloadBehavior`. Bắt chính cú click đó, đọc blob, không gọi click gốc.
  */
 export function pageGanBatTaiXlsx() {
-  if (window.__pmBatXlsx) return { installed: true };
   window.__pmXlsx = null;
+  window.__pmXlsxDang = false;
+  if (window.__pmBatXlsx) return { installed: true };
   window.__pmGiuBlob = new Set();
   const gocPicker = typeof window.showSaveFilePicker === "function" ? window.showSaveFilePicker.bind(window) : null;
   const laMau = (opts) => {
@@ -395,6 +402,7 @@ export function pageGanBatTaiXlsx() {
 export function pageLayXlsxDaBat() {
   const x = window.__pmXlsx;
   if (!x) return null;
+  if (x.b64 || x.error) window.__pmXlsx = null;
   return { name: x.name || "", b64: x.b64 || "", error: x.error || "" };
 }
 
@@ -588,6 +596,7 @@ export function pageDocBangUpload() {
     uploadDisabled,
     uploadingInDragger,
     errorToast,
+    reloadMarker: (typeof window !== "undefined" && window.__pmReloadMarker) ? String(window.__pmReloadMarker) : null,
     rows,
   };
 }
@@ -723,11 +732,39 @@ async function chonFileQuaDebugger(tabId, filePath, prep, run) {
 }
 
 /** Mở URL Đăng lên (/portal/product-mass/import/upload) và đảm bảo tab "Đăng lên" + input[type="file"] đã sẵn sàng. Trả null (ok) hoặc { loai, tomTat }. */
-async function vaoTabDangLen(tabId, run, baoTienDo) {
+async function vaoTabDangLen(tabId, run, baoTienDo, { laLamMoi = false, mocTruocReload = null } = {}) {
   const loiTruoc = await kiemTab(tabId);
   if (loiTruoc) return loiTruoc;
-  baoTienDo("Đang mở trang Đăng lên (Đăng Hàng Loạt)…");
-  await chrome.tabs.update(tabId, { url: URL_DANG_HANG_LOAT });
+  let moc = mocTruocReload;
+  let canChacChanTaiLai = false;
+  let daThayLoading = false;
+  let batDauLamMoi = 0;
+  const choToiThieuKhiKhongMocMs = Math.min(1_500, Math.max(80, Math.floor(HAN_UPLOAD_SP.choTrangTaiMs / 4)));
+  if (laLamMoi) {
+    if (!moc) moc = "rl-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+    const daDatMoc = (await execTrang(tabId, pageDatMocTruocReload, [moc])) === true;
+    if (!daDatMoc) {
+      moc = null;
+      canChacChanTaiLai = true;
+    }
+    if (run.huy) return null;
+    baoTienDo("Đang làm mới trang Đăng lên (Đăng Hàng Loạt)…");
+    const tabTruoc = await chrome.tabs.get(tabId).catch(() => null);
+    const urlTruoc = (tabTruoc && (tabTruoc.url || tabTruoc.pendingUrl)) || "";
+    if (urlTruoc.startsWith(URL_DANG_HANG_LOAT)) {
+      try {
+        await chrome.tabs.reload(tabId);
+      } catch (_) {
+        await chrome.tabs.update(tabId, { url: URL_DANG_HANG_LOAT });
+      }
+    } else {
+      await chrome.tabs.update(tabId, { url: URL_DANG_HANG_LOAT });
+    }
+    if (canChacChanTaiLai) batDauLamMoi = Date.now();
+  } else {
+    baoTienDo("Đang mở trang Đăng lên (Đăng Hàng Loạt)…");
+    await chrome.tabs.update(tabId, { url: URL_DANG_HANG_LOAT });
+  }
 
   // 1. Chờ input[type="file"] (nếu đã vào thẳng /import/upload) HOẶC tab "Đăng lên" xuất hiện
   const hanTrang = Date.now() + HAN_UPLOAD_SP.choTrangTaiMs;
@@ -735,7 +772,40 @@ async function vaoTabDangLen(tabId, run, baoTienDo) {
   while (!run.huy) {
     const loi = await kiemTab(tabId);
     if (loi) return loi;
+    const tabHienTai = await chrome.tabs.get(tabId).catch(() => null);
+    if (tabHienTai && tabHienTai.status === "loading") {
+      daThayLoading = true;
+      if (Date.now() >= hanTrang) {
+        return { loai: "other", tomTat: "Không thấy tab \"Đăng lên\" trên trang Đăng Hàng Loạt sau " + Math.round(HAN_UPLOAD_SP.choTrangTaiMs / 1000) + " giây." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
     const snap = await execTrang(tabId, pageDocBangUpload);
+    if (!snap) {
+      daThayLoading = true;
+      if (canChacChanTaiLai) {
+        if (Date.now() >= hanTrang) {
+          return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTrangTaiMs / 1000) + " giây." };
+        }
+        await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+        continue;
+      }
+    }
+    if (moc && snap && snap.reloadMarker === moc) {
+      if (Date.now() >= hanTrang) {
+        return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTrangTaiMs / 1000) + " giây." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
+    if (canChacChanTaiLai && !daThayLoading && (Date.now() - batDauLamMoi) < choToiThieuKhiKhongMocMs) {
+      if (Date.now() >= hanTrang) {
+        return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTrangTaiMs / 1000) + " giây." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
     if (snap && snap.hasInput && snap.uploadTabActive) return null;
     bam = await execTrang(tabId, pageBamTabDangLen);
     if (bam && bam.found) break;
@@ -754,7 +824,40 @@ async function vaoTabDangLen(tabId, run, baoTienDo) {
   while (!run.huy) {
     const loi = await kiemTab(tabId);
     if (loi) return loi;
+    const tabHienTai = await chrome.tabs.get(tabId).catch(() => null);
+    if (tabHienTai && tabHienTai.status === "loading") {
+      daThayLoading = true;
+      if (Date.now() >= hanTab) {
+        return { loai: "other", tomTat: "Đã bấm \"Đăng lên\" nhưng không thấy nút \"Chọn tập tin\" (input file)." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
     const snap = await execTrang(tabId, pageDocBangUpload);
+    if (!snap) {
+      daThayLoading = true;
+      if (canChacChanTaiLai) {
+        if (Date.now() >= hanTab) {
+          return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTabDangLenMs / 1000) + " giây." };
+        }
+        await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+        continue;
+      }
+    }
+    if (moc && snap && snap.reloadMarker === moc) {
+      if (Date.now() >= hanTab) {
+        return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTabDangLenMs / 1000) + " giây." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
+    if (canChacChanTaiLai && !daThayLoading && (Date.now() - batDauLamMoi) < choToiThieuKhiKhongMocMs) {
+      if (Date.now() >= hanTab) {
+        return { loai: "other", tomTat: "Trang Đăng Hàng Loạt không hoàn tất làm mới sau " + Math.round(HAN_UPLOAD_SP.choTabDangLenMs / 1000) + " giây." };
+      }
+      await nguCoHuy(HAN_UPLOAD_SP.nhipChoTrangMs, run);
+      continue;
+    }
     if (snap && snap.hasInput && snap.uploadTabActive) return null;
     if (!daThuTrusted && Date.now() - lucBatDauTab >= 2_000) {
       daThuTrusted = true;
@@ -1143,6 +1246,10 @@ export async function doDownloadMassTemplate(cmd) {
     while (!run.huy) {
       if (!xlsxBat) {
         const doc = await execMain(tabId, pageLayXlsxDaBat);
+        if (doc && doc.error) {
+          chot(false, "Không đọc được file bản mẫu tải về: " + cat(doc.error, 160), "other");
+          return;
+        }
         if (doc && doc.b64) xlsxBat = { name: doc.name || "template.xlsx", b64: doc.b64 };
       }
       if (xlsxBat && xlsxBat.b64) {
@@ -1428,8 +1535,8 @@ export async function doUploadProducts(cmd) {
 
       // Nếu mọi file inFlight đều đã lên bảng và bảng đứng yên quá lâu → làm mới nhẹ trang để chắc trạng thái mới nhất
       if (inFlight.length > 0 && inFlight.every((x) => x.seenInTable) && (bay - lanDoiTrangThaiCuoi) >= HAN_UPLOAD_SP.choLamMoiBangMs) {
-        lanDoiTrangThaiCuoi = bay;
-        const loiLamMoi = await vaoTabDangLen(tabId, run, baoTienDo);
+        const loiLamMoi = await vaoTabDangLen(tabId, run, baoTienDo, { laLamMoi: true });
+        lanDoiTrangThaiCuoi = Date.now();
         if (run.huy) return;
         if (loiLamMoi) { chot(false, loiLamMoi.tomTat, loiLamMoi.loai); return; }
         continue;

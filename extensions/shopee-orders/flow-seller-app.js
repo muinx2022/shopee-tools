@@ -449,6 +449,7 @@ export async function doSellerApp(cmd) {
     if (batDau.ok !== true) {
       // "busy" ở lần gửi THỨ HAI trở đi (lần trước không nhận được câu trả lời — start của chính mình đã chạy) ⇒ coi như đã bắt đầu; ngoài ra là lỗi thật.
       if (!(batDau.reason === "busy" && soLanGuiStart > 1)) {
+        if (soLanGuiStart === 1) daGuiStart = false;
         const ly = String(batDau.detail ?? batDau.reason ?? batDau.error ?? "không bắt đầu được");
         await chot(false, batDau.reason === "busy" ? "Product Man đang bận một lượt khác trong tab này." : ly, batDau.loai || phanLoaiLoi(ly));
         return;

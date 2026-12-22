@@ -277,8 +277,8 @@ test("videoStart gửi lại khi đang lập kế hoạch ⇒ đã nhận (alrea
 
 // ───────────────────────────── nối dây trong content.js (VM) ─────────────────────────────
 
-const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7", fetchHook = null, cds = "cds-abc" }) => {
-  const state = { sent: [], pushes: 0, posted: [], msgListeners: [], fetches: [], locks: 0, texts: [] };
+const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search = "?cnsc_shop_id=7", fetchHook = null, runtimeHook = null, cds = "cds-abc" }) => {
+  const state = { sent: [], pushes: 0, posted: [], msgListeners: [], runtimeListeners: [], fetches: [], locks: 0, texts: [] };
   const els = new Map();
   const mk = () => { const h = {}; let t = ""; return { style: {}, hidden: false, disabled: false, get textContent() { return t; }, set textContent(v) { t = v; state.texts.push(v); }, value: "", innerHTML: "", addEventListener(t, f) { h[t] = f; }, click: () => h.click?.(), focus() {}, appendChild() {} }; };
   const root = { innerHTML: "", querySelector: (sel) => { if (!els.has(sel)) els.set(sel, mk()); return els.get(sel); } };
@@ -316,10 +316,10 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
             case "SELLER_SYNC_PUSH": state.pushes++; return { kind: "ok", response: { gone: 0, finalized: true } };
             case "SELLER_VIDEO_HELLO": return { action: "none" };
             case "SELLER_VIDEO_GET": return { active: false, report: null };
-            default: return { ok: true };
+            default: return runtimeHook ? (runtimeHook(msg) ?? { ok: true }) : { ok: true };
           }
         },
-        onMessage: { addListener: () => {} },
+        onMessage: { addListener: (f) => { state.runtimeListeners.push(f); } },
       },
     },
   });
@@ -333,7 +333,14 @@ const loadContent = ({ mode, pathname = "/portal/product/list/live/all", search 
   vm.runInContext(CONTENT, ctx);
   const g = vm.runInContext("globalThis", ctx);                          // `window` THẬT bên trong vm (khác sandbox `ctx`): content.js so ev.source với nó
   const ban = async (data) => { for (const f of state.msgListeners) f({ data, source: g }); await settle(); };
-  return { state, ban };
+  const guiRuntime = (msg) => new Promise((resolve) => {
+    let asyncHandled = false;
+    for (const f of state.runtimeListeners) {
+      if (f(msg, {}, (res) => resolve(plain(res))) === true) asyncHandled = true;
+    }
+    if (!asyncHandled) resolve(undefined);
+  });
+  return { state, ban, guiRuntime, els };
 };
 const modeFile = (file) => async () => { const c = createAppConfig({ readStored: async () => undefined, readAppFile: async () => file }); return { quiet: await c.isQuiet(), deleteCheck: await c.isDeleteCheck(), appDriveKey: await c.appDriveKey(), deleteDrafts: await c.isDeleteDrafts(), deleteLive: await c.isDeleteLive() }; };
 
@@ -1597,4 +1604,250 @@ test("[NT-1a/1b] app-drive & content.js: báo cáo cũ có rep.at < startedAt kh
   const idxLock = c.state.sent.indexOf("SELLER_LOCK_ACQUIRE");
   assert.ok(idxPrep >= 0, "ops.run của app-drive phải gửi SELLER_VIDEO_PREPARE_SYNC");
   assert.ok(idxLock > idxPrep, "SELLER_VIDEO_PREPARE_SYNC phải chạy trước SELLER_LOCK_ACQUIRE");
+});
+
+test("videoStart/videoStatus đa tab không nhận vơ lượt đơn đang chạy khi VIDEO_KEY là listed/rỗng/lệch multiTab, và vẫn retry idempotent khi khớp multiTab:true", async () => {
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop Test",
+    items: [{ kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12 }],
+  };
+  const bgSingle = { active: true, multiTab: false, phase: "working", index: 0, total: 5, text: "SP 1/5 (lượt đơn)" };
+
+  // 1) VIDEO_KEY = "listed" (vừa chạy videoList xong) và bg đang chạy lượt đơn (multiTab: false)
+  const storageListed = memStore();
+  storageListed.set(Drive.VIDEO_KEY, JSON.stringify({ state: "listed", inst: "cu", items: preplanned.items }));
+  const tListed = dungDrive({
+    storage: storageListed,
+    ops: {
+      videoGet: async () => bgSingle,
+      startPreplannedVideo: async () => { throw new Error("không được gọi startPreplannedVideo"); },
+      prepareVideo: async () => { throw new Error("không được gọi prepareVideo"); },
+    },
+  });
+  const mPre = lenh("videoStart", { multiTab: true, preplanned });
+  await tListed.win.ban(mPre);
+  assert.equal(traLoi(tListed.win, mPre.id).ok, false);
+  assert.equal(traLoi(tListed.win, mPre.id).already, undefined);
+
+  const mIds = lenh("videoStart", { multiTab: true, itemIds: ["live:1"] });
+  await tListed.win.ban(mIds);
+  assert.equal(traLoi(tListed.win, mIds.id).ok, false);
+  assert.equal(traLoi(tListed.win, mIds.id).already, undefined);
+
+  const qListed = lenh("videoStatus");
+  await tListed.win.ban(qListed);
+  const rListed = traLoi(tListed.win, qListed.id);
+  assert.equal(rListed.running, false);
+  assert.equal(rListed.done, false);
+
+  // 2) VIDEO_KEY rỗng mà bg đang chạy lượt đơn (multiTab: false)
+  const tEmpty = dungDrive({
+    ops: {
+      videoGet: async () => bgSingle,
+      startPreplannedVideo: async () => { throw new Error("không được gọi startPreplannedVideo"); },
+    },
+  });
+  const mEmptyPre = lenh("videoStart", { multiTab: true, preplanned });
+  await tEmpty.win.ban(mEmptyPre);
+  assert.equal(traLoi(tEmpty.win, mEmptyPre.id).ok, false);
+  const mEmptyIds = lenh("videoStart", { multiTab: true, itemIds: ["live:1"] });
+  await tEmpty.win.ban(mEmptyIds);
+  assert.equal(traLoi(tEmpty.win, mEmptyIds.id).ok, false);
+  const qEmpty = lenh("videoStatus");
+  await tEmpty.win.ban(qEmpty);
+  assert.deepEqual([traLoi(tEmpty.win, qEmpty.id).running, traLoi(tEmpty.win, qEmpty.id).done], [false, false]);
+
+  // 3) Retry idempotent multiTab: true sau khi chuyển trang sang inst mới trên cùng sessionStorage
+  const shared = memStore();
+  let bg = { active: false, report: null };
+  const t1 = dungDrive({
+    storage: shared,
+    ops: {
+      videoGet: async () => bg,
+      startPreplannedVideo: async () => {
+        bg = { active: true, multiTab: true, phase: "working", index: 0, total: 5, text: "SP 1/5" };
+        return { ok: true, started: true };
+      },
+    },
+  });
+  const s1 = lenh("videoStart", { multiTab: true, preplanned, skipSync: true });
+  await t1.win.ban(s1);
+  await settle();
+  assert.equal(traLoi(t1.win, s1.id).started, true);
+  assert.equal(JSON.parse(shared.get(Drive.VIDEO_KEY)).multiTab, true);
+
+  const t2 = dungDrive({
+    storage: shared,
+    ops: { videoGet: async () => bg },
+  });
+  const s2 = lenh("videoStart", { multiTab: true, preplanned, skipSync: true });
+  await t2.win.ban(s2);
+  assert.deepEqual([traLoi(t2.win, s2.id).ok, traLoi(t2.win, s2.id).started, traLoi(t2.win, s2.id).already], [true, true, true]);
+  const q2 = lenh("videoStatus");
+  await t2.win.ban(q2);
+  assert.deepEqual([traLoi(t2.win, q2.id).running, traLoi(t2.win, q2.id).phase, traLoi(t2.win, q2.id).text], [true, "working", "SP 1/5"]);
+
+  // 4) Nếu bg đang chạy lượt đơn (multiTab: false) dù VIDEO_KEY có multiTab: true thì vẫn từ chối & không nhại tiến độ
+  bg = bgSingle;
+  const sMismatch = lenh("videoStart", { multiTab: true, preplanned, skipSync: true });
+  await t2.win.ban(sMismatch);
+  assert.equal(traLoi(t2.win, sMismatch.id).ok, false);
+  const qMismatch = lenh("videoStatus");
+  await t2.win.ban(qMismatch);
+  assert.equal(traLoi(t2.win, qMismatch.id).running, false);
+});
+
+test("content.js: videoList (listAll:true) không tạo pending và giữ .vpanel ẩn; SELLER_VIDEO_PREPARE bấm tay vẫn mở .vpanel kèm pending", async () => {
+  const c = loadContent({
+    mode: modeFile(FILE_XEM),
+    fetchHook: (p) => {
+      if (p.endsWith("/search_need_optimized_product_list")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ok({
+            products: [{ id: 1, content_quality: { task_list: [{ id: 25, finished: false }] } }],
+            page_info: { cursor: "", total: 1 },
+          }),
+          text: async () => "{}",
+        };
+      }
+      return null;
+    },
+    runtimeHook: (msg) => {
+      if (msg.type === "SELLER_VIDEO_KNOWN_GET") return { ok: true, ids: [] };
+      if (msg.type === "SELLER_VIDEO_PLAN") {
+        return {
+          ok: true,
+          items: msg.items.map((it) => ({
+            productId: it.productId, sku: it.sku, status: "ready", reason: "", itemIdGoc: 5001, bytes: 2048, durationSec: 12,
+          })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await settle();
+
+  // 1) videoList từ app-drive (prepareVideo({ listAll: true }))
+  await c.ban({ __ssApp: true, id: "vl1", khoa: KEY, cmd: "videoList" });
+  await settle();
+  await c.ban({ __ssApp: true, id: "vl2", khoa: KEY, cmd: "videoListStatus" });
+  const rList = plain(c.state.posted.at(-1)?.m);
+  assert.equal(rList.done, true);
+  assert.equal(rList.success, true);
+  assert.equal(rList.items.length, 1);
+
+  const stAfterList = await c.guiRuntime({ type: "SELLER_VIDEO_STATUS" });
+  assert.equal(stAfterList.pending, null);
+  assert.equal(c.els.get(".vpanel").hidden, true);
+  assert.doesNotMatch(c.state.texts.join("\n"), /bấm Xác nhận/);
+
+  // 2) Bấm tay SELLER_VIDEO_PREPARE vẫn trả pending và mở .vpanel
+  const prepManual = await c.guiRuntime({ type: "SELLER_VIDEO_PREPARE" });
+  assert.equal(prepManual.ok, true);
+  const stAfterManual = await c.guiRuntime({ type: "SELLER_VIDEO_STATUS" });
+  assert.equal(stAfterManual.pending?.count, 1);
+  assert.equal(c.els.get(".vpanel").hidden, false);
+});
+
+test("[Chặng 4] Nghiêm trọng #1 / Cần sửa #5 / Lưu ý #7: failVideo không kẹt preparing khi bg lệch multiTab; fallback preplanned kiểm lại bg; cùng inst lệch multiTab từ chối; runId chặn nhầm lượt đơn mới", async () => {
+  // 1) Nghiêm trọng #1a: videoPipeline (multiTab: true) đang preparing mà lượt đơn (multiTab: false) bật lên làm prepareVideo lỗi ⇒ ghi state="failed" ngay, KHÔNG kẹt preparing
+  let thaPrep;
+  const choPrep = new Promise((r) => { thaPrep = r; });
+  let bg = { active: false, report: null };
+  const st1 = memStore();
+  const t1 = dungDrive({
+    storage: st1,
+    ops: {
+      videoGet: async () => bg,
+      prepareVideo: async () => { await choPrep; return { ok: false, error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" }; },
+    },
+  });
+  await t1.win.ban(lenh("videoStart", { multiTab: true, itemIds: ["live:1"] }));
+  assert.equal(JSON.parse(st1.get(Drive.VIDEO_KEY)).state, "preparing");
+  bg = { active: true, multiTab: false, runId: "r-manual", phase: "working", text: "SP 1/3" };
+  thaPrep();
+  await settle();
+  assert.equal(JSON.parse(st1.get(Drive.VIDEO_KEY)).state, "failed");
+  const q1 = lenh("videoStatus");
+  await t1.win.ban(q1);
+  assert.deepEqual([traLoi(t1.win, q1.id).done, traLoi(t1.win, q1.id).success, traLoi(t1.win, q1.id).running], [true, false, false]);
+
+  // 2) Nghiêm trọng #1b: fallback preplanned → videoPipeline kiểm lại bg trước khi ghi preparing; bg lệch multiTab ⇒ KHÔNG gọi prepareVideo, ghi state="failed"
+  let bgFb = { active: false, report: null };
+  let prepFbCalls = 0;
+  const stFb = memStore();
+  const tFb = dungDrive({
+    storage: stFb,
+    ops: {
+      videoGet: async () => bgFb,
+      startPreplannedVideo: async () => {
+        bgFb = { active: true, multiTab: false, runId: "r-other", phase: "working" };
+        return { ok: false, invalidPreplanned: true, error: "bộ đệm hỏng" };
+      },
+      prepareVideo: async () => { prepFbCalls++; return { ok: true, empty: true }; },
+    },
+  });
+  const preplanned = {
+    shopId: 777,
+    shopName: "Shop Test",
+    items: [{ kind: "live", productId: "101", sku: "SKU-1", name: "Áo 1", itemIdGoc: 555, bytes: 2048, durationSec: 12 }],
+  };
+  await tFb.win.ban(lenh("videoStart", { multiTab: true, itemIds: ["live:101"], preplanned }));
+  await settle();
+  assert.equal(prepFbCalls, 0);
+  assert.equal(JSON.parse(stFb.get(Drive.VIDEO_KEY)).state, "failed");
+  const qFb = lenh("videoStatus");
+  await tFb.win.ban(qFb);
+  assert.deepEqual([traLoi(tFb.win, qFb.id).done, traLoi(tFb.win, qFb.id).success], [true, false]);
+
+  // 3) Cần sửa #5: cùng inst đang preparing với multiTab: false, gửi videoStart({ multiTab: true }) bị từ chối ok: false ngay, không ghi đè VIDEO_KEY
+  let thaSame;
+  const choSame = new Promise((r) => { thaSame = r; });
+  const stSame = memStore();
+  const tSame = dungDrive({
+    storage: stSame,
+    ops: {
+      videoGet: async () => ({ active: false, report: null }),
+      prepareVideo: async () => { await choSame; return { ok: true, empty: true, text: "xong" }; },
+    },
+  });
+  await tSame.win.ban(lenh("videoStart", { multiTab: false }));
+  const before = JSON.parse(stSame.get(Drive.VIDEO_KEY));
+  assert.equal(before.state, "preparing");
+  assert.equal(Boolean(before.multiTab), false);
+  const mDiff = lenh("videoStart", { multiTab: true });
+  await tSame.win.ban(mDiff);
+  assert.equal(traLoi(tSame.win, mDiff.id).ok, false);
+  assert.equal(traLoi(tSame.win, mDiff.id).already, undefined);
+  const after = JSON.parse(stSame.get(Drive.VIDEO_KEY));
+  assert.equal(after.state, "preparing");
+  assert.equal(Boolean(after.multiTab), false);
+  thaSame();
+  await settle();
+
+  // 4) Lưu ý #7: runId chặn nhận vơ / nhại tiến độ lượt bấm tay mới cùng multiTab: false
+  let bgRun = { active: false, report: null };
+  const stRun = memStore();
+  const tRun = dungDrive({
+    storage: stRun,
+    ops: {
+      videoGet: async () => bgRun,
+      confirmVideo: async () => ({ ok: true, started: true, runId: "r-1" }),
+    },
+  });
+  await tRun.win.ban(lenh("videoStart", { multiTab: false }));
+  await settle();
+  assert.equal(JSON.parse(stRun.get(Drive.VIDEO_KEY)).runId, "r-1");
+
+  bgRun = { active: true, multiTab: false, runId: "r-2", phase: "working", text: "SP 2/9 (bấm tay)" };
+  const mRun2 = lenh("videoStart", { multiTab: false });
+  await tRun.win.ban(mRun2);
+  assert.equal(traLoi(tRun.win, mRun2.id).ok, false);
+  const qRun2 = lenh("videoStatus");
+  await tRun.win.ban(qRun2);
+  assert.equal(traLoi(tRun.win, qRun2.id).running, false);
+  assert.notEqual(traLoi(tRun.win, qRun2.id).text, "SP 2/9 (bấm tay)");
 });

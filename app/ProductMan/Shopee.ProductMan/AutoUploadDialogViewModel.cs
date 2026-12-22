@@ -69,6 +69,12 @@ public sealed partial class AutoUploadShopItem : ObservableObject
     /// <summary>Shop này đã upload xong trong lượt hiện tại (cột dấu v). Lỗi thì không bật.</summary>
     [ObservableProperty] private bool _daUploadXong;
 
+    /// <summary>Shop này bị lỗi trong lượt hiện tại (dấu X đỏ + dòng tóm tắt lỗi).</summary>
+    [ObservableProperty] private bool _uploadBiLoi;
+
+    /// <summary>Tóm tắt lỗi upload gần nhất của shop.</summary>
+    [ObservableProperty] private string _tomTatUpload = "";
+
     partial void OnIsSelectedChanged(bool value) => _onChanged();
 }
 
@@ -87,6 +93,10 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
     private readonly Dictionary<string, string> _manualSheet = new(StringComparer.OrdinalIgnoreCase);
     private bool _refreshingSheet;
     private int _sheetLoadSeq;
+    private bool _dangDocSheet;
+    private string? _loiDocSheet;
+
+    public bool IsLoadingSheets => _dangDocSheet;
 
     public AutoUploadDialogViewModel(
         long accountId,
@@ -292,36 +302,46 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
     public async Task LoadSheetsAsync()
     {
         var mine = ++_sheetLoadSeq;
+        _loiDocSheet = null;
         var path = WorkbookPath.Trim();
         ThayDanhSachSheet([]);
         if (path.Length == 0)
         {
+            _dangDocSheet = false;
             SheetStatus = "";
             RefreshSummary();
             return;
         }
         if (!File.Exists(path))
         {
+            _dangDocSheet = false;
             SheetStatus = "Không thấy file Excel nguồn.";
             RefreshSummary();
             return;
         }
-        SheetStatus = "Đang đọc danh sách sheet…";
         IReadOnlyList<string> names;
         try
         {
-            names = await _listSheets(path, CancellationToken.None);
+            var task = _listSheets(path, CancellationToken.None);
+            _dangDocSheet = true;
+            SheetStatus = "Đang đọc danh sách sheet…";
+            if (!task.IsCompleted) RefreshSummary();
+            names = await task;
         }
         catch (Exception ex)
         {
             if (mine == _sheetLoadSeq)
             {
-                SheetStatus = $"Không đọc được sheet: {ex.Message}";
+                _dangDocSheet = false;
+                _loiDocSheet = $"Không đọc được sheet: {ex.Message}";
+                SheetStatus = _loiDocSheet;
                 RefreshSummary();
             }
             return;
         }
         if (mine != _sheetLoadSeq) return;
+        _dangDocSheet = false;
+        _loiDocSheet = names.Count == 0 ? "File Excel nguồn không có sheet nào." : null;
         ThayDanhSachSheet(names);
         if (IsSingleSheetMode)
         {
@@ -492,6 +512,9 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
         var path = WorkbookPath.Trim();
         if (path.Length == 0) return "Chọn file Excel nguồn.";
         if (!File.Exists(path)) return $"Không thấy file Excel nguồn: {path}";
+        if (_dangDocSheet) return "Đang đọc danh sách sheet của file Excel nguồn…";
+        if (_loiDocSheet is not null) return _loiDocSheet;
+        if (sheets.Count == 0) return "File Excel nguồn không có sheet nào.";
         if (string.IsNullOrWhiteSpace(SelectedCategory)) return "Chọn danh mục cấp 1 Shopee để tải bản mẫu nâng cao.";
         if (IsSingleSheetMode)
         {
@@ -532,7 +555,10 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
                 s.ShopeeLogin,
                 s.ShopeeShopId,
                 s.HubShopName,
-                string.IsNullOrWhiteSpace(s.MatchedSheet) ? s.SavedSheet : s.MatchedSheet))
+                string.IsNullOrWhiteSpace(s.MatchedSheet) ? null : s.MatchedSheet,
+                SheetClearedByUser: !IsSingleSheetMode
+                    && _manualSheet.TryGetValue(s.AccountFormId, out var manual)
+                    && string.IsNullOrWhiteSpace(manual)))
             .ToList();
 
         var cat = SelectedCategory.Trim();
@@ -605,17 +631,21 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
             var goc = cu._allShops.First(c => string.Equals(c.AccountFormId, s.AccountFormId, StringComparison.OrdinalIgnoreCase));
             s.DangUpload = goc.DangUpload;
             s.DaUploadXong = goc.DaUploadXong;
+            s.UploadBiLoi = goc.UploadBiLoi;
+            s.TomTatUpload = goc.TomTatUpload;
         }
         RefreshSummary();
     }
 
-    /// <summary>Xoá dấu quay và dấu v của mọi shop — gọi khi bắt đầu một lượt mới.</summary>
+    /// <summary>Xoá dấu quay, dấu v và dấu lỗi của mọi shop — gọi khi bắt đầu một lượt mới.</summary>
     public void XoaTienDoUpload()
     {
         foreach (var s in _allShops)
         {
             s.DangUpload = false;
             s.DaUploadXong = false;
+            s.UploadBiLoi = false;
+            s.TomTatUpload = "";
         }
     }
 
@@ -631,9 +661,9 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
     /// </summary>
     public bool NhanTinTienDo(string? text)
     {
-        if (!AutoUploadTienDoTin.Doc(text, out var dang, out var ok, out var ten, out var login, out var accountFormId)) return false;
+        if (!AutoUploadTienDoTin.Doc(text, out var dang, out var ok, out var ten, out var login, out var accountFormId, out var tomTat)) return false;
         if (dang) BatDauUploadShop(ten, login, accountFormId);
-        else XongUploadShop(ten, login, ok, accountFormId);
+        else XongUploadShop(ten, login, ok, accountFormId, tomTat);
         return true;
     }
 
@@ -642,10 +672,12 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
         var shop = TimShopUpload(ten, login, accountFormId);
         if (shop is null) return;
         shop.DaUploadXong = false;
+        shop.UploadBiLoi = false;
+        shop.TomTatUpload = "";
         shop.DangUpload = true;
     }
 
-    private void XongUploadShop(string ten, string login, bool ok, string? accountFormId = null)
+    private void XongUploadShop(string ten, string login, bool ok, string? accountFormId = null, string? tomTat = null)
     {
         var shop = TimShopUpload(ten, login, accountFormId);
         if (shop is null
@@ -657,7 +689,18 @@ public sealed partial class AutoUploadDialogViewModel : ObservableObject
         }
         if (shop is null) return;
         shop.DangUpload = false;
-        if (ok) shop.DaUploadXong = true;
+        if (ok)
+        {
+            shop.DaUploadXong = true;
+            shop.UploadBiLoi = false;
+            shop.TomTatUpload = "";
+        }
+        else
+        {
+            shop.DaUploadXong = false;
+            shop.UploadBiLoi = true;
+            shop.TomTatUpload = string.IsNullOrWhiteSpace(tomTat) ? "Upload lỗi" : tomTat.Trim();
+        }
     }
 
     private AutoUploadShopItem? TimShopUpload(string? ten, string? login, string? accountFormId = null)

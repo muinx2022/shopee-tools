@@ -1187,3 +1187,23 @@ test("[CS-1] background.js noiLaiTuStorage + handleCommand: MV3 SW vừa thức 
     globalThis.setInterval = setIntervalGoc;
   }
 });
+
+test("videoStart bị từ chối ngay ở lần gửi đầu (soLanGuiStart === 1) ⇒ chốt ok:false và KHÔNG gửi videoStop", async () => {
+  for (const [ten, reply] of [
+    ["error busy", { ok: false, error: "đang có lượt gắn video chạy — chờ xong hoặc bấm Dừng gắn video" }],
+    ["reason busy", { ok: false, reason: "busy" }],
+  ]) {
+    datLai();
+    const { log } = lapTrang((cmd) => {
+      if (cmd === "ping") return { ok: true, shopId: "777" };
+      if (cmd === "videoStart") return reply;
+      if (cmd === "videoStop") throw new Error("không được gửi videoStop khi start bị từ chối ngay lần 1");
+      return { ok: false };
+    });
+    await sa.doSellerApp({ token: "vid-refuse-" + ten, viec: "video", khoa: KHOA, shopId: "777", multiTab: true });
+    assert.equal(log.filter((x) => x.cmd === "videoStart").length, 1, ten);
+    assert.equal(log.filter((x) => x.cmd === "videoStop").length, 0, ten);
+    assert.equal(ketQua().length, 1, ten);
+    assert.equal(ketQua()[0].data.ok, false, ten);
+  }
+});

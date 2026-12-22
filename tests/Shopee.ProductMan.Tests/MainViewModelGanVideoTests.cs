@@ -56,7 +56,6 @@ public sealed class MainViewModelGanVideoTests : IDisposable
 
         var vm = TaoVm(pm: pm, mo: mo);
         Assert.Equal("4", vm.GanVideoSoTienTrinhText);
-        Assert.Equal("30", vm.GanVideoSoSpMoiTienTrinhText);
         Assert.Equal(sub, vm.SelectedGanVideoAccount!.Id);
         Assert.Equal(3, vm.FilteredGanVideoShops.Count);
 
@@ -93,16 +92,17 @@ public sealed class MainViewModelGanVideoTests : IDisposable
         var vm = TaoVm(pm: pm, mo: mo);
         vm.FilteredGanVideoShops.Single(s => s.ShopLogin == "shop.a").IsSelected = false;
         vm.GanVideoSoTienTrinhText = "2";
-        vm.GanVideoSoSpMoiTienTrinhText = "25";
 
         var chay = vm.ChayGanVideoCommand.ExecuteAsync(null);
         Assert.True(vm.GanVideoDangChay);
         Assert.False(vm.CoTheSuaCauHinhGanVideo);
         Assert.Equal(2, vm.GanVideoCacTienTrinh.Count);
-        Assert.Equal((sub, 2, (int?)25), Assert.Single(mo.LuotVideo));
+        Assert.Equal((sub, 2, (int?)null), Assert.Single(mo.LuotVideo));
         Assert.Equal(["shop.b"], Assert.Single(mo.ChiChayKhoaShops)!);
         Assert.Equal(2, mo.NhoSoTienTrinh);
-        Assert.Equal(25, mo.NhoSoSp);
+        Assert.Null(mo.NhoSoSp);
+        Assert.DoesNotContain("SP/tab", vm.GanVideoTomTatBang);
+        Assert.DoesNotContain("chia đều", vm.GanVideoTomTatBang);
 
         // Bản tiến độ của việc khác (Đồng bộ SP) không được ghi đè màn Gắn video
         mo.PhatBan(new TienDoVongTuDong(true, "Đồng bộ SP", "sub@x.com", "Đang đồng bộ", [
@@ -434,13 +434,13 @@ public sealed class MainViewModelGanVideoTests : IDisposable
     }
 
     [Fact]
-    public async Task BaOGanVideo_DocNho3O_ChanNgoai1Den6HoacVuotTran16_VaKhoiTaoNhanSlotDungLuat()
+    public async Task HaiOGanVideo_DocNho2O_ChanNgoai1Den6HoacVuotTran16_KhongConSpTab_VaKhoiTaoNhanSlotDungLuat()
     {
         var pm = new FakePm();
         var sub = pm.Them("sub@x.com", PmLoginType.Subaccount);
         pm.AddManualShop(sub, "shop.a", "Shop A", "101");
 
-        // 1) Đọc sẵn 3 ô đã nhớ từ host
+        // 1) Đọc sẵn số profile / số tab đã nhớ từ host (bỏ qua số SP/tab cũ)
         var mo = new MoVideoDaTabGia
         {
             NhoProfile = 2,
@@ -450,7 +450,6 @@ public sealed class MainViewModelGanVideoTests : IDisposable
         var vm = TaoVm(pm: pm, mo: mo);
         Assert.Equal("2", vm.GanVideoSoTienTrinhText);
         Assert.Equal("3", vm.GanVideoSoTabMoiShopText);
-        Assert.Equal("15", vm.GanVideoSoSpMoiTienTrinhText);
 
         // 2) Chặn Số tab/shop ngoài 1..6
         foreach (var saiTab in new[] { "0", "7", "-1", "abc", "" })
@@ -470,30 +469,32 @@ public sealed class MainViewModelGanVideoTests : IDisposable
         Assert.Contains("20", vm.GanVideoTrangThai);
         Assert.Contains("vượt trần 16", vm.GanVideoTrangThai);
 
-        // 4) M = 1, K = 3 => 3 dòng trạng thái với nhãn "Tab 1", "Tab 2", "Tab 3"
+        // 4) M = 1, K = 3 => 3 dòng trạng thái với nhãn "Tab 1", "Tab 2", "Tab 3", soSpMoiTienTrinh luôn null
         mo.Cho = new TaskCompletionSource<AutoRunResult>();
         vm.GanVideoSoTienTrinhText = "1";
         vm.GanVideoSoTabMoiShopText = "3";
-        vm.GanVideoSoSpMoiTienTrinhText = "";
         var chay1 = vm.ChayGanVideoCommand.ExecuteAsync(null);
         Assert.Equal(3, vm.GanVideoCacTienTrinh.Count);
         Assert.Equal(["Tab 1", "Tab 2", "Tab 3"], vm.GanVideoCacTienTrinh.Select(r => r.TenTienTrinh).ToArray());
         Assert.Equal((sub, 1, 3, (int?)null), Assert.Single(mo.LuotDaTab));
         Assert.Equal((1, 3, (int?)null), (mo.NhoProfile, mo.NhoTabMoiShop, mo.NhoSpMoiTab));
+        Assert.DoesNotContain("SP/tab", vm.GanVideoTomTatBang);
+        Assert.DoesNotContain("chia đều", vm.GanVideoTomTatBang);
         mo.Cho.SetResult(new AutoRunResult(true, "xong M1K3"));
         await chay1;
 
-        // 5) M = 2, K = 2 => 4 dòng trạng thái với nhãn "P1 · Tab 1" .. "P2 · Tab 2", và nhận bản cập nhật giữ nguyên Nhan
+        // 5) M = 2, K = 2 => 4 dòng trạng thái với nhãn "P1 · Tab 1" .. "P2 · Tab 2", soSpMoiTienTrinh vẫn luôn null
         mo.Cho = new TaskCompletionSource<AutoRunResult>();
         vm.GanVideoSoTienTrinhText = "2";
         vm.GanVideoSoTabMoiShopText = "2";
-        vm.GanVideoSoSpMoiTienTrinhText = "10";
         var chay2 = vm.ChayGanVideoCommand.ExecuteAsync(null);
         Assert.Equal(4, vm.GanVideoCacTienTrinh.Count);
         Assert.Equal(
             ["P1 · Tab 1", "P1 · Tab 2", "P2 · Tab 1", "P2 · Tab 2"],
             vm.GanVideoCacTienTrinh.Select(r => r.TenTienTrinh).ToArray());
-        Assert.Equal((sub, 2, 2, (int?)10), mo.LuotDaTab[^1]);
+        Assert.Equal((sub, 2, 2, (int?)null), mo.LuotDaTab[^1]);
+        Assert.DoesNotContain("SP/tab", vm.GanVideoTomTatBang);
+        Assert.DoesNotContain("chia đều", vm.GanVideoTomTatBang);
 
         mo.PhatBan(new TienDoVongTuDong(
             DangChay: true,

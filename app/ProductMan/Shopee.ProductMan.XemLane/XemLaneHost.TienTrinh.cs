@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -63,10 +64,62 @@ public sealed partial class XemLaneHost
     private int _so429LienTiepVideo;
     private int _soLanCho429Video;
     private readonly List<string> _ten429LienTiepVideo = new();
+    private static readonly TimeSpan ChoThuLaiCuoiLuotChiaShop = TimeSpan.FromMinutes(3);
+    private const int SoLanChoRateLimitChiaShopToiDa = 2;
+
+    private sealed class TrangThaiChiaShopLuot
+    {
+        public TrangThaiChiaShopLuot(
+            long accountId,
+            string email,
+            ViecQuanLySp viec,
+            IReadOnlyList<ShopListItem> shops,
+            IReadOnlyList<ShopListItem>? shopHienCo,
+            bool danhSachDayDu,
+            int soBoQuaLuot)
+        {
+            AccountId = accountId;
+            Email = email;
+            Viec = viec;
+            Shops = shops.ToList();
+            KhoaShops = new HashSet<string>(Shops.Select(OrdersBridgeSession.KhoaShop), StringComparer.Ordinal);
+            ShopHienCo = shopHienCo;
+            DanhSachDayDu = danhSachDayDu;
+            SoBoQuaLuot = soBoQuaLuot;
+        }
+
+        public readonly object Khoa = new();
+        public long AccountId { get; }
+        public string Email { get; }
+        public ViecQuanLySp Viec { get; }
+        public int So429LienTiep;
+        public int SoLanCho429;
+        public Task? CongChoNguoi429;
+        public string? ShopGayDung;
+        public readonly List<string> Ten429LienTiep = new();
+        public readonly List<ShopListItem> HoanCuoiLuot = new();
+        public readonly HashSet<string> KhoaHoanCuoiLuot = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> LoaiHoanCuoiLuot = new(StringComparer.Ordinal);
+        public bool DangThuLaiCuoiLuot;
+        public int So429CuoiLuot;
+        public bool DungThuLaiCuoiLuot;
+        public readonly List<ShopListItem> ShopMoiPhatHienPha2 = new();
+        public int PhienBanDanhSach;
+        public readonly List<ShopListItem> Shops;
+        public readonly HashSet<string> KhoaShops;
+        public IReadOnlyList<ShopListItem>? ShopHienCo;
+        public bool DanhSachDayDu;
+        public int SoBoQuaLuot;
+        public HangDoiTienTrinh? Hang;
+        public readonly HashSet<string> ShopDaXongOk = new(StringComparer.Ordinal);
+    }
+
     private AutoUploadPlan? _uploadPlanLuot;
     private IAutoUploadRunner? _uploadRunnerLuot;
     private AutoUploadShopPipeline? _uploadPipelineLuot;
     private string? _uploadTplRootLuot;
+    private ConcurrentDictionary<string, string>? _uploadSpShopIdsLuot;
+    private TrangThaiChiaShopLuot? _trangThaiChiaShopLuot;
     private readonly SemaphoreSlim _khoaXuatUpload = new(1, 1);
     private readonly SemaphoreSlim _khoaKhoiDongWorker = new(1, 1);
     private readonly AsyncLocal<bool> _dangGiuKhoaKhoiDongWorker = new();
@@ -279,6 +332,7 @@ public sealed partial class XemLaneHost
         IReadOnlyList<ShopListItem>? shopHienCo = null;
         var danhSachDayDu = true;
         var daDanhDauLuot = new HashSet<string>(StringComparer.Ordinal);
+        TrangThaiChiaShopLuot? stChia = null;
         try
         {
             DongCuaSoHoSoXem();
@@ -388,23 +442,26 @@ public sealed partial class XemLaneHost
             }
 
             var tongSp = chuanBi.Sp.Count;
-            if (shops.Count == 0)
+            stChia = new TrangThaiChiaShopLuot(accountId, email, viec, shops, shopHienCo, danhSachDayDu, chuanBi.SoBoQuaLuot);
+            _trangThaiChiaShopLuot = stChia;
+            if (!stChia.DanhSachDayDu && DocLaiShopTienTrinh1ChoTest is { } docLaiChiaShopGia)
+            {
+                var (dsDocLai, dayDuDocLai) = await docLaiChiaShopGia();
+                GopShopBoSungChiaShop(stChia, dsDocLai, dayDuDocLai);
+            }
+            lock (stChia.Khoa)
+            {
+                shops = stChia.Shops.ToList();
+                shopHienCo = stChia.ShopHienCo;
+                danhSachDayDu = stChia.DanhSachDayDu;
+            }
+            var coTheDocBuPicker = !danhSachDayDu && ThanWorkerTienTrinh is null && ThanMotShopTrenPhien is null;
+            if (shops.Count == 0 && !coTheDocBuPicker)
             {
                 cauCuoi = !danhSachDayDu
                     ? $"{ten}: bảng chọn shop chưa đọc đủ các trang ({shopHienCo?.Count ?? 0} shop) và chưa thấy shop cần chạy ở các trang vừa đọc — thử chạy lại."
                     : $"{ten}: không còn shop nào để chạy.";
                 Log(email, "[Tự động Product Man] " + cauCuoi);
-                return cauCuoi;
-            }
-            List<ViecHangDoi> hangViec = shops.Select(s =>
-            {
-                var khoaShop = OrdersBridgeSession.KhoaShop(s);
-                return new ViecHangDoi("shop-" + khoaShop, khoaShop);
-            }).ToList();
-
-            if (hangViec.Count == 0)
-            {
-                cauCuoi = $"{ten}: không còn shop nào để chạy.";
                 return cauCuoi;
             }
 
@@ -435,6 +492,30 @@ public sealed partial class XemLaneHost
                         _soTienTrinhLuot = soChep;
                         GioiHanSoSlotTienDo(soChep);
                     }
+                    if (coTheDocBuPicker && ThanChuanBiTienTrinh is null)
+                    {
+                        var acc1 = _svc.GetAccount(accountId)!;
+                        var login1 = VaoThangBanHang.DungLoginChoVong(acc1, _svc.Results);
+                        var phien1 = PhienWorker(accountId, 1, email);
+                        var khoa1 = LayKhoaDieuKhienSlot(1, batBuocMoi: false);
+                        var (ds1, err1, cap1) = await phien1.ChuanBiVaDocShopQuanLySpAsync(login1, khoa1, viec == ViecQuanLySp.XoaNhap, cts.Token);
+                        if (cap1)
+                        {
+                            _giuCuaSoCaptcha = true;
+                            cauCuoi = err1 ?? "Rơi vào trang verify/captcha.";
+                            Log(email, "[Tự động Product Man] " + cauCuoi);
+                            return cauCuoi;
+                        }
+                        if (err1 is not null)
+                        {
+                            Log(email, $"[Tự động Product Man] Đọc bù danh sách shop trên tiến trình 1 lỗi: {err1}");
+                        }
+                        else
+                        {
+                            lock (_khoaWorker) _workerDaVaoPicker.Add(1);
+                            GopShopBoSungChiaShop(stChia, ds1, phien1.DanhSachShopDayDu);
+                        }
+                    }
                 }
                 else
                 {
@@ -451,11 +532,38 @@ public sealed partial class XemLaneHost
                         return cauCuoi;
                     }
                 }
+                lock (stChia.Khoa)
+                {
+                    shops = stChia.Shops.ToList();
+                    shopHienCo = stChia.ShopHienCo;
+                    danhSachDayDu = stChia.DanhSachDayDu;
+                }
+                if (shops.Count == 0)
+                {
+                    cauCuoi = !danhSachDayDu
+                        ? $"{ten}: bảng chọn shop chưa đọc đủ các trang ({shopHienCo?.Count ?? 0} shop) và chưa thấy shop cần chạy ở các trang vừa đọc — thử chạy lại."
+                        : $"{ten}: không còn shop nào để chạy.";
+                    Log(email, "[Tự động Product Man] " + cauCuoi);
+                    return cauCuoi;
+                }
                 if (viec == ViecQuanLySp.UploadSp)
                     ChuanBiPipelineUploadLuot(accountId);
             }
 
+            List<ViecHangDoi> hangViec = shops.Select(s =>
+            {
+                var khoaShop = OrdersBridgeSession.KhoaShop(s);
+                return new ViecHangDoi("shop-" + khoaShop, khoaShop);
+            }).ToList();
+
+            if (hangViec.Count == 0)
+            {
+                cauCuoi = $"{ten}: không còn shop nào để chạy.";
+                return cauCuoi;
+            }
+
             var hang = new HangDoiTienTrinh(hangViec);
+            stChia.Hang = hang;
             _tienTrinh1DaBatDauGan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _tienTrinh1DaBatDauGan.TrySetResult();
             var ketShop = new Dictionary<string, KetQuaQuanLySpMotShop>(StringComparer.Ordinal);
@@ -474,19 +582,27 @@ public sealed partial class XemLaneHost
                     Interlocked.CompareExchange(ref _soLanKhoiDongTienTrinhSau, 1, 0);
                 Log(email, $"[Tự động Product Man] giao việc {v.Id} cho tiến trình {slot}");
                 var khoaGiao = KhoaShopCuaViec(v, chiaShop).ToList();
-                BaoBatDauViecTienTrinh(slot, v, shops);
+                IReadOnlyList<ShopListItem> shopsSnap;
+                bool boQuaDoDungThuLai;
+                lock (stChia.Khoa)
+                {
+                    shopsSnap = stChia.Shops.ToList();
+                    boQuaDoDungThuLai = stChia.DangThuLaiCuoiLuot && stChia.DungThuLaiCuoiLuot;
+                }
+                if (!boQuaDoDungThuLai)
+                    BaoBatDauViecTienTrinh(slot, v, shopsSnap);
                 KetCucViecTienTrinh kc;
                 try
                 {
                     if (ThanWorkerTienTrinh is { } thanGia)
                     {
                         kc = await thanGia(slot, v, viec, ct);
-                        BaoKetThucViecGia(slot, v, kc, chiaShop, shops, spXongShop);
+                        BaoKetThucViecGia(slot, v, kc, chiaShop, shopsSnap, spXongShop);
                         BaoRoiSlotTienTrinh(slot, khoaGiao, kc, chiaShop);
                         return BocKetQuaLam(slot, kc, v);
                     }
 
-                    kc = await ChayViecWorkerThatAsync(accountId, email, viec, slot, v, shops, ketShop, spXongShop, spTongShop,
+                    kc = await ChayViecWorkerThatAsync(accountId, email, viec, slot, v, shopsSnap, ketShop, spXongShop, spTongShop,
                         () => { },
                         mot =>
                         {
@@ -494,10 +610,15 @@ public sealed partial class XemLaneHost
                             lock (ketShop) { ketShop[mot.ShopLogin] = mot; }
                             if (chiaShop)
                             {
-                                if (VongTuDong.TinhLaDaToiLuot(mot))
+                                if (mot.Ok)
                                 {
-                                    Interlocked.Increment(ref _soShopXongLuot);
-                                    BaoTienDoLuot();
+                                    bool moiOk;
+                                    lock (stChia.Khoa) moiOk = stChia.ShopDaXongOk.Add(mot.ShopLogin);
+                                    if (moiOk)
+                                    {
+                                        Interlocked.Increment(ref _soShopXongLuot);
+                                        BaoTienDoLuot();
+                                    }
                                 }
                                 if (coVong)
                                 {
@@ -511,19 +632,31 @@ public sealed partial class XemLaneHost
                                 if (LaViecCoBangTienDo(viec)) GhiKetQuaTienDo(mot);
                                 if (_uploadPlanLuot is not null)
                                 {
-                                    var formId = TimAccountFormIdUpload(accountId, _uploadPlanLuot, mot.ShopName, mot.ShopLogin);
-                                    try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(mot.Ok, mot.ShopName, mot.ShopLogin, formId)); } catch { /* phụ */ }
+                                    var formId = TimAccountFormIdUpload(accountId, _uploadPlanLuot, mot.ShopName, mot.ShopLogin, spShopIdsLuot: _uploadSpShopIdsLuot);
+                                    try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(mot.Ok, mot.ShopName, mot.ShopLogin, formId, mot.TomTat)); } catch { /* phụ */ }
                                 }
                             }
                         },
                         (dong, spId, tenShop) =>
                         {
                             var lyDo = _svc.OnShopVerified(accountId, OrdersBridgeSession.KhoaShop(dong), spId, tenShop, KhopChiTheoTen(dong, spId));
+                            if (lyDo is null && _uploadSpShopIdsLuot is { } map && !string.IsNullOrWhiteSpace(spId))
+                                map[OrdersBridgeSession.KhoaShop(dong)] = spId.Trim();
                             if (lyDo is not null) Log(email, $"[Tự động Product Man] {dong.ShopName}: KHÔNG ghi sp_shop_id — {lyDo}");
                         },
                         ct);
                     BaoRoiSlotTienTrinh(slot, khoaGiao, kc, chiaShop);
-                    if (kc == KetCucViecTienTrinh.Xong && chiaShop && hang.SoViecConLai > 0)
+                    var conViecNghi = false;
+                    if (chiaShop && stChia is not null)
+                    {
+                        lock (stChia.Khoa)
+                            conViecNghi = !(stChia.DangThuLaiCuoiLuot && stChia.DungThuLaiCuoiLuot) && (stChia.Hang?.SoViecConLai > 0);
+                    }
+                    else if (chiaShop)
+                    {
+                        conViecNghi = hang.SoViecConLai > 0;
+                    }
+                    if (kc == KetCucViecTienTrinh.Xong && conViecNghi)
                     {
                         try
                         {
@@ -552,6 +685,8 @@ public sealed partial class XemLaneHost
                         catch (OperationCanceledException) { throw; }
                         catch { /* nghỉ là phụ; shop đã xong */ }
                     }
+                    if (chiaShop && kc != KetCucViecTienTrinh.DungCaLuot)
+                        return new KetQuaLamViec(kc, null, null, v.CoTienTrienLanNay);
                     return BocKetQuaLam(slot, kc, v);
                 }
                 catch
@@ -572,6 +707,96 @@ public sealed partial class XemLaneHost
                 null);
             }
             finally { if (ReferenceEquals(_hangDoiHienTai, hang)) _hangDoiHienTai = null; }
+
+            var daThuHoan = 0;
+            while (!cts.IsCancellationRequested && !dungCa)
+            {
+                List<ShopListItem>? shopVetMoi = null;
+                List<ShopListItem>? dotHoan = null;
+                string loaiChu = "403";
+                lock (stChia.Khoa)
+                {
+                    if (stChia.ShopMoiPhatHienPha2.Count > 0)
+                    {
+                        shopVetMoi = stChia.ShopMoiPhatHienPha2.ToList();
+                        stChia.ShopMoiPhatHienPha2.Clear();
+                    }
+                    else if (daThuHoan < stChia.HoanCuoiLuot.Count)
+                    {
+                        dotHoan = stChia.HoanCuoiLuot.Skip(daThuHoan).ToList();
+                        daThuHoan += dotHoan.Count;
+                        var co429 = dotHoan.Any(s => stChia.LoaiHoanCuoiLuot.TryGetValue(OrdersBridgeSession.KhoaShop(s), out var l) && l == "rate-limit");
+                        var co403 = dotHoan.Any(s => !stChia.LoaiHoanCuoiLuot.TryGetValue(OrdersBridgeSession.KhoaShop(s), out var l) || l != "rate-limit");
+                        loaiChu = co429 && co403 ? "403 và 429" : co429 ? "429" : "403";
+                    }
+                }
+
+                if (shopVetMoi is not null)
+                {
+                    var hangVetMoi = new HangDoiTienTrinh(shopVetMoi.Select(s =>
+                    {
+                        var kShop = OrdersBridgeSession.KhoaShop(s);
+                        return new ViecHangDoi("shop-" + kShop, kShop);
+                    }));
+                    lock (stChia.Khoa)
+                    {
+                        stChia.DangThuLaiCuoiLuot = false;
+                        stChia.DungThuLaiCuoiLuot = false;
+                        stChia.Hang = hangVetMoi;
+                    }
+                    _hangDoiHienTai = hangVetMoi;
+                    try
+                    {
+                        var (_, _, dungVet, lyDoVet) = await HangDoiTienTrinh.ChayAsync(
+                            hangVetMoi, n, Lam, m => Log(email, m.StartsWith("[Tự động]", StringComparison.Ordinal) ? "[Tự động Product Man]" + m["[Tự động]".Length..] : m), cts.Token,
+                            null, SlotTamNgatHienTai());
+                        if (dungVet)
+                        {
+                            dungCa = true;
+                            lyDoDung ??= lyDoVet;
+                        }
+                    }
+                    finally { if (ReferenceEquals(_hangDoiHienTai, hangVetMoi)) _hangDoiHienTai = null; }
+                    continue;
+                }
+
+                if (dotHoan is not null)
+                {
+                    var cauCho = $"{dotHoan.Count} shop bị Shopee từ chối ({loaiChu}) — chờ {(int)ChoThuLaiCuoiLuotChiaShop.TotalMinutes} phút rồi thử lại";
+                    Log(email, "[Tự động Product Man] " + cauCho + ": " + string.Join(", ", dotHoan.Select(s => s.ShopName)) + ".");
+                    BaoCauTienDo(cauCho);
+                    await ChoNguoiChiaShopAsync(1, "Chờ thử lại", cauCho, ChoThuLaiCuoiLuotChiaShop, cts.Token);
+
+                    var hangThuLai = new HangDoiTienTrinh(dotHoan.Select(s =>
+                    {
+                        var kShop = OrdersBridgeSession.KhoaShop(s);
+                        return new ViecHangDoi("shop-" + kShop, kShop);
+                    }));
+                    lock (stChia.Khoa)
+                    {
+                        stChia.DangThuLaiCuoiLuot = true;
+                        stChia.So429CuoiLuot = 0;
+                        stChia.DungThuLaiCuoiLuot = false;
+                        stChia.Hang = hangThuLai;
+                    }
+                    _hangDoiHienTai = hangThuLai;
+                    try
+                    {
+                        var (_, _, dungLai, lyDoLai) = await HangDoiTienTrinh.ChayAsync(
+                            hangThuLai, n, Lam, m => Log(email, m.StartsWith("[Tự động]", StringComparison.Ordinal) ? "[Tự động Product Man]" + m["[Tự động]".Length..] : m), cts.Token,
+                            null, SlotTamNgatHienTai());
+                        if (dungLai)
+                        {
+                            dungCa = true;
+                            lyDoDung ??= lyDoLai;
+                        }
+                    }
+                    finally { if (ReferenceEquals(_hangDoiHienTai, hangThuLai)) _hangDoiHienTai = null; }
+                    continue;
+                }
+
+                break;
+            }
 
             if (!chiaShop)
             {
@@ -594,21 +819,57 @@ public sealed partial class XemLaneHost
                 }
             }
 
+            int tongShopCuoi;
+            int soBoQuaCuoi;
+            lock (stChia.Khoa)
+            {
+                tongShopCuoi = stChia.Shops.Count;
+                shopHienCo = stChia.ShopHienCo;
+                danhSachDayDu = stChia.DanhSachDayDu;
+                soBoQuaCuoi = stChia.SoBoQuaLuot;
+            }
             if (cts.IsCancellationRequested)
                 cauCuoi = $"Đã dừng {ten}.";
             else if (dungCa)
                 cauCuoi = lyDoDung ?? $"{ten} dừng cả lượt.";
+            else if (chiaShop && ThanWorkerTienTrinh is null)
+            {
+                List<KetQuaQuanLySpMotShop> tatCaKq;
+                lock (ketShop) tatCaKq = ketShop.Values.ToList();
+                var soOk = tatCaKq.Count(m => m.Ok);
+                var dsHong = tatCaKq.Where(m => !m.Ok).ToList();
+                var chuaCoKq = Math.Max(0, tongShopCuoi - tatCaKq.Count);
+                var tongLoi = dsHong.Count + chuaCoKq;
+                cauCuoi = tongLoi == 0
+                    ? $"{ten} xong {soOk}/{tongShopCuoi} shop ({n} tiến trình)."
+                    : $"{ten} xong {soOk}/{tongShopCuoi} shop, lỗi {tongLoi}"
+                      + (dsHong.Count > 0
+                          ? ": " + string.Join("; ", dsHong.Take(3).Select(s => $"{s.ShopName} ({s.TomTat})"))
+                            + (dsHong.Count > 3 ? $"; … (+{dsHong.Count - 3})" : "")
+                          : "")
+                      + $" ({n} tiến trình).";
+            }
             else
                 cauCuoi = chiaShop
-                    ? $"{ten} xong {xong}/{shops.Count} shop" + (loi > 0 ? $", lỗi {loi}" : "") + $" ({n} tiến trình)."
+                    ? $"{ten} xong {xong}/{tongShopCuoi} shop" + (loi > 0 ? $", lỗi {loi}" : "") + $" ({n} tiến trình)."
                     : $"{ten} xong {xong} việc" + (loi > 0 ? $", lỗi {loi}" : "") + $" ({n} tiến trình).";
 
             if (shopHienCo is not null && coVong)
             {
-                var kqGia = new KetQuaQuanLySp(ketShop.Values.ToList(), shops.Count, dungCa && (lyDoDung?.Contains("captcha") ?? false), dungCa ? cauCuoi : null, null);
+                List<KetQuaQuanLySpMotShop> tatCaKqChoVong;
+                string? shopGayDung;
+                lock (ketShop) tatCaKqChoVong = ketShop.Values.ToList();
+                lock (stChia.Khoa) shopGayDung = stChia.ShopGayDung;
+                var kqGia = new KetQuaQuanLySp(
+                    tatCaKqChoVong,
+                    tongShopCuoi,
+                    dungCa && (lyDoDung?.Contains("captcha", StringComparison.OrdinalIgnoreCase) ?? false),
+                    dungCa ? cauCuoi : null,
+                    null,
+                    ShopGayDung: shopGayDung);
                 KetThucLuotVong(accountId, email, viec, shopHienCo, VongTuDong.QuyetDinhSauLuot(cts.IsCancellationRequested, kqGia), kqGia.ShopGayDung, DaDanhDauThem(daDanhDauLuot, kqGia.ShopGayDung), kqGia, cts.IsCancellationRequested, danhSachDayDu);
             }
-            if (chuanBi.SoBoQuaLuot > 0) cauCuoi += $" (chạy tiếp vòng dở: bỏ qua {chuanBi.SoBoQuaLuot} shop đã chạy từ lượt trước)";
+            if (soBoQuaCuoi > 0) cauCuoi += $" (chạy tiếp vòng dở: bỏ qua {soBoQuaCuoi} shop đã chạy từ lượt trước)";
             Log(email, "[Tự động Product Man] " + cauCuoi);
             return cauCuoi;
         }
@@ -616,8 +877,18 @@ public sealed partial class XemLaneHost
         {
             cauCuoi = $"Đã dừng {ten}.";
             Log(email, "[Tự động Product Man] " + cauCuoi);
+            string? shopGayDung = null;
+            if (stChia is not null)
+            {
+                lock (stChia.Khoa)
+                {
+                    shopHienCo = stChia.ShopHienCo;
+                    danhSachDayDu = stChia.DanhSachDayDu;
+                    shopGayDung = stChia.ShopGayDung;
+                }
+            }
             if (shopHienCo is not null && coVong)
-                KetThucLuotVong(accountId, email, viec, shopHienCo, false, null, DaDanhDauThem(daDanhDauLuot, null), null, true, danhSachDayDu);
+                KetThucLuotVong(accountId, email, viec, shopHienCo, false, shopGayDung, DaDanhDauThem(daDanhDauLuot, shopGayDung), null, true, danhSachDayDu);
             return cauCuoi;
         }
         catch (Exception ex)
@@ -636,6 +907,7 @@ public sealed partial class XemLaneHost
                 if (viec == ViecQuanLySp.Video) KetThucPhienProxyGanVideo();
             }
             DonPipelineUploadLuot();
+            _trangThaiChiaShopLuot = null;
             _dangNhieuTienTrinh = false;
             if (!_giuCuaSoCaptcha)
             {
@@ -1777,6 +2049,193 @@ public sealed partial class XemLaneHost
             await Task.Delay(Random.Shared.Next(60_000, 120_001), ct);
     }
 
+    private async Task ChoNguoiChiaShopAsync(int slot, string trangThai, string chiTiet, TimeSpan thoiGian, CancellationToken ct)
+    {
+        CapNhatSlotTienDo(slot, trangThai, "—", chiTiet);
+        if (ChoNguoiTienTrinhChoTest is { } gia)
+        {
+            await gia(thoiGian, ct);
+            return;
+        }
+        await Task.Delay(thoiGian, ct);
+    }
+
+    internal void GopShopBoSungDangChayChoTest(IReadOnlyList<ShopListItem> dsMoi, bool dayDuMoi)
+    {
+        if (_trangThaiChiaShopLuot is { } st)
+            GopShopBoSungChiaShop(st, dsMoi, dayDuMoi);
+    }
+
+    private IReadOnlyList<ShopListItem> LocShopBoSungGiuaLuot(
+        long accountId,
+        ViecQuanLySp viec,
+        IReadOnlyList<ShopListItem> ds)
+    {
+        if (viec == ViecQuanLySp.UploadSp && _uploadPlanLuot is { } planUp)
+        {
+            var spShopIds = _uploadSpShopIdsLuot as IReadOnlyDictionary<string, string>
+                ?? _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
+            return ds.Where(s =>
+            {
+                spShopIds.TryGetValue(OrdersBridgeSession.KhoaShop(s), out var verifiedId);
+                return MatchAutoUploadShopTarget(planUp.Shops, s, verifiedId) is not null;
+            }).ToList();
+        }
+        if (viec == ViecQuanLySp.Video && _chiChayKhoaShopVideoLuot is { } tapChon)
+        {
+            var spShopIdsChon = _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
+            var tenTrung = TimTenShopTrungTrenPicker(ds);
+            return ds.Where(s => KhopKhoaShopChon(s, tapChon, spShopIdsChon, tenTrung)).ToList();
+        }
+        if (!VongTuDong.CoVong(viec))
+            return ds;
+
+        var daXong = new HashSet<string>(KhoVong.Doc(accountId, viec)?.DaXong ?? Array.Empty<string>(), StringComparer.Ordinal);
+        var demKhoa = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var s in ds)
+        {
+            var k = OrdersBridgeSession.KhoaShop(s) ?? "";
+            if (k.Length == 0) continue;
+            demKhoa[k] = demKhoa.TryGetValue(k, out var c) ? c + 1 : 1;
+        }
+        return ds.Where(s =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(s) ?? "";
+            if (k.Length == 0 || (demKhoa.TryGetValue(k, out var c) && c > 1)) return true;
+            return !daXong.Contains(k);
+        }).ToList();
+    }
+
+    private void GopShopBoSungChiaShop(TrangThaiChiaShopLuot st, IReadOnlyList<ShopListItem> dsMoi, bool dayDuMoi)
+    {
+        if (dsMoi is null || dsMoi.Count == 0) return;
+        IReadOnlyList<ShopListItem>? dsHienCoSnap;
+        bool laDayDu;
+        int ver;
+        bool hangDaMo;
+        var capNhat = false;
+        lock (st.Khoa)
+        {
+            if (st.DanhSachDayDu) return;
+            if (dayDuMoi)
+            {
+                st.ShopHienCo = dsMoi;
+                st.DanhSachDayDu = true;
+                capNhat = true;
+            }
+            else
+            {
+                var gop = OrdersBridgeSession.GopDanhSachShopPicker(st.ShopHienCo ?? Array.Empty<ShopListItem>(), dsMoi);
+                if (gop.Count > (st.ShopHienCo?.Count ?? 0))
+                {
+                    st.ShopHienCo = gop;
+                    capNhat = true;
+                }
+            }
+            if (!capNhat) return;
+            ver = ++st.PhienBanDanhSach;
+            dsHienCoSnap = st.ShopHienCo;
+            laDayDu = st.DanhSachDayDu;
+            hangDaMo = st.Hang is not null;
+        }
+        if (dsHienCoSnap is null) return;
+
+        int? soBoQuaMoi = null;
+        IReadOnlyList<ShopListItem> locMoi;
+        if (hangDaMo)
+        {
+            locMoi = LocShopBoSungGiuaLuot(st.AccountId, st.Viec, dsHienCoSnap);
+        }
+        else
+        {
+            locMoi = LocShopSauDocPicker(st.AccountId, st.Email, st.Viec, dsHienCoSnap, laDayDu, out var sb);
+            soBoQuaMoi = sb;
+        }
+        var them = new List<ShopListItem>();
+        IReadOnlyList<ShopListItem> shopsSnap;
+        HangDoiTienTrinh? hang;
+        bool dangPha2;
+        bool laBanMoiNhat;
+        lock (st.Khoa)
+        {
+            foreach (var s in locMoi)
+            {
+                var k = OrdersBridgeSession.KhoaShop(s);
+                if (st.KhoaShops.Add(k))
+                {
+                    st.Shops.Add(s);
+                    them.Add(s);
+                }
+            }
+            laBanMoiNhat = ver == st.PhienBanDanhSach;
+            if (laBanMoiNhat && soBoQuaMoi is int sbVal)
+                st.SoBoQuaLuot = sbVal;
+            shopsSnap = st.Shops.ToList();
+            hang = st.Hang;
+            dangPha2 = st.DangThuLaiCuoiLuot;
+            if (hang is not null && dangPha2 && them.Count > 0)
+                st.ShopMoiPhatHienPha2.AddRange(them);
+        }
+        if (them.Count == 0 && !laDayDu) return;
+
+        Log(st.Email, laDayDu
+            ? $"[Tự động Product Man] Đã đọc đủ bảng chọn shop ({dsHienCoSnap.Count} shop) — cập nhật danh sách ({shopsSnap.Count} shop cần chạy)."
+            : $"[Tự động Product Man] Đọc thêm shop (gộp {dsHienCoSnap.Count} shop, vẫn chưa đủ trang) — bổ sung {them.Count} shop cần chạy.");
+
+        if (hang is not null)
+        {
+            if (!dangPha2)
+            {
+                foreach (var s in them)
+                {
+                    var k = OrdersBridgeSession.KhoaShop(s);
+                    hang.ThemViecMoi(new ViecHangDoi("shop-" + k, k));
+                }
+            }
+            if (them.Count > 0)
+            {
+                lock (_khoaTienDoLuot) _soShopLuot = shopsSnap.Count;
+                if (LaViecCoBangTienDo(st.Viec))
+                {
+                    try
+                    {
+                        TienDoVongTuDong? ban = null;
+                        lock (_khoaBang)
+                        {
+                            if (_banTienDo is { DangChay: true } hien)
+                            {
+                                var dongCu = (hien.Dong ?? Array.Empty<DongTienDoShop>()).ToList();
+                                var daCo = new HashSet<string>(dongCu.Select(d => d.KhoaShop), StringComparer.Ordinal);
+                                foreach (var s in them)
+                                {
+                                    var k = OrdersBridgeSession.KhoaShop(s) ?? "";
+                                    if (!daCo.Add(k)) continue;
+                                    dongCu.Add(new DongTienDoShop(dongCu.Count + 1, s.ShopName ?? "", k, TrangThaiShopTienDo.ChuaToi, ""));
+                                    if (!_shopSeChay.Any(x => string.Equals(OrdersBridgeSession.KhoaShop(x), k, StringComparison.Ordinal)))
+                                        _shopSeChay.Add(s);
+                                }
+                                ban = SaoBang_NoLock(hien with { Dong = dongCu });
+                                _banTienDo = ban;
+                            }
+                        }
+                        if (ban is not null) GoiTienDo(ban);
+                    }
+                    catch { /* bảng tiến độ là phụ */ }
+                }
+                BaoTienDoLuot();
+            }
+        }
+        else if (laBanMoiNhat && LaViecCoBangTienDo(st.Viec))
+        {
+            NapLuoiSauDocShop(st.AccountId, st.Viec, dsHienCoSnap, shopsSnap);
+        }
+    }
+
+    private static KetQuaQuanLySpMotShop GanTienToThuLai(KetQuaQuanLySpMotShop mot)
+        => mot.TomTat.StartsWith("thử lại: ", StringComparison.OrdinalIgnoreCase)
+            ? mot
+            : mot with { TomTat = "thử lại: " + mot.TomTat };
+
     private async Task ChoNguoiVideoAsync(TimeSpan thoiGian, CancellationToken ct)
     {
         var phut = Math.Max(1, (int)Math.Round(thoiGian.TotalMinutes));
@@ -1996,12 +2455,14 @@ public sealed partial class XemLaneHost
                 {
                     if (ThanChayQuanLySpTienTrinh is null && ThanGanVideoTrenPhien is null && ThanMotShopTrenPhien is null && ThanDemSpMotShopTienTrinh is null && ThanChuanBiTienTrinh is null && !CoHookDaTabChoTest)
                     {
-                        var (_, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, choPhepXoaNhap, lienKet.Token);
+                        var (dsMoi, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, choPhepXoaNhap, lienKet.Token);
                         if (cap || err is not null)
                         {
                             phienSan.TrySetException(new InvalidOperationException(err ?? "Rơi vào trang verify/captcha."));
                             return KetLuan.Chung("[Tự động Product Man] " + (err ?? "captcha"));
                         }
+                        if (_trangThaiChiaShopLuot is { DanhSachDayDu: false } stChia && dsMoi.Count > 0)
+                            GopShopBoSungChiaShop(stChia, dsMoi, phien.DanhSachShopDayDu);
                     }
                     phienSan.TrySetResult(phien);
                     try { await giu.Task.WaitAsync(lienKet.Token); }
@@ -2305,6 +2766,37 @@ public sealed partial class XemLaneHost
         Action<ShopListItem, string, string?> baoXacMinh,
         CancellationToken ct)
     {
+        var chiaShopDau = ChiaViecTienTrinh.LaViecChiaShop(viec);
+        if (chiaShopDau && _trangThaiChiaShopLuot is { } stSkip)
+        {
+            bool boQuaThuLai;
+            lock (stSkip.Khoa) boQuaThuLai = stSkip.DangThuLaiCuoiLuot && stSkip.DungThuLaiCuoiLuot;
+            if (boQuaThuLai)
+            {
+                const string hauTo = " — không thử lại cuối lượt (hai shop thử lại liền trước đó vẫn bị 429)";
+                foreach (var khoaSkip in v.ShopConLai.ToList())
+                {
+                    var shopSkip = shopsLuot.FirstOrDefault(s => string.Equals(OrdersBridgeSession.KhoaShop(s), khoaSkip, StringComparison.Ordinal));
+                    KetQuaQuanLySpMotShop capNhat;
+                    lock (ketShop)
+                    {
+                        if (ketShop.TryGetValue(khoaSkip, out var cu))
+                        {
+                            var tomMoi = cu.TomTat.Contains(hauTo, StringComparison.Ordinal) ? cu.TomTat : cu.TomTat + hauTo;
+                            capNhat = cu with { TomTat = tomMoi };
+                        }
+                        else
+                        {
+                            capNhat = new KetQuaQuanLySpMotShop(khoaSkip, shopSkip?.ShopName ?? khoaSkip, false, "bỏ qua thử lại" + hauTo, "rate-limit");
+                        }
+                        ketShop[khoaSkip] = capNhat;
+                    }
+                    baoShop(capNhat);
+                    v.ShopConLai.RemoveAll(s => string.Equals(s, khoaSkip, StringComparison.Ordinal));
+                }
+                return KetCucViecTienTrinh.Xong;
+            }
+        }
         var dungPhienXem = slot == 1 && _slot1DungHoSoXem;
         OrdersBridgeSession? phienTruoc = null;
         if (!dungPhienXem)
@@ -2392,7 +2884,7 @@ public sealed partial class XemLaneHost
             try { _luotTuDong?.CapNhatTienDo(p); } catch { /* phụ */ }
             if (_uploadPlanLuot is not null && p.Text.Contains("đang mở shop", StringComparison.OrdinalIgnoreCase))
             {
-                var formId = TimAccountFormIdUpload(accountId, _uploadPlanLuot, p.ShopName);
+                var formId = TimAccountFormIdUpload(accountId, _uploadPlanLuot, p.ShopName, spShopIdsLuot: _uploadSpShopIdsLuot);
                 try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.DangShop(p.ShopName, null, formId)); } catch { /* phụ */ }
             }
             if (LaViecCoBangTienDo(viec))
@@ -2529,7 +3021,7 @@ public sealed partial class XemLaneHost
                         try
                         {
                             CapNhatSlotTienDo(slot, "Đang vào picker", "—", "Khởi động cửa sổ trình duyệt…");
-                            var (_, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, viec == ViecQuanLySp.XoaNhap, ct);
+                            var (dsMoi, err, cap) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, viec == ViecQuanLySp.XoaNhap, ct);
                             if (cap)
                             {
                                 DatDungTienTrinh("captcha", err ?? "Rơi vào trang verify/captcha.");
@@ -2546,6 +3038,8 @@ public sealed partial class XemLaneHost
                                 GhiNhanLoiChuanBi(slot, email);
                                 return KetCucViecTienTrinh.LoiGiaoLai;
                             }
+                            if (_trangThaiChiaShopLuot is { DanhSachDayDu: false } stPicker && dsMoi.Count > 0)
+                                GopShopBoSungChiaShop(stPicker, dsMoi, phien.DanhSachShopDayDu);
                             DatLaiLoiChuanBi(slot);
                         }
                         finally
@@ -2584,7 +3078,7 @@ public sealed partial class XemLaneHost
             {
                 var khoaShop = OrdersBridgeSession.KhoaShop(shop);
                 var formId = _uploadPlanLuot is not null
-                    ? TimAccountFormIdUpload(accountId, _uploadPlanLuot, shop.ShopName, khoaShop, shop)
+                    ? TimAccountFormIdUpload(accountId, _uploadPlanLuot, shop.ShopName, khoaShop, shop, spShopIdsLuot: _uploadSpShopIdsLuot)
                     : null;
                 if (_uploadPlanLuot is not null)
                 {
@@ -2627,11 +3121,12 @@ public sealed partial class XemLaneHost
                             ct: ct);
                     }
                 }
-                catch
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
                 {
                     if (_uploadPlanLuot is not null)
                     {
-                        try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(false, shop.ShopName ?? "", khoaShop, formId)); } catch { /* tắt quay khi lỗi */ }
+                        try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(false, shop.ShopName ?? "", khoaShop, formId, ex.Message)); } catch { /* tắt quay khi lỗi */ }
                     }
                     throw;
                 }
@@ -2640,23 +3135,306 @@ public sealed partial class XemLaneHost
                     lock (_khoaWorker) _phienDaNhanLenhSellerApp.Add(slot);
                 }
 
-                var mot = kqShop.Mot;
+                var stChia = _trangThaiChiaShopLuot;
+                var dangThuLai = false;
+                if (stChia is not null)
+                {
+                    lock (stChia.Khoa) dangThuLai = stChia.DangThuLaiCuoiLuot;
+                }
+                var mot = dangThuLai ? GanTienToThuLai(kqShop.Mot) : kqShop.Mot;
                 baoShop(mot);
                 lock (_khoaWorker) _loaiLoiLanTheoSlot[slot] = kqShop.Loai;
                 if (kqShop.Captcha || kqShop.Loai == "captcha")
                 {
+                    if (stChia is not null) { lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop; }
                     DatDungTienTrinh("captcha", kqShop.DungCaLuot ?? mot.TomTat);
                     return KetCucViecTienTrinh.DungCaLuot;
                 }
                 if (kqShop.DungCaLuot is not null || LaDungCaLuotTheoLoai(kqShop.Loai, mot.TomTat))
                 {
+                    if (stChia is not null) { lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop; }
                     DatDungTienTrinh(SuyLoaiDung(kqShop.Loai, kqShop.DungCaLuot ?? mot.TomTat), kqShop.DungCaLuot ?? mot.TomTat);
                     return KetCucViecTienTrinh.DungCaLuot;
                 }
-                var daToiLuot = VongTuDong.TinhLaDaToiLuot(mot);
-                if (daToiLuot)
-                    v.ShopConLai.RemoveAll(s => string.Equals(s, mot.ShopLogin, StringComparison.Ordinal));
-                if (!kqShop.VePickerOk || !daToiLuot)
+
+                if (stChia is null)
+                {
+                    var daToiLuot = VongTuDong.TinhLaDaToiLuot(mot);
+                    if (daToiLuot)
+                        v.ShopConLai.RemoveAll(s => string.Equals(s, mot.ShopLogin, StringComparison.Ordinal));
+                    if (!kqShop.VePickerOk || !daToiLuot)
+                    {
+                        if (dungPhienXem)
+                        {
+                            await DongTienTrinh1KhiLoiAsync(email);
+                        }
+                        else
+                        {
+                            await DongMotWorkerTrietDeAsync(slot, ct);
+                            Log(email, $"[Tự động Product Man] tiến trình {slot} gặp lỗi giữa chừng — đóng trình duyệt cũ để mở tiến trình mới.");
+                        }
+                        break;
+                    }
+                    continue;
+                }
+
+                if (dangThuLai)
+                {
+                    var dungThuLaiMoi = false;
+                    lock (stChia.Khoa)
+                    {
+                        stChia.So429CuoiLuot = OrdersBridgeSession.CapNhatBoDem429(kqShop.Loai, stChia.So429CuoiLuot);
+                        if (stChia.So429CuoiLuot >= 2)
+                        {
+                            stChia.DungThuLaiCuoiLuot = true;
+                            dungThuLaiMoi = true;
+                        }
+                    }
+                    if (dungThuLaiMoi)
+                        Log(email, "[Tự động Product Man] Hai shop thử lại liền vẫn bị 429 — dừng thử lại các shop còn lại để khỏi dồn dập Shopee.");
+                    v.ShopConLai.RemoveAll(s => string.Equals(s, mot.ShopLogin, StringComparison.Ordinal) || string.Equals(s, khoaShop, StringComparison.Ordinal));
+                    if (!kqShop.VePickerOk)
+                    {
+                        if (dungPhienXem)
+                            await DongTienTrinh1KhiLoiAsync(email);
+                        else
+                        {
+                            await DongMotWorkerTrietDeAsync(slot, ct);
+                            Log(email, $"[Tự động Product Man] tiến trình {slot} gặp lỗi giữa chừng — đóng trình duyệt cũ để mở tiến trình mới.");
+                        }
+                        break;
+                    }
+                    continue;
+                }
+
+                var daThuLaiSauCho = false;
+                var boChonVePicker = !kqShop.VePickerOk;
+                while (true)
+                {
+                    OrdersBridgeSession.HanhDongSauLoi hanhDong;
+                    var lanChoHien = 0;
+                    List<string>? tenDung = null;
+                    Task? congCho = null;
+                    TaskCompletionSource? tcsCho = null;
+                    var laNguoiMoCong = false;
+                    lock (stChia.Khoa)
+                    {
+                        var so429Truoc = stChia.So429LienTiep;
+                        hanhDong = OrdersBridgeSession.QuyetDinhSauLoaiLoi(kqShop.Loai, so429Truoc, stChia.SoLanCho429, daThuLaiSauCho);
+                        if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.ChoRoiThuLai)
+                        {
+                            if (stChia.CongChoNguoi429 is { IsCompleted: false } congDangCho)
+                            {
+                                congCho = congDangCho;
+                                laNguoiMoCong = false;
+                                lanChoHien = stChia.SoLanCho429;
+                            }
+                            else if (stChia.SoLanCho429 < SoLanChoRateLimitChiaShopToiDa)
+                            {
+                                stChia.SoLanCho429++;
+                                lanChoHien = stChia.SoLanCho429;
+                                tcsCho = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                                stChia.CongChoNguoi429 = tcsCho.Task;
+                                congCho = tcsCho.Task;
+                                laNguoiMoCong = true;
+                            }
+                            else
+                            {
+                                hanhDong = OrdersBridgeSession.HanhDongSauLoi.DungCaLuot;
+                            }
+                        }
+                        if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.DungCaLuot)
+                        {
+                            lanChoHien = stChia.SoLanCho429;
+                            tenDung = stChia.Ten429LienTiep.Append(shop.ShopName ?? khoaShop).ToList();
+                            stChia.ShopGayDung ??= khoaShop;
+                        }
+                        else if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.ThuLaiCuoiLuot)
+                        {
+                            if (stChia.KhoaHoanCuoiLuot.Add(khoaShop))
+                            {
+                                stChia.HoanCuoiLuot.Add(shop);
+                                stChia.LoaiHoanCuoiLuot[khoaShop] = kqShop.Loai ?? "forbidden";
+                            }
+                            stChia.So429LienTiep = OrdersBridgeSession.CapNhatBoDem429(kqShop.Loai, so429Truoc);
+                            if (kqShop.Loai == "rate-limit") stChia.Ten429LienTiep.Add(shop.ShopName ?? khoaShop);
+                            else if (kqShop.Loai != "forbidden") stChia.Ten429LienTiep.Clear();
+                        }
+                        else if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.DiTiep)
+                        {
+                            stChia.So429LienTiep = OrdersBridgeSession.CapNhatBoDem429(kqShop.Loai, so429Truoc);
+                            if (kqShop.Loai != "forbidden") stChia.Ten429LienTiep.Clear();
+                        }
+                    }
+
+                    if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.DungCaLuot)
+                    {
+                        var lyDo429 = kqShop.Loai == "rate-limit"
+                            ? OrdersBridgeSession.LyDoDungRateLimitLienTiep(tenDung ?? [shop.ShopName ?? khoaShop], lanChoHien)
+                            : (kqShop.DungCaLuot ?? mot.TomTat);
+                        lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                        DatDungTienTrinh(SuyLoaiDung(kqShop.Loai, lyDo429), lyDo429);
+                        return KetCucViecTienTrinh.DungCaLuot;
+                    }
+                    if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.ThuLaiCuoiLuot)
+                    {
+                        if (kqShop.Loai == "rate-limit")
+                            Log(email, $"[Tự động Product Man] {shop.ShopName}: Shopee từ chối riêng shop này (429) — hoãn thử lại cuối lượt, không chờ nguội.");
+                        else
+                            Log(email, $"[Tự động Product Man] {shop.ShopName}: Shopee chặn 403 — hoãn thử lại cuối lượt.");
+                        v.ShopConLai.RemoveAll(s => string.Equals(s, mot.ShopLogin, StringComparison.Ordinal) || string.Equals(s, khoaShop, StringComparison.Ordinal));
+                        break;
+                    }
+                    if (hanhDong == OrdersBridgeSession.HanhDongSauLoi.DiTiep)
+                    {
+                        if (mot.Ok)
+                            v.ShopConLai.RemoveAll(s => string.Equals(s, mot.ShopLogin, StringComparison.Ordinal) || string.Equals(s, khoaShop, StringComparison.Ordinal));
+                        break;
+                    }
+
+                    var phutCho = Math.Max(1, (int)Math.Round(OrdersBridgeSession.ChoSauRateLimit.TotalMinutes));
+                    if (laNguoiMoCong)
+                    {
+                        Log(email, $"[Tự động Product Man] {shop.ShopName}: chờ nguội {phutCho} phút sau 429 rồi thử lại (lần chờ {lanChoHien}/{SoLanChoRateLimitChiaShopToiDa}).");
+                        try
+                        {
+                            await ChoNguoiChiaShopAsync(slot, "Chờ nguội 429", $"Chờ {phutCho} phút sau 429 (lần {lanChoHien}/{SoLanChoRateLimitChiaShopToiDa})…", OrdersBridgeSession.ChoSauRateLimit, ct);
+                        }
+                        finally
+                        {
+                            tcsCho!.TrySetResult();
+                        }
+                    }
+                    else
+                    {
+                        Log(email, $"[Tự động Product Man] {shop.ShopName}: chờ chung đợt nguội 429 đang diễn ra (lần chờ {lanChoHien}/{SoLanChoRateLimitChiaShopToiDa}).");
+                        CapNhatSlotTienDo(slot, "Chờ nguội 429", "—", $"Đợi hết đợt chờ nguội 429 đang diễn ra (lần {lanChoHien}/{SoLanChoRateLimitChiaShopToiDa})…");
+                        await congCho!.WaitAsync(ct);
+                    }
+
+                    if (boChonVePicker)
+                    {
+                        if (dungPhienXem)
+                        {
+                            await DongTienTrinh1KhiLoiAsync(email, ct);
+                            var mo1 = await DamBaoTienTrinh1MoAsync(accountId, email, viec, boQuaChuanBiThat, ct);
+                            if (!mo1.Ok)
+                            {
+                                if (mo1.Captcha || LaDungCaLuotTheoLoai(null, mo1.Loi))
+                                {
+                                    lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                                    DatDungTienTrinh(mo1.Captcha ? "captcha" : SuyLoaiDung(null, mo1.Loi), mo1.Loi ?? "Rơi vào trang verify/captcha.");
+                                    return KetCucViecTienTrinh.DungCaLuot;
+                                }
+                                await DongTienTrinh1KhiLoiAsync(email, ct);
+                                if (TamNgatSlot1NeuConSlotKhac(email, mo1.Loi ?? "Không mở lại được tiến trình 1."))
+                                    return KetCucViecTienTrinh.LoiGiaoLai;
+                                lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                                DatDungTienTrinh(SuyLoaiDung(null, mo1.Loi), mo1.Loi ?? "Không mở lại được tiến trình 1.");
+                                return KetCucViecTienTrinh.DungCaLuot;
+                            }
+                            phien = _phienTienTrinh1!;
+                            khoa = _khoaTienTrinh1 ?? khoa;
+                        }
+                        else
+                        {
+                            await DongMotWorkerTrietDeAsync(slot, ct);
+                            phien = PhienWorker(accountId, slot, email);
+                            khoa = LayKhoaDieuKhienSlot(slot, batBuocMoi: true);
+                            if (!boQuaChuanBiThat)
+                            {
+                                await _khoaKhoiDongWorker.WaitAsync(ct);
+                                try
+                                {
+                                    CapNhatSlotTienDo(slot, "Đang vào picker", "—", "Mở lại trình duyệt sau 429…");
+                                    var (dsMoiLai, errLai, capLai) = await phien.ChuanBiVaDocShopQuanLySpAsync(login, khoa, viec == ViecQuanLySp.XoaNhap, ct);
+                                    if (capLai)
+                                    {
+                                        lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                                        DatDungTienTrinh("captcha", errLai ?? "Rơi vào trang verify/captcha.");
+                                        return KetCucViecTienTrinh.DungCaLuot;
+                                    }
+                                    if (errLai is not null)
+                                    {
+                                        if (LaDungCaLuotTheoLoai(null, errLai))
+                                        {
+                                            lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                                            DatDungTienTrinh(SuyLoaiDung(null, errLai), errLai);
+                                            return KetCucViecTienTrinh.DungCaLuot;
+                                        }
+                                        await DongMotWorkerTrietDeAsync(slot, ct);
+                                        GhiNhanLoiChuanBi(slot, email);
+                                        return KetCucViecTienTrinh.LoiGiaoLai;
+                                    }
+                                    if (_trangThaiChiaShopLuot is { DanhSachDayDu: false } stPickerLai && dsMoiLai.Count > 0)
+                                        GopShopBoSungChiaShop(stPickerLai, dsMoiLai, phien.DanhSachShopDayDu);
+                                    DatLaiLoiChuanBi(slot);
+                                }
+                                finally
+                                {
+                                    _khoaKhoiDongWorker.Release();
+                                }
+                            }
+                            lock (_khoaWorker) _workerDaVaoPicker.Add(slot);
+                        }
+                    }
+
+                    if (_uploadPlanLuot is not null)
+                    {
+                        try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.DangShop(shop.ShopName ?? "", khoaShop, formId)); } catch { /* phụ */ }
+                    }
+                    lock (_khoaWorker) canHan = !_phienDaNhanLenhSellerApp.Contains(slot);
+                    daNhanLenhShopNay = false;
+                    try
+                    {
+                        if (ThanMotShopTrenPhien is { } thanGiaLai)
+                        {
+                            kqShop = await thanGiaLai(
+                                phien, shop, viec, khoa,
+                                viec == ViecQuanLySp.UploadSp ? _uploadPipelineLuot : null,
+                                baoTienDoShop, baoXacMinh, canHan, ct);
+                        }
+                        else
+                        {
+                            kqShop = await phien.ChayMotShopTrenPhienDangMoAsync(
+                                shop, viec, khoa,
+                                uploadPipeline: viec == ViecQuanLySp.UploadSp ? _uploadPipelineLuot : null,
+                                tienDo: baoTienDoShop,
+                                khiXacMinhShop: baoXacMinh,
+                                canHanNhanLenh: canHan,
+                                ct: ct);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        if (_uploadPlanLuot is not null)
+                        {
+                            try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(false, shop.ShopName ?? "", khoaShop, formId, ex.Message)); } catch { /* phụ */ }
+                        }
+                        throw;
+                    }
+                    if (kqShop.Mot.Ok || daNhanLenhShopNay)
+                        lock (_khoaWorker) _phienDaNhanLenhSellerApp.Add(slot);
+                    mot = GanTienToThuLai(kqShop.Mot);
+                    daThuLaiSauCho = true;
+                    boChonVePicker = !kqShop.VePickerOk;
+                    baoShop(mot);
+                    lock (_khoaWorker) _loaiLoiLanTheoSlot[slot] = kqShop.Loai;
+                    if (kqShop.Captcha || kqShop.Loai == "captcha")
+                    {
+                        lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                        DatDungTienTrinh("captcha", kqShop.DungCaLuot ?? mot.TomTat);
+                        return KetCucViecTienTrinh.DungCaLuot;
+                    }
+                    if (kqShop.DungCaLuot is not null || LaDungCaLuotTheoLoai(kqShop.Loai, mot.TomTat))
+                    {
+                        lock (stChia.Khoa) stChia.ShopGayDung ??= khoaShop;
+                        DatDungTienTrinh(SuyLoaiDung(kqShop.Loai, kqShop.DungCaLuot ?? mot.TomTat), kqShop.DungCaLuot ?? mot.TomTat);
+                        return KetCucViecTienTrinh.DungCaLuot;
+                    }
+                }
+                if (boChonVePicker || v.ShopConLai.Contains(mot.ShopLogin, StringComparer.Ordinal))
                 {
                     if (dungPhienXem)
                     {
@@ -2849,7 +3627,7 @@ public sealed partial class XemLaneHost
                 {
                     daNhanLenhShopNay = true;
                     baoTienDo(td);
-                    GhiNhanSpDangGanTuTienDo(khoaShop, slot, td.Text);
+                    GhiNhanSpDangGanTuTienDo(khoaShop, slot, td.Text, ids?.Count);
                 };
                 var canDieuTietVaoShop = !boQuaChuanBiThat || ChoGianCachVaoShopVideoChoTest is not null;
                 var khoaVao = _khoaVaoShopVideo;
@@ -3060,16 +3838,27 @@ public sealed partial class XemLaneHost
     private void ChuanBiPipelineUploadLuot(long accountId)
     {
         if (_uploadPlanLuot is not { } plan || _uploadRunnerLuot is not { } runner) return;
-        var spShopIds = _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
+        var spShopIds = new ConcurrentDictionary<string, string>(_svc.Results.DocSpShopIdTheoTaiKhoan(accountId), StringComparer.Ordinal);
+        _uploadSpShopIdsLuot = spShopIds;
         var tempTplRoot = Path.Combine(
             string.IsNullOrWhiteSpace(runner.ExportDirectory) ? Path.GetTempPath() : runner.ExportDirectory,
             ".auto-upload-tpl",
             $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}");
         _uploadTplRootLuot = tempTplRoot;
 
-        AutoUploadShopTarget? KhopShop(ShopListItem picker)
+        AutoUploadShopTarget? KhopShop(ShopListItem picker, string? liveVerifiedId = null)
         {
-            spShopIds.TryGetValue(OrdersBridgeSession.KhoaShop(picker), out var verifiedId);
+            var k = OrdersBridgeSession.KhoaShop(picker);
+            string? verifiedId = null;
+            if (!string.IsNullOrWhiteSpace(liveVerifiedId))
+            {
+                verifiedId = liveVerifiedId.Trim();
+                if (!string.IsNullOrWhiteSpace(k)) spShopIds[k] = verifiedId;
+            }
+            else if (!string.IsNullOrWhiteSpace(k))
+            {
+                spShopIds.TryGetValue(k, out verifiedId);
+            }
             return MatchAutoUploadShopTarget(plan.Shops, picker, verifiedId);
         }
 
@@ -3079,7 +3868,7 @@ public sealed partial class XemLaneHost
             MatchSelectedShop: s => KhopShop(s) is not null,
             ExportForShopAsync: async (picker, tplPath, verifiedIdStr, onProg, shopCt) =>
             {
-                var target = KhopShop(picker);
+                var target = KhopShop(picker, verifiedIdStr);
                 if (target is null)
                     return new AutoUploadExportOutcome(false, Array.Empty<string>(), $"Không tìm thấy cấu hình của shop {picker.ShopName} trong danh sách đã chọn.");
                 long? verifiedShopId = long.TryParse(verifiedIdStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) && sid > 0
@@ -3103,6 +3892,7 @@ public sealed partial class XemLaneHost
     private void DonPipelineUploadLuot()
     {
         _uploadPipelineLuot = null;
+        _uploadSpShopIdsLuot = null;
         var root = _uploadTplRootLuot;
         _uploadTplRootLuot = null;
         if (string.IsNullOrWhiteSpace(root)) return;
@@ -3735,9 +4525,14 @@ public sealed partial class XemLaneHost
         return n;
     }
 
-    private void GhiNhanSpDangGanTuTienDo(string khoaShop, int slot, string? text)
+    private void GhiNhanSpDangGanTuTienDo(string khoaShop, int slot, string? text, int? tranLo = null)
     {
         if (DocSoDaGanTuTienDo(text) is not int n || n <= 0) return;
+        if (tranLo is int max)
+        {
+            if (max <= 0) return;
+            if (n > max) n = max;
+        }
         var doi = false;
         lock (_khoaTienDoLuot)
         {

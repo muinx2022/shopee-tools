@@ -523,6 +523,13 @@ public sealed class MainViewModelUploadNhieuShopTests : IDisposable
                     Assert.False(Visible(w, "Auto Upload nhiều shop"));
                     Assert.True(Visible(w, "Xuất xlsx"));
                     Assert.True(vm.Settings.IsSharedMatchByShopName);
+
+                    vm.IsMultiUploadScreen = true;
+                    vm.UploadNhieuShopForm!.NhanTinTienDo(AutoUploadTienDoTin.XongShop(false, "Shop A", "shop.a", null, "Lỗi tải bản mẫu"));
+                    w.UpdateLayout();
+                    Dispatch(w);
+                    Assert.True(Visible(w, "Upload shop lỗi"));
+                    Assert.Empty(errors.Lines);
                 }
                 finally { w.Close(); }
             }
@@ -895,6 +902,71 @@ public sealed class MainViewModelUploadNhieuShopTests : IDisposable
         Assert.DoesNotContain("tồn kho mỗi phân loại", res.Summary, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(export.Requests);
         Assert.Equal("", shop.StockPerVariation);
+    }
+
+    [Fact]
+    public async Task PrepareAsync_KhongTuKhopLaiSheetBiUserXoaTrang()
+    {
+        var export = new MainViewModelExportTests.FakeExport();
+        var (vm, _, _, wbGoc, _) = ChuanBi(export: export);
+        export.Sheets[wbGoc] = ["Shop A", "Shop B"];
+        var shopA = vm.Accounts.Single(a => a.PmShopLogin == "shop.a");
+        var target = new AutoUploadShopTarget(
+            shopA.Id, shopA.Label, shopA.PmShopLogin, shopA.ShopeeLogin, null, null, Sheet: null, SheetClearedByUser: true);
+        var plan = new AutoUploadPlan(
+            vm.SelectedUploadNhieuShopAccount!.Id,
+            "a@x.com",
+            wbGoc,
+            SingleSheetMode: false,
+            SharedSheet: null,
+            FromRow: 0,
+            ToRow: 0,
+            CategoryName: "Sắc Đẹp",
+            DropOutOfStock: true,
+            StockPerVariation: 100,
+            Shops: [target]);
+
+        var runner = vm.CreateAutoUploadRunner(plan);
+        var err = await runner.PrepareAsync();
+
+        Assert.NotNull(err);
+        Assert.Contains("Không có shop nào", err, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExportShopAsync_VerifiedShopeeShopIdDong_TuBoSungShopKeyVaoShopKeysOfShopeeShop()
+    {
+        var export = new MainViewModelExportTests.FakeExport();
+        var (vm, _, _, _, _) = ChuanBi(export: export);
+        var shopA = vm.Accounts.Single(a => a.PmShopLogin == "shop.a");
+        var shopB = vm.Accounts.Single(a => a.PmShopLogin == "shop.b");
+        shopA.WeightGrams = "250";
+        shopA.LengthCm = "10";
+        shopA.WidthCm = "10";
+        shopA.HeightCm = "10";
+        shopB.ShopeeShopId = "555";
+        shopA.ShopeeShopId = "";
+
+        var plan = vm.UploadNhieuShopForm!.BuildPlan()!;
+        var targetA = Assert.Single(plan.Shops);
+        var runner = vm.CreateAutoUploadRunner(plan);
+        Assert.Null(await runner.PrepareAsync());
+
+        var res1 = await runner.ExportShopAsync(targetA, Path.Combine(_dir, "mau.xlsx"), verifiedShopeeShopId: 555, null);
+        Assert.True(res1.Ok, res1.Summary);
+        var keyA = string.IsNullOrWhiteSpace(shopA.ImageKey) ? shopA.Id : shopA.ImageKey;
+        var keyB = string.IsNullOrWhiteSpace(shopB.ImageKey) ? shopB.Id : shopB.ImageKey;
+        var keys1 = export.Requests[0].ShopKeysOfShopeeShop;
+        Assert.NotNull(keys1);
+        Assert.Contains(keyB, keys1!);
+        Assert.Contains(keyA, keys1!);
+        Assert.Equal(2, keys1!.Count);
+
+        var res2 = await runner.ExportShopAsync(targetA, Path.Combine(_dir, "mau.xlsx"), verifiedShopeeShopId: 555, null);
+        Assert.True(res2.Ok, res2.Summary);
+        var keys2 = export.Requests[1].ShopKeysOfShopeeShop;
+        Assert.NotNull(keys2);
+        Assert.Equal(2, keys2!.Count);
     }
 
     private static MassUploadExportResult KetQuaXuat(string batchId, IReadOnlyList<string> files, int items) =>

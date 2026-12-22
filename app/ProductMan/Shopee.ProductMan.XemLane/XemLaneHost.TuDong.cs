@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -285,19 +286,11 @@ public sealed partial class XemLaneHost
         {
             if (viec == ViecQuanLySp.Video && soTabMoiShopVideo is int rawK)
             {
-                var (m, kTab, lSp) = NhoTienTrinh.KepCauHinhGanVideo(soTienTrinh, rawK, soSpMoiTienTrinh);
+                var (m, kTab, _) = NhoTienTrinh.KepCauHinhGanVideo(soTienTrinh, rawK, null);
                 _soTienTrinhLuot = m;
-                _soSpMoiTienTrinhLuot = lSp;
-                if (ChiaViecTienTrinh.LaDuongMotCuaSoDaTab(m, kTab, lSp))
-                {
-                    _soTabMoiShopLuot = null;
-                    tongKet = await ChayQuanLySpAsync(accountId, viec);
-                }
-                else
-                {
-                    _soTabMoiShopLuot = kTab;
-                    tongKet = await ChayGanVideoDaProfileDaTabAsync(accountId, m, kTab, lSp);
-                }
+                _soSpMoiTienTrinhLuot = null;
+                _soTabMoiShopLuot = kTab;
+                tongKet = await ChayGanVideoDaProfileDaTabAsync(accountId, m, kTab);
             }
             else
             {
@@ -545,17 +538,31 @@ public sealed partial class XemLaneHost
         return false;
     }
 
-    private string? TimAccountFormIdUpload(long accountId, AutoUploadPlan? plan, string? shopName, string? khoaShop = null, ShopListItem? picker = null)
+    private string? TimAccountFormIdUpload(
+        long accountId,
+        AutoUploadPlan? plan,
+        string? shopName,
+        string? khoaShop = null,
+        ShopListItem? picker = null,
+        IReadOnlyDictionary<string, string>? spShopIdsLuot = null)
     {
         if (plan is null) return null;
         try
         {
-            var spShopIds = _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
             var dong = picker ?? new ShopListItem(khoaShop ?? "", shopName ?? "", khoaShop ?? "");
             var k = OrdersBridgeSession.KhoaShop(dong);
             string? verifiedId = null;
-            if (!string.IsNullOrWhiteSpace(k)) spShopIds.TryGetValue(k, out verifiedId);
-            if (verifiedId is null && !string.IsNullOrWhiteSpace(khoaShop)) spShopIds.TryGetValue(khoaShop, out verifiedId);
+            if (spShopIdsLuot is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(k)) spShopIdsLuot.TryGetValue(k, out verifiedId);
+                if (verifiedId is null && !string.IsNullOrWhiteSpace(khoaShop)) spShopIdsLuot.TryGetValue(khoaShop, out verifiedId);
+            }
+            if (verifiedId is null)
+            {
+                var spShopIds = _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
+                if (!string.IsNullOrWhiteSpace(k)) spShopIds.TryGetValue(k, out verifiedId);
+                if (verifiedId is null && !string.IsNullOrWhiteSpace(khoaShop)) spShopIds.TryGetValue(khoaShop, out verifiedId);
+            }
             return MatchAutoUploadShopTarget(plan.Shops, dong, verifiedId)?.AccountFormId;
         }
         catch { return null; }
@@ -716,6 +723,9 @@ public sealed partial class XemLaneHost
                     using var lienKet = CancellationTokenSource.CreateLinkedTokenSource(ctKhung, cts.Token);
                     var ct = lienKet.Token;
                     ct.ThrowIfCancellationRequested();   // Dừng đúng lúc khung đang dựng: không phóng Brave
+                    var spShopIdsUpload = dungPipelineAutoUpload
+                        ? new ConcurrentDictionary<string, string>(_svc.Results.DocSpShopIdTheoTaiKhoan(accountId), StringComparer.Ordinal)
+                        : null;
                     Action<TienDoQuanLySp> baoTienDo =
                         p =>
                         {
@@ -723,7 +733,7 @@ public sealed partial class XemLaneHost
                             try { _tienDoTuDong?.Invoke(ChuTienDoTuDong(p)); } catch { /* tiến độ là phụ */ }
                             if (dungPipelineAutoUpload && p.Text.Contains("đang mở shop", StringComparison.OrdinalIgnoreCase))
                             {
-                                var formId = TimAccountFormIdUpload(accountId, autoUploadPlan, p.ShopName);
+                                var formId = TimAccountFormIdUpload(accountId, autoUploadPlan, p.ShopName, spShopIdsLuot: spShopIdsUpload);
                                 try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.DangShop(p.ShopName, null, formId)); } catch { /* icon quay là phụ */ }
                             }
                             if (viec == ViecQuanLySp.XoaSpDangBan) { _xoaLiveDaCoTienDo = true; BaoTrangThaiXoaLive(ChuTienDoTuDong(p), false, vaoLog: false); }   // nhịp tiến độ: chỉ dòng trạng thái, không vào log
@@ -782,8 +792,8 @@ public sealed partial class XemLaneHost
                             Log(email, $"[Tự động Product Man] {mot.ShopName}: " + (mot.Ok ? "xong — " : "LỖI — ") + mot.TomTat);
                             if (dungPipelineAutoUpload)
                             {
-                                var formId = TimAccountFormIdUpload(accountId, autoUploadPlan, mot.ShopName, mot.ShopLogin);
-                                try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(mot.Ok, mot.ShopName, mot.ShopLogin, formId)); } catch { /* dấu v là phụ */ }
+                                var formId = TimAccountFormIdUpload(accountId, autoUploadPlan, mot.ShopName, mot.ShopLogin, spShopIdsLuot: spShopIdsUpload);
+                                try { _tienDoTuDong?.Invoke(AutoUploadTienDoTin.XongShop(mot.Ok, mot.ShopName, mot.ShopLogin, formId, mot.TomTat)); } catch { /* dấu v là phụ */ }
                             }
                             if (coVong)
                             {
@@ -805,6 +815,8 @@ public sealed partial class XemLaneHost
                         (dong, spShopId, tenShop) =>
                         {
                             var lyDo = _svc.OnShopVerified(accountId, OrdersBridgeSession.KhoaShop(dong), spShopId, tenShop, KhopChiTheoTen(dong, spShopId));
+                            if (lyDo is null && spShopIdsUpload is not null && !string.IsNullOrWhiteSpace(spShopId))
+                                spShopIdsUpload[OrdersBridgeSession.KhoaShop(dong)] = spShopId.Trim();
                             if (lyDo is not null) { Log(email, $"[Tự động Product Man] {dong.ShopName}: KHÔNG ghi sp_shop_id — {lyDo}"); }
                         };
                     KetQuaQuanLySp kq;
@@ -820,15 +832,24 @@ public sealed partial class XemLaneHost
                         }
                         else if (dungPipelineAutoUpload)
                         {
-                            var spShopIds = _svc.Results.DocSpShopIdTheoTaiKhoan(accountId);
                             var tempTplRoot = Path.Combine(
                                 string.IsNullOrWhiteSpace(autoUploadRunner!.ExportDirectory) ? Path.GetTempPath() : autoUploadRunner.ExportDirectory,
                                 ".auto-upload-tpl",
                                 $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}");
 
-                            AutoUploadShopTarget? KhopShop(ShopListItem picker)
+                            AutoUploadShopTarget? KhopShop(ShopListItem picker, string? liveVerifiedId = null)
                             {
-                                spShopIds.TryGetValue(OrdersBridgeSession.KhoaShop(picker), out var verifiedId);
+                                var k = OrdersBridgeSession.KhoaShop(picker);
+                                string? verifiedId = null;
+                                if (!string.IsNullOrWhiteSpace(liveVerifiedId))
+                                {
+                                    verifiedId = liveVerifiedId.Trim();
+                                    if (!string.IsNullOrWhiteSpace(k)) spShopIdsUpload![k] = verifiedId;
+                                }
+                                else if (!string.IsNullOrWhiteSpace(k))
+                                {
+                                    spShopIdsUpload!.TryGetValue(k, out verifiedId);
+                                }
                                 return MatchAutoUploadShopTarget(autoUploadPlan!.Shops, picker, verifiedId);
                             }
 
@@ -838,7 +859,7 @@ public sealed partial class XemLaneHost
                                 MatchSelectedShop: s => KhopShop(s) is not null,
                                 ExportForShopAsync: async (picker, tplPath, verifiedIdStr, onProg, shopCt) =>
                                 {
-                                    var target = KhopShop(picker);
+                                    var target = KhopShop(picker, verifiedIdStr);
                                     if (target is null)
                                         return new AutoUploadExportOutcome(false, Array.Empty<string>(), $"Không tìm thấy cấu hình của shop {picker.ShopName} trong danh sách đã chọn.");
                                     long? verifiedShopId = long.TryParse(verifiedIdStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) && sid > 0

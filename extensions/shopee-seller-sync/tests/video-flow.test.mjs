@@ -298,7 +298,7 @@ const loadPage = (world, tabId, url, override = null, opts = {}) => {
     URL, Date: class FastDate extends Date { static now() { return Date.now() * 40; } }, Math, JSON, Number, String, Array, Object, Set, Error, Promise, encodeURIComponent, File: FakeFile, DataTransfer: FakeDataTransfer, Event: FakeEvent,
     console: { log: (...a) => state.logs.push(a.join(" ")) },
     AbortController,
-    setTimeout: (f, ms) => realST(f, ms === 12_000 && opts.fastUnstick ? 15 : ms === 30_000 && shortFetchTimeout ? 50 : ms === 3000 && fastGaps ? 0 : ms >= 2500 ? ms : 0), clearTimeout: (h) => clearTimeout(h), setInterval: (f, ms) => { state.intervals.push({ f, ms }); return state.intervals.length; }, clearInterval: (id) => { state.cleared.add(id); },
+    setTimeout: (f, ms) => realST(f, ms === 12_000 && opts.fastUnstick ? 150 : ms === 30_000 && shortFetchTimeout ? 50 : ms === 3000 && fastGaps ? 0 : ms >= 2500 ? ms : 0), clearTimeout: (h) => clearTimeout(h), setInterval: (f, ms) => { state.intervals.push({ f, ms }); return state.intervals.length; }, clearInterval: (id) => { state.cleared.add(id); },
     fetch: (reqUrl, init) => {
       world.fetchLog?.push([new URL(reqUrl).pathname, Boolean(init?.signal)]);          // có AbortController (signal) hay không
       if (world.hangInfo?.(reqUrl)) return new Promise((_, reject) => { init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }))); });   // treo tới khi bị huỷ
@@ -359,7 +359,7 @@ const resetAll = async () => {
   await sleepReal(20);
 };
 
-const finished = () => until(async () => (await status()).active === false, "lượt gắn video kết thúc");
+const finished = () => until(async () => (await status()).active === false, "lượt gắn video kết thúc", 30_000);
 const SAVE_LABELS = (world) => world.clicks.filter((c) => c.label !== "Lưu & Ẩn").map((c) => `${c.route}:${c.label}`);
 
 test("THÔNG SUỐT: kế hoạch → xác nhận → 2 SP đang bán qua nhiều lần chuyển trang → hết lượt về danh sách + đồng bộ Hub + báo cáo + nhả khoá; đúng nút Cập nhật, đúng token / cổng, đúng thứ tự tab; bản nháp không đọc", async () => {
@@ -592,7 +592,7 @@ test("lớp chặn thứ hai ở content: dù background (giả) giao việc cho
     return undefined;
   });
   await sleepReal(40);
-  void busyPage.call({ type: "SELLER_SYNC_RUN" });
+  const runP = busyPage.call({ type: "SELLER_SYNC_RUN" });
   await sleepReal(40);
   assert.ok(held.length >= 1, "việc đồng bộ phải đang chạy dở (đang chờ cookie)");
   releaseHello({ action: "work", index: 0, shopId: 7, job });
@@ -602,13 +602,13 @@ test("lớp chặn thứ hai ở content: dù background (giả) giao việc cho
   assert.equal(world.assigned.length, 0);
   assert.equal(busyPage.sent.includes("SELLER_VIDEO_FILE_INFO"), false);
   for (const r of held) r({ cds: null });
+  await runP.catch(() => {});
 });
 
 test("trang đã bấm lưu rồi bị chuyển đi (background ở giai đoạn 'saving') → trang mới nhận 'verify': kiểm lại bằng get_product_info rồi báo kết quả; không gán file lần nữa", async () => {
   await resetAll();
   const world = makeWorld();
   world.addLive(1001, "B1", 1);                                                       // lần lưu trước đã thành công: SP đã có video
-  startBrowser(world);
   const list = loadPage(world, 1, LIST);
   await sleepReal(20);
   // dựng trạng thái lượt trực tiếp qua background: bắt đầu, nhận việc, báo 'saving', rồi "trang chết"

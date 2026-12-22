@@ -546,3 +546,375 @@ test("bat-tai-xlsx: showSaveFilePicker của file xlsx không gọi hộp gốc,
   await window.showSaveFilePicker({ suggestedName: "anh.png" }).catch(() => {});
   assert.equal(goiGoc, 1);
 });
+
+test("choLamMoiBangMs: chờ trang reload xong (hết status loading & mất reloadMarker cũ) mới đọc bảng mới / chọn file 6", async () => {
+  datLai();
+  const savedHan = { ...up.HAN_UPLOAD_SP };
+  const savedReload = chrome.tabs.reload;
+  const savedGet = chrome.tabs.get;
+  Object.assign(up.HAN_UPLOAD_SP, {
+    choTrangTaiMs: 800,
+    choTabDangLenMs: 800,
+    choSauChonMinMs: 10,
+    choSauChonMaxMs: 15,
+    nhipKiemBangMs: 10,
+    choLamMoiBangMs: 80,
+    nhipChoTrangMs: 10,
+  });
+
+  try {
+    const rows = [];
+    const daChon = [];
+    const markerCalls = [];
+    let tabDangLenActive = false;
+    let currentMarker = null;
+    let markerAtReload = null;
+    let reloadCount = 0;
+    let inReloadTransition = false;
+    let loadingGetCalls = 0;
+    let docCalledWhileLoading = 0;
+    let staleDomReads = 0;
+    let bamDuringReload = 0;
+    let setFileDuringReload = 0;
+    let daChonAtReloadEnd = null;
+    let seq = 0;
+    const dbgListeners = new Set();
+
+    chrome.debugger.onEvent = {
+      addListener(fn) { dbgListeners.add(fn); },
+      removeListener(fn) { dbgListeners.delete(fn); },
+    };
+    chrome.debugger.sendCommand = (target, method, params, cb) => {
+      if (method === "Runtime.evaluate") {
+        cb && cb({ result: { objectId: "obj-input-reload" } });
+        return;
+      }
+      if (method === "DOM.setFileInputFiles") {
+        if (inReloadTransition || st.tabs[5].status === "loading" || currentMarker !== null) {
+          setFileDuringReload++;
+        }
+        const f = params.files[0];
+        const base = up.tenFileTuDuongDan(f);
+        daChon.push({ file: f, base, at: Date.now() });
+        seq++;
+        rows.unshift({
+          index: 0,
+          dateText: `r${seq}`,
+          fileName: base,
+          statusText: "Đang xử lý",
+          hasSpinner: true,
+          sig: `r${seq}|${base}`,
+        });
+        cb && cb({});
+        return;
+      }
+      cb && cb({});
+    };
+
+    chrome.tabs.get = async (id) => {
+      const t = await savedGet(id);
+      if (id === 5 && inReloadTransition && t.status === "loading") {
+        loadingGetCalls++;
+        // Giữ status="loading" qua 2 nhịp lặp (mỗi nhịp gọi kiemTab + tabHienTai)
+        if (loadingGetCalls >= 4) {
+          t.status = "complete";
+        }
+      }
+      return t;
+    };
+
+    chrome.tabs.reload = async (id) => {
+      assert.equal(id, 5);
+      assert.ok(currentMarker, "phải gắn reloadMarker trước khi gọi chrome.tabs.reload");
+      reloadCount++;
+      markerAtReload = currentMarker;
+      inReloadTransition = true;
+      loadingGetCalls = 0;
+      st.tabs[5].status = "loading";
+    };
+
+    chrome.scripting.executeScript = async ({ target, func, args = [] }) => {
+      assert.equal(target.tabId, 5);
+      if (func === up.pageDatMocTruocReload) {
+        currentMarker = args[0];
+        markerCalls.push(currentMarker);
+        return [{ result: true }];
+      }
+      if (func === up.pageBamTabDangLen) {
+        if (inReloadTransition) bamDuringReload++;
+        const wasActive = tabDangLenActive;
+        tabDangLenActive = true;
+        return [{ result: { found: true, active: true, clicked: !wasActive, rect: { left: 120, top: 10, width: 80, height: 32 } } }];
+      }
+      if (func === up.pageChuanBiChonFile) {
+        return [{ result: { hasInput: tabDangLenActive, disabled: false, btnRect: null } }];
+      }
+      if (func === up.pageDocBangUpload) {
+        if (st.tabs[5].status === "loading") {
+          docCalledWhileLoading++;
+        }
+        if (inReloadTransition && st.tabs[5].status === "complete") {
+          if (staleDomReads < 2) {
+            staleDomReads++;
+            // Giả lập DOM cũ chưa unload (vẫn còn nguyên reloadMarker)
+            return [{ result: { hasInput: true, uploadTabActive: true, uploadDisabled: false, uploadingInDragger: false, errorToast: null, reloadMarker: markerAtReload, rows: rows.map((r, i) => ({ ...r, index: i })) } }];
+          }
+          // DOM mới đã nạp xong: xoá marker và giải phóng 1 slot để chọn file 6
+          currentMarker = null;
+          inReloadTransition = false;
+          daChonAtReloadEnd = daChon.length;
+          const cuNhat = rows[rows.length - 1];
+          if (cuNhat) {
+            cuNhat.statusText = "Thành công";
+            cuNhat.hasSpinner = false;
+          }
+        }
+        // Khi file 6 đã được chọn và vào bảng, cho các file còn lại hoàn tất
+        if (daChon.length === 6) {
+          for (const r of rows) {
+            r.statusText = "Thành công";
+            r.hasSpinner = false;
+          }
+        }
+        return [{ result: { hasInput: tabDangLenActive, uploadTabActive: tabDangLenActive, uploadDisabled: false, uploadingInDragger: false, errorToast: null, reloadMarker: currentMarker, rows: rows.map((r, i) => ({ ...r, index: i })) } }];
+      }
+      throw new Error("Hàm executeScript lạ: " + func?.name);
+    };
+
+    const files = Array.from({ length: 6 }, (_, i) => `D:\\ex\\rl_${i + 1}.xlsx`);
+    await up.doUploadProducts({ token: "up-reload", files });
+
+    assert.ok(markerCalls.length >= 1, "phải gọi pageDatMocTruocReload khi làm mới bảng");
+    assert.ok(reloadCount >= 1, "phải gọi chrome.tabs.reload khi bảng đứng yên quá choLamMoiBangMs");
+    assert.equal(docCalledWhileLoading, 0, "không được đọc DOM khi tab.status === 'loading'");
+    assert.ok(staleDomReads >= 2, "phải gặp và bỏ qua DOM cũ còn reloadMarker");
+    assert.equal(bamDuringReload, 0, "không được bấm tab Đăng lên trên DOM cũ đang chờ unload");
+    assert.equal(setFileDuringReload, 0, "tuyệt đối không gọi DOM.setFileInputFiles lúc trang đang reload");
+    assert.equal(daChonAtReloadEnd, 5, "file 6 chỉ được chọn sau khi DOM mới nạp xong");
+    assert.deepEqual(daChon.map((x) => x.base), files.map((f) => up.tenFileTuDuongDan(f)));
+    assert.equal(ketQua().length, 1);
+    assert.equal(ketQua()[0].data.ok, true);
+    assert.match(ketQua()[0].data.tomTat, /6\/6 file/);
+  } finally {
+    Object.assign(up.HAN_UPLOAD_SP, savedHan);
+    chrome.tabs.reload = savedReload;
+    chrome.tabs.get = savedGet;
+  }
+});
+
+test("pageGanBatTaiXlsx reset window.__pmXlsx cũ kể cả khi bat-tai-xlsx.js đã nạp; pageLayXlsxDaBat chỉ đọc 1 lần", () => {
+  const prevBat = window.__pmBatXlsx;
+  const prevXlsx = window.__pmXlsx;
+  const prevDang = window.__pmXlsxDang;
+  try {
+    window.__pmBatXlsx = true;
+    window.__pmXlsxDang = true;
+    window.__pmXlsx = { name: "cu.xlsx", b64: "AAAA" };
+
+    const kq = up.pageGanBatTaiXlsx();
+    assert.deepEqual(kq, { installed: true });
+    assert.equal(window.__pmXlsx, null);
+    assert.equal(window.__pmXlsxDang, false);
+    assert.equal(up.pageLayXlsxDaBat(), null);
+
+    // Đọc thành công 1 lần thì xoá luôn
+    window.__pmXlsx = { name: "moi.xlsx", b64: "BBBB" };
+    assert.deepEqual(up.pageLayXlsxDaBat(), { name: "moi.xlsx", b64: "BBBB", error: "" });
+    assert.equal(window.__pmXlsx, null);
+    assert.equal(up.pageLayXlsxDaBat(), null);
+
+    // Đọc lỗi 1 lần thì xoá luôn
+    window.__pmXlsx = { error: "Failed to fetch blob" };
+    assert.deepEqual(up.pageLayXlsxDaBat(), { name: "", b64: "", error: "Failed to fetch blob" });
+    assert.equal(window.__pmXlsx, null);
+    assert.equal(up.pageLayXlsxDaBat(), null);
+  } finally {
+    if (prevBat === undefined) delete window.__pmBatXlsx; else window.__pmBatXlsx = prevBat;
+    if (prevXlsx === undefined) delete window.__pmXlsx; else window.__pmXlsx = prevXlsx;
+    if (prevDang === undefined) delete window.__pmXlsxDang; else window.__pmXlsxDang = prevDang;
+  }
+});
+
+test("doDownloadMassTemplate: gặp doc.error thì chốt thất bại ngay lập tức, không treo chờ choTaiBanMauMs", async () => {
+  datLai();
+  const savedHan = { ...up.HAN_UPLOAD_SP };
+  Object.assign(up.HAN_UPLOAD_SP, { choDanhMucMs: 500, choTaiBanMauMs: 5000, choRetryClickTaiVeMs: 5000 });
+  try {
+    chrome.debugger.onEvent = { addListener() {}, removeListener() {} };
+    chrome.debugger.sendCommand = (_t, _m, _p, cb) => cb && cb({});
+    let tClick = 0;
+    chrome.scripting.executeScript = async ({ func }) => {
+      if (func === up.pageChonBanMauNangCao) return [{ result: { found: true, checked: true, clicked: true, rect: null } }];
+      if (func === up.pageChonDanhMucCap1) return [{ result: { listReady: true, found: true, selected: true, prohibited: false, matchedText: "Giày Dép Nữ", count: 27, rect: null } }];
+      if (func === up.pageGanBatTaiXlsx) return [{ result: { installed: true } }];
+      if (func === up.pageBamTaiVeBanMau) {
+        tClick = Date.now();
+        return [{ result: { found: true, disabled: false, loading: false, clicked: true, rect: null, errorToast: null } }];
+      }
+      if (func === up.pageLayXlsxDaBat) return [{ result: { name: "", b64: "", error: "Failed to fetch blob" } }];
+      return [{ result: null }];
+    };
+
+    const t0 = Date.now();
+    await up.doDownloadMassTemplate({ token: "dl-err", categoryName: "Giày Dép Nữ", downloadDir: "D:\\tmp\\tpl" });
+    const totalMs = Date.now() - t0;
+    const afterClickMs = Date.now() - tClick;
+
+    assert.ok(tClick > 0);
+    assert.ok(afterClickMs < 500, `phải chốt lỗi ngay sau khi thấy doc.error, thực tế sau khi bấm: ${afterClickMs}ms`);
+    assert.ok(totalMs < 2000, `không được treo chờ choTaiBanMauMs (5000ms), thực tế: ${totalMs}ms`);
+    const kq = ketQua();
+    assert.equal(kq.length, 1);
+    assert.equal(kq[0].data.ok, false);
+    assert.equal(kq[0].data.loai, "other");
+    assert.match(kq[0].data.tomTat, /Không đọc được file bản mẫu tải về/);
+    assert.match(kq[0].data.tomTat, /Failed to fetch blob/);
+  } finally {
+    Object.assign(up.HAN_UPLOAD_SP, savedHan);
+  }
+});
+
+test("choLamMoiBangMs: pageDatMocTruocReload trả null + nhịp đầu sau reload còn status complete thì vẫn chờ qua pha loading rồi mới chọn file 6", async () => {
+  datLai();
+  const savedHan = { ...up.HAN_UPLOAD_SP };
+  const savedReload = chrome.tabs.reload;
+  const savedGet = chrome.tabs.get;
+  Object.assign(up.HAN_UPLOAD_SP, {
+    choTrangTaiMs: 800,
+    choTabDangLenMs: 800,
+    choSauChonMinMs: 10,
+    choSauChonMaxMs: 15,
+    nhipKiemBangMs: 10,
+    choLamMoiBangMs: 80,
+    nhipChoTrangMs: 10,
+  });
+
+  try {
+    const rows = [];
+    const daChon = [];
+    let tabDangLenActive = false;
+    let markerAttempts = 0;
+    let reloadCount = 0;
+    let inReloadTransition = false;
+    let reloadPhase = "idle"; // "idle" | "pre-loading" | "loading" | "done"
+    let preLoadingDocReads = 0;
+    let loadingGetCalls = 0;
+    let sawLoadingAfterPre = false;
+    let bamDuringReload = 0;
+    let setFileDuringReload = 0;
+    let daChonAtReloadEnd = null;
+    let seq = 0;
+
+    chrome.debugger.onEvent = { addListener() {}, removeListener() {} };
+    chrome.debugger.sendCommand = (_target, method, params, cb) => {
+      if (method === "Runtime.evaluate") {
+        cb && cb({ result: { objectId: "obj-input-nomoc" } });
+        return;
+      }
+      if (method === "DOM.setFileInputFiles") {
+        if (inReloadTransition || st.tabs[5].status === "loading") {
+          setFileDuringReload++;
+        }
+        const f = params.files[0];
+        const base = up.tenFileTuDuongDan(f);
+        daChon.push({ file: f, base, at: Date.now() });
+        seq++;
+        rows.unshift({
+          index: 0,
+          dateText: `nm${seq}`,
+          fileName: base,
+          statusText: "Đang xử lý",
+          hasSpinner: true,
+          sig: `nm${seq}|${base}`,
+        });
+        cb && cb({});
+        return;
+      }
+      cb && cb({});
+    };
+
+    chrome.tabs.get = async (id) => {
+      const t = await savedGet(id);
+      if (id === 5 && reloadPhase === "loading" && t.status === "loading") {
+        sawLoadingAfterPre = true;
+        loadingGetCalls++;
+        if (loadingGetCalls >= 4) {
+          t.status = "complete";
+          reloadPhase = "done";
+          inReloadTransition = false;
+          daChonAtReloadEnd = daChon.length;
+          const cuNhat = rows[rows.length - 1];
+          if (cuNhat) {
+            cuNhat.statusText = "Thành công";
+            cuNhat.hasSpinner = false;
+          }
+        }
+      }
+      return t;
+    };
+
+    chrome.tabs.reload = async (id) => {
+      assert.equal(id, 5);
+      reloadCount++;
+      inReloadTransition = true;
+      reloadPhase = "pre-loading";
+      loadingGetCalls = 0;
+      // Giả lập ngay sau reload trình duyệt chưa kịp đổi status sang "loading"
+      st.tabs[5].status = "complete";
+    };
+
+    chrome.scripting.executeScript = async ({ target, func }) => {
+      assert.equal(target.tabId, 5);
+      if (func === up.pageDatMocTruocReload) {
+        markerAttempts++;
+        // Mô phỏng chèn script thất bại (execTrang bắt lỗi và trả null)
+        throw new Error("cannot inject marker");
+      }
+      if (func === up.pageBamTabDangLen) {
+        if (inReloadTransition) bamDuringReload++;
+        const wasActive = tabDangLenActive;
+        tabDangLenActive = true;
+        return [{ result: { found: true, active: true, clicked: !wasActive, rect: { left: 120, top: 10, width: 80, height: 32 } } }];
+      }
+      if (func === up.pageChuanBiChonFile) {
+        return [{ result: { hasInput: tabDangLenActive, disabled: false, btnRect: null } }];
+      }
+      if (func === up.pageDocBangUpload) {
+        if (reloadPhase === "pre-loading") {
+          preLoadingDocReads++;
+          // Trả DOM cũ còn hasInput & uploadTabActive, reloadMarker: null, rồi nhịp kế mới sang "loading"
+          reloadPhase = "loading";
+          st.tabs[5].status = "loading";
+          return [{ result: { hasInput: true, uploadTabActive: true, uploadDisabled: false, uploadingInDragger: false, errorToast: null, reloadMarker: null, rows: rows.map((r, i) => ({ ...r, index: i })) } }];
+        }
+        if (daChon.length === 6) {
+          for (const r of rows) {
+            r.statusText = "Thành công";
+            r.hasSpinner = false;
+          }
+        }
+        return [{ result: { hasInput: tabDangLenActive, uploadTabActive: tabDangLenActive, uploadDisabled: false, uploadingInDragger: false, errorToast: null, reloadMarker: null, rows: rows.map((r, i) => ({ ...r, index: i })) } }];
+      }
+      throw new Error("Hàm executeScript lạ: " + func?.name);
+    };
+
+    const files = Array.from({ length: 6 }, (_, i) => `D:\\ex\\nm_${i + 1}.xlsx`);
+    await up.doUploadProducts({ token: "up-reload-nomoc", files });
+
+    assert.ok(markerAttempts >= 1, "phải thử đặt reloadMarker trước khi reload");
+    assert.ok(reloadCount >= 1, "phải gọi chrome.tabs.reload");
+    assert.ok(preLoadingDocReads >= 1, "test phải chạm đúng DOM cũ ở nhịp đầu status complete");
+    assert.equal(sawLoadingAfterPre, true, "phải chờ tới khi tab đi qua pha loading");
+    assert.equal(bamDuringReload, 0, "không được bấm tab Đăng lên khi chưa qua pha reload");
+    assert.equal(setFileDuringReload, 0, "không được chọn file 6 trên DOM cũ trước khi reload xong");
+    assert.equal(daChonAtReloadEnd, 5, "file 6 chỉ được chọn sau khi reload xong");
+    assert.deepEqual(daChon.map((x) => x.base), files.map((f) => up.tenFileTuDuongDan(f)));
+    assert.equal(ketQua().length, 1);
+    assert.equal(ketQua()[0].data.ok, true);
+    assert.match(ketQua()[0].data.tomTat, /6\/6 file/);
+  } finally {
+    Object.assign(up.HAN_UPLOAD_SP, savedHan);
+    chrome.tabs.reload = savedReload;
+    chrome.tabs.get = savedGet;
+  }
+});

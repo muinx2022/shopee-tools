@@ -764,15 +764,25 @@ public class GanVideoTrenPhienRigTests
 
         var goiCloseWorker = new List<string>();
         var goiStop = new List<string>();
+        var thuTuKetShop = new List<string>();
         var choBaTabCungBay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var goiVideoTheoSlot = new Dictionary<int, (string Token, JsonElement Goi)>();
 
         var chenCu = b.Ext.Chen!;
         b.Ext.Chen = async (a, n, g) =>
         {
+            if (a == "closeShopTab")
+            {
+                lock (thuTuKetShop) thuTuKetShop.Add("closeShopTab");
+                return await chenCu(a, n, g);
+            }
             if (a == "closeWorkerShopTabs")
             {
                 lock (goiCloseWorker) goiCloseWorker.Add(g.GetRawText());
+                var nhanDong = g.TryGetProperty("keepTabSlot", out var kEl) && kEl.ValueKind == JsonValueKind.Number
+                    ? $"closeWorkerShopTabs:keep={kEl.GetInt32()}"
+                    : "closeWorkerShopTabs";
+                lock (thuTuKetShop) thuTuKetShop.Add(nhanDong);
                 var tk = g.GetProperty("token").GetString()!;
                 await b.Rig.GuiAsync(new { action = "pageData", kind = "workerTabsClosed", token = tk, data = new { ok = true, closed = 2 } });
                 return true;
@@ -839,6 +849,7 @@ public class GanVideoTrenPhienRigTests
                 }
                 if (viec == "sync")
                 {
+                    lock (thuTuKetShop) thuTuKetShop.Add($"sync:{g.GetProperty("tabSlot").GetInt32()}");
                     await b.Rig.GuiAsync(new
                     {
                         action = "pageData",
@@ -931,14 +942,25 @@ public class GanVideoTrenPhienRigTests
         Assert.Contains("tab-2-dang-gan", tdTheoTab[2]);
         Assert.Contains("tab-3-dang-gan", tdTheoTab[3]);
 
-        // 4) Kết thúc shop1: gửi closeWorkerShopTabs + đúng 1 lệnh sync + closeShopTab về picker
-        var ket = await ChoAsync(b.Phien.DongTabPhuVaDongBoShopAsync(shop1, Khoa, dem1.ShopIdDaXacMinh, canDongBoHub: true));
+        // 4) Kết thúc shop1 với tabSlotDongBo = 3:
+        //    (1) đóng các tab phụ khác (giữ lại tab 3 qua keepTabSlot=3),
+        //    (2) chạy đúng 1 lệnh sync trên tabSlot = 3,
+        //    (3) đóng nốt tab 3,
+        //    (4) đóng Tab 1 về picker
+        lock (thuTuKetShop) thuTuKetShop.Clear();
+        goiCloseWorker.Clear();
+        var ket = await ChoAsync(b.Phien.DongTabPhuVaDongBoShopAsync(shop1, Khoa, dem1.ShopIdDaXacMinh, canDongBoHub: true, tabSlotDongBo: 3));
         Assert.True(ket.VePickerOk);
         Assert.True(ket.SyncOk);
         Assert.False(ket.Captcha);
-        Assert.Single(goiCloseWorker);
-        Assert.Equal(1, b.GoiSellerApp.Select(raw => JsonDocument.Parse(raw).RootElement).Count(e => e.GetProperty("viec").GetString() == "sync"));
+        Assert.Equal(2, goiCloseWorker.Count);
+        var goiSync = Assert.Single(b.GoiSellerApp.Select(raw => JsonDocument.Parse(raw).RootElement), e => e.GetProperty("viec").GetString() == "sync");
+        Assert.Equal(3, goiSync.GetProperty("tabSlot").GetInt32());
         Assert.Equal(2, b.Ext.Dem("closeShopTab"));
+        lock (thuTuKetShop)
+        {
+            Assert.Equal(["closeWorkerShopTabs:keep=3", "sync:3", "closeWorkerShopTabs", "closeShopTab"], thuTuKetShop.ToArray());
+        }
 
         // 5) Kiểm huỷ riêng 1 tab: gửi sellerAppStop mang đúng token + tabSlot của tab đó
         goiVideoTheoSlot.Clear();
@@ -972,6 +994,138 @@ public class GanVideoTrenPhienRigTests
         Assert.Empty(dem0Giu.Dem.Items);
         Assert.True(dem0Giu.DangGiuTabShop);
         Assert.Equal(closeTruoc6, b.Ext.Dem("closeShopTab"));
+    }
+
+    [Fact]
+    public async Task DongTabPhuVaDongBoShop_MacDinhTab1_DongTabPhuTruocRoiSync1RoiCloseShopTab()
+    {
+        await using var b = await Ban.DungAsync();
+        var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        var shop1 = shops.First(s => s.ShopId == "111");
+
+        var thuTu = new List<string>();
+        var closeMsgs = new List<JsonElement>();
+        var chenCu = b.Ext.Chen!;
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "closeShopTab")
+            {
+                lock (thuTu) thuTu.Add("closeShopTab");
+                return await chenCu(a, n, g);
+            }
+            if (a == "closeWorkerShopTabs")
+            {
+                lock (closeMsgs) closeMsgs.Add(g.Clone());
+                lock (thuTu) thuTu.Add(g.TryGetProperty("keepTabSlot", out _) ? "closeWorkerShopTabs:keep" : "closeWorkerShopTabs");
+                var tk = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new { action = "pageData", kind = "workerTabsClosed", token = tk, data = new { ok = true, closed = 2 } });
+                return true;
+            }
+            if (a == "sellerApp" && g.GetProperty("viec").GetString() == "sync")
+            {
+                var tk = g.GetProperty("token").GetString()!;
+                var slot = g.GetProperty("tabSlot").GetInt32();
+                lock (thuTu) thuTu.Add($"sync:{slot}");
+                await b.Rig.GuiAsync(new { action = "pageData", kind = "sellerAppKetQua", token = tk, data = new { ok = true, viec = "sync", tomTat = "ok" } });
+                return true;
+            }
+            return await chenCu(a, n, g);
+        };
+
+        var ket = await ChoAsync(b.Phien.DongTabPhuVaDongBoShopAsync(shop1, Khoa, "111", canDongBoHub: true));
+        Assert.True(ket.VePickerOk);
+        Assert.True(ket.SyncOk);
+        Assert.False(ket.Captcha);
+        var closeMsg = Assert.Single(closeMsgs);
+        Assert.False(closeMsg.TryGetProperty("keepTabSlot", out _));
+        Assert.Equal(["closeWorkerShopTabs", "sync:1", "closeShopTab"], thuTu.ToArray());
+    }
+
+    [Fact]
+    public async Task DongTabPhuVaDongBoShop_Tab3VuongKhoaTab1_GuiStopVideoTab1VaThuLaiSync3ThanhCong()
+    {
+        await using var b = await Ban.DungAsync();
+        var (shops, err, cap) = await ChoAsync(b.Phien.ChuanBiVaDocShopQuanLySpAsync(Ban.Login(), Khoa, false));
+        Assert.Null(err);
+        Assert.False(cap);
+        var shop1 = shops.First(s => s.ShopId == "111");
+
+        var thuTu = new List<string>();
+        var goiStop = new List<JsonElement>();
+        var soLanSync = 0;
+        var chenCu = b.Ext.Chen!;
+        b.Ext.Chen = async (a, n, g) =>
+        {
+            if (a == "closeShopTab")
+            {
+                lock (thuTu) thuTu.Add("closeShopTab");
+                return await chenCu(a, n, g);
+            }
+            if (a == "closeWorkerShopTabs")
+            {
+                var nhan = g.TryGetProperty("keepTabSlot", out var kEl)
+                    ? $"closeWorkerShopTabs:keep={kEl.GetInt32()}"
+                    : "closeWorkerShopTabs";
+                lock (thuTu) thuTu.Add(nhan);
+                var tk = g.GetProperty("token").GetString()!;
+                await b.Rig.GuiAsync(new { action = "pageData", kind = "workerTabsClosed", token = tk, data = new { ok = true, closed = 1 } });
+                return true;
+            }
+            if (a == "sellerAppStop")
+            {
+                lock (goiStop) goiStop.Add(g.Clone());
+                lock (thuTu) thuTu.Add($"stop:{g.GetProperty("viec").GetString()}:{g.GetProperty("tabSlot").GetInt32()}");
+                return true;
+            }
+            if (a == "sellerApp" && g.GetProperty("viec").GetString() == "sync")
+            {
+                var tk = g.GetProperty("token").GetString()!;
+                var slot = g.GetProperty("tabSlot").GetInt32();
+                var lan = Interlocked.Increment(ref soLanSync);
+                lock (thuTu) thuTu.Add($"sync:{slot}");
+                if (lan == 1)
+                {
+                    await b.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "sellerAppKetQua",
+                        token = tk,
+                        data = new
+                        {
+                            ok = false,
+                            viec = "sync",
+                            tomTat = "✗ đang chạy ở tab khác (gắn video, 4 giây trước) — chờ tab đó xong",
+                        },
+                    });
+                }
+                else
+                {
+                    await b.Rig.GuiAsync(new
+                    {
+                        action = "pageData",
+                        kind = "sellerAppKetQua",
+                        token = tk,
+                        data = new { ok = true, viec = "sync", tomTat = "Đã đồng bộ bù thành công" },
+                    });
+                }
+                return true;
+            }
+            return await chenCu(a, n, g);
+        };
+
+        var ket = await ChoAsync(b.Phien.DongTabPhuVaDongBoShopAsync(shop1, Khoa, "111", canDongBoHub: true, tabSlotDongBo: 3));
+        Assert.True(ket.VePickerOk);
+        Assert.True(ket.SyncOk);
+        Assert.False(ket.Captcha);
+        Assert.Equal(2, soLanSync);
+        var stopEl = Assert.Single(goiStop);
+        Assert.Equal("video", stopEl.GetProperty("viec").GetString());
+        Assert.Equal(1, stopEl.GetProperty("tabSlot").GetInt32());
+        Assert.Equal(
+            ["closeWorkerShopTabs:keep=3", "sync:3", "stop:video:1", "sync:3", "closeWorkerShopTabs", "closeShopTab"],
+            thuTu.ToArray());
     }
 
     private static async Task<T> ChoAsync<T>(Task<T> t, int giay = 20)

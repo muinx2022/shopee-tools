@@ -3884,6 +3884,607 @@ public class TienTrinhHostTests
         Assert.Equal("Chờ shop kế", chupKhiGan.CacTienTrinh!.First(s => s.Slot == 3).TrangThai);
     }
 
+    [Fact]
+    public void HangDoiTienTrinh_ThemViecMoi_BoQuaTrungDaXongDangGiao()
+    {
+        var v1 = new ViecHangDoi("shop-1", "shop.1");
+        var v2 = new ViecHangDoi("shop-2", "shop.2");
+        var hang = new HangDoiTienTrinh([v1]);
+
+        Assert.False(hang.ThemViecMoi(new ViecHangDoi("shop-1", "shop.1")));
+        Assert.True(hang.ThemViecMoi(v2));
+        Assert.False(hang.ThemViecMoi(new ViecHangDoi("shop-2", "shop.2")));
+
+        var dang = hang.ThuLay(1, 1)!;
+        Assert.Equal("shop-1", dang.Id);
+        Assert.False(hang.ThemViecMoi(new ViecHangDoi("shop-1", "shop.1")));
+
+        hang.BaoXong(dang);
+        Assert.False(hang.ThemViecMoi(new ViecHangDoi("shop-1", "shop.1")));
+        Assert.Equal(1, hang.SoViecConLai);
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_Gap403Le_KhongBoSotShopSau_KhongDemNham_ThuLaiCuoiLuot()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = Enumerable.Range(1, 4)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var cho = new List<TimeSpan>();
+        var tin = new List<string>();
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ChoNguoiTienTrinhChoTest = (ts, _) =>
+        {
+            lock (cho) cho.Add(ts);
+            return Task.CompletedTask;
+        };
+        rig.Host.ThanMotShopTrenPhien = (_, shop, _, _, _, _, _, _, _) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            int lan;
+            lock (lanGoi)
+            {
+                lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+                lan = lanGoi[k];
+            }
+            if (k == "shop.1" && lan == 1)
+            {
+                return Task.FromResult(new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 403", "forbidden"),
+                    "forbidden", null, false, VePickerOk: true));
+            }
+            return Task.FromResult(new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true));
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(
+            plan,
+            p => { lock (tin) tin.Add(p); },
+            default,
+            soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains("4/4 shop", kq.Message ?? "");
+        Assert.DoesNotContain("lỗi", kq.Message ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([TimeSpan.FromMinutes(3)], cho);
+        Assert.Equal(2, lanGoi["shop.1"]);
+        Assert.Equal(1, lanGoi["shop.2"]);
+        Assert.Equal(1, lanGoi["shop.3"]);
+        Assert.Equal(1, lanGoi["shop.4"]);
+        Assert.Contains(tin, t => AutoUploadTienDoTin.Doc(t, out var dang, out var ok, out _, out var login, out _, out var tom)
+            && !dang && !ok && login == "shop.1" && tom.Contains("403"));
+        Assert.Contains(tin, t => AutoUploadTienDoTin.Doc(t, out var dang, out var ok, out _, out var login, out _, out var tom)
+            && !dang && ok && login == "shop.1" && tom.StartsWith("thử lại: ", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(tin, t => t.Contains("xong 4/4 shop", StringComparison.Ordinal) && t.Contains("Shop 1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_Gap429Le_KhongBoSotShopSau_KhongDemNham_ThuLaiCuoiLuot()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = Enumerable.Range(1, 3)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var cho = new List<TimeSpan>();
+        var tin = new List<string>();
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ChoNguoiTienTrinhChoTest = (ts, _) =>
+        {
+            lock (cho) cho.Add(ts);
+            return Task.CompletedTask;
+        };
+        rig.Host.ThanMotShopTrenPhien = (_, shop, _, _, _, _, _, _, _) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            int lan;
+            lock (lanGoi)
+            {
+                lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+                lan = lanGoi[k];
+            }
+            if (k == "shop.1" && lan == 1)
+            {
+                return Task.FromResult(new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                    "rate-limit", null, false, VePickerOk: true));
+            }
+            return Task.FromResult(new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true));
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(
+            plan,
+            p => { lock (tin) tin.Add(p); },
+            default,
+            soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains("3/3 shop", kq.Message ?? "");
+        Assert.Equal([TimeSpan.FromMinutes(3)], cho);
+        Assert.Equal(2, lanGoi["shop.1"]);
+        Assert.Equal(1, lanGoi["shop.2"]);
+        Assert.Equal(1, lanGoi["shop.3"]);
+        Assert.Contains(tin, t => AutoUploadTienDoTin.Doc(t, out var dang, out var ok, out _, out var login, out _, out var tom)
+            && !dang && ok && login == "shop.1" && tom.StartsWith("thử lại: ", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_HaiShop429LienTiep_ChoNguoi10PhutRoiThuLai()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = Enumerable.Range(1, 2)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var shop1DaTra = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cho = new List<TimeSpan>();
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ChoNguoiTienTrinhChoTest = (ts, _) =>
+        {
+            lock (cho) cho.Add(ts);
+            return Task.CompletedTask;
+        };
+        rig.Host.ThanMotShopTrenPhien = async (_, shop, _, _, _, _, _, _, ct) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            int lan;
+            lock (lanGoi)
+            {
+                lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+                lan = lanGoi[k];
+            }
+            if (k == "shop.1" && lan == 1)
+            {
+                _ = Task.Run(async () => { await Task.Delay(50, ct); shop1DaTra.TrySetResult(); }, ct);
+                return new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                    "rate-limit", null, false, VePickerOk: true);
+            }
+            if (k == "shop.2" && lan == 1)
+            {
+                await shop1DaTra.Task.WaitAsync(ct);
+                return new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                    "rate-limit", null, false, VePickerOk: true);
+            }
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true);
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains(OrdersBridgeSession.ChoSauRateLimit, cho);
+        Assert.Contains(TimeSpan.FromMinutes(3), cho);
+        Assert.Equal(2, lanGoi["shop.1"]);
+        Assert.Equal(2, lanGoi["shop.2"]);
+        Assert.Contains("2/2 shop", kq.Message ?? "");
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_BaShop429LienTiep_DungSomCaLuot()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = Enumerable.Range(1, 4)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var shop1Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shop2Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cho = new List<TimeSpan>();
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        var shop2Lan = 0;
+        rig.Host.NghiGiuaShopTienTrinhChoTest = async ct =>
+        {
+            if (Volatile.Read(ref shop2Lan) == 0)
+            {
+                shop1Xong.TrySetResult();
+                return;
+            }
+            if (Volatile.Read(ref shop2Lan) >= 2)
+            {
+                shop2Xong.TrySetResult();
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        };
+        rig.Host.ChoNguoiTienTrinhChoTest = (ts, _) =>
+        {
+            lock (cho) cho.Add(ts);
+            return Task.CompletedTask;
+        };
+        rig.Host.ThanMotShopTrenPhien = async (_, shop, _, _, _, _, _, _, ct) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            int lan;
+            lock (lanGoi)
+            {
+                lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+                lan = lanGoi[k];
+            }
+            if (k == "shop.2")
+            {
+                await shop1Xong.Task.WaitAsync(ct);
+                Volatile.Write(ref shop2Lan, lan);
+            }
+            else if (k == "shop.3")
+            {
+                await shop2Xong.Task.WaitAsync(ct);
+            }
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                "rate-limit", null, false, VePickerOk: true);
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains("Shopee giới hạn tần suất (429)", kq.Message ?? "");
+        Assert.Contains(OrdersBridgeSession.ChoSauRateLimit, cho);
+        Assert.False(lanGoi.ContainsKey("shop.4"));
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_DanhSachDayDuFalse_DocBuDuShopTrangSau()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shop1 = new ShopListItem("1", "Shop 1", "shop.1");
+        var shop2 = new ShopListItem("2", "Shop 2", "shop.2");
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua([shop1], [shop1], Array.Empty<SpCanGan>(), null, false, 0, DanhSachDayDu: false));
+        rig.Host.DocLaiShopTienTrinh1ChoTest = () =>
+            Task.FromResult<(IReadOnlyList<ShopListItem>, bool)>(([shop1, shop2], true));
+
+        var daChay = new HashSet<string>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ThanMotShopTrenPhien = (_, shop, _, _, _, _, _, _, _) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            lock (daChay) daChay.Add(k);
+            return Task.FromResult(new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true));
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            [
+                new AutoUploadShopTarget("f1", "Shop 1", "shop.1", null, null, null, null),
+                new AutoUploadShopTarget("f2", "Shop 2", "shop.2", null, null, null, null),
+            ]);
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains("shop.1", daChay);
+        Assert.Contains("shop.2", daChay);
+        Assert.Contains("2/2 shop", kq.Message ?? "");
+    }
+
+    [Fact]
+    public async Task DongBo_N2_BaShop429LienTiep_DungSom_ShopGayDungKhongBiDanhDauDaXongTrongVong()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shops = Enumerable.Range(1, 4)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var shop1Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shop2Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shop2Lan = 0;
+        rig.Host.NghiGiuaShopTienTrinhChoTest = async ct =>
+        {
+            if (Volatile.Read(ref shop2Lan) == 0)
+            {
+                shop1Xong.TrySetResult();
+                return;
+            }
+            if (Volatile.Read(ref shop2Lan) >= 2)
+            {
+                shop2Xong.TrySetResult();
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        };
+        rig.Host.ChoNguoiTienTrinhChoTest = (_, _) => Task.CompletedTask;
+        rig.Host.ThanMotShopTrenPhien = async (_, shop, _, _, _, _, _, _, ct) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            if (k == "shop.2")
+            {
+                await shop1Xong.Task.WaitAsync(ct);
+                Interlocked.Increment(ref shop2Lan);
+            }
+            else if (k == "shop.3")
+            {
+                await shop2Xong.Task.WaitAsync(ct);
+            }
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                "rate-limit", null, false, VePickerOk: true);
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoAsync(id, AutoJob.Sync, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Contains("Shopee giới hạn tần suất (429)", kq.Message ?? "");
+        var vong = rig.Host.KhoVongChoTest.Doc(id, ViecQuanLySp.DongBo);
+        Assert.NotNull(vong);
+        Assert.DoesNotContain("shop.3", vong!.DaXong);
+    }
+
+    [Fact]
+    public async Task DongBo_N2_VongDangDo_DocBuPickerDayDuGiuaLuot_KhongXoaVongCuKhongChayLaiShopDaXong()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var shop0 = new ShopListItem("0", "Shop 0", "shop.0");
+        var shop1 = new ShopListItem("1", "Shop 1", "shop.1");
+        var shop2 = new ShopListItem("2", "Shop 2", "shop.2");
+        var shop3 = new ShopListItem("3", "Shop 3", "shop.3");
+
+        // Vòng dở trước đó đã xong shop.0
+        VongTuDong.GhiKetQuaShop(rig.Host.KhoVongChoTest, id, ViecQuanLySp.DongBo,
+            new KetQuaQuanLySpMotShop("shop.0", "Shop 0", true, "xong"), DateTime.UtcNow);
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua([shop1, shop2], [shop0, shop1, shop2], Array.Empty<SpCanGan>(), null, false, 1, DanhSachDayDu: false));
+
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ => Task.CompletedTask;
+        rig.Host.ThanMotShopTrenPhien = async (_, shop, _, _, _, _, _, _, ct) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            lock (lanGoi) lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+            if (k == "shop.2")
+            {
+                await XemRig.ChoAsync(() =>
+                    rig.Host.KhoVongChoTest.Doc(id, ViecQuanLySp.DongBo)?.DaXong.Contains("shop.1") == true);
+                ct.ThrowIfCancellationRequested();
+                // Đọc bù đầy đủ giữa lượt khi shop.0 và shop.1 đã ở trong KhoVong.DaXong:
+                // phải giữ nguyên vòng cũ (không gọi BatDauVongMoi), không chạy lại shop.0/shop.1, và nạp thêm shop.3.
+                rig.Host.GopShopBoSungDangChayChoTest([shop0, shop1, shop2, shop3], dayDuMoi: true);
+            }
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "xong"),
+                null, null, false, VePickerOk: true);
+        };
+
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoAsync(id, AutoJob.Sync, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.False(lanGoi.ContainsKey("shop.0"));
+        Assert.Equal(1, lanGoi["shop.1"]);
+        Assert.Equal(1, lanGoi["shop.2"]);
+        Assert.Equal(1, lanGoi["shop.3"]);
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_HaiWorkerCungGap429SongSong_DungChungMotDotChoNguoi_KhongDotHaiLanSoLanCho()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = Enumerable.Range(1, 3)
+            .Select(i => new ShopListItem(i.ToString(), "Shop " + i, "shop." + i))
+            .ToArray();
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var shop1Xong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ca2VaoCongCho = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var soCho10Phut = 0;
+        var lanGoi = new Dictionary<string, int>(StringComparer.Ordinal);
+        rig.Host.NghiGiuaShopTienTrinhChoTest = _ =>
+        {
+            shop1Xong.TrySetResult();
+            return Task.CompletedTask;
+        };
+        rig.Host.ChoNguoiTienTrinhChoTest = async (ts, ct) =>
+        {
+            if (ts == OrdersBridgeSession.ChoSauRateLimit)
+            {
+                Interlocked.Increment(ref soCho10Phut);
+                // Đợi worker còn lại bám vào cổng chờ chung trước khi mở.
+                await Task.Delay(120, ct);
+                ca2VaoCongCho.TrySetResult();
+            }
+        };
+        rig.Host.ThanMotShopTrenPhien = async (_, shop, _, _, _, _, _, _, ct) =>
+        {
+            var k = OrdersBridgeSession.KhoaShop(shop);
+            int lan;
+            lock (lanGoi)
+            {
+                lanGoi[k] = lanGoi.GetValueOrDefault(k) + 1;
+                lan = lanGoi[k];
+            }
+            if (k == "shop.1" && lan == 1)
+            {
+                return new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                    "rate-limit", null, false, VePickerOk: true);
+            }
+            if ((k == "shop.2" || k == "shop.3") && lan == 1)
+            {
+                await shop1Xong.Task.WaitAsync(ct);
+                return new KetQuaMotShopTrenPhien(
+                    new KetQuaQuanLySpMotShop(k, shop.ShopName, false, "HTTP 429", "rate-limit"),
+                    "rate-limit", null, false, VePickerOk: true);
+            }
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(k, shop.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true);
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            shops.Select(s => new AutoUploadShopTarget("f" + s.ShopId, s.ShopName, s.LoginName, null, null, null, null)).ToList());
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Equal(1, soCho10Phut);
+        Assert.Equal(2, lanGoi["shop.1"]);
+        Assert.Equal(2, lanGoi["shop.2"]);
+        Assert.Equal(2, lanGoi["shop.3"]);
+        Assert.Contains("3/3 shop", kq.Message ?? "");
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_BamDungGiuaChung_KhongPhatXongShopLoiDoOperationCanceled()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        rig.Svc.TaoBoXuat = _ => new RunnerXongUpload();
+        var shops = new[] { new ShopListItem("1", "Shop 1", "shop.1") };
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua(shops, shops, Array.Empty<SpCanGan>(), null, false, 0));
+
+        var daVaoShop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tin = new List<string>();
+        rig.Host.ThanMotShopTrenPhien = async (_, _, _, _, _, _, _, _, ct) =>
+        {
+            daVaoShop.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new InvalidOperationException("không tới đây");
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            [new AutoUploadShopTarget("f1", "Shop 1", "shop.1", null, null, null, null)]);
+        var chay = ((IAutoProductMan)rig.Host).RunAutoUploadAsync(
+            plan, p => { lock (tin) tin.Add(p); }, default, soTienTrinh: 2);
+
+        await daVaoShop.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.Host.CloseListShop();
+        var kq = await chay;
+
+        Assert.True(kq.Started);
+        Assert.Contains("Đã dừng", kq.Message ?? "");
+        Assert.DoesNotContain(tin, t => AutoUploadTienDoTin.Doc(t, out var dang, out var ok, out _, out _, out _, out _) && !dang && !ok);
+    }
+
+    [Fact]
+    public async Task AutoUpload_N2_ShopChuaCoSpShopIdTruocLuot_XacMinhLiveKhopTargetVaMarkShopUploaded()
+    {
+        using var rig = new XemRig();
+        var id = rig.ThemTaiKhoan("a@mail.com");
+        rig.Chon(id);
+        TaoHoSoXemGia(rig, id);
+        var runner = new RunnerGhiNhanUpload();
+        rig.Svc.TaoBoXuat = _ => runner;
+        // DB sp_shop_id ban đầu trống. Picker tên "Tên Picker Khác Hẳn" khớp tạm với f2 theo tên lúc chuẩn bị;
+        // khi xác minh live trả verifiedId = "999888" (ShopeeShopId của f1), cả ExportShopAsync lẫn OnShopUploaded đều phải trỏ đúng f1.
+        var shop = new ShopListItem("", "Tên Picker Khác Hẳn", "picker.khac");
+        rig.Host.ThanChuanBiTienTrinh = (_, _, _) =>
+            Task.FromResult(new ChuanBiTienTrinhKetQua([shop], [shop], Array.Empty<SpCanGan>(), null, false, 0));
+
+        rig.Host.ThanMotShopTrenPhien = async (_, picker, _, _, pipeline, _, baoXacMinh, _, ct) =>
+        {
+            Assert.NotNull(pipeline);
+            var pl = pipeline!;
+            baoXacMinh(picker, "999888", picker.ShopName);
+            var exp = await pl.ExportForShopAsync(picker, "tpl.xlsx", "999888", _ => { }, ct);
+            Assert.True(exp.Ok, exp.Summary);
+            Assert.NotNull(pl.OnShopUploaded);
+            pl.OnShopUploaded!(picker);
+            return new KetQuaMotShopTrenPhien(
+                new KetQuaQuanLySpMotShop(OrdersBridgeSession.KhoaShop(picker), picker.ShopName, true, "Đã upload xong"),
+                null, null, false, VePickerOk: true);
+        };
+
+        var plan = new AutoUploadPlan(
+            id, "a@mail.com", "x.xlsx", true, "S", 0, 0, "Sắc Đẹp", true, 3369,
+            [
+                new AutoUploadShopTarget("f1", "Shop Đúng", "pm.khac", "sp.khac", ShopeeShopId: 999888, HubShopName: "Hub Khác", Sheet: null),
+                new AutoUploadShopTarget("f2", "Tên Picker Khác Hẳn", "shop.2", null, ShopeeShopId: 111222, HubShopName: null, Sheet: null),
+            ]);
+        var kq = await ((IAutoProductMan)rig.Host).RunAutoUploadAsync(plan, null, default, soTienTrinh: 2);
+
+        Assert.True(kq.Started);
+        Assert.Equal(["f1"], runner.ExportedFormIds);
+        Assert.Equal(["f1"], runner.MarkedFormIds);
+        Assert.Equal([999888L], runner.VerifiedShopIds);
+    }
+
+    private sealed class RunnerGhiNhanUpload : IAutoUploadRunner
+    {
+        public List<string> ExportedFormIds { get; } = [];
+        public List<string> MarkedFormIds { get; } = [];
+        public List<long?> VerifiedShopIds { get; } = [];
+        public string ExportDirectory => "";
+        public Task<string?> PrepareAsync(CancellationToken ct = default) => Task.FromResult<string?>(null);
+        public Task<AutoUploadShopExportResult> ExportShopAsync(AutoUploadShopTarget shop, string templatePath, long? verifiedShopeeShopId, Action<string>? onProgress, CancellationToken ct = default)
+        {
+            lock (ExportedFormIds)
+            {
+                ExportedFormIds.Add(shop.AccountFormId);
+                VerifiedShopIds.Add(verifiedShopeeShopId);
+            }
+            return Task.FromResult(new AutoUploadShopExportResult(true, [], "ok"));
+        }
+        public void MarkShopUploaded(string accountFormId)
+        {
+            lock (MarkedFormIds) MarkedFormIds.Add(accountFormId);
+        }
+    }
+
     private static void TaoHoSoXemGia(XemRig rig, long id)
     {
         var hoSo = BrowserProfilePaths.ForAccountXem(rig.Svc.BaseDir, id, BrowserLocator.LoaiHoSo);

@@ -50,28 +50,51 @@ public static class AutoUploadTienDoTin
 
     public static string DangShop(string ten, string? login = null, string? accountFormId = null)
     {
-        if (!string.IsNullOrEmpty(accountFormId))
-            return Dang + (login ?? "") + "\u0001" + (ten ?? "") + "\u0001" + accountFormId;
-        return string.IsNullOrEmpty(login) ? Dang + (ten ?? "") : Dang + login + "\u0001" + (ten ?? "");
+        var tenSach = LamSachTruong(ten);
+        var loginSach = LamSachTruong(login);
+        var idSach = LamSachTruong(accountFormId);
+        if (idSach.Length > 0)
+            return Dang + loginSach + "\u0001" + tenSach + "\u0001" + idSach;
+        return loginSach.Length == 0 ? Dang + tenSach : Dang + loginSach + "\u0001" + tenSach;
     }
 
-    public static string XongShop(bool ok, string ten, string? login = null, string? accountFormId = null)
+    public static string XongShop(bool ok, string ten, string? login = null, string? accountFormId = null, string? tomTat = null)
     {
-        var baseMsg = Xong + (ok ? "1" : "0") + "\u0001" + (login ?? "") + "\u0001" + (ten ?? "");
-        return string.IsNullOrEmpty(accountFormId) ? baseMsg : baseMsg + "\u0001" + accountFormId;
+        var baseMsg = Xong + (ok ? "1" : "0") + "\u0001" + LamSachTruong(login) + "\u0001" + LamSachTruong(ten);
+        var idSach = LamSachTruong(accountFormId);
+        var tom = LamSachTomTat(tomTat);
+        if (tom.Length > 0)
+            return baseMsg + "\u0001" + idSach + "\u0001" + tom;
+        return idSach.Length == 0 ? baseMsg : baseMsg + "\u0001" + idSach;
     }
+
+    private static string LamSachTruong(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        return value.Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("\u0001", " ", StringComparison.Ordinal);
+    }
+
+    private static string LamSachTomTat(string? value)
+        => string.IsNullOrWhiteSpace(value) ? "" : LamSachTruong(value).Trim();
 
     /// <summary>true khi <paramref name="text"/> là tin riêng. <paramref name="dang"/> = đang chạy; không thì là kết quả, <paramref name="ok"/> là thành công.</summary>
     public static bool Doc(string? text, out bool dang, out bool ok, out string ten, out string login)
-        => Doc(text, out dang, out ok, out ten, out login, out _);
+        => Doc(text, out dang, out ok, out ten, out login, out _, out _);
 
     public static bool Doc(string? text, out bool dang, out bool ok, out string ten, out string login, out string accountFormId)
+        => Doc(text, out dang, out ok, out ten, out login, out accountFormId, out _);
+
+    public static bool Doc(string? text, out bool dang, out bool ok, out string ten, out string login, out string accountFormId, out string tomTat)
     {
         dang = false;
         ok = false;
         ten = "";
         login = "";
         accountFormId = "";
+        tomTat = "";
         if (string.IsNullOrEmpty(text)) return false;
         if (text.StartsWith(Dang, StringComparison.Ordinal))
         {
@@ -111,7 +134,17 @@ public static class AutoUploadTienDoTin
         if (cat3 >= 0)
         {
             ten = sauTen[..cat3];
-            accountFormId = sauTen[(cat3 + 1)..];
+            var sauId = sauTen[(cat3 + 1)..];
+            var cat4 = sauId.IndexOf('\u0001');
+            if (cat4 >= 0)
+            {
+                accountFormId = sauId[..cat4];
+                tomTat = sauId[(cat4 + 1)..];
+            }
+            else
+            {
+                accountFormId = sauId;
+            }
         }
         else
         {
@@ -129,7 +162,8 @@ public sealed record AutoUploadShopTarget(
     string? ShopeeLogin,
     long? ShopeeShopId,
     string? HubShopName,
-    string? Sheet);
+    string? Sheet,
+    bool SheetClearedByUser = false);
 
 /// <summary>Cấu hình lượt Auto Upload mà người dùng vừa chốt trên form Upload sản phẩm.</summary>
 public sealed record AutoUploadPlan(

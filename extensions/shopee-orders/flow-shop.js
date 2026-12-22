@@ -56,15 +56,19 @@ export async function donTabShopMoCoi() {
   }
 }
 
-export async function closeWorkerShopTabs() {
+export async function closeWorkerShopTabs(keepTabSlot = null) {
   const map = ctx.workerShopTabs;
+  const keepKey = Number.isInteger(keepTabSlot) && keepTabSlot >= 2 ? String(keepTabSlot) : null;
+  const hasKeep = keepKey !== null && map && typeof map === "object" && map[keepKey] != null;
+  const keepId = hasKeep ? map[keepKey] : null;
   const ids = map && typeof map === "object" ? [...new Set(Object.values(map).filter((id) => id != null))] : [];
+  const nextMap = hasKeep ? { [keepKey]: keepId } : {};
   ctx.theHeWorkerTabs = (ctx.theHeWorkerTabs || 0) + 1;
-  ctx.workerShopTabs = {};
-  try { chrome.storage.session.set({ workerShopTabs: {} }); } catch (e) {}
+  ctx.workerShopTabs = nextMap;
+  try { chrome.storage.session.set({ workerShopTabs: nextMap }); } catch (e) {}
   let closed = 0;
   for (const id of ids) {
-    if (id === ctx.listTabId || id === ctx.shopTabId) continue;
+    if (id === keepId || id === ctx.listTabId || id === ctx.shopTabId) continue;
     try { await chrome.tabs.remove(id); closed++; } catch (e) {}
   }
   return closed;
@@ -72,7 +76,7 @@ export async function closeWorkerShopTabs() {
 
 export async function doCloseWorkerShopTabs(cmd) {
   let closed = 0;
-  try { closed = await closeWorkerShopTabs(); } catch (e) { closed = 0; }
+  try { closed = await closeWorkerShopTabs(cmd && cmd.keepTabSlot); } catch (e) { closed = 0; }
   send({
     action: "pageData",
     kind: "workerTabsClosed",

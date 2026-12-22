@@ -1571,6 +1571,10 @@
                                                                     </Style>
                                                                 </TextBlock.Style>
                                                             </TextBlock>
+                                                            <TextBlock Text="{Binding TomTatUpload}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{StaticResource DangerBrush}"
+                                                                       ToolTip="{Binding TomTatUpload}"
+                                                                       Visibility="{Binding UploadBiLoi, Converter={StaticResource BoolToVis}}" />
                                                         </StackPanel>
                                                         <Grid Grid.Column="2" Width="18" Height="18" VerticalAlignment="Center" Margin="4,0,0,0">
                                                             <Ellipse Style="{StaticResource spinner}" Width="14" Height="14" StrokeThickness="2.5" StrokeDashArray="7.2 7.2"
@@ -1583,6 +1587,12 @@
                                                                        Foreground="{StaticResource SuccessBrush}"
                                                                        Visibility="{Binding DaUploadXong, Converter={StaticResource BoolToVis}}"
                                                                        AutomationProperties.Name="Đã upload xong" />
+                                                            <TextBlock Text="✕" FontSize="13" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource DangerBrush}"
+                                                                       ToolTip="{Binding TomTatUpload}"
+                                                                       Visibility="{Binding UploadBiLoi, Converter={StaticResource BoolToVis}}"
+                                                                       AutomationProperties.Name="Upload shop lỗi" />
                                                         </Grid>
                                                         <Border Grid.Column="3" VerticalAlignment="Center" Margin="6,0,0,0"
                                                                 Padding="6,2" CornerRadius="10"
@@ -1786,16 +1796,14 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Hàng 0: Cấu hình tài khoản + Số profile / shop + Số tab / shop + SP / tab + Reset vòng -->
+            <!-- Hàng 0: Cấu hình tài khoản + Số profile / shop + Số tab / shop + Reset vòng -->
             <Grid Grid.Row="0" Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MinWidth="220" />
                     <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="135" />
+                    <ColumnDefinition Width="140" />
                     <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="135" />
-                    <ColumnDefinition Width="12" />
-                    <ColumnDefinition Width="195" />
+                    <ColumnDefinition Width="140" />
                     <ColumnDefinition Width="12" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -1823,15 +1831,7 @@
                              ToolTip="Số tab gắn video song song trong cùng một shop (1–6; tổng Số profile × Số tab ≤ 16)"
                              AutomationProperties.Name="Số tab mỗi shop Gắn video" />
                 </StackPanel>
-                <StackPanel Grid.Column="6">
-                    <TextBlock Style="{StaticResource fieldLabel}" Text="SP / tab (trống = chia đều)" />
-                    <TextBox Style="{StaticResource num}"
-                             Text="{Binding GanVideoSoSpMoiTienTrinhText, UpdateSourceTrigger=PropertyChanged}"
-                             IsEnabled="{Binding CoTheSuaCauHinhGanVideo}"
-                             ToolTip="Để trống để chia đều SP của mỗi shop cho các tab; nhập số nguyên &gt;= 1 để chia theo lô SP"
-                             AutomationProperties.Name="SP mỗi tiến trình Gắn video" />
-                </StackPanel>
-                <Button Grid.Column="8" VerticalAlignment="Bottom" Padding="12,5"
+                <Button Grid.Column="6" VerticalAlignment="Bottom" Padding="12,5"
                         Command="{Binding ResetVongGanVideoCommand}"
                         ToolTip="Xoá trạng thái vòng gắn video đang dở của tài khoản này để chạy lại toàn bộ shop từ đầu"
                         AutomationProperties.Name="Reset vòng Gắn video"

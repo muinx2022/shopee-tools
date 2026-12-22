@@ -272,10 +272,18 @@ public sealed partial class MainViewModel
 
                 foreach (var s in plan.Shops)
                 {
-                    var hit = !string.IsNullOrWhiteSpace(s.Sheet)
-                        ? workbookSheets.FirstOrDefault(x => string.Equals(x.Trim(), s.Sheet.Trim(), StringComparison.OrdinalIgnoreCase))
-                        : null;
-                    hit ??= BulkExportSheetMatcher.MatchSheet(workbookSheets, s.Label, s.HubShopName, s.ShopeeLogin, s.PmShopLogin);
+                    string? hit;
+                    if (s.SheetClearedByUser)
+                    {
+                        hit = null;
+                    }
+                    else
+                    {
+                        hit = !string.IsNullOrWhiteSpace(s.Sheet)
+                            ? workbookSheets.FirstOrDefault(x => string.Equals(x.Trim(), s.Sheet.Trim(), StringComparison.OrdinalIgnoreCase))
+                            : null;
+                        hit ??= BulkExportSheetMatcher.MatchSheet(workbookSheets, s.Label, s.HubShopName, s.ShopeeLogin, s.PmShopLogin);
+                    }
                     if (hit is not null)
                     {
                         _resolvedSheetByShopId[s.AccountFormId] = hit;
@@ -332,9 +340,23 @@ public sealed partial class MainViewModel
                 : account.Label;
 
             var effectiveShopId = verifiedShopeeShopId ?? account.ShopeeShopId;
-            IReadOnlyList<string>? shopKeysOfShopee = effectiveShopId is { } sid && shopKeysByShopeeId.TryGetValue(sid, out var keys)
-                ? keys
-                : null;
+            IReadOnlyList<string>? shopKeysOfShopee = null;
+            if (effectiveShopId is { } sid)
+            {
+                lock (shopKeysByShopeeId)
+                {
+                    if (!shopKeysByShopeeId.TryGetValue(sid, out var keys))
+                    {
+                        keys = [shopKey];
+                        shopKeysByShopeeId[sid] = keys;
+                    }
+                    else if (!keys.Contains(shopKey, StringComparer.OrdinalIgnoreCase))
+                    {
+                        keys.Add(shopKey);
+                    }
+                    shopKeysOfShopee = keys.ToArray();
+                }
+            }
 
             var batchId = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
             var request = new MassUploadExportRequest(

@@ -1755,3 +1755,63 @@ test("multiTab [NT-1b]: prepareForSync({ tabId }) huỷ timer nav trễ còn tre
   assert.equal(syncLock.ok, true, "sau prepareForSync phải lấy được khoá sync ngay");
   await env.lock.release(syncLock.token);
 });
+
+test("status({ tabId }) và labels({ tabId }) không rò rỉ lượt đơn (multiTab: false) sang tab khác; activeStatusOf trả cờ multiTab", async () => {
+  const env = mkEnv({ random: () => 0 });
+  const runner = env.make();
+
+  // Ghi trước báo cáo riêng cho Tab 2 (từ lượt multiTab cũ)
+  const j2 = [job(21)];
+  await runner.start({ tabId: 2, plan: planOf(j2), multiTab: true, skipSync: true });
+  await env.advance(NAV_DELAY_MS + 50);
+  assert.equal((await runner.status({ tabId: 2 })).multiTab, true);
+  await doJob(runner, 0, j2, { tab: 2, status: "failed", reason: "lỗi riêng tab 2", save: false });
+  assert.equal((await runner.status({ tabId: 2 })).active, false);
+
+  // Tab 1 chạy lượt đơn (multiTab: false) và có lỗi riêng trên Tab 1
+  const j1 = [job(11), job(12)];
+  const started1 = await runner.start({ tabId: 1, plan: planOf(j1), multiTab: false, skipSync: true });
+  assert.equal(typeof started1.runId, "string");
+  assert.ok(started1.runId.length > 0);
+  await env.advance(NAV_DELAY_MS + 50);
+  await doJob(runner, 0, j1, { tab: 1, status: "failed", reason: "lỗi riêng tab 1", save: false });
+
+  // Tab 1 thấy active: true, multiTab: false, runId khớp; status() toàn cục vẫn thấy Tab 1
+  const s1 = await runner.status({ tabId: 1 });
+  assert.equal(s1.active, true);
+  assert.equal(s1.multiTab, false);
+  assert.equal(s1.tabId, 1);
+  assert.equal(s1.runId, started1.runId);
+
+  const sGlobal = await runner.status();
+  assert.equal(sGlobal.active, true);
+  assert.equal(sGlobal.multiTab, false);
+  assert.equal(sGlobal.tabId, 1);
+  assert.equal(sGlobal.runId, started1.runId);
+
+  // Tab 2 vẫn chỉ thấy báo cáo cũ của Tab 2 (không bị rò lượt đơn đang chạy trên Tab 1) kèm otherSingle cho UI thủ công
+  const s2 = await runner.status({ tabId: 2 });
+  assert.equal(s2.active, false);
+  assert.equal(s2.report?.failed, 1);
+  assert.equal(s2.otherSingle?.active, true);
+  assert.equal(s2.otherSingle?.tabId, 1);
+  assert.equal(s2.otherSingle?.runId, started1.runId);
+  assert.deepEqual((await runner.labels({ which: "errors", tabId: 2 })).lines, ["B21\tlỗi riêng tab 2"]);
+  assert.deepEqual((await runner.labels({ which: "errors", tabId: 1 })).lines, ["B11\tlỗi riêng tab 1"]);
+
+  // Tab 3 rảnh: labels() KHÔNG rò rỉ lỗi của Tab 1; status({ tabId: 3 }) trả active:false + otherSingle khi single đang chạy
+  assert.deepEqual(await runner.labels({ which: "errors", tabId: 3 }), { ok: false, lines: [], error: "chưa có báo cáo gắn video nào" });
+  const s3Active = await runner.status({ tabId: 3 });
+  assert.equal(s3Active.active, false);
+  assert.equal(s3Active.report, null);
+  assert.equal(s3Active.otherSingle?.active, true);
+  assert.equal(s3Active.otherSingle?.tabId, 1);
+  assert.equal(s3Active.otherSingle?.runId, started1.runId);
+
+  // Sau khi Tab 1 kết thúc: Tab 3 không còn trường otherSingle
+  await env.advance(10_400);
+  await doJob(runner, 1, j1, { tab: 1, status: "attached" });
+  const s3Done = await runner.status({ tabId: 3 });
+  assert.deepEqual(s3Done, { active: false, report: null });
+  assert.equal("otherSingle" in s3Done, false);
+});
