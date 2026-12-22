@@ -12,6 +12,7 @@ internal sealed class FakeMarketingServices : IMarketingServices, IDisposable
 {
     public XuLyDonShopee.Tests.TempDatabase TempDb { get; }
     public Database Db { get; }
+    public MarketingAccountStore Store { get; }
     public AccountRepository Accounts { get; }
     public ResultsRepository Results { get; }
     public KmConfigRepository KmConfig { get; }
@@ -27,13 +28,16 @@ internal sealed class FakeMarketingServices : IMarketingServices, IDisposable
     public int SoLanBaoKmConfigDoi { get; private set; }
     public List<(long AccountId, LoaiChuongTrinh Loai, string Shop, bool DangChay, int? SoSp)> ChuongTrinhEvents { get; } = new();
 
-    public FakeMarketingServices()
+    public FakeMarketingServices(
+        Func<CheckDonMarketingSnapshot?>? checkDonSource = null,
+        Func<long, bool>? isBusyCheck = null)
     {
         TempDb = new XuLyDonShopee.Tests.TempDatabase();
         Db = TempDb.Open();
-        Accounts = new AccountRepository(Db);
-        Results = new ResultsRepository(Db);
-        KmConfig = new KmConfigRepository(Db);
+        Store = new MarketingAccountStore(TempDb.Path, checkDonSource, isBusyCheck);
+        Accounts = Store.AccountsRepo;
+        Results = Store.ResultsRepo;
+        KmConfig = Store.KmConfigRepo;
     }
 
     public Account ThemTaiKhoan(string email, KieuDangNhap kieu = KieuDangNhap.Subaccount)
@@ -65,6 +69,15 @@ internal sealed class FakeMarketingServices : IMarketingServices, IDisposable
     public string MayNay() => MayNayValue;
     public string? TraTenMay(string machineId) => TenMayMap.TryGetValue(machineId, out var ten) ? ten : null;
     public bool TaiKhoanDangBanBenProductMan(long accountId) => TaiKhoanBanProductMan.Contains(accountId);
+
+    public MarketingChonChay GetSelection(long accountId) => Store.GetSelection(accountId);
+    public void SaveSelection(MarketingChonChay selection) => Store.SaveSelection(selection);
+    public bool CanManageAccounts => true;
+    public MarketingAccountSaveResult SaveAccount(MarketingAccountInput input) => Store.SaveAccount(input);
+    public string? DeleteAccount(long accountId) => Store.DeleteAccount(accountId);
+    public bool CanImportFromCheckDon => Store.CanImportFromCheckDon;
+    public IReadOnlyList<MarketingCheckDonPreviewItem> PreviewImportFromCheckDon() => Store.PreviewImportFromCheckDon();
+    public MarketingImportCheckDonResult ImportFromCheckDon() => Store.ImportFromCheckDon();
 
     public void Dispose() => TempDb.Dispose();
 }

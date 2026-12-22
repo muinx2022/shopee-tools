@@ -29,6 +29,44 @@
             <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
         </Style>
 
+        <Style x:Key="mktAccentBtn" TargetType="{x:Type Button}">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="PART_bd" Background="{TemplateBinding Background}"
+                                CornerRadius="4" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Border x:Name="PART_hover" Background="Transparent"
+                                        CornerRadius="4" IsHitTestVisible="False" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PART_hover" Property="Background" Value="#14000000" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PART_hover" Property="Background" Value="#28000000" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="mktLogBtn" TargetType="{x:Type Button}">
             <Setter Property="Background" Value="#1E2126" />
             <Setter Property="Foreground" Value="#D8D8D8" />
@@ -37,6 +75,35 @@
             <Setter Property="Padding" Value="8,2" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="PART_bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="4" SnapsToDevicePixels="True">
+                            <ContentPresenter Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PART_bd" Property="Background" Value="#2E333D" />
+                                <Setter TargetName="PART_bd" Property="BorderBrush" Value="#505662" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PART_bd" Property="Background" Value="#3A404D" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
 
@@ -44,15 +111,31 @@
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="260" />
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="420" />
+            <ColumnDefinition Width="340" />
         </Grid.ColumnDefinitions>
 
-        <!-- CỘT 1: Danh sách tài khoản -->
+        <!-- CỘT 1: Danh sách Subaccount Marketing -->
         <Border Grid.Column="0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0"
                 Background="{DynamicResource CardBackgroundBrush}">
             <DockPanel Margin="14,16,12,14">
-                <TextBlock DockPanel.Dock="Top" Text="Tài khoản Marketing" FontSize="15" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,10" />
+                <TextBlock DockPanel.Dock="Top"
+                           Text="{Binding AccountCount, StringFormat='Subaccount Marketing ({0})'}"
+                           FontSize="15" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+
+                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                    <Button Margin="0,0,6,6" Padding="10,4" Command="{Binding ThemTaiKhoanCommand}"
+                            Content="+ Thêm" ToolTip="Thêm Subaccount Marketing mới" />
+                    <Button Margin="0,0,6,6" Padding="10,4" Command="{Binding SuaTaiKhoanCommand}"
+                            Content="✎ Sửa" ToolTip="Sửa thông tin Subaccount đang chọn" />
+                    <Button Margin="0,0,6,6" Padding="10,4" Command="{Binding XoaTaiKhoanCommand}"
+                            Foreground="{DynamicResource DangerBrush}"
+                            Content="✕ Xóa" ToolTip="Xóa Subaccount đang chọn khỏi Marketing" />
+                    <Button Margin="0,0,0,6" Padding="10,4" Command="{Binding NhapTuCheckDonCommand}"
+                            Visibility="{Binding CanImportFromCheckDon, Converter={StaticResource BoolToVis}}"
+                            Content="↓ Nhập Check Đơn"
+                            ToolTip="Nhập 1 chiều Subaccount từ Check Đơn (không ghi đè tài khoản đã có)" />
+                </WrapPanel>
 
                 <TextBox DockPanel.Dock="Top" Margin="0,0,0,10" Padding="8,5"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
@@ -66,6 +149,29 @@
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                             <Setter Property="Padding" Value="8,6" />
                             <Setter Property="Cursor" Value="Hand" />
+                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="PART_bd" Background="Transparent"
+                                                BorderBrush="Transparent" BorderThickness="1"
+                                                CornerRadius="5" Padding="{TemplateBinding Padding}"
+                                                SnapsToDevicePixels="True">
+                                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="PART_bd" Property="Background" Value="#F5F2EF" />
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="PART_bd" Property="Background" Value="#FFF3EF" />
+                                                <Setter TargetName="PART_bd" Property="BorderBrush" Value="#F6C6BB" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
                         </Style>
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
@@ -81,6 +187,10 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding ActiveSummary}" FontSize="10.5" Margin="0,2,0,0"
                                            Foreground="{DynamicResource TextMutedBrush}" />
+                                <TextBlock Text="{Binding Note}" FontSize="10.5" Margin="0,1,0,0"
+                                           TextTrimming="CharacterEllipsis" FontStyle="Italic"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           Visibility="{Binding HasNote, Converter={StaticResource BoolToVis}}" />
                             </StackPanel>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
@@ -88,25 +198,73 @@
             </DockPanel>
         </Border>
 
-        <!-- CỘT 2: Cấu hình tóm tắt + Bảng 4 cột Tên shop | KM | Combo | Flash Sale -->
+        <!-- CỘT 2: Điều khiển chọn chương trình & lịch tự động + Bảng 4 cột Tên shop | KM | Combo | Flash Sale -->
         <DockPanel Grid.Column="1" Margin="16,16,8,16">
-            <Border DockPanel.Dock="Top" Padding="14,10" Margin="0,0,0,12" CornerRadius="6"
+            <Border DockPanel.Dock="Top" Padding="14,12" Margin="0,0,0,12" CornerRadius="6"
                     Background="{DynamicResource CardBackgroundBrush}"
                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                <DockPanel>
-                    <Button DockPanel.Dock="Right" Margin="12,0,0,0" Padding="14,6" VerticalAlignment="Center"
-                            Command="{Binding MoFormKmCommand}"
-                            Background="{DynamicResource AccentBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
-                            Content="⚙ Cấu hình &amp; Chạy"
-                            ToolTip="Mở form KM của Shop (chỉnh lịch tự động &amp; chạy tay KM / Combo / Flash Sale)" />
-                    <StackPanel VerticalAlignment="Center">
+                <StackPanel>
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Margin="8,0,0,0" Padding="10,5"
+                                Command="{Binding DungCommand}"
+                                Content="■ Dừng"
+                                ToolTip="Dừng lượt chạy hoặc chuỗi đang chạy trên làn Marketing" />
                         <TextBlock Text="{Binding SelectedRow.Email, FallbackValue='Chưa chọn tài khoản'}"
-                                   FontSize="14" FontWeight="SemiBold"
+                                   FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource TextPrimaryBrush}" />
-                        <TextBlock Text="{Binding ConfigSummaryText}" FontSize="11.5" Margin="0,4,0,0"
+                    </DockPanel>
+
+                    <StackPanel IsEnabled="{Binding CoTaiKhoanDangChon}">
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button Margin="0,0,6,4" Padding="12,6"
+                                    Command="{Binding ChayDaChonCommand}"
+                                    Style="{StaticResource mktAccentBtn}"
+                                    Content="▶ Chạy đã chọn"
+                                    ToolTip="Chạy tuần tự các chương trình đã tick (ưu tiên Flash Sale → KM của Shop → Combo Khuyến Mãi)" />
+                            <Button Margin="0,0,0,4" Padding="10,6"
+                                    Command="{Binding MoFormKmCommand}"
+                                    Content="⚙ Thông số chi tiết"
+                                    ToolTip="Mở form chi tiết KM của Shop / Combo / Flash Sale" />
+                        </WrapPanel>
+
+                        <!-- 3 checkbox chọn chương trình -->
+                        <WrapPanel Margin="0,8,0,0">
+                            <CheckBox Margin="0,0,18,4" IsChecked="{Binding ChonKm}"
+                                      Content="KM của Shop" VerticalAlignment="Center" />
+                            <CheckBox Margin="0,0,18,4" IsChecked="{Binding ChonCombo}"
+                                      Content="Combo Khuyến Mãi" VerticalAlignment="Center" />
+                            <CheckBox Margin="0,0,0,4" IsChecked="{Binding ChonFlash}"
+                                      Content="Flash Sale" VerticalAlignment="Center" />
+                        </WrapPanel>
+
+                        <!-- Lịch tự động -->
+                        <WrapPanel Margin="0,6,0,0">
+                            <CheckBox Margin="0,0,14,4" IsChecked="{Binding LichTuDong}"
+                                      Content="Chạy tự động định kỳ" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
+                                <TextBlock Text="Mỗi" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{DynamicResource TextMutedBrush}" />
+                                <TextBox Width="48" Margin="6,0" Padding="6,2" MinHeight="24"
+                                         TextAlignment="Center"
+                                         Text="{Binding SoNgayText, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="ngày / lần" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{DynamicResource TextMutedBrush}" />
+                            </StackPanel>
+                            <TextBlock Text="(KM &amp; Combo theo chu kỳ này; Flash Sale hàng ngày tới 22:15)"
+                                       FontSize="11" VerticalAlignment="Center" Margin="0,0,0,4"
+                                       TextWrapping="Wrap"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                        </WrapPanel>
+
+                        <TextBlock Text="{Binding LoiChuKy}" FontSize="11.5" Margin="0,4,0,0"
+                                   Foreground="{DynamicResource DangerBrush}"
+                                   Visibility="{Binding LoiChuKy, Converter={StaticResource NotNullToVis}}" />
+
+                        <TextBlock Text="{Binding ConfigSummaryText}" FontSize="11.5" Margin="0,6,0,0"
                                    TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" />
                     </StackPanel>
-                </DockPanel>
+                </StackPanel>
             </Border>
 
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" LastChildFill="False">
@@ -121,6 +279,7 @@
 
             <DataGrid ItemsSource="{Binding ShopRows}" IsReadOnly="True" AutoGenerateColumns="False"
                       CanUserResizeColumns="True" CanUserSortColumns="False"
+                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                       Background="{DynamicResource CardBackgroundBrush}"
                       BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">

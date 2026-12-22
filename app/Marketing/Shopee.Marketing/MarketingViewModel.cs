@@ -16,19 +16,23 @@ namespace Shopee.Marketing;
 /// <summary>Một dòng tài khoản ở cột trái màn Marketing.</summary>
 public partial class MarketingAccountRow : ObservableObject
 {
-    public MarketingAccountRow(Account account, bool isRunning, string activeSummary)
+    public MarketingAccountRow(Account account, bool isRunning, string activeSummary, int shopCount = 0)
     {
         Account = account;
         _isRunning = isRunning;
         _activeSummary = activeSummary;
+        _shopCount = shopCount;
     }
 
     public Account Account { get; }
     public long Id => Account.Id;
     public string Email => Account.Email;
+    public string? Note => Account.Note;
+    public bool HasNote => !string.IsNullOrWhiteSpace(Account.Note);
 
     [ObservableProperty] private bool _isRunning;
     [ObservableProperty] private string _activeSummary;
+    [ObservableProperty] private int _shopCount;
 }
 
 /// <summary>Một dòng trong bảng theo dõi 4 cột: <c>Tên shop | KM | Combo | Flash Sale</c>.</summary>
@@ -91,8 +95,8 @@ public partial class MarketingShopRow : ObservableObject
 }
 
 /// <summary>
-/// ViewModel chính của Tab <b>Marketing</b>: danh sách tài khoản, tóm tắt cấu hình KM/Combo/Flash, bảng theo dõi
-/// 4 cột <c>Tên shop | KM | Combo | Flash Sale</c> theo ngày, và ô Nhật ký Marketing riêng biệt.
+/// ViewModel chính của Tab <b>Marketing</b>: quản lý Subaccount riêng, chọn KM/Combo/Flash + lịch tự động,
+/// bảng theo dõi 4 cột <c>Tên shop | KM | Combo | Flash Sale</c> theo ngày, và ô Nhật ký Marketing riêng biệt.
 /// </summary>
 public sealed partial class MarketingViewModel : ObservableObject, IDisposable
 {
@@ -101,8 +105,19 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     private readonly Timer _timerSangNgay;
     private List<Account> _all = new();
     private bool _isRefreshing;
+    private bool _dangNapCauHinhChon;
     private DateTime _ngayCoiLaHomNay;
     private readonly Dictionary<long, (string ShopLabel, LoaiChuongTrinh Loai, bool DangChay)> _shopDangChay = new();
+
+    /// <summary>CHỖ NỐI TEST: mở hộp thoại thêm/sửa Subaccount Marketing.</summary>
+    internal Func<MarketingAccountDialogViewModel, MarketingAccountInput?> MoHopThoaiTaiKhoan { get; set; }
+        = MarketingDialogService.ShowAccountDialog;
+
+    /// <summary>CHỖ NỐI TEST: hộp thoại xác nhận (message, title) => đồng ý?</summary>
+    internal Func<string, string, bool> XacNhan { get; set; } = MarketingDialogService.Confirm;
+
+    /// <summary>CHỖ NỐI TEST: hộp thoại thông báo (message, title, isError).</summary>
+    internal Action<string, string, bool> ThongBao { get; set; } = MarketingDialogService.Notify;
 
     public MarketingViewModel(IMarketingServices services, MarketingHost host)
     {
@@ -134,10 +149,24 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _statusText = string.Empty;
     [ObservableProperty] private string _logText = string.Empty;
 
+    [ObservableProperty] private bool _chonKm;
+    [ObservableProperty] private bool _chonCombo;
+    [ObservableProperty] private bool _chonFlash;
+    [ObservableProperty] private bool _lichTuDong;
+    [ObservableProperty] private string _soNgayText = KmConfigRepository.MacDinhSoNgay.ToString(CultureInfo.InvariantCulture);
+    [ObservableProperty] private string? _loiChuKy;
+
     public string LogPath => _host.LogStore.CurrentLogPath;
+    public int AccountCount => _all.Count;
     public bool CoTaiKhoanDangChon => SelectedRow is not null;
-    public bool CanStop => _host.DangChay;
-    public bool CanCloseWindow => _host.NganMarketingDangDung;
+    public bool CanManageAccounts => _svc.CanManageAccounts;
+    public bool CanImportFromCheckDon => _svc.CanImportFromCheckDon;
+    public bool CanSuaTaiKhoan => CanManageAccounts && SelectedRow is not null;
+    public bool CanXoaTaiKhoan => CanManageAccounts && SelectedRow is not null
+        && !(_host.TaiKhoanDangChay == SelectedRow.Id && _host.NganMarketingDangDung);
+    public bool CanChayDaChon => SelectedRow is not null && !_host.DangBanChay && (ChonKm || ChonCombo || ChonFlash);
+    public bool CanStop => _host.DangBanChay;
+    public bool CanCloseWindow => _host.NganMarketingDangDung || _host.DangBanChay;
 
     internal string ResultDayKey => ResultDate.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
@@ -150,10 +179,11 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     partial void OnSelectedRowChanged(MarketingAccountRow? value)
     {
         OnPropertyChanged(nameof(CoTaiKhoanDangChon));
-        MoFormKmCommand.NotifyCanExecuteChanged();
+        NapLuaChonVaLichCuaSelected();
         RebuildConfigSummary();
         LoadShopRows();
         RebuildLogText();
+        NotifyCommands();
     }
 
     partial void OnResultDateChanged(DateTimeOffset value)
@@ -161,11 +191,41 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         LoadShopRows();
     }
 
+    partial void OnChonKmChanged(bool value)
+    {
+        ChayDaChonCommand.NotifyCanExecuteChanged();
+        LuuLuaChonVaLich();
+    }
+
+    partial void OnChonComboChanged(bool value)
+    {
+        ChayDaChonCommand.NotifyCanExecuteChanged();
+        LuuLuaChonVaLich();
+    }
+
+    partial void OnChonFlashChanged(bool value)
+    {
+        ChayDaChonCommand.NotifyCanExecuteChanged();
+        LuuLuaChonVaLich();
+    }
+
+    partial void OnLichTuDongChanged(bool value)
+    {
+        LuuLuaChonVaLich();
+    }
+
+    partial void OnSoNgayTextChanged(string value)
+    {
+        LuuChuKyTuDong();
+    }
+
     public void Reload()
     {
         var keepId = SelectedRow?.Id;
         _all = _svc.GetAccounts().ToList();
+        OnPropertyChanged(nameof(AccountCount));
         RefreshAccountList(keepId);
+        NapLuaChonVaLichCuaSelected();
         RebuildConfigSummary();
         LoadShopRows();
         RebuildLogText();
@@ -186,10 +246,13 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
             foreach (var acc in filtered)
             {
                 var cf = _svc.KmConfig.Get(acc.Id);
+                var sel = _svc.GetSelection(acc.Id);
+                var shopCount = _svc.Results.GetShops(acc.Id).Count;
                 Accounts.Add(new MarketingAccountRow(
                     acc,
-                    isRunning: _host.DangChay && _host.TaiKhoanDangChay == acc.Id,
-                    activeSummary: TomTatVongBat(cf)));
+                    isRunning: _host.DangBanChay && _host.TaiKhoanDangChay == acc.Id,
+                    activeSummary: TomTatVongBat(cf, sel, shopCount),
+                    shopCount: shopCount));
             }
 
             SelectedRow = (selectId is long id ? Accounts.FirstOrDefault(r => r.Id == id) : null)
@@ -208,6 +271,121 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         if (cf.ComboBat && KmLichTuDong.ComboSanSang) { ds.Add("Combo"); }
         if (cf.FlashBat && KmLichTuDong.FlashSanSang) { ds.Add("Flash"); }
         return ds.Count == 0 ? "Tự động: tắt" : "Tự động: " + string.Join(" · ", ds);
+    }
+
+    internal static string TomTatVongBat(KmConfig cf, MarketingChonChay sel, int soShop)
+    {
+        var auto = TomTatVongBat(cf);
+        var autoFull = (cf.TuDong || cf.ComboBat) ? $"{auto} ({cf.SoNgay}n)" : auto;
+        return $"{soShop} shop · {autoFull}";
+    }
+
+    private void NapLuaChonVaLichCuaSelected(bool giuSoNgayDangGo = false)
+    {
+        _dangNapCauHinhChon = true;
+        try
+        {
+            if (SelectedRow is not { } row)
+            {
+                ChonKm = false;
+                ChonCombo = false;
+                ChonFlash = false;
+                LichTuDong = false;
+                SoNgayText = KmConfigRepository.MacDinhSoNgay.ToString(CultureInfo.InvariantCulture);
+                LoiChuKy = null;
+                return;
+            }
+
+            var sel = _svc.GetSelection(row.Id);
+            var cf = _svc.KmConfig.Get(row.Id);
+            ChonKm = sel.ChonKm;
+            ChonCombo = sel.ChonCombo;
+            ChonFlash = sel.ChonFlash;
+            LichTuDong = sel.LichTuDong;
+
+            if (!giuSoNgayDangGo || LoiChuKy is null)
+            {
+                var soNgayMoi = cf.SoNgay.ToString(CultureInfo.InvariantCulture);
+                if (!string.Equals((SoNgayText ?? string.Empty).Trim(), soNgayMoi, StringComparison.Ordinal))
+                {
+                    SoNgayText = soNgayMoi;
+                }
+                LoiChuKy = null;
+            }
+        }
+        finally
+        {
+            _dangNapCauHinhChon = false;
+        }
+    }
+
+    private static bool ThuParseSoNgay(string? raw, out int soNgay)
+    {
+        var t = (raw ?? string.Empty).Trim();
+        return int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out soNgay)
+               && soNgay >= 1 && soNgay <= 365;
+    }
+
+    private void LuuChuKyTuDong()
+    {
+        if (_dangNapCauHinhChon || SelectedRow is not { } row) { return; }
+
+        if (!ThuParseSoNgay(SoNgayText, out var soNgayHopLe))
+        {
+            LoiChuKy = "Số ngày phải là số nguyên từ 1 đến 365.";
+            return;
+        }
+
+        LoiChuKy = null;
+        var cfCu = _svc.KmConfig.Get(row.Id);
+        if (cfCu.SoNgay == soNgayHopLe) { return; }
+
+        var cfMoi = cfCu with
+        {
+            SoNgay = soNgayHopLe,
+            CfgUpdatedAt = _host.GioHienTai(),
+        };
+        _svc.KmConfig.Save(cfMoi);
+        _svc.OnKmConfigChanged();
+
+        SyncAccountBadges();
+        RebuildConfigSummary();
+        NotifyCommands();
+    }
+
+    private void LuuLuaChonVaLich()
+    {
+        if (_dangNapCauHinhChon || SelectedRow is not { } row) { return; }
+
+        var cfCu = _svc.KmConfig.Get(row.Id);
+        int soNgayHopLe;
+        if (ThuParseSoNgay(SoNgayText, out var parsed))
+        {
+            soNgayHopLe = parsed;
+            LoiChuKy = null;
+        }
+        else
+        {
+            soNgayHopLe = cfCu.SoNgay;
+        }
+
+        var sel = new MarketingChonChay(row.Id, ChonKm, ChonCombo, ChonFlash, LichTuDong);
+        _svc.SaveSelection(sel);
+
+        var cfMoi = cfCu with
+        {
+            TuDong = LichTuDong && ChonKm,
+            ComboBat = LichTuDong && ChonCombo,
+            FlashBat = LichTuDong && ChonFlash,
+            SoNgay = soNgayHopLe,
+            CfgUpdatedAt = _host.GioHienTai(),
+        };
+        _svc.KmConfig.Save(cfMoi);
+        _svc.OnKmConfigChanged();
+
+        SyncAccountBadges();
+        RebuildConfigSummary();
+        NotifyCommands();
     }
 
     private void RebuildConfigSummary()
@@ -284,13 +462,115 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    [RelayCommand(CanExecute = nameof(CanManageAccounts))]
+    private void ThemTaiKhoan()
+    {
+        var dlgVm = new MarketingAccountDialogViewModel(null);
+        var input = MoHopThoaiTaiKhoan(dlgVm);
+        if (input is null) { return; }
+
+        var res = _svc.SaveAccount(input);
+        if (!res.Ok || res.Account is null)
+        {
+            ThongBao(res.Error ?? "Không thêm được tài khoản.", "Thêm Subaccount Marketing", true);
+            return;
+        }
+
+        Reload();
+        SelectedRow = Accounts.FirstOrDefault(r => r.Id == res.Account.Id) ?? SelectedRow;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSuaTaiKhoan))]
+    private void SuaTaiKhoan()
+    {
+        if (SelectedRow is not { } row) { return; }
+        var acc = _svc.GetAccount(row.Id);
+        if (acc is null) { return; }
+
+        var oldEmail = acc.Email.Trim();
+        var dlgVm = new MarketingAccountDialogViewModel(acc);
+        var input = MoHopThoaiTaiKhoan(dlgVm);
+        if (input is null) { return; }
+
+        var res = _svc.SaveAccount(input);
+        if (!res.Ok)
+        {
+            ThongBao(res.Error ?? "Không cập nhật được tài khoản.", "Sửa Subaccount Marketing", true);
+            return;
+        }
+
+        if (res.Account is not null
+            && !string.Equals(oldEmail, res.Account.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            _host.XoaTienDoTaiKhoan(res.Account.Id);
+        }
+
+        Reload();
+        SelectedRow = Accounts.FirstOrDefault(r => r.Id == row.Id) ?? SelectedRow;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanXoaTaiKhoan))]
+    private void XoaTaiKhoan()
+    {
+        if (SelectedRow is not { } row) { return; }
+        var ok = XacNhan(
+            $"Xóa Subaccount \"{row.Email}\" khỏi Marketing?\nThao tác này sẽ xóa danh sách shop, cấu hình KM/Combo/Flash, tiến độ và hồ sơ trình duyệt riêng của Marketing (không ảnh hưởng Check Đơn).",
+            "Xóa Subaccount Marketing");
+        if (!ok) { return; }
+
+        var err = _svc.DeleteAccount(row.Id);
+        if (err is not null)
+        {
+            ThongBao(err, "Xóa Subaccount Marketing", true);
+            return;
+        }
+
+        _host.XoaTienDoTaiKhoan(row.Id);
+        Reload();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanImportFromCheckDon))]
+    private void NhapTuCheckDon()
+    {
+        var preview = _svc.PreviewImportFromCheckDon();
+        if (preview.Count == 0)
+        {
+            ThongBao("Không có Subaccount nào bên Check Đơn để nhập.", "Nhập từ Check Đơn", false);
+            return;
+        }
+
+        var soMoi = preview.Count(p => !p.AlreadyInMarketing);
+        var soDaCo = preview.Count - soMoi;
+        var ok = XacNhan(
+            $"Tìm thấy {preview.Count} Subaccount bên Check Đơn ({soMoi} mới, {soDaCo} đã có trong Marketing).\n"
+            + "Hệ thống chỉ thêm tài khoản mới và bổ sung shop còn thiếu, KHÔNG ghi đè mật khẩu hay cấu hình đã có.\nBạn có muốn nhập ngay?",
+            "Nhập từ Check Đơn");
+        if (!ok) { return; }
+
+        var res = _svc.ImportFromCheckDon();
+        Reload();
+        ThongBao(res.Message, "Nhập từ Check Đơn", false);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanChayDaChon))]
+    private async Task ChayDaChonAsync()
+    {
+        if (SelectedRow is not { } row) { return; }
+        await _host.ChayDaChonAsync(row.Id, ChonKm, ChonCombo, ChonFlash);
+        SyncAccountBadges();
+        RebuildConfigSummary();
+        NotifyCommands();
+    }
+
     [RelayCommand(CanExecute = nameof(CoTaiKhoanDangChon))]
     private async Task MoFormKmAsync()
     {
         if (SelectedRow is not { } row) { return; }
         await _host.MoFormKmAsync(row.Id);
+        NapLuaChonVaLichCuaSelected();
         SyncAccountBadges();
         RebuildConfigSummary();
+        NotifyCommands();
     }
 
     [RelayCommand(CanExecute = nameof(CanStop))]
@@ -307,8 +587,18 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
 
     private void NotifyCommands()
     {
+        OnPropertyChanged(nameof(CanManageAccounts));
+        OnPropertyChanged(nameof(CanImportFromCheckDon));
+        OnPropertyChanged(nameof(CanSuaTaiKhoan));
+        OnPropertyChanged(nameof(CanXoaTaiKhoan));
+        OnPropertyChanged(nameof(CanChayDaChon));
         OnPropertyChanged(nameof(CanStop));
         OnPropertyChanged(nameof(CanCloseWindow));
+        ThemTaiKhoanCommand.NotifyCanExecuteChanged();
+        SuaTaiKhoanCommand.NotifyCanExecuteChanged();
+        XoaTaiKhoanCommand.NotifyCanExecuteChanged();
+        NhapTuCheckDonCommand.NotifyCanExecuteChanged();
+        ChayDaChonCommand.NotifyCanExecuteChanged();
         MoFormKmCommand.NotifyCanExecuteChanged();
         DungCommand.NotifyCanExecuteChanged();
         DongCuaSoCommand.NotifyCanExecuteChanged();
@@ -318,8 +608,12 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     {
         foreach (var r in Accounts)
         {
-            r.IsRunning = _host.DangChay && _host.TaiKhoanDangChay == r.Id;
-            r.ActiveSummary = TomTatVongBat(_svc.KmConfig.Get(r.Id));
+            var cf = _svc.KmConfig.Get(r.Id);
+            var sel = _svc.GetSelection(r.Id);
+            var shopCount = _svc.Results.GetShops(r.Id).Count;
+            r.ShopCount = shopCount;
+            r.IsRunning = _host.DangBanChay && _host.TaiKhoanDangChay == r.Id;
+            r.ActiveSummary = TomTatVongBat(cf, sel, shopCount);
         }
     }
 
@@ -333,13 +627,25 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
 
     private void OnShopListChanged(long accountId) => MarketingUi.Chay(() =>
     {
+        var row = Accounts.FirstOrDefault(r => r.Id == accountId);
+        if (row is not null)
+        {
+            var shopCount = _svc.Results.GetShops(accountId).Count;
+            row.ShopCount = shopCount;
+            row.ActiveSummary = TomTatVongBat(_svc.KmConfig.Get(accountId), _svc.GetSelection(accountId), shopCount);
+        }
         if (SelectedRow?.Id == accountId) { LoadShopRows(); }
     });
 
     private void OnKmConfigChanged(long accountId) => MarketingUi.Chay(() =>
     {
         SyncAccountBadges();
-        if (SelectedRow?.Id == accountId) { RebuildConfigSummary(); }
+        if (SelectedRow?.Id == accountId)
+        {
+            NapLuaChonVaLichCuaSelected(giuSoNgayDangGo: true);
+            RebuildConfigSummary();
+            NotifyCommands();
+        }
     });
 
     private void OnShopProgramChanged(long accountId, string shopLabel, LoaiChuongTrinh loai, bool dangChay, int? soSp)

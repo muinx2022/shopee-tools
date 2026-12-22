@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XuLyDonShopee.Core.Models;
@@ -72,22 +73,46 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
 
     // ═════════ Trạng thái khung Marketing (làn riêng — cổng 47823) ═════════
 
+    private readonly object _stateLock = new();
     private OrdersBridgeSession? _phien;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _ctsChuoiTay;
     private bool _dangChay;
+    private bool _dangChayChuoiTay;
     private string? _tenViec;
     private long? _taiKhoanDangChay;
     private Process? _cuaSo;
     private bool _tungChay;
 
     /// <summary>Làn Marketing đang chạy lượt (tay hoặc tự động).</summary>
-    public bool DangChay => _dangChay;
+    public bool DangChay
+    {
+        get { lock (_stateLock) { return _dangChay; } }
+    }
+
+    /// <summary>Làn Marketing đang chạy chuỗi tay nhiều mục ("Chạy đã chọn").</summary>
+    public bool DangChayChuoiTay
+    {
+        get { lock (_stateLock) { return _dangChayChuoiTay; } }
+    }
+
+    /// <summary>Làn Marketing đang bận chạy (một lượt đơn hoặc giữa các mục của chuỗi tay).</summary>
+    public bool DangBanChay
+    {
+        get { lock (_stateLock) { return _dangChay || _dangChayChuoiTay; } }
+    }
 
     /// <summary>Tài khoản đang chạy / giữ cửa sổ Marketing; null = rảnh.</summary>
-    public long? TaiKhoanDangChay => _taiKhoanDangChay;
+    public long? TaiKhoanDangChay
+    {
+        get { lock (_stateLock) { return _taiKhoanDangChay; } }
+    }
 
     /// <summary>Tên việc đang chạy (vd "KM của Shop", "Combo Khuyến Mãi", "Flash Sale"); null = rảnh.</summary>
-    public string? TenViecDangChay => _tenViec;
+    public string? TenViecDangChay
+    {
+        get { lock (_stateLock) { return _tenViec; } }
+    }
 
     /// <summary>Còn cửa sổ Brave của làn Marketing đang sống không.</summary>
     public bool CuaSoDangMo
@@ -100,7 +125,15 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
     }
 
     /// <summary>Có thứ gì đang chạy hoặc cửa sổ còn sống cần đóng không.</summary>
-    public bool NganMarketingDangDung => _dangChay || CuaSoDangMo;
+    public bool NganMarketingDangDung
+    {
+        get
+        {
+            bool dangBan;
+            lock (_stateLock) { dangBan = _dangChay || _dangChayChuoiTay; }
+            return dangBan || CuaSoDangMo;
+        }
+    }
 
     /// <summary>CHỖ NỐI TEST: dọn bản chép extension tạm của làn Marketing.</summary>
     internal Action<DateTime> DonTamLanMarketing { get; set; }
@@ -141,7 +174,8 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
         string trangThaiBatDau,
         Func<OrdersBridgeSession, OrdersLoginParams, CancellationToken, Task<KetLuanMarketing>> than,
         Action<IReadOnlyList<ShopListItem>>? khiDocShopList = null,
-        bool dongCuaSoKhiXong = true)
+        bool dongCuaSoKhiXong = true,
+        bool tuChuoiTay = false)
     {
         var acc = _svc.GetAccount(accountId);
         if (acc is null)
@@ -160,14 +194,6 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
             return new KetCucMarketing(KieuKetCucMarketing.BiChanTinhNang, cauChan);
         }
 
-        if (_dangChay)
-        {
-            var cau = $"Marketing đang chạy {_tenViec ?? "một lượt khác"} — đợi xong hoặc bấm Dừng.";
-            GhiLog(email, cau);
-            DatTrangThai(cau);
-            return new KetCucMarketing(KieuKetCucMarketing.DangBan, _tenViec);
-        }
-
         if (_svc.TaiKhoanDangBanBenProductMan(accountId))
         {
             var cau = $"Tài khoản {email} đang mở/chạy trên Product Man (cửa sổ list shop) — đóng bên Product Man hoặc chọn tài khoản khác để tránh xung đột trên Shopee.";
@@ -176,12 +202,36 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
             return new KetCucMarketing(KieuKetCucMarketing.BanBenProductMan, cau);
         }
 
-        _dangChay = true;
-        _tungChay = true;
-        _tenViec = tenViec;
-        _taiKhoanDangChay = accountId;
-        var cts = new CancellationTokenSource();
-        _cts = cts;
+        CancellationTokenSource? cts = null;
+        string? viecDangBan = null;
+        var daGiu = false;
+        lock (_stateLock)
+        {
+            if (_dangChay || (!tuChuoiTay && _dangChayChuoiTay))
+            {
+                viecDangBan = _tenViec;
+            }
+            else
+            {
+                _dangChay = true;
+                _tungChay = true;
+                _tenViec = tenViec;
+                _taiKhoanDangChay = accountId;
+                var ctsChuoi = tuChuoiTay ? _ctsChuoiTay : null;
+                cts = ctsChuoi is not null
+                    ? CancellationTokenSource.CreateLinkedTokenSource(ctsChuoi.Token)
+                    : new CancellationTokenSource();
+                _cts = cts;
+                daGiu = true;
+            }
+        }
+        if (!daGiu || cts is null)
+        {
+            var cau = $"Marketing đang chạy {viecDangBan ?? "một lượt khác"} — đợi xong hoặc bấm Dừng.";
+            GhiLog(email, cau);
+            DatTrangThai(cau);
+            return new KetCucMarketing(KieuKetCucMarketing.DangBan, viecDangBan);
+        }
         BaoCuaSoDoi();
 
         OrdersBridgeSession? session = null;
@@ -220,48 +270,81 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
 
             GhiLog(email, ketLuan.Nhat);
             DatTrangThai(ketLuan.TrangThai);
-            ketCuc = new KetCucMarketing(KieuKetCucMarketing.HoanTat, ketLuan.Nhat);
+            ketCuc = new KetCucMarketing(KieuKetCucMarketing.HoanTat, ketLuan.Nhat, DungChuoi: ketLuan.DungChuoi);
         }
         catch (OperationCanceledException)
         {
             var cau = $"Đã dừng {ThuongHoaChuDau(tenViec)}.";
             GhiLog(email, cau);
             DatTrangThai(cau);
-            ketCuc = new KetCucMarketing(KieuKetCucMarketing.BiHuy, cau);
+            ketCuc = new KetCucMarketing(KieuKetCucMarketing.BiHuy, cau, DungChuoi: true);
         }
         catch (Exception ex)
         {
             var cau = $"Lỗi {ThuongHoaChuDau(tenViec)}: {ex.Message}";
             GhiLog(email, cau);
             DatTrangThai(cau);
-            ketCuc = new KetCucMarketing(KieuKetCucMarketing.Loi, ex.Message);
+            ketCuc = new KetCucMarketing(KieuKetCucMarketing.Loi, ex.Message, DungChuoi: true);
         }
         finally
         {
             try { session?.Dispose(); } catch { /* bỏ qua */ }
             _phien = null;
             try { cts.Dispose(); } catch { /* bỏ qua */ }
-            if (ReferenceEquals(_cts, cts)) { _cts = null; }
 
-            _dangChay = false;
-            _tenViec = null;
-            if (!CuaSoDangMo)
+            bool canEmitXong;
+            bool shouldClean;
+            var conCuaSo = CuaSoDangMo;
+            lock (_stateLock)
             {
-                _cuaSo = null;
-                _taiKhoanDangChay = null;
-                DonTamNenSau();
+                if (ReferenceEquals(_cts, cts)) { _cts = null; }
+                _dangChay = false;
+                _tenViec = null;
+                canEmitXong = !_dangChayChuoiTay;
+                shouldClean = !_dangChayChuoiTay && !conCuaSo;
+                if (shouldClean)
+                {
+                    _cuaSo = null;
+                    _taiKhoanDangChay = null;
+                }
             }
+            if (shouldClean) { DonTamNenSau(); }
             BaoCuaSoDoi();
-            try { TaiKhoanXong?.Invoke(accountId); } catch { /* bỏ qua */ }
+            if (canEmitXong)
+            {
+                try { TaiKhoanXong?.Invoke(accountId); } catch { /* bỏ qua */ }
+            }
         }
 
         return ketCuc;
     }
 
+    /// <summary>Xóa toàn bộ tiến độ, bộ đếm lượt ngày và mốc log chờ Product Man của một tài khoản (khi xóa tài khoản hoặc đổi tên đăng nhập).</summary>
+    public void XoaTienDoTaiKhoan(long accountId)
+    {
+        _tienDo.XoaTaiKhoan(accountId);
+        lock (_stateLock)
+        {
+            foreach (var k in _soLuotDaMoTrongNgay.Keys.Where(k => k.AccountId == accountId).ToList())
+            {
+                _soLuotDaMoTrongNgay.Remove(k);
+            }
+            _mocLogChoPm.Remove(accountId);
+        }
+    }
+
     /// <summary>Dừng lượt Marketing đang chạy và đóng cửa sổ Brave làn Marketing.</summary>
     public void Dung()
     {
-        try { _cts?.Cancel(); } catch { /* bỏ qua */ }
+        CancellationTokenSource? ctsChuoi;
+        CancellationTokenSource? cts;
+        lock (_stateLock)
+        {
+            ctsChuoi = _ctsChuoiTay;
+            cts = _cts;
+        }
+        try { ctsChuoi?.Cancel(); } catch { /* bỏ qua */ }
+        try { cts?.Cancel(); } catch { /* bỏ qua */ }
         DongCuaSoCu();
         DonTamNenSau();
     }
@@ -275,14 +358,19 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
         try { if (_cuaSo is { HasExited: false }) { _cuaSo.Kill(entireProcessTree: true); } }
         catch { /* bỏ qua */ }
 
-        _cuaSo = null;
-        if (!_dangChay) { _taiKhoanDangChay = null; }
+        lock (_stateLock)
+        {
+            _cuaSo = null;
+            if (!_dangChay && !_dangChayChuoiTay) { _taiKhoanDangChay = null; }
+        }
         BaoCuaSoDoi();
     }
 
     private void DonTamNenSau()
     {
-        if (!_tungChay || _dangChay || CuaSoDangMo) { return; }
+        bool boQua;
+        lock (_stateLock) { boQua = !_tungChay || _dangChay || _dangChayChuoiTay; }
+        if (boQua || CuaSoDangMo) { return; }
         var don = DonTamLanMarketing;
         var moc = DateTime.UtcNow;
         _ = Task.Run(() =>
@@ -301,8 +389,11 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
             p.Exited += (_, _) => MarketingUi.Chay(() =>
             {
                 if (!ReferenceEquals(_cuaSo, p)) { return; }
-                _cuaSo = null;
-                if (!_dangChay) { _taiKhoanDangChay = null; }
+                lock (_stateLock)
+                {
+                    _cuaSo = null;
+                    if (!_dangChay && !_dangChayChuoiTay) { _taiKhoanDangChay = null; }
+                }
                 BaoCuaSoDoi();
                 DonTamNenSau();
             });
@@ -344,7 +435,16 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
 
     // ═════════ ICuaSoXemGuard — Check đơn & Product Man hỏi theo từng tài khoản ═════════
 
-    public bool ThuocTaiKhoan(long accountId) => _taiKhoanDangChay == accountId && NganMarketingDangDung;
+    public bool ThuocTaiKhoan(long accountId)
+    {
+        bool trungVaDangChay;
+        lock (_stateLock)
+        {
+            trungVaDangChay = _taiKhoanDangChay == accountId && (_dangChay || _dangChayChuoiTay);
+        }
+        if (trungVaDangChay) { return true; }
+        lock (_stateLock) { return _taiKhoanDangChay == accountId && CuaSoDangMo; }
+    }
 
     public void DongCuaTaiKhoan(long accountId)
     {

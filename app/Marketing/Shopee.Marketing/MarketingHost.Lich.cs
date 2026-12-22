@@ -31,20 +31,31 @@ public sealed partial class MarketingHost
     internal Func<long, LoaiChuongTrinh, Task>? ChayVongTuDongChoTest { get; set; }
 
     internal int SoLuotDaMoTrongNgay(long accountId, LoaiChuongTrinh loai)
-        => _soLuotDaMoTrongNgay.TryGetValue((accountId, loai), out var n) ? n : 0;
+    {
+        lock (_stateLock)
+        {
+            return _soLuotDaMoTrongNgay.TryGetValue((accountId, loai), out var n) ? n : 0;
+        }
+    }
 
     internal void DatSoLuotDaMoChoTest(long accountId, LoaiChuongTrinh loai, DateTime ngay, int soLuot)
     {
-        _ngayDemLuot = DateOnly.FromDateTime(ngay);
-        _soLuotDaMoTrongNgay[(accountId, loai)] = soLuot;
+        lock (_stateLock)
+        {
+            _ngayDemLuot = DateOnly.FromDateTime(ngay);
+            _soLuotDaMoTrongNgay[(accountId, loai)] = soLuot;
+        }
     }
 
     private void DoiNgayThiDemLai(DateTime bayGio)
     {
         var homNay = DateOnly.FromDateTime(bayGio);
-        if (_ngayDemLuot == homNay) { return; }
-        _ngayDemLuot = homNay;
-        _soLuotDaMoTrongNgay.Clear();
+        lock (_stateLock)
+        {
+            if (_ngayDemLuot == homNay) { return; }
+            _ngayDemLuot = homNay;
+            _soLuotDaMoTrongNgay.Clear();
+        }
         _tienDo.DonFlashTruocNgay(DateOnly.FromDateTime(KmLichTuDong.NgayDichFlash(bayGio)));
     }
 
@@ -62,12 +73,42 @@ public sealed partial class MarketingHost
         }
     }
 
+    private bool DangBanChoLich()
+    {
+        lock (_stateLock) { return _dangChayTuDong || _dangChay || _dangChayChuoiTay; }
+    }
+
+    private bool ThuGiuLuotTuDong()
+    {
+        lock (_stateLock)
+        {
+            if (_dangChayTuDong || _dangChay || _dangChayChuoiTay) { return false; }
+            _dangChayTuDong = true;
+            return true;
+        }
+    }
+
+    private void NhaLuotTuDong()
+    {
+        lock (_stateLock) { _dangChayTuDong = false; }
+    }
+
+    private int TangLuotDaMoTrongNgay(long accountId, LoaiChuongTrinh loai)
+    {
+        lock (_stateLock)
+        {
+            var lan = (_soLuotDaMoTrongNgay.TryGetValue((accountId, loai), out var n) ? n : 0) + 1;
+            _soLuotDaMoTrongNgay[(accountId, loai)] = lan;
+            return lan;
+        }
+    }
+
     /// <summary>Chạy một nhịp đủ 3 vòng theo thứ tự ưu tiên <b>Flash Sale → KM → Combo</b>.</summary>
     internal async Task ChayNhipLichKmAsync(DateTime bayGio)
     {
         try
         {
-            if (_dangChayTuDong || _dangChay) { return; }
+            if (DangBanChoLich()) { return; }
             DoiNgayThiDemLai(bayGio);
 
             if (await NhipLichFlashAsync(bayGio)) { return; }
@@ -86,12 +127,15 @@ public sealed partial class MarketingHost
 
     private void BaoChoProductManTietChe(long accountId, string email, string tenViec, DateTime bayGio)
     {
-        if (_mocLogChoPm.TryGetValue(accountId, out var truoc)
-            && (bayGio - truoc).TotalMinutes < PhutTietCheLogChoProductMan)
+        lock (_stateLock)
         {
-            return;
+            if (_mocLogChoPm.TryGetValue(accountId, out var truoc)
+                && (bayGio - truoc).TotalMinutes < PhutTietCheLogChoProductMan)
+            {
+                return;
+            }
+            _mocLogChoPm[accountId] = bayGio;
         }
-        _mocLogChoPm[accountId] = bayGio;
         GhiLog(email,
             $"Lịch {tenViec} tự động: tới hạn nhưng tài khoản đang mở/chạy bên Product Man — tạm lùi để tránh "
             + $"xung đột trên Shopee (thử lại mỗi phút; thông báo này ghi tối đa {PhutTietCheLogChoProductMan} phút/lần).");
@@ -100,7 +144,7 @@ public sealed partial class MarketingHost
     internal async Task<bool> NhipLichFlashAsync(DateTime bayGio)
     {
         MocNhipDaNhanChoTest?.Invoke("Flash", bayGio);
-        if (_dangChayTuDong || _dangChay) { return false; }
+        if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
         foreach (var acc in _svc.GetAccounts())
@@ -129,13 +173,12 @@ public sealed partial class MarketingHost
                 continue;
             }
 
-            _dangChayTuDong = true;
+            if (!ThuGiuLuotTuDong()) { return false; }
             try
             {
                 _svc.KmConfig.Save(cf with { FlashLanThuTuDong = bayGio });
                 _svc.OnKmConfigChanged();
-                var lan = SoLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.FlashSale) + 1;
-                _soLuotDaMoTrongNgay[(acc.Id, LoaiChuongTrinh.FlashSale)] = lan;
+                var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.FlashSale);
 
                 var ngayDich = KmLichTuDong.NgayDichFlash(bayGio);
                 var thamSo = new ThamSoFlashSale(ngayDich, cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
@@ -153,7 +196,7 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                _dangChayTuDong = false;
+                NhaLuotTuDong();
             }
         }
         return false;
@@ -162,7 +205,7 @@ public sealed partial class MarketingHost
     internal async Task<bool> NhipLichKmAsync(DateTime bayGio)
     {
         MocNhipDaNhanChoTest?.Invoke("KM", bayGio);
-        if (_dangChayTuDong || _dangChay) { return false; }
+        if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
         foreach (var acc in _svc.GetAccounts())
@@ -195,13 +238,12 @@ public sealed partial class MarketingHost
                 continue;
             }
 
-            _dangChayTuDong = true;
+            if (!ThuGiuLuotTuDong()) { return false; }
             try
             {
                 _svc.KmConfig.Save(cf with { LanThuTuDong = bayGio });
                 _svc.OnKmConfigChanged();
-                var lan = SoLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.ChuongTrinhShop) + 1;
-                _soLuotDaMoTrongNgay[(acc.Id, LoaiChuongTrinh.ChuongTrinhShop)] = lan;
+                var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.ChuongTrinhShop);
 
                 GhiLog(acc.Email,
                     $"Lịch KM tự động: tới hạn (mỗi {cf.SoNgay} ngày, lần cuối "
@@ -216,7 +258,7 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                _dangChayTuDong = false;
+                NhaLuotTuDong();
             }
         }
         return false;
@@ -225,7 +267,7 @@ public sealed partial class MarketingHost
     internal async Task<bool> NhipLichComboAsync(DateTime bayGio)
     {
         MocNhipDaNhanChoTest?.Invoke("Combo", bayGio);
-        if (_dangChayTuDong || _dangChay) { return false; }
+        if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
         foreach (var acc in _svc.GetAccounts())
@@ -261,13 +303,12 @@ public sealed partial class MarketingHost
                 continue;
             }
 
-            _dangChayTuDong = true;
+            if (!ThuGiuLuotTuDong()) { return false; }
             try
             {
                 _svc.KmConfig.Save(cf with { ComboLanThuTuDong = bayGio });
                 _svc.OnKmConfigChanged();
-                var lan = SoLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.Combo) + 1;
-                _soLuotDaMoTrongNgay[(acc.Id, LoaiChuongTrinh.Combo)] = lan;
+                var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.Combo);
 
                 GhiLog(acc.Email,
                     $"Lịch Combo tự động: tới hạn (mỗi {cf.SoNgay} ngày, lần cuối "
@@ -281,7 +322,7 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                _dangChayTuDong = false;
+                NhaLuotTuDong();
             }
         }
         return false;

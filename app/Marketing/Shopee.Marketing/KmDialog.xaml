@@ -16,6 +16,44 @@
         <local:BoolToVisConverter x:Key="BoolToVis" />
         <local:BoolToVisConverter x:Key="InvBoolToVis" Invert="True" />
         <local:NullToVisConverter x:Key="NotNullToVis" VisibleWhenNull="False" />
+
+        <Style x:Key="mktAccentBtn" TargetType="{x:Type Button}">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="PART_bd" Background="{TemplateBinding Background}"
+                                CornerRadius="4" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Border x:Name="PART_hover" Background="Transparent"
+                                        CornerRadius="4" IsHitTestVisible="False" />
+                                <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  RecognizesAccessKey="True" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PART_hover" Property="Background" Value="#14000000" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PART_hover" Property="Background" Value="#28000000" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <DockPanel Margin="20">
@@ -30,7 +68,7 @@
         <!-- Hàng nút đáy -->
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
             <Button x:Name="ChayButton" Click="OnChay" Padding="14,7" Margin="0,0,8,0"
-                    Background="{DynamicResource AccentBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
+                    Style="{StaticResource mktAccentBtn}"
                     ToolTip="⚠ CHẠY THẬT NGAY Chương Trình Của Shop trên làn Marketing (KHÔNG dừng check đơn): mở Brave riêng, đăng nhập SSO rồi tạo chương trình cho mọi shop của tài khoản (nghỉ 3-5 phút giữa hai shop).">
                 <TextBlock Text="Chạy chương trình" VerticalAlignment="Center" />
             </Button>
@@ -196,7 +234,7 @@
 
                                 <Button x:Name="ChayComboButton" Margin="0,16,0,0" HorizontalAlignment="Left" Padding="14,7"
                                         Click="OnChayCombo" IsEnabled="{Binding ComboSanSang}"
-                                        Background="{DynamicResource AccentBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
+                                        Style="{StaticResource mktAccentBtn}"
                                         ToolTip="{Binding TooltipChayCombo}">
                                     <TextBlock Text="Chạy Combo" VerticalAlignment="Center" />
                                 </Button>
@@ -256,7 +294,7 @@
                             <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                 <Button x:Name="ChayFlashButton" HorizontalAlignment="Left" Padding="14,7"
                                         Click="OnChayFlash" IsEnabled="{Binding FlashSanSang}"
-                                        Background="{DynamicResource AccentBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
+                                        Style="{StaticResource mktAccentBtn}"
                                         ToolTip="{Binding TooltipChayFlash}">
                                     <TextBlock Text="Chạy Flash Sale" VerticalAlignment="Center" />
                                 </Button>

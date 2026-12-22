@@ -182,4 +182,255 @@ public sealed class MarketingHostTests
         Assert.Contains("shopA", tapXong);
         Assert.Contains("shopB", tapXong);
     }
+
+    [Fact]
+    public async Task ChayDaChon_DungThuTuUuTien_VaKiemDauVaoTruocKhiMoBrave()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("seq@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var thuTu = new List<string>();
+
+        host.ThanChayFlash = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Flash");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("KM");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayCombo = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Combo");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        // Không tick mục nào -> Loi
+        var kqRong = await host.ChayDaChonAsync(acc.Id, false, false, false);
+        Assert.Equal(KieuKetCucMarketing.Loi, kqRong.Kieu);
+
+        // Chỉ tick KM -> chỉ KM
+        thuTu.Clear();
+        var kqKm = await host.ChayDaChonAsync(acc.Id, true, false, false);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kqKm.Kieu);
+        Assert.Equal(new[] { "KM" }, thuTu);
+
+        // Tick KM + Combo -> KM rồi Combo
+        thuTu.Clear();
+        var kqKmCombo = await host.ChayDaChonAsync(acc.Id, true, true, false);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kqKmCombo.Kieu);
+        Assert.Equal(new[] { "KM", "Combo" }, thuTu);
+
+        // Tick cả 3 -> Flash -> KM -> Combo
+        thuTu.Clear();
+        var kqAll = await host.ChayDaChonAsync(acc.Id, true, true, true);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kqAll.Kieu);
+        Assert.Equal(new[] { "Flash", "KM", "Combo" }, thuTu);
+
+        // Thông số lỗi -> trả Loi trước khi mở Brave (không chạy mục nào)
+        thuTu.Clear();
+        svc.KmConfig.Save(svc.KmConfig.Get(acc.Id) with { PhanTram = 0 });
+        var kqLoi = await host.ChayDaChonAsync(acc.Id, true, true, true);
+        Assert.Equal(KieuKetCucMarketing.Loi, kqLoi.Kieu);
+        Assert.Empty(thuTu);
+    }
+
+    [Fact]
+    public async Task ChayDaChon_BamDungGiuaMucDau_KhongChayMucKe_VaChanNhipLich()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("stop@shop.vn");
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc.Id) with { TuDong = true, FlashBat = true });
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var thuTu = new List<string>();
+        var nhipDaChay = false;
+
+        host.ChayVongTuDongChoTest = (_, _) =>
+        {
+            nhipDaChay = true;
+            return Task.CompletedTask;
+        };
+
+        host.ThanChayFlash = async (_, _, _, _, _, ct) =>
+        {
+            thuTu.Add("Flash");
+            // Giữa chuỗi tay -> nhịp lịch tự động phải bỏ qua
+            await host.ChayNhipLichKmAsync(new DateTime(2026, 12, 15, 11, 0, 0));
+            host.Dung();
+            ct.ThrowIfCancellationRequested();
+            return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+        };
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("KM");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayDaChonAsync(acc.Id, true, false, true);
+        Assert.Equal(KieuKetCucMarketing.BiHuy, kq.Kieu);
+        Assert.Equal(new[] { "Flash" }, thuTu);
+        Assert.False(nhipDaChay);
+        Assert.False(host.DangBanChay);
+    }
+
+    [Fact]
+    public async Task MoFormKm_DongBoNguocMarketingSelection()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("sync@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+
+        // Bật KM + Flash trong KmDialog -> SaveSelection bật LichTuDong = true
+        host.MoHopThoaiKm = vm =>
+        {
+            vm.TuDong = true;
+            vm.ComboBat = false;
+            vm.FlashBat = true;
+            return false;
+        };
+        await host.MoFormKmAsync(acc.Id);
+        var sel1 = svc.GetSelection(acc.Id);
+        Assert.True(sel1.LichTuDong);
+        Assert.True(sel1.ChonKm);
+        Assert.False(sel1.ChonCombo);
+        Assert.True(sel1.ChonFlash);
+
+        // Tắt cả 3 trong KmDialog -> LichTuDong = false, giữ nguyên các dấu tick đã chọn
+        host.MoHopThoaiKm = vm =>
+        {
+            vm.TuDong = false;
+            vm.ComboBat = false;
+            vm.FlashBat = false;
+            return false;
+        };
+        await host.MoFormKmAsync(acc.Id);
+        var sel2 = svc.GetSelection(acc.Id);
+        Assert.False(sel2.LichTuDong);
+        Assert.True(sel2.ChonKm);
+        Assert.False(sel2.ChonCombo);
+        Assert.True(sel2.ChonFlash);
+    }
+
+    [Fact]
+    public async Task ChayDaChon_MucDauDinhCaptchaHoacLoi_DungChuoiNgay()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("cap@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var thuTu = new List<string>();
+
+        host.ThanChayFlash = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Flash");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), Captcha: true, Loi: null));
+        };
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("KM");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayCombo = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Combo");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kqCap = await host.ChayDaChonAsync(acc.Id, true, true, true);
+        Assert.True(kqCap.DungChuoi);
+        Assert.Equal(KieuKetCucMarketing.Loi, kqCap.Kieu);
+        Assert.Equal(new[] { "Flash" }, thuTu);
+
+        // Lỗi trong KetQuaKm.Loi cũng phải dừng chuỗi
+        thuTu.Clear();
+        host.ThanChayFlash = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Flash");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), Captcha: false, Loi: "mất kết nối"));
+        };
+        var kqLoi = await host.ChayDaChonAsync(acc.Id, true, true, true);
+        Assert.True(kqLoi.DungChuoi);
+        Assert.Equal(KieuKetCucMarketing.Loi, kqLoi.Kieu);
+        Assert.Equal(new[] { "Flash" }, thuTu);
+
+        // MocBatDauDaTroiQua cũng phải dừng chuỗi
+        thuTu.Clear();
+        host.ThanChayFlash = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Flash");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null)
+            {
+                MocBatDauDaTroiQua = new DateTime(2026, 12, 15, 9, 0, 0),
+            });
+        };
+        var kqMoc = await host.ChayDaChonAsync(acc.Id, true, true, true);
+        Assert.True(kqMoc.DungChuoi);
+        Assert.Equal(KieuKetCucMarketing.Loi, kqMoc.Kieu);
+        Assert.Equal(new[] { "Flash" }, thuTu);
+    }
+
+    [Fact]
+    public async Task ChayDaChon_PhatTaiKhoanXongSauKhiKetThucCaChuoi()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("emit@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var events = new List<(long Id, bool DangBan, long? DangChayId)>();
+        host.TaiKhoanXong += id => events.Add((id, host.DangBanChay, host.TaiKhoanDangChay));
+
+        var thuTu = new List<string>();
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("KM");
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+        host.ThanChayCombo = (_, _, _, _, _, _) =>
+        {
+            thuTu.Add("Combo");
+            Assert.Empty(events); // giữa chuỗi KHÔNG được phát TaiKhoanXong sớm
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayDaChonAsync(acc.Id, true, true, false);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Equal(new[] { "KM", "Combo" }, thuTu);
+        var ev = Assert.Single(events);
+        Assert.Equal(acc.Id, ev.Id);
+        Assert.False(ev.DangBan);
+        Assert.Null(ev.DangChayId);
+    }
+
+    [Fact]
+    public async Task ChayDaChon_ChongChenNgangTuMoFormKmVaLich()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("race@shop.vn");
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc.Id) with { TuDong = true, FlashBat = true });
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var lichChay = false;
+        host.ChayVongTuDongChoTest = (_, _) =>
+        {
+            lichChay = true;
+            return Task.CompletedTask;
+        };
+
+        host.ThanChayKm = async (_, _, _, _, _, _) =>
+        {
+            // Giữa chuỗi: cả nhịp lịch lẫn MoTrenHoSoMarketingAsync (không thuộc chuỗi) đều phải bị chặn
+            await host.ChayNhipLichKmAsync(new DateTime(2026, 12, 15, 11, 0, 0));
+            var chen = await host.MoTrenHoSoMarketingAsync(
+                acc.Id, "Chen ngang", "test", "test",
+                (_, _, _) => Task.FromResult(KetLuanMarketing.Chung("không được chạy")),
+                tuChuoiTay: false);
+            Assert.Equal(KieuKetCucMarketing.DangBan, chen.Kieu);
+            return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+        };
+        host.ThanChayCombo = (_, _, _, _, _, _) =>
+            Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+
+        var kq = await host.ChayDaChonAsync(acc.Id, true, true, false);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.False(lichChay);
+    }
 }

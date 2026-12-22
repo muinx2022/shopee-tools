@@ -170,6 +170,31 @@ internal sealed class KmTienDoStore
         }
     }
 
+    public void XoaTaiKhoan(long accountId)
+    {
+        lock (_lock)
+        {
+            NapNeuChua();
+            var doi = false;
+            foreach (var k in _kmCombo.Keys.Where(k => k.AccountId == accountId).ToList())
+            {
+                _kmCombo.Remove(k);
+                doi = true;
+            }
+            foreach (var k in _flash.Keys.Where(k => k.AccountId == accountId).ToList())
+            {
+                _flash.Remove(k);
+                doi = true;
+            }
+            foreach (var k in _flashSoShop.Keys.Where(k => k.AccountId == accountId).ToList())
+            {
+                _flashSoShop.Remove(k);
+                doi = true;
+            }
+            if (doi) { LuuLocked(); }
+        }
+    }
+
     private string? DuongDan()
     {
         var dir = _thuMuc();

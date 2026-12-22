@@ -225,20 +225,24 @@
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="4" SnapsToDevicePixels="True">
-                        <ContentPresenter x:Name="PART_ContentPresenter"
-                                          Margin="{TemplateBinding Padding}"
-                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                          RecognizesAccessKey="True"
-                                          SnapsToDevicePixels="True" />
+                        <Grid>
+                            <Border x:Name="PART_hover" Background="Transparent"
+                                    CornerRadius="3" IsHitTestVisible="False" />
+                            <ContentPresenter x:Name="PART_ContentPresenter"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              RecognizesAccessKey="True"
+                                              SnapsToDevicePixels="True" />
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="PART_bd" Property="Background" Value="{StaticResource ButtonHoverBrush}" />
+                            <Setter TargetName="PART_hover" Property="Background" Value="#0A000000" />
                             <Setter TargetName="PART_bd" Property="BorderBrush" Value="{StaticResource InputHoverBorderBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="PART_bd" Property="Background" Value="{StaticResource ButtonPressedBrush}" />
+                            <Setter TargetName="PART_hover" Property="Background" Value="#14000000" />
                             <Setter TargetName="PART_bd" Property="BorderBrush" Value="{StaticResource InputHoverBorderBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">

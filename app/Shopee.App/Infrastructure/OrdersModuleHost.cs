@@ -104,6 +104,11 @@ public static partial class OrdersModuleHost
                 BraveFleet.AddManagedRoot(profilesRoot, chiQuetLucKhoiDong: true);
             }
 
+            // Đăng ký root hồ sơ Marketing TRƯỚC StartupSweep để dọn sạch Brave mồ côi của làn Marketing khi khởi động.
+            var marketingProfiles = Path.Combine(
+                Shopee.Core.Infrastructure.SuitePaths.WorkspaceModuleDir("marketing"), "profiles");
+            BraveFleet.AddManagedRoot(marketingProfiles, chiQuetLucKhoiDong: true);
+
             var swept = BraveFleet.StartupSweep();
             if (swept > 0)
                 Trace.WriteLine($"[OrdersModuleHost] StartupSweep: đã dọn {swept} trình duyệt mồ côi (profiles đơn hàng / persistent-data).");

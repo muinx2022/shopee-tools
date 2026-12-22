@@ -553,7 +553,7 @@ public class RibbonTuDongTests
         Assert.Contains("ProductMan.UpdateBlockReason", shell);
         Assert.Contains("AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay || ar.HostDangGiuCho)", shell);
         Assert.Contains("Harvest!.UpdateBlockReason", shell);
-        Assert.Contains("MarketingHost?.DangChay == true", shell);
+        Assert.Contains("MarketingHost?.DangBanChay == true", shell);
     }
 
     [Fact]
@@ -573,7 +573,7 @@ public class RibbonTuDongTests
         Assert.False(r.MoListShopCommand.CanExecute(null));
         Assert.False(r.ResetVongCommand.CanExecute(null));
         var shell = File.ReadAllText(NguonApp("ViewModels", "ShellViewModel.cs"));
-        Assert.Contains("ordersVm.AccountsVm.DanhSachTaiKhoanDoi +=", shell);
+        Assert.Contains("MarketingAccounts.AccountsChanged +=", shell);
         Assert.Contains("_autoRibbon?.LamMoiTaiKhoan();", shell);
         Assert.Contains("MarketingVm?.Reload();", shell);
     }

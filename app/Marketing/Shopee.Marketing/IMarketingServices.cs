@@ -60,4 +60,35 @@ public interface IMarketingServices
 
     /// <summary>Thư mục lưu trạng thái bền tiến độ vòng (<c>km-tien-do.json</c>); null = chỉ giữ trong bộ nhớ (test).</summary>
     string? ThuMucTrangThai => null;
+
+    /// <summary>Đọc lựa chọn KM/Combo/Flash và cờ lịch tự động của một tài khoản.</summary>
+    MarketingChonChay GetSelection(long accountId)
+    {
+        var cf = KmConfig.Get(accountId);
+        return new MarketingChonChay(accountId, cf.TuDong, cf.ComboBat, cf.FlashBat, cf.TuDong || cf.ComboBat || cf.FlashBat);
+    }
+
+    /// <summary>Lưu lựa chọn KM/Combo/Flash và cờ lịch tự động của một tài khoản.</summary>
+    void SaveSelection(MarketingChonChay selection) { }
+
+    /// <summary>Kho tài khoản có hỗ trợ thêm/sửa/xóa Subaccount trực tiếp trong Marketing không.</summary>
+    bool CanManageAccounts => false;
+
+    /// <summary>Thêm hoặc cập nhật Subaccount Marketing.</summary>
+    MarketingAccountSaveResult SaveAccount(MarketingAccountInput input)
+        => new(false, null, "Kho tài khoản chưa hỗ trợ chỉnh sửa.");
+
+    /// <summary>Xóa Subaccount Marketing; trả null nếu thành công hoặc câu lý do nếu bị chặn.</summary>
+    string? DeleteAccount(long accountId) => "Kho tài khoản chưa hỗ trợ xóa.";
+
+    /// <summary>Có nguồn Check Đơn để nhập Subaccount 1 chiều không.</summary>
+    bool CanImportFromCheckDon => false;
+
+    /// <summary>Xem trước danh sách Subaccount có thể nhập từ Check Đơn.</summary>
+    IReadOnlyList<MarketingCheckDonPreviewItem> PreviewImportFromCheckDon()
+        => Array.Empty<MarketingCheckDonPreviewItem>();
+
+    /// <summary>Thực hiện nhập 1 chiều Subaccount từ Check Đơn (không ghi đè tài khoản đã có).</summary>
+    MarketingImportCheckDonResult ImportFromCheckDon()
+        => new(0, 0, 0, "Không có nguồn Check Đơn.");
 }

@@ -2,10 +2,12 @@ using System.Windows.Input;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Shopee.Core.Browser;
 using Shopee.Core.Infrastructure;
 using Shopee.Suite.Infrastructure;
 using Shopee.Suite.Modules.Settings;
@@ -14,6 +16,7 @@ using Shopee.Marketing;
 using Shopee.ProductMan.XemLane;
 using Shopee.Upload;
 using Shopee.Upload.Services;
+using XuLyDonShopee.Core.Services;
 using HarvestModule = Shopee.Workspace.HarvestModule;
 using HarvestModuleOptions = Shopee.Workspace.HarvestModuleOptions;
 using HarvestTabViewModel = Shopee.Workspace.ViewModels.HarvestTabViewModel;
@@ -81,13 +84,16 @@ public sealed partial class ShellViewModel : ObservableObject
     /// <summary>Kho tài khoản &amp; shop theo tài khoản RIÊNG của Product Man (<c>&lt;Workspace&gt;\upload\pm-accounts.db</c>), độc lập Check Đơn.</summary>
     public PmAccountStore PmAccounts { get; }
 
+    /// <summary>Kho tài khoản Subaccount &amp; lựa chọn chương trình RIÊNG của Marketing (<c>&lt;Workspace&gt;\marketing\marketing-accounts.db</c>), độc lập Check Đơn.</summary>
+    public MarketingAccountStore MarketingAccounts { get; }
+
     /// <summary>Host cửa sổ list shop (làn Xem) của Product Man (chạy trên tài khoản riêng của Product Man). Đóng ở đường thoát app (<see cref="DongCuaSoXemKhiThoat"/>).</summary>
     public XemLaneHost? XemLane { get; private set; }
 
-    /// <summary>Host tab Marketing (làn riêng cổng 47823, chạy cả ngày KM/Combo/Flash); null khi module check đơn không dựng được.</summary>
+    /// <summary>Host tab Marketing (làn riêng cổng 47823, chạy cả ngày KM/Combo/Flash trên kho tài khoản riêng).</summary>
     public MarketingHost? MarketingHost { get; private set; }
 
-    /// <summary>ViewModel tab Marketing; null khi module check đơn không dựng được.</summary>
+    /// <summary>ViewModel tab Marketing.</summary>
     public MarketingViewModel? MarketingVm { get; private set; }
 
     /// <summary>Thoát app / dừng-êm trước khi cập nhật: huỷ lượt tự động + đóng Brave làn Xem + dọn bản chép tạm (Job Object là lưới cuối). Idempotent, không ném.</summary>
@@ -243,13 +249,43 @@ public sealed partial class ShellViewModel : ObservableObject
 
         PmAccounts = new PmAccountStore(ProductManPaths.AccountsDb, checkDonImport);
 
+        // ── Tab: Marketing — ĐỘC LẬP 100% với Check Đơn: kho SQLite + shop + hồ sơ Brave riêng (<Workspace>\marketing\marketing-accounts.db).
+        // Tự động migrate 1 lần các Subaccount từ Check Đơn nếu kho mới tinh; có nút "Nhập Check Đơn" 1 chiều. ──
+        var marketingDir = SuitePaths.WorkspaceModuleDir("marketing");
+        Func<CheckDonMarketingSnapshot?>? checkDonMarketingSource = ordersServices is null
+            ? null
+            : () => new CheckDonMarketingSnapshot(
+                ordersServices.Accounts.GetAll(),
+                ordersServices.Results.GetShopsChiTiet(null),
+                ordersServices.KmConfig.GetAll());
+        MarketingAccounts = new MarketingAccountStore(
+            Path.Combine(marketingDir, "marketing-accounts.db"),
+            checkDonMarketingSource);
+
+        BrowserProcessStarter.Start ??= (exe, args) =>
+            BraveJobObject.Start(exe, BrowserProcessStarter.JoinArguments(args), startMinimized: false);
+        try
+        {
+            BraveFleet.AddManagedRoot(Path.Combine(MarketingAccounts.BaseDir, "profiles"), chiQuetLucKhoiDong: true);
+            if (ordersVm is null)
+            {
+                try { BraveFleet.StartupSweep(); } catch { /* best-effort */ }
+                _ = Task.Run(() =>
+                {
+                    try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Marketing); }
+                    catch { /* best-effort */ }
+                });
+            }
+        }
+        catch { /* best-effort */ }
+
         bool TaiKhoanPmDangChayMarketing(long pmAccountId)
         {
-            if (MarketingHost is not { NganMarketingDangDung: true } || ordersServices is null) return false;
+            if (MarketingHost is not { NganMarketingDangDung: true }) return false;
             var pmEmail = PmAccounts.GetAccount(pmAccountId)?.Email?.Trim();
             if (string.IsNullOrEmpty(pmEmail)) return false;
             var mktId = MarketingHost.TaiKhoanDangChay;
-            var mktEmail = mktId is long mid ? ordersServices.Accounts.GetById(mid)?.Email?.Trim() : null;
+            var mktEmail = mktId is long mid ? MarketingAccounts.AccountsRepo.GetById(mid)?.Email?.Trim() : null;
             return !string.IsNullOrEmpty(mktEmail) && string.Equals(pmEmail, mktEmail, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -282,31 +318,35 @@ public sealed partial class ShellViewModel : ObservableObject
             }));
         PmAccounts.Guard = XemLane;
 
-        if (ordersVm is not null && ordersServices is not null)
-        {
-            var mktSvc = new MarketingServices(
-                ordersServices,
-                taiKhoanDangBanBenProductMan: ordersAccId =>
-                {
-                    var pmEmail = XemLane?.EmailTaiKhoanDangDung?.Trim();
-                    if (string.IsNullOrEmpty(pmEmail)) return false;
-                    var ordEmail = ordersServices.Accounts.GetById(ordersAccId)?.Email?.Trim();
-                    return !string.IsNullOrEmpty(ordEmail) && string.Equals(pmEmail, ordEmail, StringComparison.OrdinalIgnoreCase);
-                });
-            MarketingHost = new MarketingHost(mktSvc);
-            MarketingHost.TaiKhoanXong += ordersAccId =>
+        var mktSvc = new StandaloneMarketingServices(
+            MarketingAccounts,
+            taiKhoanDangBanBenProductMan: mktAccId =>
             {
-                var ordEmail = ordersServices.Accounts.GetById(ordersAccId)?.Email?.Trim();
-                if (string.IsNullOrEmpty(ordEmail)) return;
-                foreach (var pmAcc in PmAccounts.ListAccounts())
-                {
-                    if (string.Equals(pmAcc.Email.Trim(), ordEmail, StringComparison.OrdinalIgnoreCase))
-                        XemLane?.KhiMarketingXongTaiKhoan(pmAcc.Id);
-                }
-            };
-            ordersServices.MarketingGuard = MarketingHost;
-            MarketingVm = new MarketingViewModel(mktSvc, MarketingHost);
-        }
+                var pmEmail = XemLane?.EmailTaiKhoanDangDung?.Trim();
+                if (string.IsNullOrEmpty(pmEmail)) return false;
+                var mktEmail = MarketingAccounts.AccountsRepo.GetById(mktAccId)?.Email?.Trim();
+                return !string.IsNullOrEmpty(mktEmail) && string.Equals(pmEmail, mktEmail, StringComparison.OrdinalIgnoreCase);
+            },
+            onCleanProgress: id => MarketingHost?.XoaTienDoTaiKhoan(id));
+        MarketingHost = new MarketingHost(mktSvc);
+        MarketingAccounts.Guard = MarketingHost;
+        MarketingAccounts.AccountsChanged += () =>
+        {
+            var d = System.Windows.Application.Current?.Dispatcher;
+            if (d is null || d.CheckAccess()) MarketingVm?.Reload();
+            else d.BeginInvoke(() => MarketingVm?.Reload());
+        };
+        MarketingHost.TaiKhoanXong += mktAccId =>
+        {
+            var mktEmail = MarketingAccounts.AccountsRepo.GetById(mktAccId)?.Email?.Trim();
+            if (string.IsNullOrEmpty(mktEmail)) return;
+            foreach (var pmAcc in PmAccounts.ListAccounts())
+            {
+                if (string.Equals(pmAcc.Email.Trim(), mktEmail, StringComparison.OrdinalIgnoreCase))
+                    XemLane?.KhiMarketingXongTaiKhoan(pmAcc.Id);
+            }
+        };
+        MarketingVm = new MarketingViewModel(mktSvc, MarketingHost);
         IMoCuaSoXem? moCuaSoXem = XemLane;
         ProductMan = new ProductManModule(new ProductManModuleOptions
         {
@@ -319,7 +359,7 @@ public sealed partial class ShellViewModel : ObservableObject
             ProductMan.UpdateBlockReason,
             _autoRibbon is { } ar ? AutoProductManRibbon.LyDoHoanCapNhat(ar.DangChay || ar.XoaTuDongDangChay || ar.HostDangGiuCho) : null,
             Harvest!.UpdateBlockReason,
-            MarketingHost?.DangChay == true ? "Marketing đang chạy chương trình (KM / Combo / Flash Sale)." : null);
+            MarketingHost?.DangBanChay == true ? "Marketing đang chạy chương trình (KM / Combo / Flash Sale)." : null);
         UpdateGate.UserConfirm = () => ProductMan.ConfirmUpdate() && Harvest!.ConfirmUpdate();
         UpdateGate.DeferChanged += reason => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
@@ -376,14 +416,6 @@ public sealed partial class ShellViewModel : ObservableObject
             if (d is null || d.CheckAccess()) _autoRibbon?.LamMoiTaiKhoan();
             else d.BeginInvoke(() => _autoRibbon?.LamMoiTaiKhoan());
         };
-        // Danh sách tài khoản check đơn đổi ⇒ làm mới danh sách tab Marketing.
-        if (ordersVm is not null)
-        {
-            ordersVm.AccountsVm.DanhSachTaiKhoanDoi += () =>
-            {
-                MarketingVm?.Reload();
-            };
-        }
         var productManTab = new RibbonTab("Product Man", new List<RibbonGroup>
         {
             new RibbonGroup("Màn hình", new object[] { pmScreen }),
@@ -391,29 +423,30 @@ public sealed partial class ShellViewModel : ObservableObject
         });
         _productManTab = productManTab;
 
-        // ── Tab: Marketing (KM của Shop · Combo · Flash Sale — làn riêng cổng 47823, chỉ có khi module đơn hàng dựng được) ──
-        RibbonTab? marketingTab = null;
-        if (MarketingVm is not null && MarketingHost is not null)
+        // ── Tab: Marketing (KM của Shop · Combo · Flash Sale — làn riêng cổng 47823, LUÔN độc lập Check Đơn) ──
+        var mktScreen = new RibbonScreenItem("Marketing", AppIcons.Campaign, MarketingVm,
+            toolTip: "KM của Shop · Combo Khuyến Mãi · Flash Sale (làn riêng chạy cả ngày, độc lập check đơn)");
+        var mktStatus = new RibbonTextItem("Trạng thái", "Trạng thái làn Marketing (KM / Combo / Flash Sale)")
         {
-            var mktScreen = new RibbonScreenItem("Marketing", AppIcons.Campaign, MarketingVm,
-                toolTip: "KM của Shop · Combo Khuyến Mãi · Flash Sale (làn riêng chạy cả ngày, độc lập check đơn)");
-            var mktStatus = new RibbonTextItem("Trạng thái", "Trạng thái làn Marketing (KM / Combo / Flash Sale)")
-            {
-                Text = "Sẵn sàng (tự động cả ngày)",
-            };
-            MarketingHost.TrangThaiDoi += cau =>
-            {
-                var d = System.Windows.Application.Current?.Dispatcher;
-                if (d is null || d.CheckAccess()) mktStatus.Text = cau;
-                else d.BeginInvoke(() => mktStatus.Text = cau);
-            };
-            marketingTab = new RibbonTab("Marketing", new List<RibbonGroup>
-            {
-                new RibbonGroup("Màn hình", new object[] { mktScreen }),
-                TaoNhomMarketing(MarketingVm.MoFormKmCommand, MarketingVm.DungCommand, MarketingVm.DongCuaSoCommand, mktStatus),
-            });
-            _marketingTab = marketingTab;
-        }
+            Text = "Sẵn sàng (tự động cả ngày)",
+        };
+        MarketingHost.TrangThaiDoi += cau =>
+        {
+            var d = System.Windows.Application.Current?.Dispatcher;
+            if (d is null || d.CheckAccess()) mktStatus.Text = cau;
+            else d.BeginInvoke(() => mktStatus.Text = cau);
+        };
+        var marketingTab = new RibbonTab("Marketing", new List<RibbonGroup>
+        {
+            new RibbonGroup("Màn hình", new object[] { mktScreen }),
+            TaoNhomTaiKhoanMarketing(
+                MarketingVm.ChayDaChonCommand,
+                MarketingVm.ThemTaiKhoanCommand,
+                MarketingVm.SuaTaiKhoanCommand,
+                MarketingVm.XoaTaiKhoanCommand),
+            TaoNhomMarketing(MarketingVm.MoFormKmCommand, MarketingVm.DungCommand, MarketingVm.DongCuaSoCommand, mktStatus),
+        });
+        _marketingTab = marketingTab;
 
         // ── Tab 2: Cài đặt (gộp 2 màn cài đặt) — LUÔN có ──
         var setScreen = new RibbonScreenItem("Cài đặt", AppIcons.Settings, unifiedSettings,
@@ -445,11 +478,11 @@ public sealed partial class ShellViewModel : ObservableObject
             new RibbonGroup("Hành động", new object[] { nutCapNhat }),
         });
 
-        // Thứ tự tab: Shopee → Product Man → Marketing → Scrape Data → Cài đặt (Shopee & Marketing chỉ có khi module đơn hàng dựng được).
+        // Thứ tự tab: Shopee → Product Man → Marketing → Scrape Data → Cài đặt (chỉ Shopee phụ thuộc module đơn hàng).
         settingsTabRef = settingsTab;
         if (ordersTab is not null) Tabs.Add(ordersTab);
         Tabs.Add(productManTab);
-        if (marketingTab is not null) Tabs.Add(marketingTab);
+        Tabs.Add(marketingTab);
         Tabs.Add(harvestTab);
         Tabs.Add(settingsTab);
 
@@ -550,6 +583,25 @@ public sealed partial class ShellViewModel : ObservableObject
             return new UploadCatalog(dir, shops);
         }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// Dựng nhóm ribbon "Tài khoản" của tab Marketing: Chạy đã chọn · Thêm · Sửa · Xóa.
+    /// </summary>
+    internal static RibbonGroup TaoNhomTaiKhoanMarketing(
+        ICommand chayDaChon, ICommand them, ICommand sua, ICommand xoa)
+    {
+        return new RibbonGroup("Tài khoản", new object[]
+        {
+            new RibbonActionItem("Chạy đã chọn", "IconPlay", chayDaChon,
+                "Chạy tuần tự các chương trình đã tick (ưu tiên Flash Sale → KM của Shop → Combo Khuyến Mãi)"),
+            new RibbonActionItem("Thêm", "IconAdd", them,
+                "Thêm Subaccount Marketing mới"),
+            new RibbonActionItem("Sửa", "IconEdit", sua,
+                "Sửa thông tin Subaccount Marketing đang chọn"),
+            new RibbonActionItem("Xóa", "IconDelete", xoa,
+                "Xóa Subaccount Marketing đang chọn"),
+        });
     }
 
     /// <summary>
