@@ -140,6 +140,10 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _ngayCoiLaHomNay = _host.GioHienTai().Date;
         _resultDate = new DateTimeOffset(_ngayCoiLaHomNay, DateTimeOffset.Now.Offset);
+        _soLuongSongSong = Math.Clamp(
+            _svc.GetSoLuongSongSong(),
+            MarketingAccountStore.SoLuongSongSongToiThieu,
+            MarketingAccountStore.SoLuongSongSongToiDa);
 
         _host.CuaSoDoi += OnHostStateChanged;
         _host.TrangThaiDoi += OnHostStatusChanged;
@@ -156,7 +160,9 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
 
     public ObservableCollection<MarketingAccountRow> Accounts { get; } = new();
     public ObservableCollection<MarketingShopRow> ShopRows { get; } = new();
+    public IReadOnlyList<int> DanhSachSoLuongSongSong { get; } = new[] { 1, 2, 3, 4 };
 
+    [ObservableProperty] private int _soLuongSongSong;
     [ObservableProperty] private string _searchText = string.Empty;
     [ObservableProperty] private MarketingAccountRow? _selectedRow;
     [ObservableProperty] private DateTimeOffset _resultDate;
@@ -191,7 +197,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     public bool CanImportFromCheckDon => _svc.CanImportFromCheckDon;
     public bool CanSuaTaiKhoan => CanManageAccounts && SelectedRow is not null;
     public bool CanXoaTaiKhoan => CanManageAccounts && SelectedRow is not null
-        && !(_host.TaiKhoanDangChay == SelectedRow.Id && _host.NganMarketingDangDung);
+        && !_host.ThuocTaiKhoan(SelectedRow.Id);
     public bool CanChayDaChon => SelectedRow is not null && !_host.DangBanChay && (ChonKm || ChonCombo || ChonFlash);
     public int SelectedTickCount => Accounts.Count(r => r.IsSelected);
     public int HiddenTickCount
@@ -233,6 +239,20 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     public bool CanCloseWindow => _host.NganMarketingDangDung || _host.DangBanChay;
 
     internal string ResultDayKey => ResultDate.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    partial void OnSoLuongSongSongChanged(int value)
+    {
+        var chuan = Math.Clamp(
+            value,
+            MarketingAccountStore.SoLuongSongSongToiThieu,
+            MarketingAccountStore.SoLuongSongSongToiDa);
+        if (chuan != value)
+        {
+            SoLuongSongSong = chuan;
+            return;
+        }
+        _svc.SaveSoLuongSongSong(chuan);
+    }
 
     partial void OnSearchTextChanged(string value)
     {
@@ -330,7 +350,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
                 var shopCount = _svc.Results.GetShops(acc.Id).Count;
                 Accounts.Add(new MarketingAccountRow(
                     acc,
-                    isRunning: _host.DangBanChay && _host.TaiKhoanDangChay == acc.Id,
+                    isRunning: _host.DangChayTaiKhoan(acc.Id),
                     activeSummary: TomTatVongBat(cf, sel, shopCount),
                     shopCount: shopCount,
                     isSelected: _tickedAccountIds.Contains(acc.Id),
@@ -795,7 +815,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
             var sel = _svc.GetSelection(r.Id);
             var shopCount = _svc.Results.GetShops(r.Id).Count;
             r.ShopCount = shopCount;
-            r.IsRunning = _host.DangBanChay && _host.TaiKhoanDangChay == r.Id;
+            r.IsRunning = _host.DangChayTaiKhoan(r.Id);
             r.ActiveSummary = TomTatVongBat(cf, sel, shopCount);
         }
     }

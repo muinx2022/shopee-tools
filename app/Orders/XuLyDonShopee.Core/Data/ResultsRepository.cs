@@ -116,7 +116,7 @@ public partial class ResultsRepository
 
         var nowStr = DbSerialization.FormatDate(DateTime.UtcNow);
         using var conn = _db.OpenConnection();
-        using var tx = conn.BeginTransaction();
+        using var tx = conn.BeginTransaction(deferred: false);
 
         // Đọc trước các dòng đang có của accountId để bảo toàn khi đổi hoa/thường.
         var existingRows = new List<(string Login, string? ShopId, string? SpShopId, int? ProductCount, int? ProductLimit, int? ReturnCount, int ConSot, string SotLyDo)>();

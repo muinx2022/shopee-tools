@@ -11,15 +11,18 @@ public class Database
     public string Path { get; }
 
     private readonly string _connectionString;
+    private readonly bool _walMode;
 
     /// <summary>
     /// Khởi tạo database. Nếu <paramref name="dbPath"/> null thì dùng đường dẫn mặc định
     /// (%APPDATA%\XuLyDonShopee\app.db trên Windows, ~/.config/XuLyDonShopee/app.db trên Linux).
     /// Tự tạo thư mục và các bảng nếu chưa có.
     /// </summary>
-    public Database(string? dbPath = null)
+    /// <param name="walMode">Bật <c>PRAGMA journal_mode=WAL</c> và <c>busy_timeout=5000</c> cho DB có nhiều luồng ghi đồng thời (mặc định <c>false</c> để không đổi hành vi DB Check đơn).</param>
+    public Database(string? dbPath = null, bool walMode = false)
     {
         Path = dbPath ?? DefaultPath();
+        _walMode = walMode;
 
         var dir = System.IO.Path.GetDirectoryName(Path);
         if (!string.IsNullOrEmpty(dir))
@@ -55,12 +58,24 @@ public class Database
     {
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        if (_walMode)
+        {
+            using var pragma = conn.CreateCommand();
+            pragma.CommandText = "PRAGMA busy_timeout=5000;";
+            pragma.ExecuteNonQuery();
+        }
         return conn;
     }
 
     private void Initialize()
     {
         using var conn = OpenConnection();
+        if (_walMode)
+        {
+            using var walCmd = conn.CreateCommand();
+            walCmd.CommandText = "PRAGMA journal_mode=WAL;";
+            walCmd.ExecuteNonQuery();
+        }
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
 CREATE TABLE IF NOT EXISTS accounts (

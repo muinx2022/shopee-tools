@@ -57,6 +57,10 @@ public sealed record MarketingImportCheckDonResult(
 public sealed class MarketingAccountStore
 {
     internal const string KhoaMigrateCheckDon = "migrated_from_check_don_v1";
+    internal const string KhoaSoLuongSongSong = "marketing_max_parallel_v1";
+    public const int SoLuongSongSongToiThieu = 1;
+    public const int SoLuongSongSongToiDa = 4;
+    public const int SoLuongSongSongMacDinh = 2;
 
     private readonly Func<CheckDonMarketingSnapshot?>? _checkDonSource;
     private readonly Func<long, bool>? _isBusyCheck;
@@ -86,7 +90,7 @@ public sealed class MarketingAccountStore
             throw new ArgumentException("Đường dẫn DB tài khoản Marketing không được rỗng.", nameof(dbPath));
         }
 
-        Database = new Database(dbPath);
+        Database = new Database(dbPath, walMode: true);
         AccountsRepo = new AccountRepository(Database);
         ResultsRepo = new ResultsRepository(Database);
         KmConfigRepo = new KmConfigRepository(Database);
@@ -310,6 +314,23 @@ CREATE TABLE IF NOT EXISTS marketing_selection (
         cmd.ExecuteNonQuery();
     }
 
+    public int GetSoLuongSongSong()
+    {
+        var raw = GetSetting(KhoaSoLuongSongSong);
+        if (string.IsNullOrWhiteSpace(raw)
+            || !int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var soLuong))
+        {
+            return SoLuongSongSongMacDinh;
+        }
+        return Math.Clamp(soLuong, SoLuongSongSongToiThieu, SoLuongSongSongToiDa);
+    }
+
+    public void SaveSoLuongSongSong(int soLuong)
+    {
+        var chuan = Math.Clamp(soLuong, SoLuongSongSongToiThieu, SoLuongSongSongToiDa);
+        SetSetting(KhoaSoLuongSongSong, chuan.ToString(CultureInfo.InvariantCulture));
+    }
+
     public void NotifyShopListRead(long accountId, IReadOnlyList<ShopListItem> shops, bool danhSachDayDu = true)
     {
         ResultsRepo.UpsertShopsTheoKieu(accountId, shops, KieuDangNhap.Subaccount, xoaShopKhongCon: danhSachDayDu);
@@ -503,6 +524,15 @@ CREATE TABLE IF NOT EXISTS marketing_selection (
             return _isBusyCheck?.Invoke(accountId) == true;
         }
         catch { return false; }
+    }
+
+    private string? GetSetting(string key)
+    {
+        using var conn = Database.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE key = $k;";
+        cmd.Parameters.AddWithValue("$k", key);
+        return cmd.ExecuteScalar() as string;
     }
 
     private bool HasSetting(string key)

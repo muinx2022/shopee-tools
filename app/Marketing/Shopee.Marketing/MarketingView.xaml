@@ -141,6 +141,17 @@
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                          ToolTip="Tìm tài khoản theo email/login" />
 
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="2,0,2,8" VerticalAlignment="Center">
+                    <TextBlock Text="Song song:" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                    <ComboBox x:Name="SoLuongSongSongCombo" Width="48" Margin="6,0" Padding="6,2"
+                              ItemsSource="{Binding DanhSachSoLuongSongSong}"
+                              SelectedItem="{Binding SoLuongSongSong, Mode=TwoWay}"
+                              ToolTip="Số Subaccount Marketing chạy đồng thời (1–4). Mỗi sub dùng 1 cửa sổ Brave riêng; xong sub nào đóng ngay rồi mở sub kế." />
+                    <TextBlock Text="sub cùng lúc" FontSize="12" VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextMutedBrush}" />
+                </StackPanel>
+
                 <DockPanel DockPanel.Dock="Top" Margin="2,0,2,8" LastChildFill="False">
                     <CheckBox DockPanel.Dock="Left"
                               Content="Chọn tất cả"

@@ -809,4 +809,293 @@ public sealed class MarketingHostTests
         Assert.True(lichGoi);
         Assert.Contains(host.LogStore.Snapshot(acc.Email), l => l.Contains("theo SKU", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_SongSong2Luong_ChayDongThoiTren2CongRieng_XongSubNaoLaySubKe()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("s1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("s2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("s3@shop.vn");
+        var acc4 = svc.ThemTaiKhoan("s4@shop.vn");
+        foreach (var a in new[] { acc1, acc2, acc3, acc4 })
+        {
+            svc.SaveSelection(new MarketingChonChay(a.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        }
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+
+        var gate = new Dictionary<string, TaskCompletionSource<bool>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [acc1.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc2.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc3.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc4.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        var daVao = new Dictionary<string, TaskCompletionSource<bool>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [acc1.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc2.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc3.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [acc4.Email] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+
+        var stateLock = new object();
+        var dangChay = 0;
+        var maxDangChay = 0;
+        var congTheoAcc = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var taiKhoanXong = new List<long>();
+        host.TaiKhoanXong += id =>
+        {
+            lock (stateLock) { taiKhoanXong.Add(id); }
+        };
+
+        host.ThanChayKm = async (phien, login, _, _, _, ct) =>
+        {
+            lock (stateLock)
+            {
+                dangChay++;
+                if (dangChay > maxDangChay) { maxDangChay = dangChay; }
+                congTheoAcc[login.User] = phien.Lan.Cong;
+            }
+            daVao[login.User].TrySetResult(true);
+            try
+            {
+                await gate[login.User].Task.WaitAsync(ct);
+                return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+            }
+            finally
+            {
+                lock (stateLock) { dangChay--; }
+            }
+        };
+
+        var taskRun = host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id, acc3.Id, acc4.Id });
+
+        // Hai sub đầu phải vào chạy đồng thời
+        await Task.WhenAll(daVao[acc1.Email].Task, daVao[acc2.Email].Task).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, host.SoLuongDangChay);
+        Assert.True(host.ThuocTaiKhoan(acc1.Id));
+        Assert.True(host.ThuocTaiKhoan(acc2.Id));
+        Assert.Contains(acc1.Id, host.CacTaiKhoanDangChay);
+        Assert.Contains(acc2.Id, host.CacTaiKhoanDangChay);
+
+        int c1, c2;
+        lock (stateLock)
+        {
+            c1 = congTheoAcc[acc1.Email];
+            c2 = congTheoAcc[acc2.Email];
+        }
+        Assert.True(new[] { c1, c2 }.OrderBy(x => x).SequenceEqual(new[] { 47841, 47842 }));
+
+        // Cho sub1 xong trong khi sub2 vẫn chạy -> slot của sub1 phải lấy sub3 ngay
+        gate[acc1.Email].TrySetResult(true);
+        await daVao[acc3.Email].Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(daVao[acc4.Email].Task.IsCompleted);
+        Assert.True(host.ThuocTaiKhoan(acc2.Id));
+        Assert.True(host.ThuocTaiKhoan(acc3.Id));
+        int c3;
+        lock (stateLock) { c3 = congTheoAcc[acc3.Email]; }
+        Assert.Equal(c1, c3);
+
+        // Cho sub3 xong -> lấy sub4; sau đó cho sub2 & sub4 xong
+        gate[acc3.Email].TrySetResult(true);
+        await daVao[acc4.Email].Task.WaitAsync(TimeSpan.FromSeconds(5));
+        gate[acc2.Email].TrySetResult(true);
+        gate[acc4.Email].TrySetResult(true);
+
+        var kq = await taskRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Equal(2, maxDangChay);
+        Assert.False(host.DangBanChay);
+        Assert.Empty(host.CacTaiKhoanDangChay);
+        Assert.Equal(4, taiKhoanXong.Count);
+        Assert.True(new HashSet<long>(taiKhoanXong).SetEquals(new[] { acc1.Id, acc2.Id, acc3.Id, acc4.Id }));
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_SongSong_BamDung_HuyCaHaiLuong()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("stop1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("stop2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("stop3@shop.vn");
+        foreach (var a in new[] { acc1, acc2, acc3 })
+        {
+            svc.SaveSelection(new MarketingChonChay(a.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        }
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+        var daVao1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var daVao2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var biHuyLock = new object();
+        var biHuy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var acc3DaChay = false;
+
+        host.ThanChayKm = async (_, login, _, _, _, ct) =>
+        {
+            if (login.User == acc1.Email) { daVao1.TrySetResult(true); }
+            else if (login.User == acc2.Email) { daVao2.TrySetResult(true); }
+            else { acc3DaChay = true; }
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+            try
+            {
+                await tcs.Task;
+                return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (biHuyLock) { biHuy.Add(login.User); }
+                throw;
+            }
+        };
+
+        var taskRun = host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id, acc3.Id });
+        await Task.WhenAll(daVao1.Task, daVao2.Task).WaitAsync(TimeSpan.FromSeconds(5));
+
+        host.Dung();
+        var kq = await taskRun.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(KieuKetCucMarketing.BiHuy, kq.Kieu);
+        Assert.True(kq.DungChuoi);
+        Assert.False(acc3DaChay);
+        Assert.False(host.DangBanChay);
+        lock (biHuyLock)
+        {
+            Assert.Contains(acc1.Email, biHuy);
+            Assert.Contains(acc2.Email, biHuy);
+        }
+    }
+
+    [Fact]
+    public async Task ChayNhieuTaiKhoan_SongSong_DongCuaTaiKhoan_ChiDungDungSubDo()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("close1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("keep2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("next3@shop.vn");
+        foreach (var a in new[] { acc1, acc2, acc3 })
+        {
+            svc.SaveSelection(new MarketingChonChay(a.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        }
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+        var daVao1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var daVao2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var daVao3 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acc2BiHuy = false;
+
+        host.ThanChayKm = async (_, login, _, _, _, ct) =>
+        {
+            if (login.User == acc1.Email)
+            {
+                daVao1.TrySetResult(true);
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (login.User == acc2.Email)
+            {
+                daVao2.TrySetResult(true);
+                try { await gate2.Task.WaitAsync(ct); }
+                catch (OperationCanceledException)
+                {
+                    acc2BiHuy = true;
+                    throw;
+                }
+                return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+            }
+            daVao3.TrySetResult(true);
+            return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+        };
+
+        var taskRun = host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id, acc3.Id });
+        await Task.WhenAll(daVao1.Task, daVao2.Task).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Đóng riêng acc1 -> acc2 vẫn chạy, worker của acc1 tiếp tục nhận acc3
+        host.DongCuaTaiKhoan(acc1.Id);
+        await daVao3.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(acc2BiHuy);
+        Assert.True(host.DangChayTaiKhoan(acc2.Id));
+
+        gate2.TrySetResult(true);
+        var kq = await taskRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.False(acc2BiHuy);
+        Assert.Contains("hoàn tất 2", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("lỗi 1", kq.ThongDiep ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task LichTuDong_SongSong2Luong_MoDongThoi2Sub_KhongChayTrungMotSub()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("l1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("l2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("l3@shop.vn");
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc1.Id) with { FlashBat = true, TuDong = true });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc2.Id) with { TuDong = true });
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc3.Id) with { ComboBat = true });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+        var stateLock = new object();
+        var daChay = new List<(long Id, LoaiChuongTrinh Loai)>();
+        var dangChay = new HashSet<long>();
+        var trungMotSub = false;
+        var vao1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vao2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var choTha = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        host.ChayVongTuDongChoTest = async (id, loai) =>
+        {
+            lock (stateLock)
+            {
+                if (!dangChay.Add(id)) { trungMotSub = true; }
+                daChay.Add((id, loai));
+            }
+            if (id == acc1.Id) { vao1.TrySetResult(true); }
+            if (id == acc2.Id) { vao2.TrySetResult(true); }
+            try
+            {
+                await choTha.Task;
+            }
+            finally
+            {
+                lock (stateLock) { dangChay.Remove(id); }
+            }
+        };
+
+        var bayGio = new DateTime(2026, 12, 15, 11, 0, 0);
+        host.GioHienTai = () => bayGio;
+
+        await host.ChayNhipLichKmAsync(bayGio);
+        await Task.WhenAll(vao1.Task, vao2.Task).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Nhịp kế ngay lúc cả 2 luồng đang chạy -> không được mở thêm acc3 hay chạy trùng acc1/acc2
+        await host.ChayNhipLichKmAsync(bayGio.AddMinutes(1));
+        lock (stateLock)
+        {
+            Assert.Equal(2, daChay.Count);
+            Assert.Contains((acc1.Id, LoaiChuongTrinh.FlashSale), daChay);
+            Assert.Contains((acc2.Id, LoaiChuongTrinh.ChuongTrinhShop), daChay);
+            Assert.False(trungMotSub);
+        }
+
+        choTha.TrySetResult(true);
+        await host.ChoTacVuTuDongNenAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(host.DangBanChay);
+    }
 }

@@ -274,6 +274,11 @@ public sealed partial class ShellViewModel : ObservableObject
                 {
                     try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.Marketing); }
                     catch { /* best-effort */ }
+                    for (var slot = 1; slot <= MarketingAccountStore.SoLuongSongSongToiDa; slot++)
+                    {
+                        try { OrdersBridgeSession.DonBanChepTamCuaLan(LanCauNoi.MarketingWorker(slot)); }
+                        catch { /* best-effort */ }
+                    }
                 });
             }
         }
@@ -284,9 +289,15 @@ public sealed partial class ShellViewModel : ObservableObject
             if (MarketingHost is not { NganMarketingDangDung: true }) return false;
             var pmEmail = PmAccounts.GetAccount(pmAccountId)?.Email?.Trim();
             if (string.IsNullOrEmpty(pmEmail)) return false;
-            var mktId = MarketingHost.TaiKhoanDangChay;
-            var mktEmail = mktId is long mid ? MarketingAccounts.AccountsRepo.GetById(mid)?.Email?.Trim() : null;
-            return !string.IsNullOrEmpty(mktEmail) && string.Equals(pmEmail, mktEmail, StringComparison.OrdinalIgnoreCase);
+            foreach (var mktId in MarketingHost.CacTaiKhoanDangChay)
+            {
+                var mktEmail = MarketingAccounts.AccountsRepo.GetById(mktId)?.Email?.Trim();
+                if (!string.IsNullOrEmpty(mktEmail) && string.Equals(pmEmail, mktEmail, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         static XuLyDonShopee.Core.Services.HubExtensionConfig? LayCauHinhHubExtension()

@@ -71,6 +71,12 @@ public interface IMarketingServices
     /// <summary>Lưu lựa chọn KM/Combo/Flash và cờ lịch tự động của một tài khoản.</summary>
     void SaveSelection(MarketingChonChay selection) { }
 
+    /// <summary>Số Subaccount Marketing được phép chạy song song (1..4).</summary>
+    int GetSoLuongSongSong() => 1;
+
+    /// <summary>Lưu số Subaccount Marketing được phép chạy song song (kẹp 1..4).</summary>
+    void SaveSoLuongSongSong(int soLuong) { }
+
     /// <summary>Kho tài khoản có hỗ trợ thêm/sửa/xóa Subaccount trực tiếp trong Marketing không.</summary>
     bool CanManageAccounts => false;
 

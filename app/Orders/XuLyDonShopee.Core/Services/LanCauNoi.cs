@@ -37,6 +37,9 @@ public sealed record LanCauNoi(string Ten, int Cong, string GocTamExt, string Ti
     /// <summary>Tiền tố tên làn worker của lượt tự động nhiều tiến trình (<c>xem-viec-1</c>…).</summary>
     public const string TienToTenWorker = "xem-viec-";
 
+    /// <summary>Tiền tố tên làn worker Marketing chạy song song (<c>mkt-viec-1</c>…).</summary>
+    public const string TienToTenMarketingWorker = "mkt-viec-";
+
     /// <summary>
     /// Làn worker slot <paramref name="slot"/> (từ 1): cổng <c>47830 + slot</c> (slot 1 → 47831),
     /// gốc tạm riêng vì <c>PrepareFreshExtensionCopy</c> xoá hết thư mục con của gốc tạm lúc mở.
@@ -50,6 +53,19 @@ public sealed record LanCauNoi(string Ten, int Cong, string GocTamExt, string Ti
         // mà chứa dấu đó thì mở lại hồ sơ xem sẽ giết Brave worker.
         return new LanCauNoi(TienToTenWorker + s, 47830 + slot,
             "od-xv-w" + s + "-ext", "xw" + s + "-", "od-xv-w" + s + "-sync", "od-xv-w" + s);
+    }
+
+    /// <summary>
+    /// Làn worker Marketing slot <paramref name="slot"/> (từ 1): cổng <c>47840 + slot</c> (slot 1 → 47841),
+    /// gốc tạm và dấu giết riêng để chạy song song nhiều Subaccount Marketing mà không giết nhầm nhau hay đụng
+    /// Check đơn (<c>shopee-orders</c>), cửa sổ xem (<c>od-ho-so-xem</c>) hoặc làn Marketing đơn (<c>od-ho-so-mkt</c>).
+    /// </summary>
+    public static LanCauNoi MarketingWorker(int slot)
+    {
+        if (slot < 1) throw new ArgumentOutOfRangeException(nameof(slot));
+        var s = slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return new LanCauNoi(TienToTenMarketingWorker + s, 47840 + slot,
+            "od-mkt-w" + s + "-ext", "mw" + s + "-", "od-mkt-w" + s + "-sync", "od-mkt-w" + s);
     }
 
     /// <summary>Cửa sổ xem chính hoặc làn worker — được ghi <c>appDriveKey</c> / <c>deleteCheck</c> / cờ xoá. Làn Chính và Marketing thì không.</summary>

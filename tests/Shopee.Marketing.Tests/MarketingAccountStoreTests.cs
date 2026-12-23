@@ -271,4 +271,97 @@ public sealed class MarketingAccountStoreTests : IDisposable
         Assert.Null(after.FlashLanChayCuoi);
         Assert.Null(after.FlashLanThuTuDong);
     }
+
+    [Fact]
+    public void SoLuongSongSong_MacDinh2_LuuDocVaKepBien()
+    {
+        var store = new MarketingAccountStore(_dbPath);
+        Assert.Equal(MarketingAccountStore.SoLuongSongSongMacDinh, store.GetSoLuongSongSong());
+        Assert.Equal(2, store.GetSoLuongSongSong());
+
+        store.SaveSoLuongSongSong(3);
+        Assert.Equal(3, store.GetSoLuongSongSong());
+
+        // Đọc lại từ instance mới trên cùng SQLite DB
+        var store2 = new MarketingAccountStore(_dbPath);
+        Assert.Equal(3, store2.GetSoLuongSongSong());
+
+        // Kẹp biên trên / dưới khi lưu
+        store2.SaveSoLuongSongSong(0);
+        Assert.Equal(1, store2.GetSoLuongSongSong());
+        store2.SaveSoLuongSongSong(-5);
+        Assert.Equal(1, store2.GetSoLuongSongSong());
+        store2.SaveSoLuongSongSong(99);
+        Assert.Equal(4, store2.GetSoLuongSongSong());
+
+        // Giá trị hỏng hoặc ngoài biên trực tiếp trong bảng settings
+        using (var conn = store2.Database.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO settings(key, value) VALUES($k, $v) ON CONFLICT(key) DO UPDATE SET value = $v;";
+            cmd.Parameters.AddWithValue("$k", MarketingAccountStore.KhoaSoLuongSongSong);
+            cmd.Parameters.AddWithValue("$v", "khong-phai-so");
+            cmd.ExecuteNonQuery();
+        }
+        Assert.Equal(2, store2.GetSoLuongSongSong());
+
+        using (var conn = store2.Database.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "UPDATE settings SET value = '10' WHERE key = $k;";
+            cmd.Parameters.AddWithValue("$k", MarketingAccountStore.KhoaSoLuongSongSong);
+            cmd.ExecuteNonQuery();
+        }
+        Assert.Equal(4, store2.GetSoLuongSongSong());
+    }
+
+    [Fact]
+    public async Task DatabaseWalVaBusyTimeout_GhiDongThoiKhongBiSqliteBusy()
+    {
+        var store = new MarketingAccountStore(_dbPath);
+        var acc1 = store.SaveAccount(new MarketingAccountInput(0, "wal1@shop.vn", "pw1", "", "")).Account!;
+        var acc2 = store.SaveAccount(new MarketingAccountInput(0, "wal2@shop.vn", "pw2", "", "")).Account!;
+
+        using (var conn = store.Database.OpenConnection())
+        {
+            using var cmdMode = conn.CreateCommand();
+            cmdMode.CommandText = "PRAGMA journal_mode;";
+            var mode = Convert.ToString(cmdMode.ExecuteScalar());
+            Assert.Equal("wal", mode, ignoreCase: true);
+
+            using var cmdTimeout = conn.CreateCommand();
+            cmdTimeout.CommandText = "PRAGMA busy_timeout;";
+            var timeout = Convert.ToInt64(cmdTimeout.ExecuteScalar());
+            Assert.True(timeout >= 5000, $"busy_timeout phải >= 5000ms, thực tế={timeout}");
+        }
+
+        var t1 = Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                store.ResultsRepo.UpsertShopsTheoKieu(
+                    acc1.Id,
+                    new[] { new ShopListItem((100 + i).ToString(), $"Shop1-{i}", $"shop1_{i % 5}") },
+                    KieuDangNhap.Subaccount,
+                    xoaShopKhongCon: false);
+            }
+        });
+        var t2 = Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                store.SaveSoLuongSongSong((i % 4) + 1);
+                store.ResultsRepo.UpsertShopsTheoKieu(
+                    acc2.Id,
+                    new[] { new ShopListItem((200 + i).ToString(), $"Shop2-{i}", $"shop2_{i % 5}") },
+                    KieuDangNhap.Subaccount,
+                    xoaShopKhongCon: false);
+            }
+        });
+
+        await Task.WhenAll(t1, t2);
+        Assert.InRange(store.GetSoLuongSongSong(), 1, 4);
+        Assert.Equal(5, store.ResultsRepo.GetShops(acc1.Id).Count);
+        Assert.Equal(5, store.ResultsRepo.GetShops(acc2.Id).Count);
+    }
 }

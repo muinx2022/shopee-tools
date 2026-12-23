@@ -90,6 +90,10 @@ public sealed class StandaloneMarketingServices : IMarketingServices
 
     public void SaveSelection(MarketingChonChay selection) => _store.SaveSelection(selection);
 
+    public int GetSoLuongSongSong() => _store.GetSoLuongSongSong();
+
+    public void SaveSoLuongSongSong(int soLuong) => _store.SaveSoLuongSongSong(soLuong);
+
     public bool CanManageAccounts => true;
 
     public MarketingAccountSaveResult SaveAccount(MarketingAccountInput input) => _store.SaveAccount(input, _onCleanProgress);

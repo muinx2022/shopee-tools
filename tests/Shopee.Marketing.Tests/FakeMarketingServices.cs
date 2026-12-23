@@ -25,6 +25,7 @@ internal sealed class FakeMarketingServices : IMarketingServices, IDisposable
     public string MayNayValue { get; set; } = "";
     public Dictionary<string, string> TenMayMap { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<long> TaiKhoanBanProductMan { get; } = new();
+    public int SoLuongSongSong { get; set; } = 1;
     public int SoLanBaoKmConfigDoi { get; private set; }
     public List<(long AccountId, LoaiChuongTrinh Loai, string Shop, bool DangChay, int? SoSp)> ChuongTrinhEvents { get; } = new();
 
@@ -72,6 +73,8 @@ internal sealed class FakeMarketingServices : IMarketingServices, IDisposable
 
     public MarketingChonChay GetSelection(long accountId) => Store.GetSelection(accountId);
     public void SaveSelection(MarketingChonChay selection) => Store.SaveSelection(selection);
+    public int GetSoLuongSongSong() => SoLuongSongSong;
+    public void SaveSoLuongSongSong(int soLuong) => SoLuongSongSong = Math.Clamp(soLuong, MarketingAccountStore.SoLuongSongSongToiThieu, MarketingAccountStore.SoLuongSongSongToiDa);
     public bool CanManageAccounts => true;
     public MarketingAccountSaveResult SaveAccount(MarketingAccountInput input) => Store.SaveAccount(input);
     public string? DeleteAccount(long accountId) => Store.DeleteAccount(accountId);

@@ -641,6 +641,98 @@ public sealed class MarketingViewModelTests
         Assert.False(view.FlashCheDoDoanhSoRadio.IsChecked);
     }
 
+    [Fact]
+    public void SoLuongSongSong_NapLuuVaKepBien()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 3 };
+        svc.ThemTaiKhoan("par@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        Assert.Equal(new[] { 1, 2, 3, 4 }, vm.DanhSachSoLuongSongSong);
+        Assert.Equal(3, vm.SoLuongSongSong);
+
+        vm.SoLuongSongSong = 4;
+        Assert.Equal(4, svc.SoLuongSongSong);
+
+        vm.SoLuongSongSong = 9;
+        Assert.Equal(4, vm.SoLuongSongSong);
+        Assert.Equal(4, svc.SoLuongSongSong);
+
+        vm.SoLuongSongSong = 0;
+        Assert.Equal(1, vm.SoLuongSongSong);
+        Assert.Equal(1, svc.SoLuongSongSong);
+    }
+
+    [Fact]
+    public async Task IsRunning_BatDongThoiNhieuTaiKhoan_KhiChaySongSong()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("r1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("r2@shop.vn");
+        var acc3 = svc.ThemTaiKhoan("r3@shop.vn");
+        foreach (var a in new[] { acc1, acc2, acc3 })
+        {
+            svc.SaveSelection(new MarketingChonChay(a.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        }
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+        using var vm = new MarketingViewModel(svc, host);
+
+        var vao1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vao2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var choTha = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        host.ThanChayKm = async (_, login, _, _, _, _) =>
+        {
+            if (login.User == acc1.Email) { vao1.TrySetResult(true); }
+            if (login.User == acc2.Email) { vao2.TrySetResult(true); }
+            await choTha.Task;
+            return new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null);
+        };
+
+        var taskRun = host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id });
+        await Task.WhenAll(vao1.Task, vao2.Task).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var row1 = vm.Accounts.First(r => r.Id == acc1.Id);
+        var row2 = vm.Accounts.First(r => r.Id == acc2.Id);
+        var row3 = vm.Accounts.First(r => r.Id == acc3.Id);
+        Assert.True(row1.IsRunning);
+        Assert.True(row2.IsRunning);
+        Assert.False(row3.IsRunning);
+
+        choTha.TrySetResult(true);
+        await taskRun.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(row1.IsRunning);
+        Assert.False(row2.IsRunning);
+        Assert.False(row3.IsRunning);
+    }
+
+    [StaFact]
+    public void DungThatMarketingView_CoComboChaySongSong()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        svc.ThemTaiKhoan("combo@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        var view = new MarketingView { DataContext = vm };
+        view.Measure(new System.Windows.Size(1024, 640));
+        view.Arrange(new System.Windows.Rect(0, 0, 1024, 640));
+        view.UpdateLayout();
+
+        Assert.NotNull(view.SoLuongSongSongCombo);
+        Assert.Equal(2, view.SoLuongSongSongCombo.SelectedItem);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, view.SoLuongSongSongCombo.Items.Cast<int>().ToArray());
+
+        vm.SoLuongSongSong = 4;
+        Assert.Equal(4, view.SoLuongSongSongCombo.SelectedItem);
+    }
+
     private static IEnumerable<System.Windows.Controls.CheckBox> TimTatCaCheckBox(System.Windows.DependencyObject root)
         => TimTatCaVisual<System.Windows.Controls.CheckBox>(root);
 

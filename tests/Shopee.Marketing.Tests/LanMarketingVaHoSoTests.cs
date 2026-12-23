@@ -86,4 +86,41 @@ public sealed class LanMarketingVaHoSoTests
         Assert.Equal(5, KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.Combo));
         Assert.Equal(10, KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.FlashSale));
     }
+
+    [Fact]
+    public void LanMarketingWorker_CongVaDauGietTachBietHoanToan()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => LanCauNoi.MarketingWorker(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LanCauNoi.MarketingWorker(-1));
+
+        var workers = Enumerable.Range(1, 4).Select(LanCauNoi.MarketingWorker).ToList();
+        Assert.Equal(new[] { 47841, 47842, 47843, 47844 }, workers.Select(w => w.Cong).ToArray());
+
+        var xemWorkers = Enumerable.Range(1, 4).Select(LanCauNoi.XemWorker).ToList();
+        var cacLanCoDinh = new[] { LanCauNoi.Chinh, LanCauNoi.Xem, LanCauNoi.Marketing }.Concat(xemWorkers).ToList();
+
+        for (var i = 0; i < workers.Count; i++)
+        {
+            var w = workers[i];
+            Assert.StartsWith(LanCauNoi.TienToTenMarketingWorker, w.Ten, StringComparison.Ordinal);
+            Assert.False(LanCauNoi.LaCuaSoXem(w));
+
+            foreach (var khac in cacLanCoDinh)
+            {
+                Assert.NotEqual(khac.Cong, w.Cong);
+                Assert.NotEqual(khac.GocTamExt, w.GocTamExt);
+                Assert.DoesNotContain(khac.DauGiet, w.DauGiet, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(w.DauGiet, khac.DauGiet, StringComparison.OrdinalIgnoreCase);
+            }
+
+            for (var j = i + 1; j < workers.Count; j++)
+            {
+                var w2 = workers[j];
+                Assert.NotEqual(w.Cong, w2.Cong);
+                Assert.NotEqual(w.GocTamExt, w2.GocTamExt);
+                Assert.DoesNotContain(w.DauGiet, w2.DauGiet, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(w2.DauGiet, w.DauGiet, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
 }

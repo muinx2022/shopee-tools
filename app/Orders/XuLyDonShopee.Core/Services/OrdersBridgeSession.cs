@@ -533,8 +533,8 @@ public sealed partial class OrdersBridgeSession : IDisposable
     /// <summary>Làn cầu nối của phiên: cổng WS, thư mục tạm, dấu giết. Mặc định <see cref="LanCauNoi.Chinh"/> (check đơn) — chỉ cửa sổ xem truyền <see cref="LanCauNoi.Xem"/>.</summary>
     private readonly LanCauNoi _lan;
 
-    /// <summary>Làn cầu nối của phiên (Xem / worker / Chính). Test đếm cổng và hồ sơ.</summary>
-    internal LanCauNoi Lan => _lan;
+    /// <summary>Làn cầu nối của phiên (Xem / worker / Marketing / Chính). Test đếm cổng và hồ sơ.</summary>
+    public LanCauNoi Lan => _lan;
 
     /// <summary>
     /// Phiên còn dùng được: kênh WebSocket đã mở thì xét <see cref="OrdersBridgeChannel.DaNoi"/> (Brave fork PID
@@ -3701,12 +3701,14 @@ public sealed partial class OrdersBridgeSession : IDisposable
     }
 
     /// <summary>
-    /// Giải phóng triệt để hồ sơ theo làn: làn worker (<c>xem-viec-*</c>) quét cả biên hồ sơ lẫn dấu làn riêng
+    /// Giải phóng triệt để hồ sơ theo làn: làn worker (<c>xem-viec-*</c>, <c>mkt-viec-*</c>) quét cả biên hồ sơ lẫn dấu làn riêng
     /// <see cref="LanCauNoi.DauGiet"/> rồi dọn bản chép extension tạm; các làn khác (như Xem) chỉ quét đúng <paramref name="userDataDir"/>.
     /// </summary>
     public static void GiaiPhongTrietDeHoSoTheoLan(string userDataDir, LanCauNoi? lan, Action<string>? log = null)
     {
-        var laWorker = lan is not null && lan.Ten.StartsWith(LanCauNoi.TienToTenWorker, StringComparison.Ordinal);
+        var laWorker = lan is not null
+            && (lan.Ten.StartsWith(LanCauNoi.TienToTenWorker, StringComparison.Ordinal)
+                || lan.Ten.StartsWith(LanCauNoi.TienToTenMarketingWorker, StringComparison.Ordinal));
         var dauGiet = laWorker ? lan!.DauGiet : null;
         try { BrowserProfileGuard.FreeProfileThorough(userDataDir, dauGiet, log); }
         catch { /* bỏ qua */ }
