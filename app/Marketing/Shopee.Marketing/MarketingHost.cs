@@ -24,6 +24,7 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
     private readonly IMarketingServices _svc;
     private readonly MarketingFileLog _log;
     private readonly KmTienDoStore _tienDo;
+    private readonly FlashSkuProgressStore _skuProgress;
     private readonly Timer? _timerLich;
     private bool _disposed;
 
@@ -32,6 +33,7 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
         _svc = services ?? throw new ArgumentNullException(nameof(services));
         _log = new MarketingFileLog(_svc.ThuMucNhatKy, () => GioHienTai());
         _tienDo = new KmTienDoStore(() => _svc.ThuMucTrangThai, m => GhiLog(null, m));
+        _skuProgress = new FlashSkuProgressStore(() => _svc.ThuMucTrangThai, m => GhiLog(null, m));
 
         if (batLichTuDong)
         {
@@ -46,6 +48,9 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
 
     /// <summary>Kho tiến độ shop đã xong (internal cho test).</summary>
     internal KmTienDoStore TienDoStore => _tienDo;
+
+    /// <summary>Kho tiến độ SP đã chạy Flash Sale chế độ Theo SKU (internal cho test).</summary>
+    internal FlashSkuProgressStore SkuProgressStore => _skuProgress;
 
     /// <summary>CHỖ NỐI TEST: đồng hồ hệ thống (mặc định <c>DateTime.Now</c>).</summary>
     internal Func<DateTime> GioHienTai { get; set; } = () => DateTime.Now;
@@ -323,6 +328,7 @@ public sealed partial class MarketingHost : ICuaSoXemGuard, IDisposable
     public void XoaTienDoTaiKhoan(long accountId)
     {
         _tienDo.XoaTaiKhoan(accountId);
+        _skuProgress.XoaTaiKhoan(accountId);
         lock (_stateLock)
         {
             foreach (var k in _soLuotDaMoTrongNgay.Keys.Where(k => k.AccountId == accountId).ToList())

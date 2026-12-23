@@ -149,6 +149,12 @@ public sealed record KmConfig(
     public int FlashSoLuongThamGia { get; init; } = MacDinhFlashSoLuongThamGia;
 
     /// <summary>
+    /// Chế độ chọn sản phẩm Flash Sale: <see cref="FlashCheDoDoanhSo"/> (<c>0</c>, mặc định) hoặc
+    /// <see cref="FlashCheDoSku"/> (<c>1</c>).
+    /// </summary>
+    public int FlashCheDo { get; init; } = MacDinhFlashCheDo;
+
+    /// <summary>
     /// PURE — hai bản có CÙNG phần CẤU HÌNH không (bỏ qua mốc chạy <c>LanChayCuoi</c>/<c>LanThuTuDong</c> và
     /// bỏ qua chính <see cref="CfgUpdatedAt"/>).
     /// <para><b>Một luật, hai nơi dùng — cố ý:</b> (1) đường LƯU FORM chỉ đóng dấu
@@ -182,7 +188,8 @@ public sealed record KmConfig(
            // Hai THÔNG SỐ flash nhập từ form (03/09/2026) — cùng nhóm "ý muốn người dùng" nên cùng luật. Thiếu
            // chúng ở đây là cú đổi 5% → 8% bị coi là "không sửa gì" ⇒ không lưu, không dấu vết.
            && a.FlashPhanTramGiam == b.FlashPhanTramGiam
-           && a.FlashSoLuongThamGia == b.FlashSoLuongThamGia;
+           && a.FlashSoLuongThamGia == b.FlashSoLuongThamGia
+           && a.FlashCheDo == b.FlashCheDo;
 
     // Mặc định của 7 trường cấu hình combo — MỘT chỗ duy nhất, để `MacDinh`, khởi tạo property và câu
     // `CREATE TABLE`/`ALTER TABLE` không trôi khỏi nhau.
@@ -199,6 +206,14 @@ public sealed record KmConfig(
     // trình tay người dùng mô tả 17:4x 31/08/2026.
     internal const int MacDinhFlashPhanTramGiam = 5;
     internal const int MacDinhFlashSoLuongThamGia = 10;
+
+    /// <summary>Chế độ chọn sản phẩm Flash Sale: Theo doanh số (mặc định, hành vi cũ).</summary>
+    public const int FlashCheDoDoanhSo = 0;
+
+    /// <summary>Chế độ chọn sản phẩm Flash Sale: Theo SKU (không trùng SKU/khung, phủ hết SP).</summary>
+    public const int FlashCheDoSku = 1;
+
+    internal const int MacDinhFlashCheDo = FlashCheDoDoanhSo;
 }
 
 /// <summary>
@@ -240,7 +255,7 @@ public class KmConfigRepository
                                    combo_mua_sl, combo_giam, combo_gioi_han,
                                    combo_lan_chay_cuoi, combo_lan_thu_tu_dong,
                                    flash_bat, flash_lan_chay_cuoi, flash_lan_thu_tu_dong,
-                                   flash_phan_tram_giam, flash_so_luong_tham_gia
+                                   flash_phan_tram_giam, flash_so_luong_tham_gia, flash_che_do
                             FROM km_config WHERE account_id = $id;";
         cmd.Parameters.AddWithValue("$id", accountId);
 
@@ -269,7 +284,7 @@ public class KmConfigRepository
                                    combo_mua_sl, combo_giam, combo_gioi_han,
                                    combo_lan_chay_cuoi, combo_lan_thu_tu_dong,
                                    flash_bat, flash_lan_chay_cuoi, flash_lan_thu_tu_dong,
-                                   flash_phan_tram_giam, flash_so_luong_tham_gia
+                                   flash_phan_tram_giam, flash_so_luong_tham_gia, flash_che_do
                             FROM km_config;";
 
         var map = new Dictionary<long, KmConfig>();
@@ -321,6 +336,8 @@ public class KmConfigRepository
             ? KmConfig.MacDinhFlashPhanTramGiam : r.GetInt32(cot0 + 21),
         FlashSoLuongThamGia = r.IsDBNull(cot0 + 22)
             ? KmConfig.MacDinhFlashSoLuongThamGia : r.GetInt32(cot0 + 22),
+        FlashCheDo = r.IsDBNull(cot0 + 23)
+            ? KmConfig.MacDinhFlashCheDo : ChuanHoaFlashCheDo(r.GetInt32(cot0 + 23)),
     };
 
     /// <summary>UPSERT cấu hình theo <c>account_id</c> — tài khoản khác nhau không đè nhau (khoá chính).</summary>
@@ -335,10 +352,10 @@ public class KmConfigRepository
                                  combo_mua_sl, combo_giam, combo_gioi_han,
                                  combo_lan_chay_cuoi, combo_lan_thu_tu_dong,
                                  flash_bat, flash_lan_chay_cuoi, flash_lan_thu_tu_dong,
-                                 flash_phan_tram_giam, flash_so_luong_tham_gia)
+                                 flash_phan_tram_giam, flash_so_luong_tham_gia, flash_che_do)
                             VALUES ($id, $td, $sn, $pt, $gb, $gk, $lc, $ltd, $cua, $om,
                                     $cbat, $cgb, $cgk, $cloai, $cmua, $cgiam, $cgh, $clc, $cltd,
-                                    $fbat, $flc, $fltd, $fptg, $fsltg)
+                                    $fbat, $flc, $fltd, $fptg, $fsltg, $fcd)
                             ON CONFLICT(account_id) DO UPDATE SET
                                 tu_dong = $td, so_ngay = $sn, phan_tram = $pt,
                                 gio_bat_dau = $gb, gio_ket_thuc = $gk, lan_chay_cuoi = $lc,
@@ -350,7 +367,8 @@ public class KmConfigRepository
                                 flash_bat = $fbat, flash_lan_chay_cuoi = $flc,
                                 flash_lan_thu_tu_dong = $fltd,
                                 flash_phan_tram_giam = $fptg,
-                                flash_so_luong_tham_gia = $fsltg;";
+                                flash_so_luong_tham_gia = $fsltg,
+                                flash_che_do = $fcd;";
         cmd.Parameters.AddWithValue("$id", cf.AccountId);
         cmd.Parameters.AddWithValue("$td", cf.TuDong ? 1 : 0);
         cmd.Parameters.AddWithValue("$sn", cf.SoNgay);
@@ -375,6 +393,7 @@ public class KmConfigRepository
         cmd.Parameters.AddWithValue("$fltd", (object?)cf.FlashLanThuTuDong?.ToString("o") ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$fptg", cf.FlashPhanTramGiam);
         cmd.Parameters.AddWithValue("$fsltg", cf.FlashSoLuongThamGia);
+        cmd.Parameters.AddWithValue("$fcd", ChuanHoaFlashCheDo(cf.FlashCheDo));
         cmd.ExecuteNonQuery();
     }
 
@@ -446,6 +465,10 @@ public class KmConfigRepository
     /// số, thay vì mỗi tầng tự vá theo cách riêng.</para>
     /// </summary>
     internal static int ChuanHoaSoNgay(int soNgay) => soNgay < 1 ? 1 : soNgay;
+
+    /// <summary>PURE — chuẩn hóa chế độ chọn sản phẩm Flash Sale: chỉ giữ <see cref="KmConfig.FlashCheDoSku"/> (1), mọi giá trị khác về <see cref="KmConfig.FlashCheDoDoanhSo"/> (0).</summary>
+    public static int ChuanHoaFlashCheDo(int cheDo)
+        => cheDo == KmConfig.FlashCheDoSku ? KmConfig.FlashCheDoSku : KmConfig.FlashCheDoDoanhSo;
 
     /// <summary>Đọc mốc ISO-8601; hỏng ⇒ null (dữ liệu cũ/sửa tay không được làm vỡ màn hình).</summary>
     private static DateTime? DocMoc(string s)

@@ -709,4 +709,104 @@ public sealed class MarketingHostTests
         Assert.False(daMoPhien);
         Assert.False(host.DangBanChay);
     }
+
+    [Fact]
+    public void FlashSkuProgressStore_Persist_Union_Reset_CaseInsensitive_Delete_VaFileHong()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "mkt-sku-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var logs = new List<string>();
+            var s1 = new FlashSkuProgressStore(() => dir, logs.Add);
+            s1.CapNhatSauShop(10, "ShopA", new[] { "101", " ", "102" }, daResetChuKy: false);
+            s1.CapNhatSauShop(10, "shopa", new[] { "102", "103" }, daResetChuKy: false);
+            s1.CapNhatSauShop(20, "ShopB", new[] { "201" }, daResetChuKy: false);
+
+            var s2 = new FlashSkuProgressStore(() => dir, logs.Add);
+            Assert.True(s2.LayTapDaChay(10, "SHOPA").SetEquals(new[] { "101", "102", "103" }));
+            Assert.True(s2.LayTapDaChay(20, "shopb").SetEquals(new[] { "201" }));
+
+            // Reset chu kỳ thay thế tập cũ
+            s2.CapNhatSauShop(10, "shopA", new[] { "901" }, daResetChuKy: true);
+            var s3 = new FlashSkuProgressStore(() => dir, logs.Add);
+            Assert.True(s3.LayTapDaChay(10, "shopa").SetEquals(new[] { "901" }));
+
+            // Reset chu kỳ với tập rỗng thì xóa key
+            s3.CapNhatSauShop(10, "SHOPA", Array.Empty<string>(), daResetChuKy: true);
+            var s4 = new FlashSkuProgressStore(() => dir, logs.Add);
+            Assert.Empty(s4.LayTapDaChay(10, "shopa"));
+            Assert.True(s4.LayTapDaChay(20, "ShopB").SetEquals(new[] { "201" }));
+
+            // Xóa theo tài khoản chỉ xóa đúng tài khoản đó
+            s4.CapNhatSauShop(10, "ShopA", new[] { "301" }, daResetChuKy: false);
+            s4.XoaTaiKhoan(10);
+            var s5 = new FlashSkuProgressStore(() => dir, logs.Add);
+            Assert.Empty(s5.LayTapDaChay(10, "ShopA"));
+            Assert.True(s5.LayTapDaChay(20, "ShopB").SetEquals(new[] { "201" }));
+
+            // File JSON hỏng -> log cảnh báo và coi như rỗng
+            File.WriteAllText(Path.Combine(dir, "flash-sku-progress.json"), "{not-valid-json");
+            var sCorrupt = new FlashSkuProgressStore(() => dir, logs.Add);
+            Assert.Empty(sCorrupt.LayTapDaChay(20, "ShopB"));
+            Assert.Contains(logs, l => l.Contains("flash-sku-progress.json", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void XoaTienDoTaiKhoan_XoaCaFlashSkuProgress()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("del-sku@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        host.SkuProgressStore.CapNhatSauShop(acc.Id, "shop1", new[] { "11", "22" }, daResetChuKy: false);
+        Assert.Equal(2, host.SkuProgressStore.LayTapDaChay(acc.Id, "shop1").Count);
+
+        host.XoaTienDoTaiKhoan(acc.Id);
+        Assert.Empty(host.SkuProgressStore.LayTapDaChay(acc.Id, "shop1"));
+    }
+
+    [Fact]
+    public async Task ChayDaChon_Va_NhipLichFlash_TruyenDungFlashCheDo()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("sku-mode@shop.vn");
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc.Id) with
+        {
+            FlashBat = true,
+            FlashPhanTramGiam = 8,
+            FlashSoLuongThamGia = 12,
+            FlashCheDo = KmConfig.FlashCheDoSku,
+        });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        var cheDoNhan = new List<int>();
+        host.ThanChayFlash = (_, _, ts, _, _, _) =>
+        {
+            cheDoNhan.Add(ts.CheDo);
+            return Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+        };
+
+        var kq = await host.ChayDaChonAsync(acc.Id, chonKm: false, chonCombo: false, chonFlash: true);
+        Assert.Equal(KieuKetCucMarketing.HoanTat, kq.Kieu);
+        Assert.Equal(new[] { KmConfig.FlashCheDoSku }, cheDoNhan);
+
+        // Nhịp lịch tự động cũng dựng ThamSoFlashSale mang đúng chế độ Theo SKU
+        var lichGoi = false;
+        host.ChayVongTuDongChoTest = (_, loai) =>
+        {
+            Assert.Equal(LoaiChuongTrinh.FlashSale, loai);
+            lichGoi = true;
+            return Task.CompletedTask;
+        };
+        var bayGio = new DateTime(2026, 12, 15, 11, 0, 0);
+        host.GioHienTai = () => bayGio;
+        Assert.True(await host.NhipLichFlashAsync(bayGio));
+        Assert.True(lichGoi);
+        Assert.Contains(host.LogStore.Snapshot(acc.Email), l => l.Contains("theo SKU", StringComparison.OrdinalIgnoreCase));
+    }
 }

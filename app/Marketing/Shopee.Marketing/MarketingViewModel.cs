@@ -167,9 +167,22 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _chonKm;
     [ObservableProperty] private bool _chonCombo;
     [ObservableProperty] private bool _chonFlash;
+    [ObservableProperty] private int _flashCheDo;
     [ObservableProperty] private bool _lichTuDong;
     [ObservableProperty] private string _soNgayText = KmConfigRepository.MacDinhSoNgay.ToString(CultureInfo.InvariantCulture);
     [ObservableProperty] private string? _loiChuKy;
+
+    public bool FlashCheDoDoanhSo
+    {
+        get => FlashCheDo == KmConfig.FlashCheDoDoanhSo;
+        set { if (value) FlashCheDo = KmConfig.FlashCheDoDoanhSo; }
+    }
+
+    public bool FlashCheDoSku
+    {
+        get => FlashCheDo == KmConfig.FlashCheDoSku;
+        set { if (value) FlashCheDo = KmConfig.FlashCheDoSku; }
+    }
 
     public string LogPath => _host.LogStore.CurrentLogPath;
     public int AccountCount => _all.Count;
@@ -258,6 +271,13 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     {
         ChayDaChonCommand.NotifyCanExecuteChanged();
         LuuLuaChonVaLich();
+    }
+
+    partial void OnFlashCheDoChanged(int value)
+    {
+        OnPropertyChanged(nameof(FlashCheDoDoanhSo));
+        OnPropertyChanged(nameof(FlashCheDoSku));
+        LuuFlashCheDo();
     }
 
     partial void OnLichTuDongChanged(bool value)
@@ -392,6 +412,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
                 ChonKm = false;
                 ChonCombo = false;
                 ChonFlash = false;
+                FlashCheDo = KmConfig.FlashCheDoDoanhSo;
                 LichTuDong = false;
                 SoNgayText = KmConfigRepository.MacDinhSoNgay.ToString(CultureInfo.InvariantCulture);
                 LoiChuKy = null;
@@ -403,6 +424,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
             ChonKm = sel.ChonKm;
             ChonCombo = sel.ChonCombo;
             ChonFlash = sel.ChonFlash;
+            FlashCheDo = KmConfigRepository.ChuanHoaFlashCheDo(cf.FlashCheDo);
             LichTuDong = sel.LichTuDong;
 
             if (!giuSoNgayDangGo || LoiChuKy is null)
@@ -445,6 +467,27 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         var cfMoi = cfCu with
         {
             SoNgay = soNgayHopLe,
+            CfgUpdatedAt = _host.GioHienTai(),
+        };
+        _svc.KmConfig.Save(cfMoi);
+        _svc.OnKmConfigChanged();
+
+        SyncAccountBadges();
+        RebuildConfigSummary();
+        NotifyCommands();
+    }
+
+    private void LuuFlashCheDo()
+    {
+        if (_dangNapCauHinhChon || SelectedRow is not { } row) { return; }
+
+        var cfCu = _svc.KmConfig.Get(row.Id);
+        var chuan = KmConfigRepository.ChuanHoaFlashCheDo(FlashCheDo);
+        if (cfCu.FlashCheDo == chuan) { return; }
+
+        var cfMoi = cfCu with
+        {
+            FlashCheDo = chuan,
             CfgUpdatedAt = _host.GioHienTai(),
         };
         _svc.KmConfig.Save(cfMoi);
@@ -504,9 +547,10 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
         var combo = cf.ComboBat
             ? $"Combo: BẬT (mỗi {cf.SoNgay} ngày, {cf.ComboGioBatDau}; cuối: {FormatMoc(cf.ComboLanChayCuoi)})"
             : $"Combo: tắt (cuối: {FormatMoc(cf.ComboLanChayCuoi)})";
+        var flashCheDoLabel = cf.FlashCheDo == KmConfig.FlashCheDoSku ? "Theo SKU" : "Theo doanh số";
         var flash = cf.FlashBat
-            ? $"Flash: BẬT (hàng ngày tới 22:15, -{cf.FlashPhanTramGiam}% · SL {cf.FlashSoLuongThamGia}; cuối: {FormatMoc(cf.FlashLanChayCuoi)})"
-            : $"Flash: tắt (cuối: {FormatMoc(cf.FlashLanChayCuoi)})";
+            ? $"Flash: BẬT (hàng ngày tới 22:15, {flashCheDoLabel}, -{cf.FlashPhanTramGiam}% · SL {cf.FlashSoLuongThamGia}; cuối: {FormatMoc(cf.FlashLanChayCuoi)})"
+            : $"Flash: tắt ({flashCheDoLabel}; cuối: {FormatMoc(cf.FlashLanChayCuoi)})";
         ConfigSummaryText = $"{km}  |  {combo}  |  {flash}";
     }
 

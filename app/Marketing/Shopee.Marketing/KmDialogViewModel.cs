@@ -98,6 +98,7 @@ public partial class KmDialogViewModel : ObservableObject
         _flashLanThuTuDong = cauHinh.FlashLanThuTuDong;
         _flashPhanTramGiam = cauHinh.FlashPhanTramGiam;
         _flashSoLuongThamGia = cauHinh.FlashSoLuongThamGia;
+        _flashCheDo = KmConfigRepository.ChuanHoaFlashCheDo(cauHinh.FlashCheDo);
 
         _tenChuongTrinh = SinhTenMacDinh(_ngay, _gioBatDau);
     }
@@ -134,19 +135,44 @@ public partial class KmDialogViewModel : ObservableObject
     [ObservableProperty] private bool _flashBat;
     [ObservableProperty] private int _flashPhanTramGiam;
     [ObservableProperty] private int _flashSoLuongThamGia;
+    [ObservableProperty] private int _flashCheDo;
 
     private readonly DateTime? _flashLanChayCuoi;
     private readonly DateTime? _flashLanThuTuDong;
 
     public bool FlashSanSang => KmLichTuDong.FlashSanSang;
 
+    public bool FlashCheDoDoanhSo
+    {
+        get => FlashCheDo == KmConfig.FlashCheDoDoanhSo;
+        set { if (value) FlashCheDo = KmConfig.FlashCheDoDoanhSo; }
+    }
+
+    public bool FlashCheDoSku
+    {
+        get => FlashCheDo == KmConfig.FlashCheDoSku;
+        set { if (value) FlashCheDo = KmConfig.FlashCheDoSku; }
+    }
+
+    public string MoTaCheDoFlash => FlashCheDo == KmConfig.FlashCheDoSku
+        ? "Theo SKU: đọc SKU gốc qua API nội bộ, mỗi khung tối đa 10 SP không trùng SKU; ghi nhớ SP đã chạy để lần lượt phủ hết SP trong shop trước khi quay vòng mới."
+        : "Theo doanh số: chạy như hiện tại, chọn theo trang trong modal sản phẩm của Shopee.";
+
     partial void OnFlashBatChanged(bool value) => OnPropertyChanged(nameof(ChoNhapChuKyChung));
     partial void OnFlashPhanTramGiamChanged(int value) => NhacLoiFlash();
     partial void OnFlashSoLuongThamGiaChanged(int value) => NhacLoiFlash();
 
+    partial void OnFlashCheDoChanged(int value)
+    {
+        OnPropertyChanged(nameof(FlashCheDoDoanhSo));
+        OnPropertyChanged(nameof(FlashCheDoSku));
+        OnPropertyChanged(nameof(MoTaCheDoFlash));
+        NhacLoiFlash();
+    }
+
     private void NhacLoiFlash()
     {
-        var moi = KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia);
+        var moi = KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia, FlashCheDo);
         if (moi is not null) { Loi = moi; return; }
         if (Loi is not null && Loi.StartsWith(DauCauLoiFlash, StringComparison.Ordinal)) { Loi = null; }
     }
@@ -272,7 +298,7 @@ public partial class KmDialogViewModel : ObservableObject
         return null;
     }
 
-    public static string? KiemTraFormFlash(int phanTram, int soLuong)
+    public static string? KiemTraFormFlash(int phanTram, int soLuong, int cheDo = KmConfig.FlashCheDoDoanhSo)
     {
         if (phanTram < 1 || phanTram > 99)
         {
@@ -282,6 +308,10 @@ public partial class KmDialogViewModel : ObservableObject
         if (soLuong < 1 || soLuong > 9999)
         {
             return DauCauLoiFlash + "Số lượng sản phẩm tham gia phải là số nguyên từ 1 đến 9999.";
+        }
+        if (cheDo is not (KmConfig.FlashCheDoDoanhSo or KmConfig.FlashCheDoSku))
+        {
+            return DauCauLoiFlash + "Chế độ chọn sản phẩm không hợp lệ (chỉ nhận 0=Theo doanh số hoặc 1=Theo SKU).";
         }
         return null;
     }
@@ -401,6 +431,7 @@ public partial class KmDialogViewModel : ObservableObject
             FlashLanThuTuDong = _flashLanThuTuDong,
             FlashPhanTramGiam = FlashPhanTramGiam,
             FlashSoLuongThamGia = FlashSoLuongThamGia,
+            FlashCheDo = FlashCheDo,
         };
 
     public static KmConfig? BanLuuSauForm(
@@ -423,6 +454,7 @@ public partial class KmDialogViewModel : ObservableObject
             FlashBat = tuForm.FlashBat,
             FlashPhanTramGiam = tuForm.FlashPhanTramGiam,
             FlashSoLuongThamGia = tuForm.FlashSoLuongThamGia,
+            FlashCheDo = tuForm.FlashCheDo,
         };
         if (KmConfig.CungCauHinh(banNap, nhuNguoiDungThay) && !nhanChuTri)
         {
@@ -446,6 +478,7 @@ public partial class KmDialogViewModel : ObservableObject
             FlashBat = tuForm.FlashBat,
             FlashPhanTramGiam = tuForm.FlashPhanTramGiam,
             FlashSoLuongThamGia = tuForm.FlashSoLuongThamGia,
+            FlashCheDo = tuForm.FlashCheDo,
             CfgUpdatedAt = luc,
             OwnerMachine = mayNay is { Length: > 0 } m ? m : (tuoi.OwnerMachine ?? ""),
         };
@@ -469,7 +502,7 @@ public partial class KmDialogViewModel : ObservableObject
                || KiemTraFormCombo(
                    SinhTenComboMacDinh(Ngay, ComboGioBatDau), ComboGioBatDau,
                    ComboLoai, ComboMuaSl, ComboGiam, ComboGioiHan) is null)
-           && KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia) is null;
+           && KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia, FlashCheDo) is null;
 
     /// <summary>Gói <see cref="ThamSoKm"/> của lượt bấm tay: dùng đúng ô <see cref="Ngay"/> người dùng chọn làm ngày mở đầu khoảng 180 ngày.</summary>
     public ThamSoKm DungThamSoKm()
@@ -536,14 +569,14 @@ public partial class KmDialogViewModel : ObservableObject
     public string? ThuChayFlash(DateTime? bayGio = null)
     {
         var luc = bayGio ?? DateTime.Now;
-        Loi = KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia);
+        Loi = KiemTraFormFlash(FlashPhanTramGiam, FlashSoLuongThamGia, FlashCheDo);
         if (Loi is not null)
         {
             XoaYeuCauChay();
             return null;
         }
 
-        var thamSo = new ThamSoFlashSale(KmLichTuDong.NgayDichFlash(luc), FlashPhanTramGiam, FlashSoLuongThamGia);
+        var thamSo = new ThamSoFlashSale(KmLichTuDong.NgayDichFlash(luc), FlashPhanTramGiam, FlashSoLuongThamGia, FlashCheDo);
         XoaYeuCauChay();
         VongYeuCauChay = LoaiChuongTrinh.FlashSale;
         ThamSoFlashDaKiem = thamSo;

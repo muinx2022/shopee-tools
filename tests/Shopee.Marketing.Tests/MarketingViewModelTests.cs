@@ -557,6 +557,90 @@ public sealed class MarketingViewModelTests
         }
     }
 
+    [Fact]
+    public void FlashCheDo_MacDinh_LuuXuongKmConfig_VaDoiTaiKhoanKhongGhiDe()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc1 = svc.ThemTaiKhoan("flash1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("flash2@shop.vn");
+        svc.KmConfig.Save(KmConfigRepository.MacDinh(acc2.Id) with { FlashCheDo = KmConfig.FlashCheDoSku });
+
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        // Mặc định của acc1 là Theo doanh số
+        Assert.Equal(acc1.Id, vm.SelectedRow!.Id);
+        Assert.True(vm.FlashCheDoDoanhSo);
+        Assert.False(vm.FlashCheDoSku);
+        Assert.Contains("Theo doanh số", vm.ConfigSummaryText, StringComparison.Ordinal);
+
+        // Đổi sang Theo SKU -> lưu xuống KmConfig và cập nhật tóm tắt
+        var baoTruoc = svc.SoLanBaoKmConfigDoi;
+        vm.FlashCheDoSku = true;
+        Assert.True(vm.FlashCheDoSku);
+        Assert.False(vm.FlashCheDoDoanhSo);
+        Assert.Equal(KmConfig.FlashCheDoSku, svc.KmConfig.Get(acc1.Id).FlashCheDo);
+        Assert.Contains("Theo SKU", vm.ConfigSummaryText, StringComparison.Ordinal);
+        Assert.Equal(baoTruoc + 1, svc.SoLanBaoKmConfigDoi);
+
+        // Đưa acc1 về Theo doanh số
+        vm.FlashCheDoDoanhSo = true;
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, svc.KmConfig.Get(acc1.Id).FlashCheDo);
+
+        // Đổi sang acc2 -> nạp đúng FlashCheDo = Theo SKU, không lưu đè acc1 hay acc2
+        var baoTruocDoi = svc.SoLanBaoKmConfigDoi;
+        vm.SelectedRow = vm.Accounts.First(r => r.Id == acc2.Id);
+        Assert.True(vm.FlashCheDoSku);
+        Assert.False(vm.FlashCheDoDoanhSo);
+        Assert.Contains("Theo SKU", vm.ConfigSummaryText, StringComparison.Ordinal);
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, svc.KmConfig.Get(acc1.Id).FlashCheDo);
+        Assert.Equal(KmConfig.FlashCheDoSku, svc.KmConfig.Get(acc2.Id).FlashCheDo);
+        Assert.Equal(baoTruocDoi, svc.SoLanBaoKmConfigDoi);
+
+        // Tick ChonFlash trên acc2 không làm mất chế độ Theo SKU
+        vm.ChonFlash = true;
+        Assert.Equal(KmConfig.FlashCheDoSku, svc.KmConfig.Get(acc2.Id).FlashCheDo);
+
+        // Quay lại acc1 -> nạp lại Theo doanh số
+        vm.SelectedRow = vm.Accounts.First(r => r.Id == acc1.Id);
+        Assert.True(vm.FlashCheDoDoanhSo);
+        Assert.False(vm.FlashCheDoSku);
+        Assert.Equal(KmConfig.FlashCheDoSku, svc.KmConfig.Get(acc2.Id).FlashCheDo);
+    }
+
+    [StaFact]
+    public void DungThatMarketingView_CoCumRadioFlashCheDo_O1024x640()
+    {
+        using var svc = new FakeMarketingServices();
+        svc.ThemTaiKhoan("radio@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        using var vm = new MarketingViewModel(svc, host);
+
+        var view = new MarketingView { DataContext = vm };
+        view.Measure(new System.Windows.Size(1024, 640));
+        view.Arrange(new System.Windows.Rect(0, 0, 1024, 640));
+        view.UpdateLayout();
+
+        var flashCb = TimTatCaCheckBox(view)
+            .FirstOrDefault(cb => string.Equals(cb.Content as string, "Flash sale:", StringComparison.Ordinal));
+        Assert.NotNull(flashCb);
+
+        Assert.NotNull(view.FlashCheDoSkuRadio);
+        Assert.NotNull(view.FlashCheDoDoanhSoRadio);
+        Assert.Equal("Theo SKU", view.FlashCheDoSkuRadio.Content);
+        Assert.Equal("Theo Doanh số", view.FlashCheDoDoanhSoRadio.Content);
+        Assert.Equal("MktFlashCheDoGroup", view.FlashCheDoSkuRadio.GroupName);
+        Assert.Equal("MktFlashCheDoGroup", view.FlashCheDoDoanhSoRadio.GroupName);
+        Assert.True(view.FlashCheDoSkuRadio.IsEnabled);
+        Assert.True(view.FlashCheDoDoanhSoRadio.IsEnabled);
+        Assert.False(view.FlashCheDoSkuRadio.IsChecked);
+        Assert.True(view.FlashCheDoDoanhSoRadio.IsChecked);
+
+        vm.FlashCheDoSku = true;
+        Assert.True(view.FlashCheDoSkuRadio.IsChecked);
+        Assert.False(view.FlashCheDoDoanhSoRadio.IsChecked);
+    }
+
     private static IEnumerable<System.Windows.Controls.CheckBox> TimTatCaCheckBox(System.Windows.DependencyObject root)
         => TimTatCaVisual<System.Windows.Controls.CheckBox>(root);
 

@@ -217,5 +217,50 @@ CREATE TABLE km_config (
         Assert.True(KmConfig.CungCauHinh(a, a));
         Assert.False(KmConfig.CungCauHinh(a, a with { FlashPhanTramGiam = 8 }));
         Assert.False(KmConfig.CungCauHinh(a, a with { FlashSoLuongThamGia = 25 }));
+        Assert.False(KmConfig.CungCauHinh(a, a with { FlashCheDo = KmConfig.FlashCheDoSku }));
+    }
+
+    [Fact]
+    public void DbCu_ThieuCotFlashCheDo_ThiMigrationThemVao_DongCuNhanMacDinh()
+    {
+        using var temp = new TempDatabase();
+        DungSchemaCu(temp.Path, accountId: 77);
+        Assert.False(CoCot(temp.Path, "km_config", "flash_che_do"));
+
+        var db = new Database(temp.Path);
+        Assert.True(CoCot(temp.Path, "km_config", "flash_che_do"));
+
+        var cf = new KmConfigRepository(db).Get(77);
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, cf.FlashCheDo);
+        Assert.True(cf.TuDong);
+        Assert.Equal(12, cf.PhanTram);
+    }
+
+    [Fact]
+    public void FlashCheDo_GhiDocVaChuanHoaGiaTriRac()
+    {
+        using var temp = new TempDatabase();
+        var repo = new KmConfigRepository(new Database(temp.Path));
+        repo.Save(repo.Get(77) with { FlashCheDo = KmConfig.FlashCheDoSku });
+
+        var reloaded = new KmConfigRepository(new Database(temp.Path));
+        Assert.Equal(KmConfig.FlashCheDoSku, reloaded.Get(77).FlashCheDo);
+        Assert.Equal(KmConfig.FlashCheDoSku, reloaded.GetAll()[77].FlashCheDo);
+
+        // Ghi thẳng giá trị rác vào SQLite -> đọc ra phải chuẩn hóa về 0 (Theo doanh số)
+        var cs = new SqliteConnectionStringBuilder { DataSource = temp.Path }.ToString();
+        using (var conn = new SqliteConnection(cs))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE km_config SET flash_che_do = 99 WHERE account_id = 77;";
+            cmd.ExecuteNonQuery();
+        }
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, reloaded.Get(77).FlashCheDo);
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, reloaded.GetAll()[77].FlashCheDo);
+
+        // Save giá trị rác -> chuẩn hóa về 0
+        reloaded.Save(reloaded.Get(77) with { FlashCheDo = 99 });
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, new KmConfigRepository(new Database(temp.Path)).Get(77).FlashCheDo);
     }
 }

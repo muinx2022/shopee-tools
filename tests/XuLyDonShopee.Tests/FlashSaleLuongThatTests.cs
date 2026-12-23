@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using XuLyDonShopee.Core.Data;
+using XuLyDonShopee.Core.Models;
 using XuLyDonShopee.Core.Services;
 
 namespace XuLyDonShopee.Tests;
@@ -91,6 +94,7 @@ public class FlashSaleLuongThatTests
             // giả "0. Tham số" — hoặc tệ hơn, một bản extension cũ áp 5% cho một shop người dùng đã đặt 6%.
             Assert.Equal(6, ts.GetProperty("phanTramGiam").GetInt32());
             Assert.Equal(12, ts.GetProperty("soLuongThamGia").GetInt32());
+            Assert.Equal(KmConfig.FlashCheDoDoanhSo, ts.GetProperty("cheDo").GetInt32());
 
             // TRẦN KHUNG ĐÃ GỠ (03/09/2026, người dùng chốt "bỏ trần 8 khung, lấy hết khung Shopee mở"): gói
             // KHÔNG được mang lại trường này, kẻo extension đọc nó thành trần và dựng lại đúng cái vừa bỏ.
@@ -741,6 +745,213 @@ public class FlashSaleLuongThatTests
             Assert.Equal(0, kq.SoShopChuaChay);
             Assert.False(rig.CoLog("Nhường chỗ"));
         }
+    }
+
+    [Fact]
+    public void ThamSoFlashSale_GoiVaGoiChoShop_VaMoTa_PhanBietHaiCheDo()
+    {
+        var doanhSo = new ThamSoFlashSale(new DateTime(2026, 8, 30), 6, 12);
+        Assert.Equal(KmConfig.FlashCheDoDoanhSo, doanhSo.CheDo);
+        Assert.Contains("theo doanh số", doanhSo.MoTa());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(doanhSo.Goi())))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("cheDo").GetInt32());
+            Assert.False(doc.RootElement.TryGetProperty("daChayItemIds", out _));
+        }
+
+        var theoSku = new ThamSoFlashSale(new DateTime(2026, 8, 30), 6, 12, KmConfig.FlashCheDoSku);
+        Assert.Contains("theo SKU", theoSku.MoTa());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(theoSku.Goi())))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("cheDo").GetInt32());
+        }
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(theoSku.GoiChoShop(new[] { "101", "102" }))))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("cheDo").GetInt32());
+            var arr = doc.RootElement.GetProperty("daChayItemIds").EnumerateArray().Select(e => e.GetString()).ToArray();
+            Assert.Equal(new[] { "101", "102" }, arr);
+        }
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(theoSku.GoiChoShop(null))))
+        {
+            Assert.Empty(doc.RootElement.GetProperty("daChayItemIds").EnumerateArray());
+        }
+    }
+
+    [Fact]
+    public void DocKetQuaKmMotShop_DocItemIdsDaChayVaSkuDaResetChuKy_VaTuongThichGoiCu()
+    {
+        var shop = new ShopListItem("111", "Shop Một", "shop.mot");
+
+        var du = OrdersBridgeSession.DocKetQuaKmMotShop(
+            """{"soSanPham":10,"daTao":true,"boQua":null,"itemIdsDaChay":["101"," ","102",null,123],"skuDaResetChuKy":true}""",
+            shop);
+        Assert.Equal(new[] { "101", "102" }, du.ItemIdsDaChay);
+        Assert.True(du.SkuDaResetChuKy);
+
+        // Gói cũ thiếu cả 2 field -> mảng rỗng + false
+        var cu = OrdersBridgeSession.DocKetQuaKmMotShop(
+            """{"soSanPham":10,"daTao":true,"boQua":null,"soKhungDaTao":1}""", shop);
+        Assert.NotNull(cu.ItemIdsDaChay);
+        Assert.Empty(cu.ItemIdsDaChay!);
+        Assert.False(cu.SkuDaResetChuKy);
+
+        // Sai kiểu -> mảng rỗng + false, không ném
+        var saiKieu = OrdersBridgeSession.DocKetQuaKmMotShop(
+            """{"soSanPham":10,"daTao":true,"boQua":null,"itemIdsDaChay":"bad","skuDaResetChuKy":"true"}""", shop);
+        Assert.NotNull(saiKieu.ItemIdsDaChay);
+        Assert.Empty(saiKieu.ItemIdsDaChay!);
+        Assert.False(saiKieu.SkuDaResetChuKy);
+    }
+
+    [Fact]
+    public async Task ChayFlashSaleSauPicker_DungThamSoShopVaKhiXongMotShop_VaNuotLoiCallback()
+    {
+        await using var rig = await BridgeTestRig.StartAsync();
+        var theoSku = new ThamSoFlashSale(new DateTime(2026, 8, 30), 6, 12, KmConfig.FlashCheDoSku);
+        var nhanCallback = new List<(string? Login, string[] Items, bool Reset)>();
+
+        var chay = OrdersBridgeSession.ChayFlashSaleSauPickerAsync(
+            rig.Channel, null, rig.Log, theoSku,
+            vePicker: _ => Task.FromResult(KetQuaVePicker.VeDuoc),
+            nghiGiuaShop: _ => Task.CompletedTask,
+            hanChot: null,
+            dongHo: () => TrongKhung,
+            ct: CancellationToken.None,
+            tranShop: 0,
+            dungThamSoShop: shop => theoSku.GoiChoShop(
+                OrdersBridgeSession.KhoaShop(shop) == "shop.mot" ? new[] { "1" } : new[] { "2", "3" }),
+            khiXongMotShop: mot =>
+            {
+                nhanCallback.Add((mot.ShopLogin, (mot.ItemIdsDaChay ?? Array.Empty<string>()).ToArray(), mot.SkuDaResetChuKy));
+                if (mot.ShopLogin == "shop.mot")
+                {
+                    throw new IOException("lỗi ghi đĩa giả lập");
+                }
+            });
+
+        await NhanTenLenhAsync(rig);
+        await rig.GuiAsync(new { action = "pageData", kind = "shopList", data = BaShop });
+
+        var sent = new Dictionary<string, string[]>();
+        foreach (var (shopId, items, reset) in new[]
+                 {
+                     ("111", """["10","11"]""", "false"),
+                     ("222", """["20"]""", "true"),
+                     ("333", """[]""", "false"),
+                 })
+        {
+            await NhanTenLenhAsync(rig);
+            await rig.GuiAsync(new { action = "shopOpened" });
+            using (var l = await rig.NhanLenhAsync())
+            {
+                var ts = l.RootElement.GetProperty("thamSo");
+                Assert.Equal(KmConfig.FlashCheDoSku, ts.GetProperty("cheDo").GetInt32());
+                sent[shopId] = ts.GetProperty("daChayItemIds").EnumerateArray().Select(e => e.GetString()!).ToArray();
+            }
+            await rig.GuiAsync(new
+            {
+                action = "pageData",
+                kind = "flashKetQua",
+                token = shopId,
+                data = $$"""{"soSanPham":10,"daTao":true,"boQua":null,"itemIdsDaChay":{{items}},"skuDaResetChuKy":{{reset}}}"""
+            });
+        }
+
+        var kq = await chay;
+        Assert.Equal(3, kq.SoTao);
+        Assert.Equal(new[] { "1" }, sent["111"]);
+        Assert.Equal(new[] { "2", "3" }, sent["222"]);
+        Assert.Equal(3, nhanCallback.Count);
+        Assert.Equal(new[] { "10", "11" }, nhanCallback[0].Items);
+        Assert.False(nhanCallback[0].Reset);
+        Assert.Equal(new[] { "20" }, nhanCallback[1].Items);
+        Assert.True(nhanCallback[1].Reset);
+        Assert.Empty(nhanCallback[2].Items);
+        Assert.True(rig.CoLog("lỗi lưu tiến độ sau shop"));
+    }
+
+    [Fact]
+    public async Task FlashSkuTienDo_KhopTokenThiGoiCallback_KhongResolveArmFlashChay_VaBoGoiLacShop()
+    {
+        await using var rig = await BridgeTestRig.StartAsync();
+        var theoSku = new ThamSoFlashSale(new DateTime(2026, 8, 30), 6, 12, KmConfig.FlashCheDoSku);
+        var nhanCallback = new List<(string[] Items, bool Reset)>();
+        var tin1 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tin2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var chay = OrdersBridgeSession.ChayFlashSaleSauPickerAsync(
+            rig.Channel, null, rig.Log, theoSku,
+            vePicker: _ => Task.FromResult(KetQuaVePicker.VeDuoc),
+            nghiGiuaShop: _ => Task.CompletedTask,
+            hanChot: null,
+            dongHo: () => TrongKhung,
+            ct: CancellationToken.None,
+            tranShop: 0,
+            khiXongMotShop: mot =>
+            {
+                nhanCallback.Add(((mot.ItemIdsDaChay ?? Array.Empty<string>()).ToArray(), mot.SkuDaResetChuKy));
+                if (nhanCallback.Count == 1) { tin1.TrySetResult(true); }
+                else if (nhanCallback.Count == 2) { tin2.TrySetResult(true); }
+            });
+
+        await NhanTenLenhAsync(rig);
+        await rig.GuiAsync(new { action = "pageData", kind = "shopList", data = MotShop });
+        await NhanTenLenhAsync(rig);
+        await rig.GuiAsync(new { action = "shopOpened" });
+        await NhanTenLenhAsync(rig); // chayFlashSale (token=111)
+
+        // Gói lạc shop (token=999) phải bị bỏ qua, không gọi callback và không resolve chặng chờ
+        await rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "flashSkuTienDo",
+            token = "999",
+            data = """{"itemIdsDaChay":["999"],"skuDaResetChuKy":true}"""
+        });
+        Assert.True(await rig.ChoLogAsync("BỎ gói flashSkuTienDo lạc lượt"));
+        Assert.Empty(nhanCallback);
+        Assert.False(chay.IsCompleted);
+
+        // Gói khung 2 (reset=true) khớp token=111 -> gọi callback ngay, KHÔNG resolve ArmFlashChay
+        await rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "flashSkuTienDo",
+            token = "111",
+            data = """{"itemIdsDaChay":["101","102"],"skuDaResetChuKy":true}"""
+        });
+        await tin1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(chay.IsCompleted);
+        Assert.Equal(new[] { "101", "102" }, nhanCallback[0].Items);
+        Assert.True(nhanCallback[0].Reset);
+
+        // Gói khung 3 (reset=false) khớp token=111 -> gọi callback ngay, vẫn chưa kết thúc shop
+        await rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "flashSkuTienDo",
+            token = "111",
+            data = """{"itemIdsDaChay":["103"],"skuDaResetChuKy":false}"""
+        });
+        await tin2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(chay.IsCompleted);
+        Assert.Equal(new[] { "103" }, nhanCallback[1].Items);
+        Assert.False(nhanCallback[1].Reset);
+
+        // Gói kết thúc shop flashKetQua mới resolve ArmFlashChay và gọi callback lần cuối
+        await rig.GuiAsync(new
+        {
+            action = "pageData",
+            kind = "flashKetQua",
+            token = "111",
+            data = """{"soSanPham":3,"daTao":true,"boQua":null,"itemIdsDaChay":["101","102","103"],"skuDaResetChuKy":true}"""
+        });
+        var kq = await chay;
+        Assert.Equal(1, kq.SoTao);
+        Assert.Equal(3, nhanCallback.Count);
+        Assert.Equal(new[] { "101", "102", "103" }, nhanCallback[2].Items);
+        Assert.True(nhanCallback[2].Reset);
+        Assert.Null(rig.Channel.OnFlashSkuTienDo);
     }
 
     // ── Đồ nghề ───────────────────────────────────────────────────────────────────────────────────────

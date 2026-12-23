@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using XuLyDonShopee.Core.Data;
 using XuLyDonShopee.Core.Models;
 
 namespace XuLyDonShopee.Core.Services;
@@ -360,23 +361,25 @@ public sealed record ThamSoCombo(
 /// <param name="SoLuongThamGia">"SL sản phẩm khuyến mãi" áp HÀNG LOẠT — ô thứ HAI của cùng khối "Chỉnh sửa hàng
 /// loạt", tức số lượng MỖI sản phẩm được bán trong khung. <b>Không phải</b> số sản phẩm mỗi khung (vẫn 1 trang
 /// 10 SP bán chạy). Cũng KHÔNG có mặc định — cùng lý do với <paramref name="PhanTramGiam"/>.</param>
-public sealed record ThamSoFlashSale(DateTime NgayDich, int PhanTramGiam, int SoLuongThamGia)
+public sealed record ThamSoFlashSale(
+    DateTime NgayDich, int PhanTramGiam, int SoLuongThamGia, int CheDo = KmConfig.FlashCheDoDoanhSo)
 {
     /// <summary>PURE — dòng MÔ TẢ cho nhật ký, đọc từ CHÍNH gói này (cùng luật "một object, một nguồn" với
     /// <see cref="ThamSoCombo.MoTa"/>: ghép chuỗi từ biến rời là dòng log thành một sự thật song song).</summary>
     public string MoTa()
         => $"ngày đích {NgayDich.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture)}"
            + " · lấy HẾT khung giờ Shopee mở cho ngày đó"
-           + $" · giảm {PhanTramGiam}% · SL tham gia {SoLuongThamGia}/SP";
+           + $" · giảm {PhanTramGiam}% · SL tham gia {SoLuongThamGia}/SP"
+           + (CheDo == KmConfig.FlashCheDoSku
+               ? " · theo SKU (không trùng SKU/khung, phủ hết SP)"
+               : " · theo doanh số");
 
     /// <summary>
     /// GÓI gửi xuống extension. <b>Ba trường ngày RỜI NHAU</b> (<c>ngay</c>/<c>thang</c>/<c>nam</c>), không phải
     /// một chuỗi: lịch của Shopee được lái bằng SỐ NGÀY trong ô và bằng cặp tháng/năm trên header picker, nên
     /// gửi chuỗi xuống thì extension lại phải tách ra — và một phép tách là một chỗ hỏng nữa.
-    /// <para><b>NĂM trường từ 03/09/2026</b>: <c>soKhungToiDa</c> đã gỡ cùng trần 8 khung, nhưng thêm
-    /// <c>phanTramGiam</c> + <c>soLuongThamGia</c> — hai con số trước đây là hằng chết trong extension. Extension
-    /// kiểm chúng FAIL-CLOSED y như ngày/tháng/năm (<c>docThamSoFlash</c>), nên một bản client cũ không gửi sẽ
-    /// dừng ở bước giả "0. Tham số" chứ KHÔNG lặng lẽ rơi về 5%/10.</para>
+    /// <para><b>SÁU trường từ chế độ Theo SKU</b>: <c>ngay</c>, <c>thang</c>, <c>nam</c>, <c>phanTramGiam</c>,
+    /// <c>soLuongThamGia</c>, <c>cheDo</c> (<c>0</c> = Theo doanh số, <c>1</c> = Theo SKU).</para>
     /// </summary>
     public object Goi() => new
     {
@@ -385,6 +388,19 @@ public sealed record ThamSoFlashSale(DateTime NgayDich, int PhanTramGiam, int So
         nam = NgayDich.Year,
         phanTramGiam = PhanTramGiam,
         soLuongThamGia = SoLuongThamGia,
+        cheDo = CheDo,
+    };
+
+    /// <summary>Gói tham số gửi riêng cho một shop khi chạy chế độ Theo SKU, kèm tập <c>daChayItemIds</c>.</summary>
+    public object GoiChoShop(IReadOnlyCollection<string>? daChayItemIds) => new
+    {
+        ngay = NgayDich.Day,
+        thang = NgayDich.Month,
+        nam = NgayDich.Year,
+        phanTramGiam = PhanTramGiam,
+        soLuongThamGia = SoLuongThamGia,
+        cheDo = CheDo,
+        daChayItemIds = (daChayItemIds ?? Array.Empty<string>()).ToList(),
     };
 }
 
@@ -417,10 +433,13 @@ public sealed record ThamSoFlashSale(DateTime NgayDich, int PhanTramGiam, int So
 /// <c>AccountsViewModel</c>) phải khóa bằng ĐÚNG thứ mà bộ lọc <c>boQuaShop</c> so — và
 /// <paramref name="ShopName"/> KHÔNG phải thứ đó: shop có tên hiển thị khác login sẽ không bao giờ khớp, nên
 /// gói sau mở lại đúng shop vừa xong, câm lặng.</para></param>
+/// <param name="ItemIdsDaChay">Danh sách <c>itemId</c> đã chạy Flash Sale trong lượt này (chế độ Theo SKU); <c>null</c> hoặc rỗng với chế độ cũ / gói cũ.</param>
+/// <param name="SkuDaResetChuKy"><c>true</c> nếu extension đã reset chu kỳ Theo SKU cho shop này (hết vòng SP chưa chạy).</param>
 public sealed record KetQuaKmMotShop(
     string ShopId, string ShopName, bool DaTao, int SoSanPham, string? BoQua, string? Loi,
     string? CanhBao = null, bool Captcha = false, bool NgayMaiKhongDo = false,
-    int SoKhungDaTao = 0, int SoTaiChe = 0, string? ShopLogin = null);
+    int SoKhungDaTao = 0, int SoTaiChe = 0, string? ShopLogin = null,
+    IReadOnlyList<string>? ItemIdsDaChay = null, bool SkuDaResetChuKy = false);
 
 /// <summary>Kết quả cả lượt KM.</summary>
 /// <param name="Shops">Kết quả từng shop theo thứ tự chạy.</param>
@@ -1331,7 +1350,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
     public async Task<KetQuaKm> ChayFlashSaleMoiShopAsync(
         OrdersLoginParams login, ThamSoFlashSale thamSo, DateTime? hanChot = null,
         IReadOnlySet<string>? boQuaShop = null, CancellationToken ct = default,
-        Func<bool>? phaiNhuongSauShop = null)
+        Func<bool>? phaiNhuongSauShop = null,
+        Func<ShopListItem, object>? dungThamSoShop = null,
+        Action<KetQuaKmMotShop>? khiXongMotShop = null)
     {
         try
         {
@@ -1353,7 +1374,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
                 ct: ct,
                 onShopChuongTrinh: _onShopChuongTrinh,
                 boQuaShop: boQuaShop,
-                phaiNhuongSauShop: phaiNhuongSauShop).ConfigureAwait(false);
+                phaiNhuongSauShop: phaiNhuongSauShop,
+                dungThamSoShop: dungThamSoShop,
+                khiXongMotShop: khiXongMotShop).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -1385,7 +1408,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
         int tranShop = KmLichTuDong.TranShopLuotFlash,
         Action<LoaiChuongTrinh, string, bool, int?>? onShopChuongTrinh = null,
         IReadOnlySet<string>? boQuaShop = null,
-        Func<bool>? phaiNhuongSauShop = null)
+        Func<bool>? phaiNhuongSauShop = null,
+        Func<ShopListItem, object>? dungThamSoShop = null,
+        Action<KetQuaKmMotShop>? khiXongMotShop = null)
         => ChayVongTaoChuongTrinhAsync(
             channel, onShopListRead, log,
             loai: LoaiChuongTrinh.FlashSale,
@@ -1400,7 +1425,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
             armChay: (c, token) => c.ArmFlashChay(token),
             hanChang: OrdersBridgeChannel.ChoChang.FlashChay,
             boQuaShop: boQuaShop,
-            phaiNhuongSauShop: phaiNhuongSauShop);
+            phaiNhuongSauShop: phaiNhuongSauShop,
+            dungThamSoShop: dungThamSoShop,
+            khiXongMotShop: khiXongMotShop);
 
     /// <summary>
     /// <b>VÒNG LẶP DÙNG CHUNG của mọi lượt "tạo chương trình trên mọi shop"</b> — KM của Shop và Combo Khuyến
@@ -1465,7 +1492,9 @@ public sealed partial class OrdersBridgeSession : IDisposable
         Func<OrdersBridgeChannel, string, TaskCompletionSource<string?>>? armChay = null,
         TimeSpan? hanChang = null,
         IReadOnlySet<string>? boQuaShop = null,
-        Func<bool>? phaiNhuongSauShop = null)
+        Func<bool>? phaiNhuongSauShop = null,
+        Func<ShopListItem, object>? dungThamSoShop = null,
+        Action<KetQuaKmMotShop>? khiXongMotShop = null)
     {
         // CHẶNG CHỜ của lệnh chạy — mặc định là chặng KM (dùng cho cả KM lẫn Combo). Vòng FLASH tiêm chặng
         // riêng: gói của nó đi về `kind:"flashKetQua"` và hạn là 2700s chứ không phải 1800s (xem
@@ -1614,13 +1643,49 @@ public sealed partial class OrdersBridgeSession : IDisposable
 
                     // `token = shopId`: extension trả lại y nguyên, channel bỏ gói LẠC LƯỢT (xem ArmKmChay).
                     var kmTcs = armLuot(channel, shop.ShopId);
-                    await channel.SendAsync(new
+                    var tsGui = dungThamSoShop is not null ? dungThamSoShop(shop) : goiThamSo;
+                    var coTienDoSku = khiXongMotShop is not null && loai == LoaiChuongTrinh.FlashSale;
+                    if (coTienDoSku)
                     {
-                        action,
-                        token = shop.ShopId,
-                        thamSo = goiThamSo,
-                    }).ConfigureAwait(false);
-                    var json = await channel.AwaitAsync(kmTcs, hanLuot, ct).ConfigureAwait(false);
+                        var chiSoShop = i + 1;
+                        var tongSoShop = shops.Count;
+                        channel.OnFlashSkuTienDo = jsonTienDo =>
+                        {
+                            try
+                            {
+                                if (string.IsNullOrWhiteSpace(jsonTienDo)) { return; }
+                                using var docTienDo = JsonDocument.Parse(jsonTienDo);
+                                var rootTienDo = docTienDo.RootElement;
+                                var ids = DocDanhSachChuoi(rootTienDo, "itemIdsDaChay");
+                                var reset = rootTienDo.TryGetProperty("skuDaResetChuKy", out var srTd)
+                                    && srTd.ValueKind == JsonValueKind.True;
+                                if (!reset && ids.Count == 0) { return; }
+                                var motTienDo = new KetQuaKmMotShop(
+                                    shop.ShopId, shop.ShopName, true, 0, null, null,
+                                    ItemIdsDaChay: ids, SkuDaResetChuKy: reset, ShopLogin: shopLogin);
+                                khiXongMotShop!(motTienDo);
+                            }
+                            catch (Exception ex)
+                            {
+                                log?.Invoke($"[{nhan} {chiSoShop}/{tongSoShop}] {shop.ShopName}: lỗi lưu tiến độ SKU giữa chặng (BỎ QUA, vòng chạy tiếp) — {ex.Message}");
+                            }
+                        };
+                    }
+                    string? json;
+                    try
+                    {
+                        await channel.SendAsync(new
+                        {
+                            action,
+                            token = shop.ShopId,
+                            thamSo = tsGui,
+                        }).ConfigureAwait(false);
+                        json = await channel.AwaitAsync(kmTcs, hanLuot, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (coTienDoSku) { channel.OnFlashSkuTienDo = null; }
+                    }
                     var mot = DocKetQuaKmMotShop(json, shop);
                     ketQua.Add(mot);
                     // ⚠ HỎI `DaTao` — `SoSanPham` MỘT MÌNH KHÔNG PHẢI "số sp đã vào chương trình". Extension
@@ -1631,6 +1696,14 @@ public sealed partial class OrdersBridgeSession : IDisposable
                     // (`Count(s => s.DaTao)`). GHI 0 chứ KHÔNG bỏ ghi: 0 giữ nghĩa "đã chạy mà không tạo được gì".
                     soSpShop = mot.DaTao ? mot.SoSanPham : 0;
                     daChotShopNay = true;
+                    try
+                    {
+                        khiXongMotShop?.Invoke(mot);
+                    }
+                    catch (Exception ex)
+                    {
+                        log?.Invoke($"[{nhan} {i + 1}/{shops.Count}] {shop.ShopName}: lỗi lưu tiến độ sau shop (BỎ QUA, vòng chạy tiếp) — {ex.Message}");
+                    }
                     log?.Invoke(CauKetQuaShop(i + 1, shops.Count, mot, nhan));
 
                     // CAPTCHA GIỮA CHẶNG chayKm — extension gửi {action:"captcha"} rồi dừng luồng. Bản trước chỉ
@@ -1866,9 +1939,14 @@ public sealed partial class OrdersBridgeSession : IDisposable
             var soKhungDaTao = DocSoNguyen(root, "soKhungDaTao");
             var soTaiChe = DocSoNguyen(root, "soTaiChe");
 
+            // Hai trường tiến độ Theo SKU của luồng Flash Sale. Vắng / sai kiểu ⇒ mảng rỗng / false.
+            var itemIdsDaChay = DocDanhSachChuoi(root, "itemIdsDaChay");
+            var skuDaResetChuKy = root.TryGetProperty("skuDaResetChuKy", out var sr)
+                && sr.ValueKind == JsonValueKind.True;
+
             return new KetQuaKmMotShop(
                 shop.ShopId, shop.ShopName, daTao, soSp, boQua, loi, canhBao, captcha, ngayMaiKhongDo,
-                soKhungDaTao, soTaiChe, KhoaShop(shop));
+                soKhungDaTao, soTaiChe, KhoaShop(shop), itemIdsDaChay, skuDaResetChuKy);
         }
         catch (JsonException ex)
         {
@@ -1885,6 +1963,24 @@ public sealed partial class OrdersBridgeSession : IDisposable
             && el.TryGetInt32(out var v)
             ? v
             : 0;
+
+    /// <summary>Đọc một trường mảng chuỗi từ gói kết quả; vắng / sai kiểu ⇒ mảng rỗng; bỏ qua phần tử null/trắng.</summary>
+    private static IReadOnlyList<string> DocDanhSachChuoi(JsonElement root, string ten)
+    {
+        if (!root.TryGetProperty(ten, out var el) || el.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<string>();
+        }
+        var kq = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
+            {
+                kq.Add(s.Trim());
+            }
+        }
+        return kq.Count == 0 ? Array.Empty<string>() : kq;
+    }
 
     /// <summary>Mô tả bước hỏng ĐẦU TIÊN trong gói <c>kmKetQua</c> (<c>"tên — lý do"</c>); không có ⇒ null.</summary>
     private static string? DocBuocHongDau(JsonElement root)

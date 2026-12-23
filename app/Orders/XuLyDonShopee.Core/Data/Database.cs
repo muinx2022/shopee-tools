@@ -255,7 +255,8 @@ CREATE TABLE IF NOT EXISTS km_config (
     flash_lan_chay_cuoi     TEXT,
     flash_lan_thu_tu_dong   TEXT,
     flash_phan_tram_giam    INTEGER NOT NULL DEFAULT 5,
-    flash_so_luong_tham_gia INTEGER NOT NULL DEFAULT 10
+    flash_so_luong_tham_gia INTEGER NOT NULL DEFAULT 10,
+    flash_che_do            INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS shop_prune_queue (
@@ -319,6 +320,9 @@ CREATE TABLE IF NOT EXISTS shop_prune_queue (
         //    ba ca migration km_config phia tren.
         EnsureColumn(conn, "km_config", "flash_phan_tram_giam", "INTEGER NOT NULL DEFAULT 5");
         EnsureColumn(conn, "km_config", "flash_so_luong_tham_gia", "INTEGER NOT NULL DEFAULT 10");
+
+        // CHẾ ĐỘ CHỌN SẢN PHẨM FLASH SALE: 0 = Theo doanh số (mặc định, giữ nguyên luồng cũ), 1 = Theo SKU.
+        EnsureColumn(conn, "km_config", "flash_che_do", "INTEGER NOT NULL DEFAULT 0");
 
         // Backfill MỘT LẦN mốc sửa cho các dòng km_config ĐÃ CÓ lúc migration chạy — xem xmldoc.
         BackfillCfgUpdatedAtOnce(conn);

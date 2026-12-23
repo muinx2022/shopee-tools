@@ -33,10 +33,8 @@ public sealed partial class MarketingHost
         = (phien, login, thamSo, hanChot, boQuaShop, ct)
             => phien.ChayComboMoiShopAsync(login, thamSo, hanChot, ct, phaiNhuongSauShop: null, boQuaShop: boQuaShop);
 
-    /// <summary>CHỖ NỐI TEST: thân chạy Flash Sale trên phiên cầu nối.</summary>
-    internal Func<OrdersBridgeSession, OrdersLoginParams, ThamSoFlashSale, DateTime?, IReadOnlySet<string>?, CancellationToken, Task<KetQuaKm>> ThanChayFlash { get; set; }
-        = (phien, login, thamSo, hanChot, boQuaShop, ct)
-            => phien.ChayFlashSaleMoiShopAsync(login, thamSo, hanChot, boQuaShop, ct, phaiNhuongSauShop: null);
+    /// <summary>CHỖ NỐI TEST: thân chạy Flash Sale trên phiên cầu nối (null = gọi đường mặc định có tiến độ Theo SKU).</summary>
+    internal Func<OrdersBridgeSession, OrdersLoginParams, ThamSoFlashSale, DateTime?, IReadOnlySet<string>?, CancellationToken, Task<KetQuaKm>>? ThanChayFlash { get; set; }
 
     /// <summary>CHỖ NỐI TEST: thân Dò DOM KM.</summary>
     internal Func<OrdersBridgeSession, OrdersLoginParams, int, CancellationToken, Task<KetQuaDoDomKm>> ThanDoDomKm { get; set; }
@@ -543,7 +541,7 @@ public sealed partial class MarketingHost
 
         if (chonFlash)
         {
-            var loiFlash = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
+            var loiFlash = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia, cf.FlashCheDo);
             if (loiFlash is not null) { return loiFlash; }
         }
         if (chonKm)
@@ -596,7 +594,7 @@ public sealed partial class MarketingHost
                 case LoaiChuongTrinh.FlashSale:
                 {
                     var ngayDich = KmLichTuDong.NgayDichFlash(bayGioMuc);
-                    var tsFlash = new ThamSoFlashSale(ngayDich, cfTuoi.FlashPhanTramGiam, cfTuoi.FlashSoLuongThamGia);
+                    var tsFlash = new ThamSoFlashSale(ngayDich, cfTuoi.FlashPhanTramGiam, cfTuoi.FlashSoLuongThamGia, cfTuoi.FlashCheDo);
                     var hanFlash = KmLichTuDong.HanChotLuotTuDong(bayGioMuc, LoaiChuongTrinh.FlashSale);
                     var boQua = _tienDo.LayTapXongFlash(accountId, DateOnly.FromDateTime(ngayDich));
                     kqMuc = await ChayFlashSaleAsync(accountId, email, tsFlash, hanFlash, boQua, tuChuoiTay: true);
@@ -704,7 +702,41 @@ public sealed partial class MarketingHost
             trangThaiBatDau: "Đang chạy Flash Sale Của Shop trên làn Marketing...",
             than: async (phien, login, ct) =>
             {
-                var kq = await ThanChayFlash(phien, login, thamSo, hanChot, boQuaShop, ct);
+                KetQuaKm kq;
+                if (ThanChayFlash is { } customFlash)
+                {
+                    kq = await customFlash(phien, login, thamSo, hanChot, boQuaShop, ct);
+                }
+                else
+                {
+                    Func<ShopListItem, object>? dungThamSoShop = null;
+                    Action<KetQuaKmMotShop>? khiXongMotShop = null;
+                    if (thamSo.CheDo == KmConfig.FlashCheDoSku)
+                    {
+                        dungThamSoShop = shop =>
+                        {
+                            var shopKey = OrdersBridgeSession.KhoaShop(shop);
+                            var daChay = _skuProgress.LayTapDaChay(accountId, shopKey);
+                            return thamSo.GoiChoShop(daChay);
+                        };
+                        khiXongMotShop = mot =>
+                        {
+                            if (!mot.SkuDaResetChuKy && mot.ItemIdsDaChay is not { Count: > 0 })
+                            {
+                                return;
+                            }
+                            var key = !string.IsNullOrWhiteSpace(mot.ShopLogin) ? mot.ShopLogin : mot.ShopName;
+                            _skuProgress.CapNhatSauShop(accountId, key, mot.ItemIdsDaChay, mot.SkuDaResetChuKy);
+                            var soSp = mot.ItemIdsDaChay?.Count ?? 0;
+                            GhiLog(email, mot.SkuDaResetChuKy
+                                ? $"Flash Sale (Theo SKU) [{key}]: reset chu kỳ mới, ghi nhớ {soSp} SP."
+                                : $"Flash Sale (Theo SKU) [{key}]: ghi nhớ thêm {soSp} SP đã chạy.");
+                        };
+                    }
+                    kq = await phien.ChayFlashSaleMoiShopAsync(
+                        login, thamSo, hanChot, boQuaShop, ct, phaiNhuongSauShop: null,
+                        dungThamSoShop: dungThamSoShop, khiXongMotShop: khiXongMotShop);
+                }
                 return ChotLuotFlash(accountId, email, thamSo.NgayDich, kq, GioHienTai());
             },
             khiDocShopList: shops => _tienDo.GhiSoShopThayFlash(accountId, ngayDich, shops.Count),
@@ -819,7 +851,8 @@ public sealed partial class MarketingHost
             DungChuoi: kq.Captcha || kq.Loi is not null || kq.MocBatDauDaTroiQua is not null);
     }
 
-    internal KetLuanMarketing ChotLuotFlash(long accountId, string email, DateTime ngayDichDt, KetQuaKm kq, DateTime luc)
+    internal KetLuanMarketing ChotLuotFlash(
+        long accountId, string email, DateTime ngayDichDt, KetQuaKm kq, DateTime luc)
     {
         var ngayDich = DateOnly.FromDateTime(ngayDichDt);
         var xongMoi = kq.Shops.Where(ShopDaXongFlash).Select(KhoaTienDo).Where(k => k.Length > 0);

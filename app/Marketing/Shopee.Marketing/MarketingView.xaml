@@ -267,8 +267,23 @@
                                       Content="KM của Shop" VerticalAlignment="Center" />
                             <CheckBox Margin="0,0,18,4" IsChecked="{Binding ChonCombo}"
                                       Content="Combo Khuyến Mãi" VerticalAlignment="Center" />
-                            <CheckBox Margin="0,0,0,4" IsChecked="{Binding ChonFlash}"
-                                      Content="Flash Sale" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                                <CheckBox IsChecked="{Binding ChonFlash}"
+                                          Content="Flash sale:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <RadioButton x:Name="FlashCheDoSkuRadio"
+                                             GroupName="MktFlashCheDoGroup"
+                                             Margin="0,0,12,0"
+                                             VerticalAlignment="Center"
+                                             IsChecked="{Binding FlashCheDoSku}"
+                                             Content="Theo SKU"
+                                             ToolTip="Mỗi khung tối đa 10 SP không trùng SKU; lần lượt phủ hết SP trong shop trước khi quay vòng mới" />
+                                <RadioButton x:Name="FlashCheDoDoanhSoRadio"
+                                             GroupName="MktFlashCheDoGroup"
+                                             VerticalAlignment="Center"
+                                             IsChecked="{Binding FlashCheDoDoanhSo}"
+                                             Content="Theo Doanh số"
+                                             ToolTip="Chạy như hiện tại, chọn theo trang trong modal sản phẩm của Shopee" />
+                            </StackPanel>
                         </WrapPanel>
 
                         <!-- Lịch tự động -->

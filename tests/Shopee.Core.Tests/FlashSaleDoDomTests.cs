@@ -2155,6 +2155,8 @@ public class FlashSaleDoDomTests
         // ── CHỈ LUỒNG THẬT (28/08/2026) ────────────────────────────────────────────────────────────────
         "pageTickChonTatCaFlash",    // ô "chọn tất cả" ở header bảng TRÁI (KHÔNG phải bộ lọc "sp có sẵn")
         "pageSangTrangSauFlash",     // nút trang sau của pager modal sản phẩm
+        "pageTickCacDongFlash",      // tick từng dòng theo SKU trong bảng TRÁI modal sản phẩm (chỉ cheDo === 1)
+        "pageVeTrangMotFlash",       // bấm nút trang 1 trong pager modal sản phẩm để top-up/reset SKU (chỉ cheDo === 1)
         // ⚠ Xác nhận FOOTER MODAL SẢN PHẨM (30/08/2026) KHÔNG còn `.click()` trong trang: nó đổi thành
         // `pageToaDoNutXacNhanModalSp` (chỉ TRẢ TOẠ ĐỘ) + cú chuột thật `trustedClick` qua chrome.debugger.
         // Đường debugger nằm NGOÀI tầm phép đo whitelist này — lưới cho nó là
@@ -2337,5 +2339,17 @@ public class FlashSaleDoDomTests
         Assert.Contains("clsCum", chay);
         Assert.Contains("clsIcon", chay);
         Assert.Contains("ma: ma ? ma.ma : null", chay);   // TRỌNG TÀI: thứ tự mã sản phẩm
+    }
+
+    /// <summary>Lượt dò DOM tuyệt đối không gọi các hàm mới phục vụ chế độ Theo SKU.</summary>
+    [Fact]
+    public void LuotDo_KhongGoiCacHamCheDoSku()
+    {
+        var nguon = NguonHam(FileFlash, "doDomFlashSaleChoTabDangMo");
+
+        Assert.DoesNotContain("pageTickCacDongFlash", nguon);
+        Assert.DoesNotContain("pageVeTrangMotFlash", nguon);
+        Assert.DoesNotContain("pageDocSkuSanPhamShop", nguon);
+        Assert.DoesNotContain("pageDocDongHienTaiFlash", nguon);
     }
 }

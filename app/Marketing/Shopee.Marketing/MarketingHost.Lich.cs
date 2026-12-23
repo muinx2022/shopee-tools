@@ -162,7 +162,7 @@ public sealed partial class MarketingHost
                 continue;
             }
 
-            var loiCauHinh = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
+            var loiCauHinh = KmDialogViewModel.KiemTraFormFlash(cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia, cf.FlashCheDo);
             if (loiCauHinh is not null)
             {
                 _svc.KmConfig.Save(cf with { FlashLanThuTuDong = bayGio });
@@ -181,7 +181,7 @@ public sealed partial class MarketingHost
                 var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.FlashSale);
 
                 var ngayDich = KmLichTuDong.NgayDichFlash(bayGio);
-                var thamSo = new ThamSoFlashSale(ngayDich, cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia);
+                var thamSo = new ThamSoFlashSale(ngayDich, cf.FlashPhanTramGiam, cf.FlashSoLuongThamGia, cf.FlashCheDo);
                 var hanChot = KmLichTuDong.HanChotLuotTuDong(bayGio, LoaiChuongTrinh.FlashSale);
                 var boQuaShop = _tienDo.LayTapXongFlash(acc.Id, DateOnly.FromDateTime(ngayDich));
 

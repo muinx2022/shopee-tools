@@ -33,6 +33,8 @@ public class FlashSaleLuongThatTests
                      "congLatTrang", "cuaKiemTrangSauLat", "cuaDungTrangDich",
                      // QUAY VÒNG TRANG (03/09/2026): số trang thật đọc từ nhãn pager.
                      "soTrangTuNhan",
+                     // CHẾ ĐỘ THEO SKU: hàm thuần chọn dòng, chuẩn hoá SKU, đọc mã SP và đếm footer.
+                     "chuanHoaSku", "docItemIdTuChuoi", "docSoDaChonTuFooter", "chonDongTheoSku",
                  })
         {
             engine.Execute(FlashSaleDoDomTests.NguonHam(FileFlash, ten));
@@ -61,6 +63,9 @@ public class FlashSaleLuongThatTests
 
     private static string Js(IEnumerable<string?> ds)
         => "[" + string.Join(",", ds.Select(x => x is null ? "null" : "\"" + x + "\"")) + "]";
+
+    private static string JsChuoi(string? s)
+        => s is null ? "null" : System.Text.Json.JsonSerializer.Serialize(s);
 
     // ══════════════════════════════════════════════════════════════════════════════════════════════════════
     // LUẬT 2 — CỬA KIỂM DOANH SỐ: dãy phải KHÔNG TĂNG DẦN
@@ -735,8 +740,311 @@ public class FlashSaleLuongThatTests
 
         // Trường RIÊNG của luồng này — C# đọc nó để dừng cả lượt và đặt mốc gọi lại check đơn.
         Assert.Contains("ngayMaiKhongDo", nguon);
+        // Hai trường mới cho chế độ Theo SKU — tiến độ SP đã chạy và cờ reset chu kỳ.
+        Assert.Contains("itemIdsDaChay:", nguon);
+        Assert.Contains("skuDaResetChuKy:", nguon);
         // `token` trả lại NGUYÊN VĂN: channel chỉ nhận gói khớp token của lượt đang chờ.
         Assert.Contains("token: token === undefined ? null : token", nguon);
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════════════════════════════════
+    // CHẾ ĐỘ "THEO SKU" — hàm thuần + mô phỏng 500 SP / 38 SKU + ràng buộc commit sau bG.ok
+    // ══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+    [Theory]
+    [InlineData(" abc ", "ABC")]
+    [InlineData("Sku-01\t", "SKU-01")]
+    [InlineData("N0038-MELXB", "N0038")]
+    [InlineData("n0038-12345 ", "N0038")]
+    [InlineData("N0038", "N0038")]
+    [InlineData("SP01-MELXB", "SP01")]
+    [InlineData("", "")]
+    [InlineData("   ", "")]
+    [InlineData(null, "")]
+    public void ChuanHoaSku_ChuanDungTungCa(string? dauVao, string mongDoi)
+    {
+        var e = MayLuatThuan();
+        Assert.Equal(mongDoi, e.Evaluate($"chuanHoaSku({JsChuoi(dauVao)})").AsString());
+    }
+
+    [Fact]
+    public void ChuanHoaSku_Undefined_TraChuoiRong()
+    {
+        var e = MayLuatThuan();
+        Assert.Equal("", e.Evaluate("chuanHoaSku(undefined)").AsString());
+    }
+
+    [Theory]
+    [InlineData("Mã: 57813898569", "57813898569")]
+    [InlineData("Mã sản phẩm: 57813898569", "57813898569")]
+    [InlineData("ID: 57813898569", "57813898569")]
+    [InlineData("Sản phẩm A Mã : 12345", "12345")]
+    [InlineData("mã:99", "99")]
+    [InlineData("SKU: ABC", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void DocItemIdTuChuoi_BocDungMaSanPham(string? text, string? mongDoi)
+    {
+        var e = MayLuatThuan();
+        var kq = e.Evaluate($"docItemIdTuChuoi({JsChuoi(text)})");
+        if (mongDoi is null)
+        {
+            Assert.True(kq.IsNull());
+        }
+        else
+        {
+            Assert.Equal(mongDoi, kq.AsString());
+        }
+    }
+
+    [Theory]
+    [InlineData("Đã chọn 7/10 sản phẩm", 7)]
+    [InlineData("Đã chọn 7 / 10", 7)]
+    [InlineData("Đã chọn 0/10", 0)]
+    [InlineData("da chon 3", 3)]
+    [InlineData("chuỗi lạ", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void DocSoDaChonTuFooter_BocDungSoLuong(string? chuFooter, int? mongDoi)
+    {
+        var e = MayLuatThuan();
+        var kq = e.Evaluate($"docSoDaChonTuFooter({JsChuoi(chuFooter)})");
+        if (mongDoi is null)
+        {
+            Assert.True(kq.IsNull());
+        }
+        else
+        {
+            Assert.Equal(mongDoi.Value, kq.AsNumber());
+        }
+    }
+
+    [Fact]
+    public void DocThamSoFlash_CheDoVaDaChayItemIds_TuongThichNguocVaFailClosed()
+    {
+        var e = MayLuatThuan();
+
+        // Vắng / null ⇒ mặc định 0 (tương thích ngược client cũ).
+        var vang = e.Evaluate("docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10})").AsObject();
+        Assert.True(vang.Get("loi").IsNull());
+        Assert.Equal(0, vang.Get("cheDo").AsNumber());
+        Assert.Equal("[]", e.Evaluate("JSON.stringify(docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10}).daChayItemIds)").AsString());
+
+        var nullCheDo = e.Evaluate("docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10,cheDo:null})").AsObject();
+        Assert.True(nullCheDo.Get("loi").IsNull());
+        Assert.Equal(0, nullCheDo.Get("cheDo").AsNumber());
+
+        var cheDo0 = e.Evaluate("docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10,cheDo:0})").AsObject();
+        Assert.True(cheDo0.Get("loi").IsNull());
+        Assert.Equal(0, cheDo0.Get("cheDo").AsNumber());
+
+        var cheDo1 = e.Evaluate("docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10,cheDo:1,daChayItemIds:[123,'123',' 456 ','',null,'abc',0,-5,'0']})").AsObject();
+        Assert.True(cheDo1.Get("loi").IsNull());
+        Assert.Equal(1, cheDo1.Get("cheDo").AsNumber());
+        Assert.Equal("[\"123\",\"456\"]", e.Evaluate("JSON.stringify(docThamSoFlash({ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10,cheDo:1,daChayItemIds:[123,'123',' 456 ','',null,'abc',0,-5,'0']}).daChayItemIds)").AsString());
+
+        // Giá trị lạ ⇒ fail-closed.
+        foreach (var bad in new[] { "2", "-1", "'1'", "true" })
+        {
+            var loi = e.Evaluate($"docThamSoFlash({{ngay:4,thang:9,nam:2026,phanTramGiam:5,soLuongThamGia:10,cheDo:{bad}}})").AsObject();
+            Assert.False(loi.Get("loi").IsNull(), $"cheDo={bad} phải fail-closed");
+            Assert.Contains("chế độ", loi.Get("loi").AsString());
+        }
+    }
+
+    /// <summary>
+    /// Mô phỏng 500 SP / 38 SKU (có lẫn SP không có SKU <c>""</c>) qua nhiều khung 10 SP/khung trên 50 trang:
+    /// không khung nào trùng SKU, cả 500/500 SP đều chạy ít nhất 1 lần trước khi reset chu kỳ, SP không SKU
+    /// không bị coi là trùng nhau.
+    /// </summary>
+    [Fact]
+    public void ChonDongTheoSku_MoPhong500Sp38Sku_KhongTrungSku_VaPhuHet500()
+    {
+        var e = MayLuatThuan();
+        var kq = e.Evaluate("""
+            (function () {
+              const TOTAL = 500;
+              const NUM_SKUS = 38;
+              const NO_SKU_COUNT = 20;
+              const LIMIT = 10;
+              const PAGE_SIZE = 10;
+              const skuByItemId = {};
+              const allRows = [];
+              const pad4 = (n) => String(n).padStart(4, "0");
+              const rawSkuSet = new Set();
+              const skuGocSet = new Set();
+              for (let i = 0; i < TOTAL; i++) {
+                const id = String(100000 + i);
+                // 20 SP không có SKU; 480 SP còn lại có dạng thực tế NXXXX-YYYYY với 480 hậu tố khác nhau
+                // nhưng gom về đúng 38 SKU gốc N0001..N0038 (cả hoa/thường và khoảng trắng).
+                const skuIdx = (i % NUM_SKUS) + 1;
+                const suffix5 = String.fromCharCode(
+                  65 + (i % 26),
+                  65 + (Math.floor(i / 26) % 26),
+                  65 + ((i * 7) % 26),
+                ) + String(10 + (i % 90));
+                const rawSku = "  N" + pad4(skuIdx) + "-" + suffix5 + (i % 2 === 0 ? " " : "");
+                const sku = i >= TOTAL - NO_SKU_COUNT ? "" : (i % 2 === 0 ? rawSku.toLowerCase() : rawSku);
+                if (sku !== "") {
+                  rawSkuSet.add(sku.trim().toUpperCase());
+                  skuGocSet.add(chuanHoaSku(sku));
+                }
+                skuByItemId[id] = sku;
+                allRows.push({ chiSo: i % PAGE_SIZE, itemId: id, disabled: false, checked: false });
+              }
+              const pages = [];
+              for (let p = 0; p < TOTAL; p += PAGE_SIZE) {
+                pages.push(allRows.slice(p, p + PAGE_SIZE));
+              }
+
+              const daChay = new Set();
+              const daTungChay = new Set();
+              let resetCount = 0;
+              let khungDaTao = 0;
+              let maxNoSkuTrongMotKhung = 0;
+              let loiTrungSku = null;
+              let duKhiReset = null;
+
+              const chayMotVong = (choPhepDaChay, daChonSku, daChonItem) => {
+                let soUnrunThay = 0;
+                let dungSom = false;
+                for (let p = 0; p < pages.length; p++) {
+                  if (daChonItem.size >= LIMIT) { dungSom = true; break; }
+                  const lua = chonDongTheoSku(pages[p], skuByItemId, daChay, daChonSku, daChonItem, LIMIT, choPhepDaChay);
+                  soUnrunThay += lua.soUnrunThay;
+                  for (const m of lua.chon) {
+                    daChonItem.add(m.itemId);
+                    if (m.skuKey !== "") { daChonSku.add(m.skuKey); }
+                  }
+                  if (daChonItem.size >= LIMIT) { dungSom = true; break; }
+                }
+                return { soUnrunThay, dungSom };
+              };
+
+              while (khungDaTao < 200 && resetCount < 1) {
+                const daChonSku = new Set();
+                const daChonItem = new Set();
+                const v1 = chayMotVong(false, daChonSku, daChonItem);
+                if (!v1.dungSom && daChonItem.size === 0 && v1.soUnrunThay === 0) {
+                  duKhiReset = daTungChay.size;
+                  resetCount++;
+                  daChay.clear();
+                  chayMotVong(false, daChonSku, daChonItem);
+                } else if (!v1.dungSom && daChonItem.size > 0 && daChonItem.size < LIMIT) {
+                  chayMotVong(true, daChonSku, daChonItem);
+                }
+
+                // Kiểm khung vừa tạo không có 2 SP nào trùng SKU khác rỗng.
+                const seenSku = new Set();
+                let noSkuInFrame = 0;
+                daChonItem.forEach((id) => {
+                  const k = chuanHoaSku(skuByItemId[id]);
+                  if (k === "") {
+                    noSkuInFrame++;
+                  } else if (seenSku.has(k)) {
+                    loiTrungSku = "trùng SKU " + k + " ở khung " + (khungDaTao + 1);
+                  } else {
+                    seenSku.add(k);
+                  }
+                  daChay.add(id);
+                  daTungChay.add(id);
+                });
+                if (noSkuInFrame > maxNoSkuTrongMotKhung) { maxNoSkuTrongMotKhung = noSkuInFrame; }
+                khungDaTao++;
+              }
+
+              return {
+                resetCount,
+                duKhiReset,
+                soTungChay: daTungChay.size,
+                khungDaTao,
+                maxNoSkuTrongMotKhung,
+                loiTrungSku,
+                soRawSkuKhacNhau: rawSkuSet.size,
+                soSkuGocKhacNhau: skuGocSet.size,
+              };
+            })()
+            """).AsObject();
+
+        Assert.True(kq.Get("loiTrungSku").IsNull(), kq.Get("loiTrungSku").ToString());
+        Assert.Equal(480, kq.Get("soRawSkuKhacNhau").AsNumber());
+        Assert.Equal(38, kq.Get("soSkuGocKhacNhau").AsNumber());
+        Assert.Equal(1, kq.Get("resetCount").AsNumber());
+        Assert.Equal(500, kq.Get("duKhiReset").AsNumber());
+        Assert.Equal(500, kq.Get("soTungChay").AsNumber());
+        Assert.True(kq.Get("maxNoSkuTrongMotKhung").AsNumber() >= 2,
+            "các SP không có SKU ('') phải được phép nằm chung trong cùng một khung, không bị coi là trùng nhau");
+    }
+
+    [Fact]
+    public void ChonDongTheoSku_DemUnrunKeCaKhiTrungSkuHoacDatTran_VaKhongMutateDauVao()
+    {
+        var e = MayLuatThuan();
+        var kq = e.Evaluate("""
+            (function () {
+              const dsDong = [
+                { chiSo: 0, itemId: "1", disabled: true, checked: false },   // bỏ qua disabled (không tính unrun)
+                { chiSo: 1, itemId: "", disabled: false, checked: false },   // bỏ qua thiếu id
+                { chiSo: 2, itemId: "2", disabled: false, checked: false },  // unrun, SKU A -> CHỌN
+                { chiSo: 3, itemId: "3", disabled: false, checked: false },  // unrun, SKU a (trùng A) -> bỏ qua nhưng VẪN đếm unrun
+                { chiSo: 4, itemId: "4", disabled: false, checked: false },  // đã chạy -> bỏ qua vòng 1
+                { chiSo: 5, itemId: "5", disabled: false, checked: false },  // unrun, không có trong skuMap -> CHỌN (đạt trần 2)
+                { chiSo: 6, itemId: "6", disabled: false, checked: false },  // unrun, sau trần -> VẪN đếm unrun
+              ];
+              const skuMap = { "1": "X", "2": "A", "3": " a ", "4": "C", "6": "D" };
+              const daChay = new Set(["4"]);
+              const daChonSku = new Set();
+              const daChonItem = new Set();
+              const r = chonDongTheoSku(dsDong, skuMap, daChay, daChonSku, daChonItem, 2, false);
+              return {
+                chonIds: r.chon.map(x => x.itemId).join(","),
+                soUnrunThay: r.soUnrunThay,
+                soBoQuaDaChay: r.soBoQuaDaChay,
+                soBoQuaTrungSku: r.soBoQuaTrungSku,
+                soBoQuaDisabled: r.soBoQuaDisabled,
+                soBoQuaThieuId: r.soBoQuaThieuId,
+                soThieuTrongMap: r.soThieuTrongMap,
+                daDatTran: r.daDatTran,
+                daChaySize: daChay.size,
+                daChonSkuSize: daChonSku.size,
+                daChonItemSize: daChonItem.size,
+              };
+            })()
+            """).AsObject();
+
+        Assert.Equal("2,5", kq.Get("chonIds").AsString());
+        Assert.Equal(4, kq.Get("soUnrunThay").AsNumber());
+        Assert.Equal(1, kq.Get("soBoQuaDaChay").AsNumber());
+        Assert.Equal(1, kq.Get("soBoQuaTrungSku").AsNumber());
+        Assert.Equal(1, kq.Get("soBoQuaDisabled").AsNumber());
+        Assert.Equal(1, kq.Get("soBoQuaThieuId").AsNumber());
+        Assert.Equal(1, kq.Get("soThieuTrongMap").AsNumber());
+        Assert.True(kq.Get("daDatTran").AsBoolean());
+        // Không mutate các Set đầu vào.
+        Assert.Equal(1, kq.Get("daChaySize").AsNumber());
+        Assert.Equal(0, kq.Get("daChonSkuSize").AsNumber());
+        Assert.Equal(0, kq.Get("daChonItemSize").AsNumber());
+    }
+
+    [Fact]
+    public void LuongThat_CheDoSku_ChiCommitSauBgOk_VaChotAnToanPhanBien()
+    {
+        var nguon = FlashSaleDoDomTests.NguonHam(FileFlash, "chayFlashSaleChoTabDangMo");
+        var viBg = nguon.IndexOf("if (!bG.ok)", StringComparison.Ordinal);
+        var viResetCommit = nguon.IndexOf("skuDaResetChuKy = true;", StringComparison.Ordinal);
+        var viPushCommit = nguon.IndexOf("itemIdsDaChay.push(", StringComparison.Ordinal);
+
+        Assert.True(viBg > 0, "không thấy chốt if (!bG.ok)");
+        Assert.True(viResetCommit > viBg, "skuDaResetChuKy phải chỉ được commit SAU bG.ok");
+        Assert.True(viPushCommit > viBg, "itemIdsDaChay phải chỉ được commit SAU bG.ok");
+        Assert.DoesNotContain("new Date", nguon);
+        Assert.DoesNotContain("Date.now", nguon);
+        Assert.Contains("flashSkuTienDo", nguon);
+        Assert.Contains("boQuaCommitSkuKhungNay", nguon);
+
+        var apiSku = FlashSaleDoDomTests.NguonHam(FileFlash, "pageDocSkuSanPhamShop");
+        Assert.Contains("noSkuKey", apiSku);
+        Assert.Contains("p || (typeof raw.sku === \"string\"", apiSku);
     }
 
     /// <summary>

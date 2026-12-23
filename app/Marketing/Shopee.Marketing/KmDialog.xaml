@@ -249,12 +249,26 @@
                             <CheckBox x:Name="FlashBatCheck" IsChecked="{Binding FlashBat}"
                                       IsEnabled="{Binding FlashSanSang}"
                                       Content="Flash Sale Của Shop — chạy tự động hàng ngày (cả ngày, tới 22:15)"
-                                      ToolTip="Độc lập với Check đơn và hai vòng kia. Mỗi ngày tự động đặt Flash Sale cho NGÀY MAI trên đủ danh sách shop (mỗi khung 10 SP bán chạy nhất). Chạy liên tục, không bắt đầu shop mới sau 22:15." />
+                                      ToolTip="Độc lập với Check đơn và hai vòng kia. Mỗi ngày tự động đặt Flash Sale cho NGÀY MAI trên đủ danh sách shop (tối đa 10 SP/khung theo chế độ chọn sản phẩm bên dưới). Chạy liên tục, không bắt đầu shop mới sau 22:15." />
                             <TextBlock x:Name="FlashChuaSanSangText"
                                        Text="CHƯA DÙNG ĐƯỢC: phần chạy Flash Sale trên trình duyệt đang khoá."
                                        FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
                                        Foreground="{DynamicResource WarningBrush}"
                                        Visibility="{Binding FlashSanSang, Converter={StaticResource InvBoolToVis}}" />
+
+                            <StackPanel Margin="0,12,0,0">
+                                <TextBlock Text="Chế độ chọn sản phẩm" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
+                                <RadioButton x:Name="FlashCheDoDoanhSoRadio" GroupName="FlashCheDoGroup"
+                                             Margin="0,5,0,0"
+                                             Content="Theo doanh số (mặc định — chạy như hiện tại)"
+                                             IsChecked="{Binding FlashCheDoDoanhSo}" />
+                                <RadioButton x:Name="FlashCheDoSkuRadio" GroupName="FlashCheDoGroup"
+                                             Margin="0,4,0,0"
+                                             Content="Theo SKU (không trùng SKU mỗi khung, phủ hết SP trong shop)"
+                                             IsChecked="{Binding FlashCheDoSku}" />
+                                <TextBlock Text="{Binding MoTaCheDoFlash}" FontSize="11" Margin="0,4,0,0"
+                                           TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" />
+                            </StackPanel>
 
                             <Grid Margin="0,12,0,0" HorizontalAlignment="Left">
                                 <Grid.ColumnDefinitions>
@@ -271,7 +285,7 @@
                                     <TextBlock Text="Số lượng SP tham gia (mỗi SP)" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
                                     <TextBox x:Name="FlashSoLuongThamGiaBox" Width="72" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="8,5"
                                              Text="{Binding FlashSoLuongThamGia, UpdateSourceTrigger=PropertyChanged}"
-                                             ToolTip="SL sản phẩm khuyến mãi áp hàng loạt cho mỗi SP (1–9999). Mỗi khung vẫn lấy 10 SP bán chạy nhất." />
+                                             ToolTip="SL sản phẩm khuyến mãi áp hàng loạt cho mỗi SP (1–9999). Mỗi khung tối đa 10 SP (theo chế độ Theo doanh số hoặc Theo SKU)." />
                                 </StackPanel>
                             </Grid>
                             <TextBlock Text="Hai ô này là hai ô của khối 'Chỉnh sửa hàng loạt' trên form Flash Sale của Shopee."

@@ -533,6 +533,11 @@ internal sealed class OrdersBridgeChannel : IDisposable
 
     /// <summary>Nhận chữ tiến độ do extension báo (<c>sellerAppTienDo</c>) cho lượt đang chờ. Gọi từ thread nhận WebSocket — chỗ nhận phải nhanh và không ném (lỗi bị nuốt).</summary>
     public Action<string>? SellerAppTienDo { get => _sellerAppTienDo; set => _sellerAppTienDo = value; }
+
+    private volatile Action<string?>? _onFlashSkuTienDo;
+
+    /// <summary>Nhận gói tiến độ giữa chặng <c>flashSkuTienDo</c> của Flash Sale chế độ Theo SKU. Không resolve/fault <c>_flashChayTcs</c>; lỗi callback bị nuốt.</summary>
+    public Action<string?>? OnFlashSkuTienDo { get => _onFlashSkuTienDo; set => _onFlashSkuTienDo = value; }
     private TaskCompletionSource<bool> _pickupTcs = NewTcs<bool>();            // GĐ3: đặt địa chỉ lấy hàng xong
     private TaskCompletionSource<bool> _pickupOtherTcs = NewTcs<bool>();       // GĐ3: set địa chỉ VỀ địa chỉ khác xong
     private TaskCompletionSource<PrepareResult?> _prepareTcs = NewTcs<PrepareResult?>(); // GĐ3: 1 đơn (null=hết)
@@ -1098,6 +1103,22 @@ internal sealed class OrdersBridgeChannel : IDisposable
                     else if (kind == "flashKetQua")
                     {
                         NhanGoiTheoToken(root, data, "flashKetQua", _flashChayToken, _flashChayTcs);
+                    }
+                    else if (kind == "flashSkuTienDo")
+                    {
+                        var tokenTienDo = root.TryGetProperty("token", out var tkTd) && tkTd.ValueKind == JsonValueKind.String
+                            ? tkTd.GetString()
+                            : null;
+                        if (tokenTienDo is not null && _flashChayToken is not null
+                            && !string.Equals(tokenTienDo, _flashChayToken, StringComparison.Ordinal))
+                        {
+                            L($"Cầu nối: BỎ gói flashSkuTienDo lạc lượt (token '{tokenTienDo}', đang chờ '{_flashChayToken}').");
+                        }
+                        else
+                        {
+                            try { _onFlashSkuTienDo?.Invoke(data); }
+                            catch { /* nuốt lỗi callback */ }
+                        }
                     }
                     else if (kind == "sellerAppKetQua")
                     {

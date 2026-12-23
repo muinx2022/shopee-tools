@@ -2870,6 +2870,149 @@ export function trangChoKhung(soKhungDaTao, soTrang) {
  * thành nhiều GÓI NHỎ cả ngày và không bắt đầu shop mới sau 22:15, nên ca ấy gần như không dựng nổi nữa —
  * chốt vẫn giữ vì nó rẻ, và vì nó là thứ chặn ca "một gói chạy lâu bất thường".</p>
  */
+/**
+ * PURE — chuẩn hóa SKU để so trùng không phân biệt hoa/thường và khoảng trắng thừa.
+ * Rỗng / null / undefined ⇒ `""` (SP không có SKU, không coi là trùng với nhau).
+ */
+export function chuanHoaSku(sku) {
+  if (sku === null || sku === undefined) { return ""; }
+  const s = String(sku).trim().toUpperCase();
+  if (!s) { return ""; }
+  // SKU mới dạng NXXXX-YYYYY (vd N0038-MELXB, N0038-12345) ⇒ lấy phần gốc NXXXX trước dấu '-'.
+  const mN = s.match(/^(N\d+)-.+$/);
+  if (mN) { return mN[1]; }
+  // Khớp quy ước hậu tố clone 4..8 chữ cái in hoa ASCII sau dấu '-' cuối (VideoSourceMap.cs, vd SP01-MELXB ⇒ SP01).
+  const dash = s.lastIndexOf("-");
+  if (dash > 0) {
+    const hauTo = s.slice(dash + 1);
+    if (/^[A-Z]{4,8}$/.test(hauTo)) {
+      return s.slice(0, dash);
+    }
+  }
+  return s;
+}
+
+/**
+ * PURE — bóc mã sản phẩm (itemId dạng chuỗi chữ số) từ chuỗi dạng `"Mã: 57813898569"`,
+ * `"Mã sản phẩm: 57813898569"`, `"Mã SP: 57813898569"`, `"ID: 57813898569"` (hỗ trợ `:` và `：`).
+ * Không khớp ⇒ `null`.
+ */
+export function docItemIdTuChuoi(text) {
+  const s = String(text === null || text === undefined ? "" : text);
+  const m = s.match(/(?:Mã(?:\s+sản\s+phẩm|\s+SP)?|ID)\s*[:：]\s*(\d+)/i);
+  return m ? m[1] : null;
+}
+
+/**
+ * PURE — bóc số lượng đã chọn từ chữ footer modal sản phẩm (vd `"Đã chọn 7/10 sản phẩm"`, `"da chon 3"`).
+ * Không khớp ⇒ `null`.
+ */
+export function docSoDaChonTuFooter(chuFooter) {
+  const s = String(chuFooter === null || chuFooter === undefined ? "" : chuFooter);
+  const m = s.match(/đã chọn\s*(\d+)|da chon\s*(\d+)/i);
+  if (!m) { return null; }
+  const n = parseInt(m[1] !== undefined ? m[1] : m[2], 10);
+  return isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * PURE — chọn các dòng trên TRANG HIỆN TẠI theo luật Flash Sale "Theo SKU" (KHÔNG mutate tập đầu vào).
+ *
+ * <ul>
+ *   <li>Không bao giờ chọn 2 SP có cùng `skuKey` khác rỗng trong cùng một khung.</li>
+ *   <li>SP không có SKU (`""`) vẫn được chọn và theo dõi theo `itemId`, không coi là trùng nhau.</li>
+ *   <li>`soUnrunThay` đếm MỌI dòng tick được, có `itemId`, chưa có trong `daChonItemSet`/`daChonItemTam`,
+ *       và chưa chạy — KỂ CẢ khi bị bỏ qua do trùng SKU hoặc sau khi đã đạt `gioiHan` (để caller biết
+ *       trong shop vẫn còn SP chưa chạy và KHÔNG reset chu kỳ sớm).</li>
+ * </ul>
+ */
+export function chonDongTheoSku(
+  dsDong, skuByItemId, daChaySet, daChonSkuSet, daChonItemSet, gioiHan, choPhepDaChay
+) {
+  const toSet = (x, laSku) => {
+    const out = new Set();
+    if (!x) { return out; }
+    const addOne = (v) => {
+      const s = laSku ? chuanHoaSku(v) : (v === null || v === undefined ? "" : String(v).trim());
+      if (s) { out.add(s); }
+    };
+    if (x instanceof Set) {
+      x.forEach(addOne);
+    } else if (Array.isArray(x)) {
+      for (let i = 0; i < x.length; i++) { addOne(x[i]); }
+    }
+    return out;
+  };
+  const limit = typeof gioiHan === "number" && isFinite(gioiHan) && gioiHan >= 0 ? Math.floor(gioiHan) : 0;
+  const daChay = toSet(daChaySet, false);
+  const daChonSku = toSet(daChonSkuSet, true);
+  const daChonItem = toSet(daChonItemSet, false);
+  const daChonItemTam = new Set();
+  const daChonSkuTam = new Set();
+  const chon = [];
+  let soUnrunThay = 0;
+  let soBoQuaDaChay = 0;
+  let soBoQuaTrungSku = 0;
+  let soBoQuaDisabled = 0;
+  let soBoQuaThieuId = 0;
+  let soThieuTrongMap = 0;
+  let daDatTran = daChonItem.size >= limit;
+
+  const ds = Array.isArray(dsDong) ? dsDong : [];
+  for (let i = 0; i < ds.length; i++) {
+    const d = ds[i];
+    if (!d || d.disabled === true) {
+      soBoQuaDisabled++;
+      continue;
+    }
+    const id = d.itemId === null || d.itemId === undefined ? "" : String(d.itemId).trim();
+    if (!id) {
+      soBoQuaThieuId++;
+      continue;
+    }
+    if (daChonItem.has(id) || daChonItemTam.has(id)) {
+      continue;
+    }
+    const daChayRoi = daChay.has(id);
+    if (!daChayRoi) {
+      soUnrunThay++;
+    }
+    if (daDatTran) {
+      continue;
+    }
+    if (!choPhepDaChay && daChayRoi) {
+      soBoQuaDaChay++;
+      continue;
+    }
+    const coTrongMap = !!skuByItemId && Object.prototype.hasOwnProperty.call(skuByItemId, id);
+    if (!coTrongMap) {
+      soThieuTrongMap++;
+    }
+    const skuRaw = coTrongMap ? skuByItemId[id] : "";
+    const skuKey = chuanHoaSku(skuRaw);
+    if (skuKey !== "" && (daChonSku.has(skuKey) || daChonSkuTam.has(skuKey))) {
+      soBoQuaTrungSku++;
+      continue;
+    }
+    chon.push({ chiSo: d.chiSo, itemId: id, skuKey });
+    daChonItemTam.add(id);
+    if (skuKey !== "") { daChonSkuTam.add(skuKey); }
+    if (daChonItem.size + chon.length >= limit) {
+      daDatTran = true;
+    }
+  }
+  return {
+    chon,
+    soUnrunThay,
+    soBoQuaDaChay,
+    soBoQuaTrungSku,
+    soBoQuaDisabled,
+    soBoQuaThieuId,
+    soThieuTrongMap,
+    daDatTran,
+  };
+}
+
 export function docThamSoFlash(ts) {
   const t = ts || {};
   const so = (x) => (typeof x === "number" && isFinite(x) ? Math.floor(x) : Number.NaN);
@@ -2892,10 +3035,34 @@ export function docThamSoFlash(ts) {
   if (!(soLuongThamGia >= 1 && soLuongThamGia <= 9999)) {
     loi.push("SL sản phẩm tham gia không hợp lệ: " + JSON.stringify(t.soLuongThamGia));
   }
+  // CHẾ ĐỘ CHỌN SẢN PHẨM: 0 = Theo doanh số (mặc định khi vắng/null để tương thích client cũ), 1 = Theo SKU.
+  // Giá trị khác (vd 2, "1") ⇒ fail-closed.
+  let cheDo = 0;
+  if (t.cheDo === undefined || t.cheDo === null) {
+    cheDo = 0;
+  } else if (t.cheDo === 0 || t.cheDo === 1) {
+    cheDo = t.cheDo;
+  } else {
+    loi.push("chế độ chọn sản phẩm không hợp lệ: " + JSON.stringify(t.cheDo));
+  }
+  const daChayItemIds = [];
+  if (Array.isArray(t.daChayItemIds)) {
+    const daCo = new Set();
+    for (let i = 0; i < t.daChayItemIds.length; i++) {
+      const raw = t.daChayItemIds[i];
+      const s = typeof raw === "number"
+        ? (Number.isSafeInteger(raw) && raw > 0 ? String(raw) : "")
+        : (typeof raw === "string" ? raw.trim() : "");
+      if (/^\d+$/.test(s) && !/^0+$/.test(s) && !daCo.has(s)) {
+        daCo.add(s);
+        daChayItemIds.push(s);
+      }
+    }
+  }
   // ⚠ KHÔNG còn trường `soKhungToiDa` (03/09/2026): số khung là thứ SHOPEE quyết, vòng dừng ở `hetKhung`.
   // Gói C# cũ (bản client chưa cập nhật) vẫn có thể gửi trường đó xuống — cứ BỎ QUA, đừng đọc lại thành trần.
   return {
-    ngay, thang, nam, phanTramGiam, soLuongThamGia,
+    ngay, thang, nam, phanTramGiam, soLuongThamGia, cheDo, daChayItemIds,
     loi: loi.length ? loi.join(" · ") : null,
     moTa: (ngay >= 1 ? ngay : "?") + "/" + (thang >= 1 ? thang : "?") + "/" + (nam >= 2000 ? nam : "?"),
   };
@@ -3112,6 +3279,466 @@ function pageDemTickFlash() {
     trangHienTai: dangO ? (dangO.textContent || "").replace(/\s+/g, " ").trim() : null,
     nhanCacTrang: trang.map((t) => (t.textContent || "").replace(/\s+/g, " ").trim()),
   };
+}
+
+/**
+ * CHỈ ĐỌC — lấy map `{ [itemId]: parentSku }` của toàn bộ SP đang bán (`live_all`) trên Seller Centre.
+ * TỰ CHỨA (chạy qua chrome.scripting), chỉ GET same-origin, phân trang theo `data.page_info.cursor`,
+ * timeout 15s/trang, tối đa 400 trang, kiểm `seenCursors` và `total` fail-closed.
+ */
+async function pageDocSkuSanPhamShop(cdsTuSW) {
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const toIdStr = (v) => {
+    const s = typeof v === "number" ? (Number.isSafeInteger(v) && v > 0 ? String(v) : "")
+      : (typeof v === "string" ? v.trim() : "");
+    return /^\d+$/.test(s) && !/^0+$/.test(s) ? s : null;
+  };
+  const totalOf = (data) => {
+    if (!isObj(data.page_info)) { return null; }
+    const t = data.page_info.total;
+    if (typeof t === "string" && /^\d+$/.test(t.trim())) { return Number(t.trim()); }
+    return typeof t === "number" && isFinite(t) ? t : null;
+  };
+  const isEmptyTailPage = (data, knownTotal) => {
+    if (!isObj(data) || data.products !== undefined) { return false; }
+    if (!isObj(data.page_info)) { return false; }
+    const next = data.page_info.cursor;
+    if (next !== "" && next !== null && next !== undefined) { return false; }
+    if (Object.values(data).some(Array.isArray)) { return false; }
+    const pageTotal = totalOf(data);
+    const effTotal = pageTotal !== null && (knownTotal === null || pageTotal > knownTotal) ? pageTotal : knownTotal;
+    return effTotal !== null && effTotal > 0;
+  };
+  const readProducts = (data, what) => {
+    if (data.products === null) { return { ok: true, products: [] }; }
+    if (data.products === undefined) {
+      if (isObj(data.page_info) && (data.page_info.total === 0 || data.page_info.total === "0")) {
+        return { ok: true, products: [] };
+      }
+      return { ok: false, loi: what + ": thiếu data.products" };
+    }
+    if (!Array.isArray(data.products)) { return { ok: false, loi: what + ": data.products không phải mảng" }; }
+    return { ok: true, products: data.products };
+  };
+  const ngu = (ms) => new Promise((r) => setTimeout(r, ms));
+  const docCookieCds = () => {
+    const m = (document.cookie || "").match(/(?:^|;\s*)SPC_CDS=([^;]+)/);
+    if (!m) { return ""; }
+    try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+  };
+  let cds = (typeof cdsTuSW === "string" && cdsTuSW) ? cdsTuSW : docCookieCds();
+  if (!cds) {
+    return { ok: false, loi: "không đọc được cookie SPC_CDS" };
+  }
+
+  const buildUrl = (pageSize, cursorVal) =>
+    location.origin + "/api/v3/opt/mpsku/list/v2/search_product_list?SPC_CDS="
+    + encodeURIComponent(cds)
+    + "&SPC_CDS_VER=2&page_size=" + pageSize
+    + "&list_type=live_all&request_attribute=&operation_sort_by=recommend_v2&need_ads=true"
+    + (cursorVal ? "&cursor=" + encodeURIComponent(cursorVal) : "");
+
+  const layJson = async (pageSize, cursorVal, what) => {
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 15000);
+      let resp;
+      let txt = "";
+      try {
+        resp = await fetch(buildUrl(pageSize, cursorVal), {
+          method: "GET",
+          credentials: "include",
+          signal: ac.signal,
+          headers: { accept: "application/json, text/plain, */*", "caller-source": "local_pc", locale: "vi" },
+        });
+        txt = await resp.text();
+      } catch (e) {
+        return { ok: false, loi: what + ": lỗi mạng/timeout (" + ((e && e.message) || e) + ")" };
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!resp.ok) {
+        if ((resp.status === 403 || resp.status === 429) && attempt < 2) {
+          if (resp.status === 403) {
+            const fresh = docCookieCds();
+            if (fresh) { cds = fresh; }
+          }
+          const delayMs = resp.status === 429
+            ? (1000 * (attempt + 1) + Math.floor(Math.random() * 500))
+            : (600 + Math.floor(Math.random() * 400));
+          await ngu(delayMs);
+          continue;
+        }
+        return { ok: false, loi: what + ": HTTP " + resp.status };
+      }
+      let json;
+      try { json = JSON.parse(txt); } catch (e) {
+        return { ok: false, loi: what + ": phản hồi không phải JSON" };
+      }
+      if (!isObj(json)) { return { ok: false, loi: what + ": phản hồi không phải JSON object" }; }
+      return { ok: true, json };
+    }
+    return { ok: false, loi: what + ": hết lượt thử lại" };
+  };
+
+  const MAX_PAGES = 400;
+  const skuByItemId = {};
+  let noSkuKey = 0;
+  const ghiSanPham = (rows) => {
+    for (let i = 0; i < rows.length; i++) {
+      const raw = rows[i];
+      if (!isObj(raw)) { continue; }
+      const rawId = (raw.id !== undefined && raw.id !== null)
+        ? raw.id
+        : ((raw.item_id !== undefined && raw.item_id !== null) ? raw.item_id : raw.product_id);
+      const id = toIdStr(rawId);
+      if (!id) { continue; }
+      if (!Object.prototype.hasOwnProperty.call(skuByItemId, id)
+          && !("parent_sku" in raw) && !("sku" in raw)) {
+        noSkuKey++;
+      }
+      const p = typeof raw.parent_sku === "string" ? raw.parent_sku.trim() : "";
+      const sku = p || (typeof raw.sku === "string" ? raw.sku.trim() : "");
+      skuByItemId[id] = sku;
+    }
+  };
+
+  const pageSizes = [48, 12];
+  let pageSize = 48;
+  let firstJson = null;
+  let lastCodeErr = null;
+  for (let i = 0; i < pageSizes.length; i++) {
+    pageSize = pageSizes[i];
+    const firstRes = await layJson(pageSize, "", "live_all trang 1");
+    if (!firstRes.ok) { return firstRes; }
+    if (firstRes.json.code === 0) {
+      firstJson = firstRes.json;
+      break;
+    }
+    lastCodeErr = "live_all trang 1: code=" + JSON.stringify(firstRes.json.code)
+      + (firstRes.json.message ? " (" + firstRes.json.message + ")" : "");
+  }
+  if (!firstJson) {
+    return { ok: false, loi: lastCodeErr || "live_all trang 1: không đọc được dữ liệu" };
+  }
+  if (!isObj(firstJson.data)) { return { ok: false, loi: "live_all trang 1: thiếu data" }; }
+  const firstProds = readProducts(firstJson.data, "live_all trang 1");
+  if (!firstProds.ok) { return firstProds; }
+
+  ghiSanPham(firstProds.products);
+  let total = totalOf(firstJson.data);
+  let cursor = isObj(firstJson.data.page_info) ? firstJson.data.page_info.cursor : "";
+  if (firstProds.products.length === 0
+      && ((total !== null && total > 0) || (typeof cursor === "string" && cursor !== ""))) {
+    return { ok: false, loi: "live_all trang 1: 0 SP dù total=" + (total === null ? "?" : total) };
+  }
+
+  const seenCursors = new Set();
+  let soTrangApi = 1;
+  while (typeof cursor === "string" && cursor !== "") {
+    if (seenCursors.has(cursor)) {
+      return { ok: false, loi: "live_all: con trỏ trang lặp lại" };
+    }
+    seenCursors.add(cursor);
+    soTrangApi++;
+    if (soTrangApi > MAX_PAGES) {
+      return { ok: false, loi: "live_all: quá " + MAX_PAGES + " trang" };
+    }
+    await ngu(300 + Math.floor(Math.random() * 501));
+    const what = "live_all trang " + soTrangApi;
+    const res = await layJson(pageSize, cursor, what);
+    if (!res.ok) { return res; }
+    const json = res.json;
+    if (json.code === 0 && !isObj(json.data) && total !== null && total > 0
+        && Object.keys(skuByItemId).length >= total) {
+      break;
+    }
+    if (json.code !== 0) {
+      return {
+        ok: false,
+        loi: what + ": code=" + JSON.stringify(json.code)
+          + (json.message ? " (" + json.message + ")" : ""),
+      };
+    }
+    if (!isObj(json.data)) { return { ok: false, loi: what + ": thiếu data" }; }
+    const pageTotal = totalOf(json.data);
+    if (pageTotal !== null && (total === null || pageTotal > total)) { total = pageTotal; }
+    let products;
+    if (isEmptyTailPage(json.data, total)) {
+      products = [];
+    } else {
+      const pr = readProducts(json.data, what);
+      if (!pr.ok) { return pr; }
+      products = pr.products;
+    }
+    ghiSanPham(products);
+    const next = isObj(json.data.page_info) ? json.data.page_info.cursor : "";
+    if (products.length === 0 && typeof next === "string" && next !== "") {
+      return { ok: false, loi: what + ": trang rỗng mà vẫn còn cursor" };
+    }
+    cursor = products.length === 0 ? "" : next;
+  }
+
+  const soSanPham = Object.keys(skuByItemId).length;
+  if (total !== null && total > 0 && soSanPham < total) {
+    return { ok: false, loi: "live_all: chỉ đọc được " + soSanPham + "/" + total + " SP khác nhau" };
+  }
+  if (soSanPham > 0 && noSkuKey > Math.max(5, Math.floor(soSanPham * 0.05))) {
+    return {
+      ok: false,
+      loi: "API search_product_list thiếu khóa parent_sku/sku ở " + noSkuKey + "/" + soSanPham
+        + " SP — dừng để tránh chọn trùng SKU",
+    };
+  }
+  return { ok: true, skuByItemId, soSanPham, soTrangApi, noSkuKey };
+}
+
+/**
+ * CHỈ ĐỌC — đọc danh sách dòng hiện tại của modal sản phẩm (`itemId`, `disabled`, `checked`),
+ * chữ footer `"Đã chọn N/..."` và trạng thái pager. TỰ CHỨA, ưu tiên bảng trái `.eds-table__fix-left`.
+ */
+function pageDocDongHienTaiFlash() {
+  const gon = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const hien = (e) => !!e && e.getClientRects().length > 0;
+  const ungVien = Array.from(document.querySelectorAll(".eds-modal__content, .eds-modal__box, .eds-modal"));
+  const neo = (m) => m.querySelector('label[data-cy="product-modal-available-checkbox"], tr.mkt-product-selector-row-in-root, .eds-table__sort-icons');
+  const modal = ungVien.find((m) => neo(m) && hien(m)) || ungVien.find(neo) || null;
+  if (!modal) {
+    return {
+      coModal: false, soDong: 0, dong: [], chuFooter: null,
+      trangHienTai: null, nhanCacTrang: [], coNutSau: false, nutSauDisabled: true,
+      mauDongDau: null,
+    };
+  }
+  const docMa = (r) => {
+    if (!r) { return null; }
+    const reFull = /(?:Mã(?:\s+sản\s+phẩm|\s+SP)?|ID)\s*[:：]\s*(\d+)/i;
+    const reLong = /(?:Mã(?:\s+sản\s+phẩm|\s+SP)?|ID)\s*[:：]\s*(\d{5,})/i;
+    const ps = Array.from(r.querySelectorAll("p"));
+    for (let j = 0; j < ps.length; j++) {
+      const m = String(ps[j].textContent || "").match(reFull);
+      if (m) { return m[1]; }
+    }
+    const toanChu = String(r.textContent || "").replace(/\s+/g, " ");
+    const mToan = toanChu.match(reLong);
+    if (mToan) { return mToan[1]; }
+    for (const attr of ["data-item-id", "data-row-key"]) {
+      const v = String(r.getAttribute(attr) || "").trim();
+      if (/^\d{5,}$/.test(v)) { return v; }
+    }
+    return null;
+  };
+  const dsTraiCoDong = Array.from(modal.querySelectorAll(".eds-table__fix-left"))
+    .map((el) => ({ el, rows: Array.from(el.querySelectorAll("tr.mkt-product-selector-row-in-root")) }))
+    .filter((x) => x.rows.length > 0);
+  const bangCoDong = Array.from(modal.querySelectorAll("table"))
+    .map((t) => ({
+      t,
+      laTrai: !!t.closest(".eds-table__fix-left"),
+      rows: Array.from(t.querySelectorAll("tr.mkt-product-selector-row-in-root")),
+    }))
+    .filter((x) => x.rows.length > 0);
+  const coCheckboxHoacMa = (x) => x.rows.some((r) =>
+    !!r.querySelector("input.eds-checkbox__input, input[type=checkbox]") || docMa(r) !== null);
+  const traiChon = dsTraiCoDong.find((x) => coCheckboxHoacMa(x)) || dsTraiCoDong[0] || null;
+  const trai = traiChon ? traiChon.el : modal.querySelector(".eds-table__fix-left");
+  const bangChinhObj = bangCoDong.find((x) => !x.laTrai);
+  const bangChinh = bangChinhObj ? bangChinhObj.rows : [];
+  let rowEls = [];
+  if (traiChon) {
+    rowEls = traiChon.rows;
+  } else {
+    const chonBang = bangCoDong.find((x) => x.laTrai && coCheckboxHoacMa(x))
+      || bangCoDong.find(coCheckboxHoacMa)
+      || bangCoDong[0]
+      || null;
+    rowEls = chonBang ? chonBang.rows : Array.from(modal.querySelectorAll("tr.mkt-product-selector-row-in-root"));
+  }
+  const dong = rowEls.map((r, i) => {
+    const inp = r.querySelector("input.eds-checkbox__input, input[type=checkbox]");
+    let itemId = docMa(r);
+    if (!itemId && trai && rowEls.length === bangChinh.length && bangChinh[i]) {
+      itemId = docMa(bangChinh[i]);
+    }
+    return {
+      chiSo: i,
+      itemId,
+      disabled: inp ? !!inp.disabled : true,
+      checked: inp ? !!inp.checked : false,
+    };
+  });
+  const catChu = (e) => e ? gon(e.textContent).slice(0, 160) : null;
+  const inpDau = rowEls[0] ? rowEls[0].querySelector("input.eds-checkbox__input, input[type=checkbox]") : null;
+  const mauDongDau = {
+    coTrai: !!trai,
+    soKhoiTrai: modal.querySelectorAll(".eds-table__fix-left").length,
+    soRowTrai: traiChon ? traiChon.rows.length : 0,
+    soRowChinh: bangChinh.length,
+    coInp: !!inpDau,
+    inpDisabled: inpDau ? !!inpDau.disabled : null,
+    coInpTrongChinh: bangChinh[0] ? !!bangChinh[0].querySelector("input.eds-checkbox__input, input[type=checkbox]") : false,
+    itemIdDocDuoc: dong[0] ? dong[0].itemId : null,
+    textTrai: rowEls[0] ? catChu(rowEls[0]) : null,
+    textChinh: bangChinh[0] ? catChu(bangChinh[0]) : null,
+  };
+  const timChuFooter = (m) => {
+    const reFull = /đã chọn\s*\d+\s*\/\s*\d+/i;
+    const reShort = /đã chọn\s*\d+|da chon\s*\d+/i;
+    const pick = (root) => {
+      if (!root) { return null; }
+      const la = Array.from(root.querySelectorAll("div, span, p"))
+        .filter((e) => e.children.length === 0)
+        .map((e) => gon(e.textContent))
+        .filter((t) => t && t.length < 60);
+      for (let i = la.length - 1; i >= 0; i--) {
+        if (reFull.test(la[i])) { return la[i]; }
+      }
+      for (let i = la.length - 1; i >= 0; i--) {
+        if (reShort.test(la[i])) { return la[i]; }
+      }
+      const chung = Array.from(root.querySelectorAll("div, span"))
+        .map((e) => gon(e.textContent))
+        .filter((t) => t && t.length < 60);
+      for (let i = chung.length - 1; i >= 0; i--) {
+        if (reFull.test(chung[i])) { return chung[i]; }
+      }
+      for (let i = chung.length - 1; i >= 0; i--) {
+        if (reShort.test(chung[i])) { return chung[i]; }
+      }
+      return null;
+    };
+    return pick(m.querySelector(".eds-modal__footer")) || pick(m);
+  };
+  const chuFooter = timChuFooter(modal);
+  const trang = Array.from(modal.querySelectorAll("li.eds-pager__page"));
+  const dangO = trang.find((t) => /active|current|selected/i.test(String(t.className || "")));
+  const nutSau = modal.querySelector(".eds-pager__button-next");
+  const nutSauDisabled = nutSau
+    ? (!!nutSau.disabled || /disabled/.test(String(nutSau.className || ""))
+      || nutSau.getAttribute("aria-disabled") === "true")
+    : true;
+  return {
+    coModal: true,
+    soDong: dong.length,
+    dong,
+    chuFooter,
+    trangHienTai: dangO ? gon(dangO.textContent) : null,
+    nhanCacTrang: trang.map((t) => gon(t.textContent)),
+    coNutSau: !!nutSau,
+    nutSauDisabled,
+    mauDongDau,
+  };
+}
+
+/**
+ * Tick các dòng theo chỉ số `chiSos` trong bảng trái `.eds-table__fix-left` của modal sản phẩm.
+ * KHÔNG đụng bộ lọc `product-modal-available-checkbox` và KHÔNG đụng `.fix-container` / `.fixed-container`.
+ * Chỉ luồng thật (`cheDo === 1`) dùng.
+ */
+async function pageTickCacDongFlash(chiSos) {
+  const choMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const hien = (e) => !!e && e.getClientRects().length > 0;
+  const neo = (m) => m.querySelector('label[data-cy="product-modal-available-checkbox"], tr.mkt-product-selector-row-in-root, .eds-table__sort-icons');
+  const layModal = () => {
+    const ungVien = Array.from(document.querySelectorAll(".eds-modal__content, .eds-modal__box, .eds-modal"));
+    return ungVien.find((m) => neo(m) && hien(m)) || ungVien.find(neo) || null;
+  };
+  const modal = layModal();
+  if (!modal) {
+    return { ok: false, soDaTick: 0, soYeuCau: 0, chiTiet: [], loi: "không thấy modal chọn sản phẩm để tick dòng" };
+  }
+  const coCheckbox = (rows) => rows.some((r) => !!r.querySelector("input.eds-checkbox__input, input[type=checkbox]"));
+  const layRowEls = () => {
+    const m = layModal() || modal;
+    const dsTraiCoDong = Array.from(m.querySelectorAll(".eds-table__fix-left"))
+      .map((el) => ({ el, rows: Array.from(el.querySelectorAll("tr.mkt-product-selector-row-in-root")) }))
+      .filter((x) => x.rows.length > 0);
+    const traiChon = dsTraiCoDong.find((x) => coCheckbox(x.rows)) || dsTraiCoDong[0] || null;
+    if (traiChon && traiChon.rows.length > 0) {
+      return traiChon.rows;
+    }
+    const bangCoCheckbox = Array.from(m.querySelectorAll("table"))
+      .map((t) => Array.from(t.querySelectorAll("tr.mkt-product-selector-row-in-root")))
+      .find((rows) => rows.length > 0 && coCheckbox(rows));
+    return bangCoCheckbox || [];
+  };
+  if (layRowEls().length === 0) {
+    return { ok: false, soDaTick: 0, soYeuCau: 0, chiTiet: [], loi: "không thấy bảng chứa dòng sản phẩm có checkbox trong modal" };
+  }
+  const ds = Array.isArray(chiSos) ? chiSos : [];
+  const loiBuoc = new Array(ds.length).fill(null);
+  for (let i = 0; i < ds.length; i++) {
+    const chiSo = ds[i];
+    const rowEls = layRowEls();
+    const row = typeof chiSo === "number" && chiSo >= 0 && chiSo < rowEls.length ? rowEls[chiSo] : null;
+    if (!row) {
+      loiBuoc[i] = "không thấy dòng";
+      continue;
+    }
+    const inp = row.querySelector("input.eds-checkbox__input, input[type=checkbox]");
+    if (!inp) {
+      loiBuoc[i] = "không thấy checkbox";
+      continue;
+    }
+    if (inp.disabled) {
+      loiBuoc[i] = "checkbox disabled";
+      continue;
+    }
+    if (inp.closest('label[data-cy="product-modal-available-checkbox"]')
+        || inp.closest(".fix-container") || inp.closest(".fixed-container")) {
+      loiBuoc[i] = "từ chối checkbox ngoài bảng sản phẩm";
+      continue;
+    }
+    if (!inp.checked) {
+      inp.click();
+      await choMs(150);
+    }
+  }
+  await choMs(150);
+  const rowElsCuoi = layRowEls();
+  let soDaTick = 0;
+  const chiTiet = [];
+  for (let i = 0; i < ds.length; i++) {
+    const chiSo = ds[i];
+    const row = typeof chiSo === "number" && chiSo >= 0 && chiSo < rowElsCuoi.length ? rowElsCuoi[chiSo] : null;
+    const inp = row ? row.querySelector("input.eds-checkbox__input, input[type=checkbox]") : null;
+    const daTick = !!(inp && inp.checked);
+    if (loiBuoc[i]) {
+      chiTiet.push({ chiSo, ok: false, checked: daTick, loi: loiBuoc[i] });
+      continue;
+    }
+    if (daTick) { soDaTick++; }
+    chiTiet.push({ chiSo, ok: daTick, checked: daTick });
+  }
+  return { ok: true, soDaTick, soYeuCau: ds.length, chiTiet };
+}
+
+/**
+ * Quay về trang 1 trong pager modal sản phẩm (`li.eds-pager__page` text đúng bằng `"1"`).
+ * Chỉ luồng thật (`cheDo === 1`) dùng cho top-up / reset chu kỳ.
+ */
+function pageVeTrangMotFlash() {
+  const gon = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const hien = (e) => !!e && e.getClientRects().length > 0;
+  const ungVien = Array.from(document.querySelectorAll(".eds-modal__content, .eds-modal__box, .eds-modal"));
+  const neo = (m) => m.querySelector('label[data-cy="product-modal-available-checkbox"], tr.mkt-product-selector-row-in-root, .eds-table__sort-icons');
+  const modal = ungVien.find((m) => neo(m) && hien(m)) || ungVien.find(neo) || null;
+  if (!modal) {
+    return { ok: false, daOTrangMot: false, daBam: false, loi: "không thấy modal chọn sản phẩm để về trang 1" };
+  }
+  const nut = Array.from(modal.querySelectorAll("li.eds-pager__page"))
+    .find((t) => gon(t.textContent) === "1");
+  if (!nut) {
+    return { ok: false, daOTrangMot: false, daBam: false, loi: "không thấy nút trang 1 trong pager modal" };
+  }
+  if (/active|current|selected/i.test(String(nut.className || ""))) {
+    return { ok: true, daOTrangMot: true, daBam: false };
+  }
+  if (!hien(nut)) {
+    return { ok: false, daOTrangMot: false, daBam: false, loi: "nút trang 1 không hiện" };
+  }
+  nut.click();
+  return { ok: true, daOTrangMot: false, daBam: true };
 }
 
 /** Bấm nút TRANG SAU của pager trong modal sản phẩm. Nút tắt (hết trang) ⇒ `ok:false` kèm `hetTrang:true`. */
@@ -3420,7 +4047,7 @@ function pageDocMocTrangTaoFlash() {
  * <p><b>MỘT BƯỚC HỎNG ⇒ DỪNG SHOP</b> (đúng luật của hai luồng kia): các bước sau chạy trên trạng thái rác thì
  * vô nghĩa, mà lại là lúc dễ bấm trúng thứ không định bấm nhất. Khung đã tạo được vẫn tính.</p>
  */
-export async function chayFlashSaleChoTabDangMo(ts) {
+export async function chayFlashSaleChoTabDangMo(ts, token) {
   const tabId = tabShop();
   const ds = [];
   const canhBao = [];
@@ -3429,6 +4056,7 @@ export async function chayFlashSaleChoTabDangMo(ts) {
     Object.assign(
       { buoc: ds, soSanPham: 0, daTao: false, boQua: null, canhBao,
         ngayMaiKhongDo: false, soKhungDaTao: 0,
+        itemIdsDaChay, skuDaResetChuKy,
         captcha: ds.some((b) => b.captcha === true) },
       them || {});
 
@@ -3460,6 +4088,11 @@ export async function chayFlashSaleChoTabDangMo(ts) {
   const khungDaDung = [];
   let soKhungDaTao = 0;
   let soSpDaNap = 0;
+  // Theo dõi chế độ SKU (chỉ dùng khi tp.cheDo === 1): memo map SKU 1 lần/shop, tập SP đã chạy, cờ reset chu kỳ.
+  let skuMapShop = null;
+  const daChaySet = new Set(tp.daChayItemIds || []);
+  const itemIdsDaChay = [];
+  let skuDaResetChuKy = false;
 
   // ══════════════════════════════════════════════════════════════════════════════════════════════════════
   // ĐỌC LỊCH **ĐÚNG MỘT LẦN CHO CẢ SHOP** — biến memo này KHAI NGOÀI vòng lặp, cố ý.
@@ -4147,7 +4780,13 @@ export async function chayFlashSaleChoTabDangMo(ts) {
     }
     const trangDich = trangChoKhung(soKhungDaTao, soTrang);
     let soTickKhungNay = 0;
-    const bF = await buoc(ds, `${K}.6 Trang ${trangDich}/${soTrang} + chọn tất cả + Xác nhận modal`, async () => {
+    let itemIdsKhungNay = [];
+    let resetTrongKhungNay = false;
+    let boQuaCommitSkuKhungNay = false;
+    const tenBuocF = tp.cheDo === 1
+      ? `${K}.6 Chọn SP theo SKU (tối đa ${SO_SP_MOI_TRANG} SP, pager ${soTrang} trang) + Xác nhận modal`
+      : `${K}.6 Trang ${trangDich}/${soTrang} + chọn tất cả + Xác nhận modal`;
+    const bF = await buoc(ds, tenBuocF, async () => {
       // ── CỔNG: chưa có cửa kiểm sắp xếp ĐẠT cho trang 1 thì KHÔNG lật, KHÔNG tick ──────────────────────
       // Fail-closed cả ca "cửa đỏ" lẫn ca "quên gọi cửa" — xem {@link congLatTrang}.
       /* TẠM THỜI BỎ CỔNG DOANH SỐ KHI BỎ SẮP XẾP (chỉ tạm bỏ, đừng xóa đi)
@@ -4159,69 +4798,340 @@ export async function chayFlashSaleChoTabDangMo(ts) {
       */
 
       const nhatKyLat = [];
-      for (let t = 1; t < trangDich; t++) {
-        const d = await chay(pageVanTayModalSanPham, []);
-        const vanTruoc = d ? d.van : null;
-        const sang = await chay(pageSangTrangSauFlash, []);
-        if (!sang || !sang.ok) {
-          return { sau: { nhatKyLat, sang, trangDich },
-                   loi: "không lật được tới trang " + trangDich + " (dừng ở trang " + t + "): "
-                     + ((sang && sang.loi) || "(không rõ)"),
-                   kyVong: "co", docLai: "khong" };
-        }
-        const doi = await choBangDoiRoiLang(chay, vanTruoc);
-        nhatKyLat.push({ tuTrang: t, daDoi: doi.daDoi, lang: doi.lang, soDong: doi.soDong });
-        if (!doi.daDoi) {
-          return { sau: { nhatKyLat, trangDich },
-                   loi: "bảng KHÔNG đổi sau khi bấm sang trang " + (t + 1)
-                     + " — không dám tick, sẽ chọn nhầm sản phẩm của trang khác",
-                   kyVong: "co", docLai: "khong" };
+      let tick = null;
+      let dem = null;
+      let thongKeSku = null;
+      if (tp.cheDo === 1) {
+        if (skuMapShop === null) {
+          let cdsTuSW = "";
+          try {
+            if (typeof chrome !== "undefined" && chrome.cookies && chrome.cookies.get) {
+              const ck = await chrome.cookies.get({ url: "https://banhang.shopee.vn/", name: "SPC_CDS" });
+              if (ck && ck.value) { cdsTuSW = ck.value; }
+            }
+          } catch (_) { cdsTuSW = ""; }
+          const kqApi = await chay(pageDocSkuSanPhamShop, [cdsTuSW]);
+          if (!kqApi || !kqApi.ok || !kqApi.skuByItemId) {
+            return {
+              sau: { kqApi },
+              loi: "KHÔNG đọc được map SKU sản phẩm của shop (FAIL-CLOSED, không tự ý chọn trùng SKU): "
+                + ((kqApi && kqApi.loi) || "(không rõ)"),
+              kyVong: "co", docLai: "khong",
+            };
+          }
+          skuMapShop = kqApi.skuByItemId;
+          const keysApi = Object.keys(skuMapShop);
+          let soCoSku = 0;
+          const tapSkuGoc = new Set();
+          for (let i = 0; i < keysApi.length; i++) {
+            const skuGoc = chuanHoaSku(skuMapShop[keysApi[i]]);
+            if (skuGoc !== "") {
+              soCoSku++;
+              tapSkuGoc.add(skuGoc);
+            }
+          }
+          const soSp = keysApi.length;
+          const soSkuGoc = tapSkuGoc.size;
+          const soRong = soSp - soCoSku;
+          send({
+            action: "progress",
+            message: `[${NHAN}] Đã đọc map SKU shop: ${soSp} SP (${soSkuGoc} SKU gốc, có SKU: ${soCoSku}, SKU rỗng: ${soRong}, trang API: ${kqApi.soTrangApi}, thiếu khóa: ${kqApi.noSkuKey || 0}).`,
+          });
         }
 
-        // ⚠ ĐỌC SAU KHI BẢNG ĐÃ LẮNG (`choBangDoiRoiLang` ngay trên) — đọc sớm là đọc bảng đang vẽ.
-        /* TẠM THỜI BỎ CỬA KIỂM DOANH SỐ SAU LẬT (chỉ tạm bỏ, đừng xóa đi)
-        const docTrang = await chay(pageDocDoanhSoMoiDongFlash, []);
-        const cuaTrang = cuaKiemTrangSauLat(docTrang, soCuoiTrangTruoc);
-        // GÁN BỔ SUNG vào ĐÚNG phần tử vừa push ở trên — KHÔNG push phần tử thứ hai cho cùng một cú lật, dump
-        // đổi hình dạng (2 phần tử/lật) là thứ người đọc nhật ký sau này phải đoán.
-        const mucLat = nhatKyLat[nhatKyLat.length - 1];
-        mucLat.doanhSo = docTrang ? docTrang.giaTri : null;
-        mucLat.cua = { dat: cuaTrang.dat, ly: cuaTrang.ly };
-        if (!cuaTrang.dat) {
-          // KHÔNG có nhánh sửa chữa: bấm sắp xếp thêm một cú là XOÁ SẠCH sắp xếp (đo thật lượt 11). Vỡ ở đâu
-          // dừng ở đó.
-          // ⚠ CÂU LỖI PHẢI CHỈ ĐÚNG THỦ PHẠM. Cửa đỏ vì KHÔNG ĐỌC ĐƯỢC (mất cột / 0 dòng / lệch cột) mà vẫn
-          // nói "không còn giảm dần" thì người vận hành đi nghi cú bấm sắp xếp, trong khi hỏng nằm ở phép ĐỌC.
-          // Vẫn ĐỎ như nhau (fail-closed không đổi) — chỉ đổi lời.
-          return { sau: { nhatKyLat, trangDich },
-                   loi: cuaTrang.viThuTu === true
-                     ? "sau khi lật tới trang " + (t + 1) + ", dãy Doanh số không còn giảm dần: " + cuaTrang.ly
-                     : "KHÔNG kiểm được thứ tự ở trang " + (t + 1) + ": " + cuaTrang.ly,
+        const docDau = await chay(pageDocDongHienTaiFlash, []);
+        if (!docDau || !docDau.coModal) {
+          return {
+            sau: { docDau },
+            loi: "mất modal chọn sản phẩm trước khi quét SKU",
+            kyVong: "co", docLai: "khong",
+          };
+        }
+        const soDaChonSan = docSoDaChonTuFooter(docDau.chuFooter);
+        const coDongTickSan = Array.isArray(docDau.dong) && docDau.dong.some((d) => d && d.checked);
+        if (docDau.soDong > 0 && ((soDaChonSan !== null && soDaChonSan > 0) || coDongTickSan)) {
+          return {
+            sau: { docDau, soDaChonSan, coDongTickSan },
+            loi: "modal có SP đã tick sẵn trước khi quét Theo SKU (footer: "
+              + (docDau.chuFooter || "(không đọc được)")
+              + ", có dòng checked: " + coDongTickSan + ") — dừng để tránh trùng SKU",
+            kyVong: "co", docLai: "khong",
+          };
+        }
+
+        const daChonSku = new Set();
+        const daChonItem = new Set();
+        const daChayTam = new Set(daChaySet);
+        let mauDongDauCuoi = null;
+        thongKeSku = {
+          soTrangModal: soTrang,
+          vong1: null,
+          resetVong: null,
+          vong2TopUp: null,
+          daVeTrangMot: null,
+        };
+
+        const veTrangMot = async () => {
+          const dVan = await chay(pageVanTayModalSanPham, []);
+          const vanTruoc = dVan ? dVan.van : null;
+          const ve = await chay(pageVeTrangMotFlash, []);
+          if (!ve || !ve.ok) { return { ok: false, ve, doi: null }; }
+          if (ve.daBam) {
+            const doi = await choBangDoiRoiLang(chay, vanTruoc);
+            if (!doi.daDoi) {
+              return { ok: false, ve, doi, loi: "bảng KHÔNG đổi sau khi về trang 1" };
+            }
+            return { ok: true, ve, doi };
+          }
+          return { ok: true, ve, doi: null };
+        };
+
+        const quetMotVong = async (choPhepDaChay, daChayDung) => {
+          const kq = {
+            soTrangDaQuet: 0,
+            soUnrunThay: 0,
+            soBoQuaDaChay: 0,
+            soBoQuaTrungSku: 0,
+            soBoQuaDisabled: 0,
+            soBoQuaThieuId: 0,
+            soThieuTrongMap: 0,
+            dungSomViDu: false,
+            hetTrang: false,
+            chamTranQuet: false,
+            trangHienTaiCuoi: null,
+            soDaTickThem: 0,
+            loi: null,
+          };
+          const tranQuet = Math.max(soTrang, 200);
+          for (let p = 0; p < tranQuet; p++) {
+            if (daChonItem.size >= SO_SP_MOI_TRANG) {
+              kq.dungSomViDu = true;
+              break;
+            }
+            const doc = await chay(pageDocDongHienTaiFlash, []);
+            if (!doc || !doc.coModal) {
+              kq.loi = "mất modal chọn sản phẩm khi đang quét SKU ở trang thứ " + (p + 1);
+              return kq;
+            }
+            kq.soTrangDaQuet++;
+            kq.trangHienTaiCuoi = doc.trangHienTai;
+            if (p === 0 && doc.mauDongDau) {
+              mauDongDauCuoi = doc.mauDongDau;
+            }
+            const lua = chonDongTheoSku(
+              doc.dong, skuMapShop, daChayDung, daChonSku, daChonItem, SO_SP_MOI_TRANG, choPhepDaChay);
+            kq.soUnrunThay += lua.soUnrunThay;
+            kq.soBoQuaDaChay += lua.soBoQuaDaChay;
+            kq.soBoQuaTrungSku += lua.soBoQuaTrungSku;
+            kq.soBoQuaDisabled += lua.soBoQuaDisabled;
+            kq.soBoQuaThieuId += lua.soBoQuaThieuId;
+            kq.soThieuTrongMap += lua.soThieuTrongMap || 0;
+            if (p === 0 && lua.chon.length === 0) {
+              send({
+                action: "progress",
+                message: `[${NHAN}] ${K} trang đầu chưa chọn được SP nào: `
+                  + JSON.stringify({
+                    soDong: doc.soDong,
+                    lua: {
+                      soUnrunThay: lua.soUnrunThay,
+                      soBoQuaDaChay: lua.soBoQuaDaChay,
+                      soBoQuaTrungSku: lua.soBoQuaTrungSku,
+                      soBoQuaDisabled: lua.soBoQuaDisabled,
+                      soBoQuaThieuId: lua.soBoQuaThieuId,
+                      soThieuTrongMap: lua.soThieuTrongMap || 0,
+                    },
+                    mauDongDau: doc.mauDongDau || null,
+                  }),
+              });
+            }
+
+            if (lua.chon.length > 0) {
+              const chiSos = lua.chon.map((x) => x.chiSo);
+              const tickKq = await chay(pageTickCacDongFlash, [chiSos]);
+              if (!tickKq || !tickKq.ok) {
+                kq.loi = "tick dòng theo SKU thất bại ở trang thứ " + (p + 1) + ": "
+                  + ((tickKq && tickKq.loi) || "(không rõ)");
+                return kq;
+              }
+              const ct = Array.isArray(tickKq.chiTiet) ? tickKq.chiTiet : [];
+              for (let i = 0; i < lua.chon.length; i++) {
+                const muc = lua.chon[i];
+                const hop = ct[i];
+                if (hop && hop.ok && hop.checked) {
+                  daChonItem.add(muc.itemId);
+                  if (muc.skuKey) { daChonSku.add(muc.skuKey); }
+                  kq.soDaTickThem++;
+                } else {
+                  canhBao.push(`${K}: không tick được SP ${muc.itemId} (dòng ${muc.chiSo}, trang ${doc.trangHienTai || (p + 1)}): ${(hop && hop.loi) || "không checked"}`);
+                }
+              }
+            }
+
+            if (daChonItem.size >= SO_SP_MOI_TRANG) {
+              kq.dungSomViDu = true;
+              break;
+            }
+            if (doc.nutSauDisabled || !doc.coNutSau) {
+              kq.hetTrang = true;
+              break;
+            }
+            const dVan = await chay(pageVanTayModalSanPham, []);
+            const vanTruoc = dVan ? dVan.van : null;
+            const sang = await chay(pageSangTrangSauFlash, []);
+            if (!sang || !sang.ok) {
+              if (sang && (sang.hetTrang || sang.khongCoNut)) {
+                kq.hetTrang = true;
+                break;
+              }
+              kq.loi = "không lật được sang trang tiếp theo khi quét SKU (trang hiện "
+                + (doc.trangHienTai || (p + 1)) + "): " + ((sang && sang.loi) || "(không rõ)");
+              return kq;
+            }
+            const doi = await choBangDoiRoiLang(chay, vanTruoc);
+            nhatKyLat.push({ tuTrang: doc.trangHienTai || String(p + 1), daDoi: doi.daDoi, lang: doi.lang, soDong: doi.soDong });
+            if (!doi.daDoi) {
+              kq.loi = "bảng KHÔNG đổi sau khi bấm sang trang tiếp theo khi quét SKU (trang "
+                + (doc.trangHienTai || (p + 1)) + ")";
+              return kq;
+            }
+          }
+          if (!kq.dungSomViDu && !kq.hetTrang) {
+            kq.chamTranQuet = true;
+            canhBao.push(`${K}: chạm trần quét ${tranQuet} trang mà nút trang sau vẫn bật — KHÔNG coi là hết trang và KHÔNG reset chu kỳ`);
+          }
+          return kq;
+        };
+
+        thongKeSku.vong1 = await quetMotVong(false, daChayTam);
+        if (thongKeSku.vong1.loi) {
+          return { sau: { nhatKyLat, thongKeSku }, loi: thongKeSku.vong1.loi, kyVong: "co", docLai: "khong" };
+        }
+        if (thongKeSku.vong1.soThieuTrongMap > 0) {
+          canhBao.push(`${K}: có ${thongKeSku.vong1.soThieuTrongMap} lượt SP trong modal không tìm thấy trong skuMapShop (coi như không có SKU)`);
+        }
+
+        if (!thongKeSku.vong1.dungSomViDu && thongKeSku.vong1.hetTrang
+            && daChonItem.size === 0 && thongKeSku.vong1.soUnrunThay === 0) {
+          // Toàn bộ SP tick được trong shop đã chạy hết ⇒ reset chu kỳ trong biến TẠM (chỉ commit sau bG.ok).
+          resetTrongKhungNay = true;
+          daChayTam.clear();
+          if (soTrang > 1 || thongKeSku.vong1.soTrangDaQuet > 1) {
+            const ve = await veTrangMot();
+            thongKeSku.daVeTrangMot = ve;
+            if (!ve.ok) {
+              return {
+                sau: { nhatKyLat, thongKeSku },
+                loi: "đã quét hết chu kỳ nhưng KHÔNG về được trang 1 để bắt đầu chu kỳ mới: "
+                  + (ve.loi || (ve.ve && ve.ve.loi) || "(không rõ)"),
+                kyVong: "co", docLai: "khong",
+              };
+            }
+          }
+          thongKeSku.resetVong = await quetMotVong(false, daChayTam);
+          if (thongKeSku.resetVong.loi) {
+            return { sau: { nhatKyLat, thongKeSku }, loi: thongKeSku.resetVong.loi, kyVong: "co", docLai: "khong" };
+          }
+          if (thongKeSku.resetVong.soThieuTrongMap > 0) {
+            canhBao.push(`${K}: chu kỳ mới có ${thongKeSku.resetVong.soThieuTrongMap} lượt SP trong modal không tìm thấy trong skuMapShop`);
+          }
+        } else if (!thongKeSku.vong1.dungSomViDu && thongKeSku.vong1.hetTrang
+            && daChonItem.size > 0 && daChonItem.size < SO_SP_MOI_TRANG) {
+          let coTheTopUp = true;
+          if (soTrang > 1 || thongKeSku.vong1.soTrangDaQuet > 1) {
+            const ve = await veTrangMot();
+            thongKeSku.daVeTrangMot = ve;
+            if (!ve.ok) {
+              coTheTopUp = false;
+              canhBao.push(`${K}: đã chọn ${daChonItem.size}/${SO_SP_MOI_TRANG} SP chưa chạy, không về được trang 1 để top-up (${ve.loi || (ve.ve && ve.ve.loi) || "không rõ"}) — giữ ${daChonItem.size} SP đã chọn`);
+            }
+          }
+          if (coTheTopUp) {
+            thongKeSku.vong2TopUp = await quetMotVong(true, daChayTam);
+            if (thongKeSku.vong2TopUp.loi) {
+              canhBao.push(`${K}: top-up vòng 2 gặp lỗi (${thongKeSku.vong2TopUp.loi}) — giữ ${daChonItem.size} SP đã chọn`);
+            }
+            if (thongKeSku.vong2TopUp.soThieuTrongMap > 0) {
+              canhBao.push(`${K}: top-up vòng 2 có ${thongKeSku.vong2TopUp.soThieuTrongMap} lượt SP trong modal không tìm thấy trong skuMapShop`);
+            }
+          }
+        }
+
+        itemIdsKhungNay = Array.from(daChonItem);
+        soTickKhungNay = itemIdsKhungNay.length;
+        if (itemIdsKhungNay.length === 0) {
+          return {
+            sau: { nhatKyLat, thongKeSku, mauDongDau: mauDongDauCuoi },
+            loi: "chế độ Theo SKU không chọn được sản phẩm nào (0 SP hợp lệ; pager "
+              + soTrang + " trang; vong1=" + JSON.stringify(thongKeSku.vong1)
+              + "; mauDongDau=" + JSON.stringify(mauDongDauCuoi) + ")",
+            kyVong: "co", docLai: "khong",
+          };
+        }
+      } else {
+        for (let t = 1; t < trangDich; t++) {
+          const d = await chay(pageVanTayModalSanPham, []);
+          const vanTruoc = d ? d.van : null;
+          const sang = await chay(pageSangTrangSauFlash, []);
+          if (!sang || !sang.ok) {
+            return { sau: { nhatKyLat, sang, trangDich },
+                     loi: "không lật được tới trang " + trangDich + " (dừng ở trang " + t + "): "
+                       + ((sang && sang.loi) || "(không rõ)"),
+                     kyVong: "co", docLai: "khong" };
+          }
+          const doi = await choBangDoiRoiLang(chay, vanTruoc);
+          nhatKyLat.push({ tuTrang: t, daDoi: doi.daDoi, lang: doi.lang, soDong: doi.soDong });
+          if (!doi.daDoi) {
+            return { sau: { nhatKyLat, trangDich },
+                     loi: "bảng KHÔNG đổi sau khi bấm sang trang " + (t + 1)
+                       + " — không dám tick, sẽ chọn nhầm sản phẩm của trang khác",
+                     kyVong: "co", docLai: "khong" };
+          }
+
+          // ⚠ ĐỌC SAU KHI BẢNG ĐÃ LẮNG (`choBangDoiRoiLang` ngay trên) — đọc sớm là đọc bảng đang vẽ.
+          /* TẠM THỜI BỎ CỬA KIỂM DOANH SỐ SAU LẬT (chỉ tạm bỏ, đừng xóa đi)
+          const docTrang = await chay(pageDocDoanhSoMoiDongFlash, []);
+          const cuaTrang = cuaKiemTrangSauLat(docTrang, soCuoiTrangTruoc);
+          // GÁN BỔ SUNG vào ĐÚNG phần tử vừa push ở trên — KHÔNG push phần tử thứ hai cho cùng một cú lật, dump
+          // đổi hình dạng (2 phần tử/lật) là thứ người đọc nhật ký sau này phải đoán.
+          const mucLat = nhatKyLat[nhatKyLat.length - 1];
+          mucLat.doanhSo = docTrang ? docTrang.giaTri : null;
+          mucLat.cua = { dat: cuaTrang.dat, ly: cuaTrang.ly };
+          if (!cuaTrang.dat) {
+            // KHÔNG có nhánh sửa chữa: bấm sắp xếp thêm một cú là XOÁ SẠCH sắp xếp (đo thật lượt 11). Vỡ ở đâu
+            // dừng ở đó.
+            // ⚠ CÂU LỖI PHẢI CHỈ ĐÚNG THỦ PHẠM. Cửa đỏ vì KHÔNG ĐỌC ĐƯỢC (mất cột / 0 dòng / lệch cột) mà vẫn
+            // nói "không còn giảm dần" thì người vận hành đi nghi cú bấm sắp xếp, trong khi hỏng nằm ở phép ĐỌC.
+            // Vẫn ĐỎ như nhau (fail-closed không đổi) — chỉ đổi lời.
+            return { sau: { nhatKyLat, trangDich },
+                     loi: cuaTrang.viThuTu === true
+                       ? "sau khi lật tới trang " + (t + 1) + ", dãy Doanh số không còn giảm dần: " + cuaTrang.ly
+                       : "KHÔNG kiểm được thứ tự ở trang " + (t + 1) + ": " + cuaTrang.ly,
+                     kyVong: "co", docLai: "khong" };
+          }
+          soCuoiTrangTruoc = cuaTrang.soCuoi;
+          */
+        }
+
+        // ── CỬA: đang đứng ĐÚNG trang k chứ? CHỈ hỏi khi có lật — khung 1 không thêm một lượt gọi nào ───────
+        if (trangDich > 1) {
+          const demTrang = await chay(pageDemTickFlash, []);
+          const dung = cuaDungTrangDich(demTrang ? demTrang.trangHienTai : null, trangDich);
+          if (!dung.dat) {
+            return { sau: { nhatKyLat, demTrang, trangDich }, loi: dung.ly, kyVong: "co", docLai: "khong" };
+          }
+          if (dung.canhBao) { canhBao.push(`${K}: ${dung.canhBao}`); }
+        }
+
+        tick = await chay(pageTickChonTatCaFlash, []);
+        if (!tick || !tick.ok || !tick.checked) {
+          return { sau: { nhatKyLat, tick }, loi: (tick && tick.loi) || "tick 'chọn tất cả' không ăn",
                    kyVong: "co", docLai: "khong" };
         }
-        soCuoiTrangTruoc = cuaTrang.soCuoi;
-        */
-      }
-
-      // ── CỬA: đang đứng ĐÚNG trang k chứ? CHỈ hỏi khi có lật — khung 1 không thêm một lượt gọi nào ───────
-      if (trangDich > 1) {
-        const demTrang = await chay(pageDemTickFlash, []);
-        const dung = cuaDungTrangDich(demTrang ? demTrang.trangHienTai : null, trangDich);
-        if (!dung.dat) {
-          return { sau: { nhatKyLat, demTrang, trangDich }, loi: dung.ly, kyVong: "co", docLai: "khong" };
+        dem = await chay(pageDemTickFlash, []);
+        soTickKhungNay = dem && dem.coModal ? dem.soDaTick : 0;
+        if (dem && dem.coModal && dem.soDaTick < dem.soTickDuoc) {
+          canhBao.push(`${K}: trang ${trangDich} mới tick ${dem.soDaTick}/${dem.soTickDuoc} dòng tick được`);
         }
-        if (dung.canhBao) { canhBao.push(`${K}: ${dung.canhBao}`); }
-      }
-
-      const tick = await chay(pageTickChonTatCaFlash, []);
-      if (!tick || !tick.ok || !tick.checked) {
-        return { sau: { nhatKyLat, tick }, loi: (tick && tick.loi) || "tick 'chọn tất cả' không ăn",
-                 kyVong: "co", docLai: "khong" };
-      }
-      const dem = await chay(pageDemTickFlash, []);
-      soTickKhungNay = dem && dem.coModal ? dem.soDaTick : 0;
-      if (dem && dem.coModal && dem.soDaTick < dem.soTickDuoc) {
-        canhBao.push(`${K}: trang ${trangDich} mới tick ${dem.soDaTick}/${dem.soTickDuoc} dòng tick được`);
       }
       // BỘ ĐẾM CHỮ trong modal SAU cú tick (30/08 22:40): `dem.soDaTick` đọc DOM property `checked` — mà số
       // đo thật cho thấy form nhận 0/10 dù dem=10, tức DOM property có thể nói dối state Vue. Chuỗi "đã chọn N"
@@ -4243,20 +5153,66 @@ export async function chayFlashSaleChoTabDangMo(ts) {
       await ensureDbg(tabId);
       const xn = await chay(pageToaDoNutXacNhanModalSp, []);
       if (!xn || !xn.ok) {
-        return { sau: { nhatKyLat, tick, dem, xn }, loi: (xn && xn.loi) || "không tìm được nút Xác nhận modal sản phẩm",
+        return { sau: { nhatKyLat, tick, dem, thongKeSku, xn }, loi: (xn && xn.loi) || "không tìm được nút Xác nhận modal sản phẩm",
                  kyVong: "co", docLai: "khong" };
       }
       // CỬA "TICK CÒN SỐNG NGAY TRƯỚC CÚ BẤM" (chẩn đoán 31/08 giữ lại làm lưới): checkbox từng dòng +
       // bộ đếm footer phải còn giữ số — tick bay giữa chừng (bảng re-render) thì Xác nhận mang con số 0 đi.
       const truocBam = await chay(() => {
         const gon = (s) => (s || "").replace(/\s+/g, " ").trim();
-        const oTick = Array.from(document.querySelectorAll("tr.mkt-product-selector-row-in-root input[type='checkbox']"));
-        const chuFooter = Array.from(document.querySelectorAll("div, span"))
-          .map((e) => gon(e.textContent))
-          .find((t) => t && t.length < 40 && /đã chọn\s*\d+\s*\/\s*\d+/i.test(t)) || null;
+        const hien = (e) => !!e && e.getClientRects().length > 0;
+        const ungVien = Array.from(document.querySelectorAll(".eds-modal__content, .eds-modal__box, .eds-modal"));
+        const modal = ungVien.find((m) => m.querySelector("tr.mkt-product-selector-row-in-root") && hien(m)) || document;
+        const oTick = Array.from(modal.querySelectorAll("tr.mkt-product-selector-row-in-root input[type='checkbox']"));
+        const reFull = /đã chọn\s*\d+\s*\/\s*\d+/i;
+        const reShort = /đã chọn\s*\d+|da chon\s*\d+/i;
+        const pick = (root) => {
+          if (!root) { return null; }
+          const la = Array.from(root.querySelectorAll("div, span, p"))
+            .filter((e) => e.children.length === 0)
+            .map((e) => gon(e.textContent))
+            .filter((t) => t && t.length < 60);
+          for (let i = la.length - 1; i >= 0; i--) {
+            if (reFull.test(la[i])) { return la[i]; }
+          }
+          for (let i = la.length - 1; i >= 0; i--) {
+            if (reShort.test(la[i])) { return la[i]; }
+          }
+          const chung = Array.from(root.querySelectorAll("div, span"))
+            .map((e) => gon(e.textContent))
+            .filter((t) => t && t.length < 60);
+          for (let i = chung.length - 1; i >= 0; i--) {
+            if (reFull.test(chung[i])) { return chung[i]; }
+          }
+          for (let i = chung.length - 1; i >= 0; i--) {
+            if (reShort.test(chung[i])) { return chung[i]; }
+          }
+          return null;
+        };
+        const chuFooter = pick(modal.querySelector ? modal.querySelector(".eds-modal__footer") : null) || pick(modal);
         return { soOTick: oTick.length, soDangChecked: oTick.filter((c) => c.checked).length, chuFooter };
       }, []);
-      if (truocBam && truocBam.soOTick > 0 && truocBam.soDangChecked === 0) {
+      if (tp.cheDo === 1) {
+        // Ở chế độ SKU, các SP đã tick nằm rải rác trên nhiều trang ⇒ KHÔNG kiểm soDangChecked === 0 của trang
+        // hiện tại, mà kiểm bộ đếm footer tổng "Đã chọn N/..." do Shopee vẽ.
+        const soFooter = docSoDaChonTuFooter(truocBam && truocBam.chuFooter);
+        if (soFooter === 0) {
+          return {
+            sau: { nhatKyLat, thongKeSku, itemIdsKhungNay, chuDaChonModal, truocBam, xn },
+            loi: "tick BAY MẤT ngay trước cú Xác nhận (footer: "
+              + ((truocBam && truocBam.chuFooter) || "(không đọc được)")
+              + "; đã chọn theo SKU: " + itemIdsKhungNay.length + ") — bảng modal có thể vừa re-render",
+            kyVong: "co", docLai: "khong",
+          };
+        }
+        if (soFooter === null) {
+          canhBao.push(`${K}: không đọc được số lượng từ footer modal (${(truocBam && truocBam.chuFooter) || "null"}) — vẫn tiếp tục với ${itemIdsKhungNay.length} SP đã tick`);
+        } else if (soFooter < itemIdsKhungNay.length) {
+          boQuaCommitSkuKhungNay = true;
+          send({ action: "progress", message: `[${NHAN}] ${K}: cảnh báo footer chỉ nhận ${soFooter}/${itemIdsKhungNay.length} SP (${truocBam.chuFooter || "?"}) — bỏ qua commit tiến độ SKU khung này.` });
+          canhBao.push(`${K}: footer modal báo chỉ còn ${soFooter}/${itemIdsKhungNay.length} SP đã chọn ngay trước cú Xác nhận — bỏ qua commit tiến độ SKU khung này để tránh đánh dấu oan`);
+        }
+      } else if (truocBam && truocBam.soOTick > 0 && truocBam.soDangChecked === 0) {
         return { sau: { nhatKyLat, tick, dem, chuDaChonModal, truocBam, xn },
                  loi: "tick BAY MẤT ngay trước cú Xác nhận (0/" + truocBam.soOTick
                    + " dòng còn checked; footer: " + (truocBam.chuFooter || "(không đọc được)")
@@ -4285,21 +5241,26 @@ export async function chayFlashSaleChoTabDangMo(ts) {
       }
       if (!bangPhanLoai || !(bangPhanLoai.soO > 0)) {
         return {
-          sau: { nhatKyLat, tick, dem, chuDaChonModal, truocBam, xn, soDongConLai: conMo, bangPhanLoai },
+          sau: { nhatKyLat, tick, dem, thongKeSku, itemIdsKhungNay, chuDaChonModal, truocBam, xn, soDongConLai: conMo, bangPhanLoai },
           loi: "modal đã đóng mà form KHÔNG mọc ô %GIẢM nào sau 10s — sản phẩm không vào bảng phân loại"
             + " (modal sau tick nói: " + JSON.stringify(chuDaChonModal) + ")",
           kyVong: "DONG", docLai: "DONG_NHUNG_RONG",
         };
       }
       return {
-        sau: { nhatKyLat, tick, dem, chuDaChonModal, xn, soDongConLai: conMo, bangPhanLoai,
+        sau: { nhatKyLat, tick, dem, thongKeSku, itemIdsKhungNay, resetTrongKhungNay,
+               chuDaChonModal, xn, soDongConLai: conMo, bangPhanLoai,
                soTrang, nhanCacTrang: demTruocLat ? demTruocLat.nhanCacTrang : null },
         kyVong: "DONG", docLai: conMo === 0 ? "DONG" : "CON_MO",
-        ghiChu: "Khung thứ " + (soKhungDaTao + 1) + " ⇒ TRANG " + trangDich + "/" + soTrang
-          + " (đếm từ 1, quay vòng theo số trang thật). Đã tick "
-          + soTickKhungNay + " sản phẩm (chuẩn " + SO_SP_MOI_TRANG + " sp/trang); form mọc "
-          + bangPhanLoai.soO + " ô %GIẢM (mỗi phân loại một ô). Lật qua từng trang có cửa "
-          + "Doanh số chỉ-đọc — cửa phát hiện bằng chứng NGƯỢC với giảm dần, vỡ ở đâu dừng ở đó.",
+        ghiChu: tp.cheDo === 1
+          ? "Chế độ Theo SKU — đã chọn " + soTickKhungNay + " sản phẩm không trùng SKU"
+            + (resetTrongKhungNay ? " (bắt đầu chu kỳ mới)" : "")
+            + "; form mọc " + bangPhanLoai.soO + " ô %GIẢM."
+          : "Khung thứ " + (soKhungDaTao + 1) + " ⇒ TRANG " + trangDich + "/" + soTrang
+            + " (đếm từ 1, quay vòng theo số trang thật). Đã tick "
+            + soTickKhungNay + " sản phẩm (chuẩn " + SO_SP_MOI_TRANG + " sp/trang); form mọc "
+            + bangPhanLoai.soO + " ô %GIẢM (mỗi phân loại một ô). Lật qua từng trang có cửa "
+            + "Doanh số chỉ-đọc — cửa phát hiện bằng chứng NGƯỢC với giảm dần, vỡ ở đâu dừng ở đó.",
       };
     }, tabId, NHAN);
     if (!bF.ok) { return ketThuc({ soSanPham: soSpDaNap, daTao: soKhungDaTao > 0 || soTaiChe > 0, soKhungDaTao, soTaiChe }); }
@@ -4404,12 +5365,42 @@ export async function chayFlashSaleChoTabDangMo(ts) {
     }, tabId, NHAN);
     if (!bG.ok) { return ketThuc({ soSanPham: soSpDaNap, daTao: soKhungDaTao > 0 || soTaiChe > 0, soKhungDaTao, soTaiChe }); }
 
+    if (tp.cheDo === 1 && !boQuaCommitSkuKhungNay) {
+      // Chỉ commit itemId & cờ reset chu kỳ SAU khi bước tạo + kích hoạt đã thành công.
+      if (resetTrongKhungNay) {
+        skuDaResetChuKy = true;
+        daChaySet.clear();
+        itemIdsDaChay.length = 0;
+      }
+      for (let i = 0; i < itemIdsKhungNay.length; i++) {
+        const id = itemIdsKhungNay[i];
+        daChaySet.add(id);
+        if (itemIdsDaChay.indexOf(id) < 0) {
+          itemIdsDaChay.push(id);
+        }
+      }
+      if (resetTrongKhungNay || itemIdsKhungNay.length > 0) {
+        send({
+          action: "pageData",
+          kind: "flashSkuTienDo",
+          token: token === undefined ? null : token,
+          data: JSON.stringify({
+            itemIdsDaChay: itemIdsKhungNay,
+            skuDaResetChuKy: resetTrongKhungNay,
+          }),
+        });
+      }
+    }
+
     soKhungDaTao++;
     soSpDaNap += soTickKhungNay;
     send({
       action: "progress",
-      message: `[${NHAN}] ngày ${tp.moTa}: đã TẠO + KÍCH HOẠT ${soKhungDaTao} khung `
-        + `(trang ${trangDich}/${soTrang}, ${soTickKhungNay} sản phẩm).`,
+      message: tp.cheDo === 1
+        ? `[${NHAN}] ngày ${tp.moTa}: đã TẠO + KÍCH HOẠT ${soKhungDaTao} khung `
+          + `(Theo SKU, ${soTickKhungNay} sản phẩm).`
+        : `[${NHAN}] ngày ${tp.moTa}: đã TẠO + KÍCH HOẠT ${soKhungDaTao} khung `
+          + `(trang ${trangDich}/${soTrang}, ${soTickKhungNay} sản phẩm).`,
     });
 
     // Chạm TRẦN KỸ THUẬT mà Shopee VẪN còn khung chọn được ⇒ memo `khungDaDung` không còn khớp thực tế (xem
@@ -4433,7 +5424,7 @@ export async function chayFlashSaleChoTabDangMo(ts) {
  * lượt KM/Combo trước không được phép tính thành kết quả của lượt Flash Sale đang chờ.</p>
  */
 export async function doChayFlashSale(thamSo, token) {
-  const kq = await chayFlashSaleChoTabDangMo(thamSo || {});
+  const kq = await chayFlashSaleChoTabDangMo(thamSo || {}, token);
   const buocHong = (kq.buoc || []).filter((b) => !b.ok).map((b) => ({ ten: b.ten, loi: b.loi || null }));
   send({
     action: "pageData",
@@ -4455,6 +5446,8 @@ export async function doChayFlashSale(thamSo, token) {
       // ký C# đọc ra "tạo 0 khung" cho một shop đã tái chế thật (sổ P-20260831-5).
       soKhungDaTao: kq.soKhungDaTao || 0,
       soTaiChe: kq.soTaiChe || 0,
+      itemIdsDaChay: kq.itemIdsDaChay || [],
+      skuDaResetChuKy: !!kq.skuDaResetChuKy,
       buocHong: buocHong,
       buoc: kq.buoc,
     }, null, 2),
