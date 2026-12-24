@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using XuLyDonShopee.Core.Services;
 
 namespace XuLyDonShopee.Core.Data;
 
@@ -395,6 +396,82 @@ public class KmConfigRepository
         cmd.Parameters.AddWithValue("$fsltg", cf.FlashSoLuongThamGia);
         cmd.Parameters.AddWithValue("$fcd", ChuanHoaFlashCheDo(cf.FlashCheDo));
         cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Cập nhật NGUYÊN TỬ duy nhất cột mốc thử tự động tương ứng của <paramref name="loai"/> trong <c>km_config</c>.
+    /// <para>Chỉ ghi khi dòng đã tồn tại và <paramref name="moc"/> lớn hơn mốc đang lưu (bất biến mốc chỉ tiến).
+    /// Không ghi đè bất kỳ cột cấu hình hay mốc chạy nào khác, và không tạo dòng mồ côi nếu tài khoản đã bị xoá.</para>
+    /// </summary>
+    public bool CapNhatMocThuTuDong(long accountId, LoaiChuongTrinh loai, DateTime moc)
+    {
+        var cot = loai switch
+        {
+            LoaiChuongTrinh.ChuongTrinhShop => "lan_thu_tu_dong",
+            LoaiChuongTrinh.Combo => "combo_lan_thu_tu_dong",
+            LoaiChuongTrinh.FlashSale => "flash_lan_thu_tu_dong",
+            _ => throw new ArgumentOutOfRangeException(nameof(loai), loai, "Loại chương trình không biết."),
+        };
+
+        using var conn = _db.OpenConnection();
+        using (var begin = conn.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE;";
+            begin.ExecuteNonQuery();
+        }
+
+        try
+        {
+            string? raw;
+            using (var sel = conn.CreateCommand())
+            {
+                sel.CommandText = $"SELECT {cot} FROM km_config WHERE account_id = $id;";
+                sel.Parameters.AddWithValue("$id", accountId);
+                var val = sel.ExecuteScalar();
+                if (val is null)
+                {
+                    using var rb = conn.CreateCommand();
+                    rb.CommandText = "ROLLBACK;";
+                    rb.ExecuteNonQuery();
+                    return false;
+                }
+                raw = val is DBNull ? null : val as string;
+            }
+
+            if (raw is not null && DocMoc(raw) is DateTime cu && moc <= cu)
+            {
+                using var rb = conn.CreateCommand();
+                rb.CommandText = "ROLLBACK;";
+                rb.ExecuteNonQuery();
+                return false;
+            }
+
+            using (var upd = conn.CreateCommand())
+            {
+                upd.CommandText = $"UPDATE km_config SET {cot} = $val WHERE account_id = $id;";
+                upd.Parameters.AddWithValue("$val", moc.ToString("o"));
+                upd.Parameters.AddWithValue("$id", accountId);
+                upd.ExecuteNonQuery();
+            }
+
+            using (var commit = conn.CreateCommand())
+            {
+                commit.CommandText = "COMMIT;";
+                commit.ExecuteNonQuery();
+            }
+            return true;
+        }
+        catch
+        {
+            try
+            {
+                using var rb = conn.CreateCommand();
+                rb.CommandText = "ROLLBACK;";
+                rb.ExecuteNonQuery();
+            }
+            catch { /* bỏ qua nếu transaction đã tự đóng */ }
+            throw;
+        }
     }
 
     /// <summary>Khoá "đã chạy" của <see cref="BackfillOwnerMachineOnce"/> trong bảng <c>settings</c>.</summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XuLyDonShopee.Core.Data;
@@ -156,6 +157,44 @@ public sealed partial class MarketingHost
         }
     }
 
+    private List<(Account Account, KmConfig Config)> SapXepCongBangChoLich(
+        IReadOnlyList<Account> accounts, LoaiChuongTrinh loai)
+    {
+        var ds = new List<(Account Account, KmConfig Config, int SoLuot, DateTime MocThu, int ThuTuGoc)>(accounts.Count);
+        for (var i = 0; i < accounts.Count; i++)
+        {
+            var acc = accounts[i];
+            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
+            var cf = _svc.KmConfig.Get(acc.Id);
+            ds.Add((
+                acc,
+                cf,
+                SoLuotDaMoTrongNgay(acc.Id, loai),
+                KmLichTuDong.MocThuCua(cf, loai) ?? DateTime.MinValue,
+                i));
+        }
+
+        return ds
+            .OrderBy(x => x.SoLuot)
+            .ThenBy(x => x.MocThu)
+            .ThenBy(x => x.ThuTuGoc)
+            .Select(x => (x.Account, x.Config))
+            .ToList();
+    }
+
+    private void CapNhatMocThuKhiKetThuc(
+        long accountId, LoaiChuongTrinh loai, DateTime mocBatDau, DateTime dongHoBatDau)
+    {
+        var thoiLuong = GioHienTai() - dongHoBatDau;
+        if (thoiLuong < TimeSpan.FromSeconds(1)) { return; }
+
+        var ketThuc = mocBatDau + thoiLuong;
+        if (_svc.KmConfig.CapNhatMocThuTuDong(accountId, loai, ketThuc))
+        {
+            _svc.OnKmConfigChanged();
+        }
+    }
+
     /// <summary>Chạy một nhịp đủ 3 vòng theo thứ tự ưu tiên <b>Flash Sale → KM → Combo</b>.</summary>
     internal async Task ChayNhipLichKmAsync(DateTime bayGio)
     {
@@ -230,6 +269,8 @@ public sealed partial class MarketingHost
                     var lanCauNoi = LanCauNoi.MarketingWorker(slot);
                     tacVu = Task.Run(async () =>
                     {
+                        var daBatDauChay = false;
+                        var dongHoBatDau = DateTime.MinValue;
                         try
                         {
                             if (idx > 0 && GianKhoiDongSongSong > TimeSpan.Zero)
@@ -253,11 +294,15 @@ public sealed partial class MarketingHost
                             var tran = KmLichTuDong.TranLuotThuMoiNgay(muc.Loai);
                             var lanThu = TangLuotDaMoTrongNgay(muc.Account.Id, muc.Loai);
                             var cfTuoi = _svc.KmConfig.Get(muc.Account.Id);
+                            dongHoBatDau = GioHienTai();
 
                             if (muc.Loai == LoaiChuongTrinh.FlashSale)
                             {
-                                _svc.KmConfig.Save(cfTuoi with { FlashLanThuTuDong = bayGio });
-                                _svc.OnKmConfigChanged();
+                                if (_svc.KmConfig.CapNhatMocThuTuDong(muc.Account.Id, LoaiChuongTrinh.FlashSale, bayGio))
+                                {
+                                    _svc.OnKmConfigChanged();
+                                }
+                                daBatDauChay = true;
                                 var ts = muc.ThamSoFlash!;
                                 var hc = muc.HanChot!.Value;
                                 var boQua = muc.BoQuaFlash!;
@@ -268,8 +313,11 @@ public sealed partial class MarketingHost
                             }
                             else if (muc.Loai == LoaiChuongTrinh.ChuongTrinhShop)
                             {
-                                _svc.KmConfig.Save(cfTuoi with { LanThuTuDong = bayGio });
-                                _svc.OnKmConfigChanged();
+                                if (_svc.KmConfig.CapNhatMocThuTuDong(muc.Account.Id, LoaiChuongTrinh.ChuongTrinhShop, bayGio))
+                                {
+                                    _svc.OnKmConfigChanged();
+                                }
+                                daBatDauChay = true;
                                 var ts = muc.ThamSoKm!;
                                 GhiLog(muc.Account.Email,
                                     $"Lịch KM tự động [Luồng {slot}]: tới hạn (mỗi {cfTuoi.SoNgay} ngày, lần cuối "
@@ -280,8 +328,11 @@ public sealed partial class MarketingHost
                             }
                             else
                             {
-                                _svc.KmConfig.Save(cfTuoi with { ComboLanThuTuDong = bayGio });
-                                _svc.OnKmConfigChanged();
+                                if (_svc.KmConfig.CapNhatMocThuTuDong(muc.Account.Id, LoaiChuongTrinh.Combo, bayGio))
+                                {
+                                    _svc.OnKmConfigChanged();
+                                }
+                                daBatDauChay = true;
                                 var ts = muc.ThamSoCombo!;
                                 GhiLog(muc.Account.Email,
                                     $"Lịch Combo tự động [Luồng {slot}]: tới hạn (mỗi {cfTuoi.SoNgay} ngày, lần cuối "
@@ -323,14 +374,29 @@ public sealed partial class MarketingHost
                         }
                         finally
                         {
-                            lock (_stateLock)
+                            try
                             {
-                                daXong = true;
-                                _taiKhoanDangChayTuDong.Remove(muc.Account.Id);
-                                _slotDangDung.Remove(slot);
-                                if (tacVu is not null) { _tacVuTuDongNen.Remove(tacVu); }
+                                if (daBatDauChay)
+                                {
+                                    CapNhatMocThuKhiKetThuc(muc.Account.Id, muc.Loai, bayGio, dongHoBatDau);
+                                }
                             }
-                            BaoCuaSoDoi();
+                            catch (Exception ex)
+                            {
+                                GhiLog(muc.Account.Email,
+                                    $"Lịch Marketing tự động [Luồng {slot}] lỗi cập nhật mốc thử khi kết thúc: " + ex.Message);
+                            }
+                            finally
+                            {
+                                lock (_stateLock)
+                                {
+                                    daXong = true;
+                                    _taiKhoanDangChayTuDong.Remove(muc.Account.Id);
+                                    _slotDangDung.Remove(slot);
+                                    if (tacVu is not null) { _tacVuTuDongNen.Remove(tacVu); }
+                                }
+                                BaoCuaSoDoi();
+                            }
                         }
                     });
 
@@ -372,16 +438,14 @@ public sealed partial class MarketingHost
         List<MucLichDenHan> dsChon, HashSet<long> daChonTaiKhoan)
     {
         MocNhipDaNhanChoTest?.Invoke("Flash", bayGio);
-        foreach (var acc in accounts)
+        foreach (var (acc, cf) in SapXepCongBangChoLich(accounts, LoaiChuongTrinh.FlashSale))
         {
             if (dsChon.Count >= toiDa) { return; }
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
             if (daChonTaiKhoan.Contains(acc.Id)) { continue; }
             lock (_stateLock)
             {
                 if (TaiKhoanDangBanTrongLichLocked(acc.Id)) { continue; }
             }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioGoiFlash(cf, bayGio)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.FlashSale);
@@ -419,16 +483,14 @@ public sealed partial class MarketingHost
         List<MucLichDenHan> dsChon, HashSet<long> daChonTaiKhoan)
     {
         MocNhipDaNhanChoTest?.Invoke("KM", bayGio);
-        foreach (var acc in accounts)
+        foreach (var (acc, cf) in SapXepCongBangChoLich(accounts, LoaiChuongTrinh.ChuongTrinhShop))
         {
             if (dsChon.Count >= toiDa) { return; }
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
             if (daChonTaiKhoan.Contains(acc.Id)) { continue; }
             lock (_stateLock)
             {
                 if (TaiKhoanDangBanTrongLichLocked(acc.Id)) { continue; }
             }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.ChuongTrinhShop)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.ChuongTrinhShop);
@@ -465,16 +527,14 @@ public sealed partial class MarketingHost
         List<MucLichDenHan> dsChon, HashSet<long> daChonTaiKhoan)
     {
         MocNhipDaNhanChoTest?.Invoke("Combo", bayGio);
-        foreach (var acc in accounts)
+        foreach (var (acc, cf) in SapXepCongBangChoLich(accounts, LoaiChuongTrinh.Combo))
         {
             if (dsChon.Count >= toiDa) { return; }
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
             if (daChonTaiKhoan.Contains(acc.Id)) { continue; }
             lock (_stateLock)
             {
                 if (TaiKhoanDangBanTrongLichLocked(acc.Id)) { continue; }
             }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.Combo)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.Combo);
@@ -531,10 +591,8 @@ public sealed partial class MarketingHost
         if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
-        foreach (var acc in _svc.GetAccounts())
+        foreach (var (acc, cf) in SapXepCongBangChoLich(_svc.GetAccounts(), LoaiChuongTrinh.FlashSale))
         {
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioGoiFlash(cf, bayGio)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.FlashSale);
@@ -558,10 +616,16 @@ public sealed partial class MarketingHost
             }
 
             if (!ThuGiuLuotTuDong(acc.Id)) { return false; }
+            var daBatDauChay = false;
+            var dongHoBatDau = DateTime.MinValue;
             try
             {
-                _svc.KmConfig.Save(cf with { FlashLanThuTuDong = bayGio });
-                _svc.OnKmConfigChanged();
+                dongHoBatDau = GioHienTai();
+                if (_svc.KmConfig.CapNhatMocThuTuDong(acc.Id, LoaiChuongTrinh.FlashSale, bayGio))
+                {
+                    _svc.OnKmConfigChanged();
+                }
+                daBatDauChay = true;
                 var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.FlashSale);
 
                 var ngayDich = KmLichTuDong.NgayDichFlash(bayGio);
@@ -580,7 +644,21 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                NhaLuotTuDong(acc.Id);
+                try
+                {
+                    if (daBatDauChay)
+                    {
+                        CapNhatMocThuKhiKetThuc(acc.Id, LoaiChuongTrinh.FlashSale, bayGio, dongHoBatDau);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    GhiLog(acc.Email, "Lịch Flash Sale tự động: lỗi cập nhật mốc thử khi kết thúc: " + ex.Message);
+                }
+                finally
+                {
+                    NhaLuotTuDong(acc.Id);
+                }
             }
         }
         return false;
@@ -592,10 +670,8 @@ public sealed partial class MarketingHost
         if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
-        foreach (var acc in _svc.GetAccounts())
+        foreach (var (acc, cf) in SapXepCongBangChoLich(_svc.GetAccounts(), LoaiChuongTrinh.ChuongTrinhShop))
         {
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.ChuongTrinhShop)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.ChuongTrinhShop);
@@ -623,10 +699,16 @@ public sealed partial class MarketingHost
             }
 
             if (!ThuGiuLuotTuDong(acc.Id)) { return false; }
+            var daBatDauChay = false;
+            var dongHoBatDau = DateTime.MinValue;
             try
             {
-                _svc.KmConfig.Save(cf with { LanThuTuDong = bayGio });
-                _svc.OnKmConfigChanged();
+                dongHoBatDau = GioHienTai();
+                if (_svc.KmConfig.CapNhatMocThuTuDong(acc.Id, LoaiChuongTrinh.ChuongTrinhShop, bayGio))
+                {
+                    _svc.OnKmConfigChanged();
+                }
+                daBatDauChay = true;
                 var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.ChuongTrinhShop);
 
                 GhiLog(acc.Email,
@@ -642,7 +724,21 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                NhaLuotTuDong(acc.Id);
+                try
+                {
+                    if (daBatDauChay)
+                    {
+                        CapNhatMocThuKhiKetThuc(acc.Id, LoaiChuongTrinh.ChuongTrinhShop, bayGio, dongHoBatDau);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    GhiLog(acc.Email, "Lịch KM tự động: lỗi cập nhật mốc thử khi kết thúc: " + ex.Message);
+                }
+                finally
+                {
+                    NhaLuotTuDong(acc.Id);
+                }
             }
         }
         return false;
@@ -654,10 +750,8 @@ public sealed partial class MarketingHost
         if (DangBanChoLich()) { return false; }
         DoiNgayThiDemLai(bayGio);
 
-        foreach (var acc in _svc.GetAccounts())
+        foreach (var (acc, cf) in SapXepCongBangChoLich(_svc.GetAccounts(), LoaiChuongTrinh.Combo))
         {
-            if (acc.KieuDangNhap == KieuDangNhap.VaoThang) { continue; }
-            var cf = _svc.KmConfig.Get(acc.Id);
             if (!KmLichTuDong.DenGioChay(cf, bayGio, LoaiChuongTrinh.Combo)) { continue; }
 
             var tran = KmLichTuDong.TranLuotThuMoiNgay(LoaiChuongTrinh.Combo);
@@ -688,10 +782,16 @@ public sealed partial class MarketingHost
             }
 
             if (!ThuGiuLuotTuDong(acc.Id)) { return false; }
+            var daBatDauChay = false;
+            var dongHoBatDau = DateTime.MinValue;
             try
             {
-                _svc.KmConfig.Save(cf with { ComboLanThuTuDong = bayGio });
-                _svc.OnKmConfigChanged();
+                dongHoBatDau = GioHienTai();
+                if (_svc.KmConfig.CapNhatMocThuTuDong(acc.Id, LoaiChuongTrinh.Combo, bayGio))
+                {
+                    _svc.OnKmConfigChanged();
+                }
+                daBatDauChay = true;
                 var lan = TangLuotDaMoTrongNgay(acc.Id, LoaiChuongTrinh.Combo);
 
                 GhiLog(acc.Email,
@@ -706,7 +806,21 @@ public sealed partial class MarketingHost
             }
             finally
             {
-                NhaLuotTuDong(acc.Id);
+                try
+                {
+                    if (daBatDauChay)
+                    {
+                        CapNhatMocThuKhiKetThuc(acc.Id, LoaiChuongTrinh.Combo, bayGio, dongHoBatDau);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    GhiLog(acc.Email, "Lịch Combo tự động: lỗi cập nhật mốc thử khi kết thúc: " + ex.Message);
+                }
+                finally
+                {
+                    NhaLuotTuDong(acc.Id);
+                }
             }
         }
         return false;
