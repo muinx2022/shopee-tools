@@ -733,6 +733,106 @@ public sealed class MarketingViewModelTests
         Assert.Equal(4, view.SoLuongSongSongCombo.SelectedItem);
     }
 
+    [Fact]
+    public async Task AC4_CanCloseWindow_TrueKhiConHoSoDeMoCanDon_VaTatSauDongCuaTaiKhoan()
+    {
+        using var svc = new FakeMarketingServices();
+        var acc = svc.ThemTaiKhoan("ac4-vm@shop.vn");
+        using var host = new MarketingHost(svc, batLichTuDong: false);
+        host.GiaiPhongHoSoDeMo = (_, _) => { };
+        host.ThanDoDomKm = (_, _, _, _) => Task.FromResult(new KetQuaDoDomKm("1", null, false, null));
+
+        using var vm = new MarketingViewModel(svc, host);
+        Assert.False(vm.CanCloseWindow);
+
+        await host.DoDomKmAsync(acc.Id);
+        Assert.True(host.CoHoSoDeMoCanDon);
+        Assert.True(vm.CanCloseWindow);
+
+        host.DongCuaTaiKhoan(acc.Id);
+        Assert.False(host.CoHoSoDeMoCanDon);
+        Assert.False(vm.CanCloseWindow);
+    }
+
+    [Fact]
+    public async Task AC6_LogTongKetLo_HienTrenSelectedAccVaKhiKhongChonAcc_ClearLogKhongXoaAcc_VaKhongCongDoiSoSpLive()
+    {
+        using var svc = new FakeMarketingServices { SoLuongSongSong = 2 };
+        var acc1 = svc.ThemTaiKhoan("ac6-vm1@shop.vn");
+        var acc2 = svc.ThemTaiKhoan("ac6-vm2@shop.vn");
+        svc.Results.UpsertShops(acc1.Id, new[] { new ShopListItem("1", "Shop 1", "shop1") });
+        svc.SaveSelection(new MarketingChonChay(acc1.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+        svc.SaveSelection(new MarketingChonChay(acc2.Id, ChonKm: true, ChonCombo: false, ChonFlash: false, LichTuDong: false));
+
+        using var host = new MarketingHost(svc, batLichTuDong: false)
+        {
+            GianKhoiDongSongSong = TimeSpan.Zero,
+        };
+        var t0 = DateTime.Now.Date.AddHours(10);
+        host.GioHienTai = () => t0;
+        host.ThanChayKm = (_, _, _, _, _, _) =>
+            Task.FromResult(new KetQuaKm(Array.Empty<KetQuaKmMotShop>(), false, null));
+
+        using var vm = new MarketingViewModel(svc, host);
+        vm.SelectedRow = vm.Accounts.First(r => r.Id == acc1.Id);
+
+        await host.ChayNhieuTaiKhoanAsync(new[] { acc1.Id, acc2.Id });
+        Assert.Contains("Chạy 2 Subaccount kết thúc", vm.LogText, StringComparison.Ordinal);
+
+        vm.SelectedRow = null;
+        Assert.Contains("Chạy 2 Subaccount kết thúc", vm.LogText, StringComparison.Ordinal);
+
+        // Kiểm LogText cập nhật live khi SelectedRow == null và có AppendBatch mới
+        host.LogStore.AppendBatch(new[] { acc1.Email }, "Dòng lô mới");
+        Assert.Contains("Dòng lô mới", vm.LogText, StringComparison.Ordinal);
+
+        // Kiểm ClearLog khi SelectedRow == null CHỈ xóa nguồn "Marketing", KHÔNG xóa log acc1
+        Assert.Contains(host.LogStore.Snapshot(acc1.Email), l => l.Contains("Dòng lô mới", StringComparison.Ordinal));
+        vm.ClearLogCommand.Execute(null);
+        Assert.Empty(host.LogStore.Snapshot(null));
+        Assert.Equal(string.Empty, vm.LogText);
+        Assert.Contains(host.LogStore.Snapshot(acc1.Email), l => l.Contains("Dòng lô mới", StringComparison.Ordinal));
+
+        // Kiểm tái hiện race DB -> LoadShopRows() -> OnShopProgramChanged trễ:
+        // _svc.OnShopProgram ghi SQLite trước (10 + 5 = 15), LoadShopRows đọc 15, rồi handler đến sau PHẢI giữ nguyên 15 (KHÔNG cộng đôi thành 20)
+        vm.SelectedRow = vm.Accounts.First(r => r.Id == acc1.Id);
+        var method = typeof(MarketingViewModel).GetMethod(
+            "OnShopProgramChanged",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(method);
+
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.ChuongTrinhShop, "shop1", false, 10);
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.ChuongTrinhShop, "shop1", false, 5);
+        // Ép LoadShopRows() xen vào giữa lúc ghi DB và lúc Dispatcher giao event
+        var acc1Row = vm.SelectedRow;
+        vm.SelectedRow = null;
+        vm.SelectedRow = acc1Row;
+        Assert.Equal(15, vm.ShopRows[0].KmSoSp);
+
+        // Event trễ / trùng đến sau
+        method!.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.ChuongTrinhShop, false, 5 });
+        Assert.Equal(15, vm.ShopRows[0].KmSoSp);
+        Assert.False(vm.ShopRows[0].KmDangChay);
+
+        // Khi dangChay == true thì chỉ bật cờ, KHÔNG đổi số SP
+        method.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.ChuongTrinhShop, true, 99 });
+        Assert.Equal(15, vm.ShopRows[0].KmSoSp);
+        Assert.True(vm.ShopRows[0].KmDangChay);
+
+        // Combo & Flash đọc tổng chuẩn từ DB (không cộng đôi)
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.Combo, "shop1", false, 3);
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.Combo, "shop1", false, 4);
+        method.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.Combo, false, 4 });
+        method.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.Combo, false, 4 });
+        Assert.Equal(7, vm.ShopRows[0].ComboSoSp);
+
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.FlashSale, "shop1", false, 10);
+        svc.OnShopProgram(acc1.Id, LoaiChuongTrinh.FlashSale, "shop1", false, 6);
+        method.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.FlashSale, false, 6 });
+        method.Invoke(vm, new object?[] { acc1.Id, "shop1", LoaiChuongTrinh.FlashSale, false, 6 });
+        Assert.Equal(16, vm.ShopRows[0].FlashSoSp);
+    }
+
     private static IEnumerable<System.Windows.Controls.CheckBox> TimTatCaCheckBox(System.Windows.DependencyObject root)
         => TimTatCaVisual<System.Windows.Controls.CheckBox>(root);
 

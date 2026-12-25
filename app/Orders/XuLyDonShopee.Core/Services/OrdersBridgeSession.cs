@@ -772,6 +772,12 @@ public sealed partial class OrdersBridgeSession : IDisposable
     /// <summary>Hook chạy trước khi mở từng shop trong <see cref="ChayQuanLySpMoiShopAsync"/> (vd xoay vòng proxy Gắn video). Trả chuỗi lỗi để dừng cả lượt.</summary>
     public Func<ShopListItem, CancellationToken, Task<string?>>? TruocMoiShopQuanLySpAsync { get; set; }
 
+    /// <summary>Tuỳ chọn: khoá tuần tự cho bước đăng nhập lại bằng Playwright (chỉ bọc bước 3 khi cookie hết hạn). <c>null</c> = không khoá.</summary>
+    public SemaphoreSlim? KhoaDangNhapPlaywright { get; set; }
+
+    /// <summary>CHỖ NỐI TEST: thay thế bước mở + đăng nhập Playwright trong <see cref="LoginAndReachPickerAsync"/>.</summary>
+    internal Func<OrdersLoginParams, CancellationToken, Task<bool>>? DangNhapPlaywrightChoTest { get; set; }
+
     /// <summary>Ghi lại <c>proxyServer</c> ở từng lần phóng trong <see cref="StartBridgeAndLaunch"/> (cho unit test).</summary>
     internal List<string?> LanPhongProxyServer { get; } = new();
 
@@ -2908,22 +2914,50 @@ public sealed partial class OrdersBridgeSession : IDisposable
         await Task.Delay(800, ct).ConfigureAwait(false); // settle cho chắc nhả khoá file hồ sơ
 
         // 3) Đăng nhập bằng trình duyệt điều khiển (Playwright). try/finally: user Dừng giữa chừng vẫn đóng trình duyệt.
+        //    Nếu caller cấp KhoaDangNhapPlaywright (vd nhiều Subaccount Marketing chạy song song), xếp hàng tuần tự
+        //    tại đây để tránh mở nhiều cửa sổ Playwright / yêu cầu mã xác minh đè nhau; bước 1 (SSO cookie) vẫn song song.
         var entered = false;
         ILoginSession? session = null;
+        var khoaLogin = KhoaDangNhapPlaywright;
+        var daGiuKhoaLogin = false;
         try
         {
-            TienDoMoShop("Cookie hồ sơ hết hạn — đang đăng nhập lại tài khoản phụ (có thể cần bạn nhập mã xác minh trong cửa sổ trình duyệt vừa mở).");
-            L("Đăng nhập Nền tảng tài khoản phụ bằng trình duyệt điều khiển (Playwright)...");
-            var svc = new ShopeeLoginService();
-            session = await svc.OpenAsync(_userDataDir, ct, _log, LayProxyServerAnToan()).ConfigureAwait(false);
-            entered = await session.TryLoginSubaccountAsync(
-                login.User, login.Pass, login.VerifyEmail, login.VerifyEmailPassword, _log, ct).ConfigureAwait(false);
+            if (khoaLogin is not null)
+            {
+                if (!khoaLogin.Wait(0, ct))
+                {
+                    TienDoMoShop("Đang chờ tài khoản khác đăng nhập lại xong (Playwright)...");
+                    L("Đang chờ khoá đăng nhập Playwright (một tài khoản khác đang đăng nhập lại)...");
+                    await khoaLogin.WaitAsync(ct).ConfigureAwait(false);
+                }
+                daGiuKhoaLogin = true;
+            }
+
+            if (DangNhapPlaywrightChoTest is { } dangNhapGia)
+            {
+                TienDoMoShop("Cookie hồ sơ hết hạn — đang đăng nhập lại tài khoản phụ (giả lập test).");
+                L("Đăng nhập Nền tảng tài khoản phụ (test seam)...");
+                entered = await dangNhapGia(login, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                TienDoMoShop("Cookie hồ sơ hết hạn — đang đăng nhập lại tài khoản phụ (có thể cần bạn nhập mã xác minh trong cửa sổ trình duyệt vừa mở).");
+                L("Đăng nhập Nền tảng tài khoản phụ bằng trình duyệt điều khiển (Playwright)...");
+                var svc = new ShopeeLoginService();
+                session = await svc.OpenAsync(_userDataDir, ct, _log, LayProxyServerAnToan()).ConfigureAwait(false);
+                entered = await session.TryLoginSubaccountAsync(
+                    login.User, login.Pass, login.VerifyEmail, login.VerifyEmailPassword, _log, ct).ConfigureAwait(false);
+            }
         }
         finally
         {
             if (session is not null)
             {
                 try { await session.DisposeAsync().ConfigureAwait(false); } catch { /* bỏ qua */ }
+            }
+            if (daGiuKhoaLogin)
+            {
+                try { khoaLogin!.Release(); } catch { /* bỏ qua */ }
             }
         }
 

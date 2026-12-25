@@ -18,7 +18,7 @@ public sealed class MarketingFileLog
     internal const int GiuNgay = 30;
     internal const int MaxLinesPerSource = 500;
     private const string Mau = "marketing-*.log*";
-    private const string GeneralSource = "Marketing";
+    internal const string GeneralSource = "Marketing";
 
     private readonly object _fileLock = new();
     private readonly object _bufLock = new();
@@ -89,6 +89,54 @@ public sealed class MarketingFileLog
 
         GhiFile(bay, src, message);
         try { SourceUpdated?.Invoke(src); } catch { /* người nghe hỏng không được làm vỡ ghi log */ }
+    }
+
+    /// <summary>
+    /// Ghi một dòng log cấp lô đúng 1 lần xuống file đĩa (<c>"Marketing"</c>), đồng thời đưa vào bộ đệm hiển thị
+    /// của nguồn chung <c>"Marketing"</c> và từng email trong lô (khử trùng không phân biệt hoa/thường).
+    /// </summary>
+    public void AppendBatch(IEnumerable<string?>? accountEmails, string message)
+    {
+        var bay = _bayGio();
+        var display = $"{bay:HH:mm:ss} {message}";
+        var updatedSources = new List<string> { GeneralSource };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { GeneralSource };
+
+        if (accountEmails is not null)
+        {
+            foreach (var raw in accountEmails)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) { continue; }
+                var email = raw.Trim();
+                if (seen.Add(email))
+                {
+                    updatedSources.Add(email);
+                }
+            }
+        }
+
+        lock (_bufLock)
+        {
+            foreach (var src in updatedSources)
+            {
+                if (!_buffers.TryGetValue(src, out var list))
+                {
+                    list = new List<string>();
+                    _buffers[src] = list;
+                }
+                list.Add(display);
+                if (list.Count > MaxLinesPerSource)
+                {
+                    list.RemoveRange(0, list.Count - MaxLinesPerSource);
+                }
+            }
+        }
+
+        GhiFile(bay, GeneralSource, message);
+        foreach (var src in updatedSources)
+        {
+            try { SourceUpdated?.Invoke(src); } catch { /* người nghe hỏng không được làm vỡ ghi log */ }
+        }
     }
 
     public IReadOnlyList<string> Snapshot(string? source)

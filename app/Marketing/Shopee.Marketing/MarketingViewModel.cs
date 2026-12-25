@@ -236,7 +236,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     }
 
     public bool CanStop => _host.DangBanChay;
-    public bool CanCloseWindow => _host.NganMarketingDangDung || _host.DangBanChay;
+    public bool CanCloseWindow => _host.NganMarketingDangDung || _host.DangBanChay || _host.CoHoSoDeMoCanDon;
 
     internal string ResultDayKey => ResultDate.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
@@ -784,7 +784,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ClearLog()
     {
-        _host.LogStore.Clear(SelectedRow?.Email);
+        _host.LogStore.Clear(SelectedRow?.Email ?? MarketingFileLog.GeneralSource);
     }
 
     private void NotifyCommands()
@@ -866,19 +866,34 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
                 return;
             }
 
+            int? tongTuDb = null;
+            if (!dangChay && soSp is not null)
+            {
+                var byDay = _svc.Results.GetChuongTrinhByDay(accountId, ResultDayKey);
+                if (byDay.TryGetValue((target.ShopLogin, loai), out var v1))
+                {
+                    tongTuDb = v1;
+                }
+                else if (!string.IsNullOrWhiteSpace(shopLabel)
+                         && byDay.TryGetValue((shopLabel, loai), out var v2))
+                {
+                    tongTuDb = v2;
+                }
+            }
+
             switch (loai)
             {
                 case LoaiChuongTrinh.ChuongTrinhShop:
                     target.KmDangChay = dangChay;
-                    if (soSp is int k) { target.KmSoSp = k; }
+                    if (tongTuDb is int k) { target.KmSoSp = k; }
                     break;
                 case LoaiChuongTrinh.Combo:
                     target.ComboDangChay = dangChay;
-                    if (soSp is int c) { target.ComboSoSp = c; }
+                    if (tongTuDb is int c) { target.ComboSoSp = c; }
                     break;
                 case LoaiChuongTrinh.FlashSale:
                     target.FlashDangChay = dangChay;
-                    if (soSp is int f) { target.FlashSoSp = f; }
+                    if (tongTuDb is int f) { target.FlashSoSp = f; }
                     break;
             }
         });
@@ -886,7 +901,8 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     private void OnLogSourceUpdated(string source) => MarketingUi.Chay(() =>
     {
         var email = SelectedRow?.Email;
-        if (email is null || string.Equals(email, source, StringComparison.OrdinalIgnoreCase))
+        if ((email is null && string.Equals(source, MarketingFileLog.GeneralSource, StringComparison.OrdinalIgnoreCase))
+            || (email is not null && string.Equals(email, source, StringComparison.OrdinalIgnoreCase)))
         {
             RebuildLogText();
         }
@@ -895,9 +911,7 @@ public sealed partial class MarketingViewModel : ObservableObject, IDisposable
     private void RebuildLogText()
     {
         var email = SelectedRow?.Email;
-        LogText = email is null
-            ? string.Empty
-            : string.Join("\n", _host.LogStore.Snapshot(email));
+        LogText = string.Join("\n", _host.LogStore.Snapshot(email));
         OnPropertyChanged(nameof(LogPath));
     }
 

@@ -109,6 +109,21 @@ public sealed partial class ShellViewModel : ObservableObject
         try { MarketingHost?.Dispose(); } catch { /* bỏ qua khi thoát */ }
     }
 
+    /// <summary>Thoát app / dừng-êm trước khi cập nhật (async): huỷ lượt KM/Combo/Flash, chờ thoát sạch rồi dispose. Idempotent, không ném.</summary>
+    public async Task DongMarketingKhiThoatAsync()
+    {
+        try { MarketingVm?.Dispose(); } catch { /* bỏ qua khi thoát */ }
+        try
+        {
+            if (MarketingHost is { } h)
+            {
+                await h.DungVaChoThoatAsync().ConfigureAwait(false);
+                h.Dispose();
+            }
+        }
+        catch { /* bỏ qua khi thoát */ }
+    }
+
     /// <summary>Nhóm ribbon "Tự động" của tab Product Man (null chỉ trong lúc constructor đang dựng).</summary>
     private AutoProductManRibbon? _autoRibbon;
 
@@ -174,7 +189,7 @@ public sealed partial class ShellViewModel : ObservableObject
         {
             // Đóng cửa sổ xem + làn Marketing TRƯỚC khi chờ module check đơn dừng: StopAsync có thể mất vài giây, lượt đang chạy phải dừng ngay.
             DongCuaSoXemKhiThoat();
-            DongMarketingKhiThoat();
+            await DongMarketingKhiThoatAsync();
             await OrdersModuleHost.StopAsync();
             await Task.Run(() => ProductMan!.Shutdown());   // dừng VideoServer, nhả mutex dữ liệu; Product Man chưa lưu thì Velopack không hỏi (như bản cũ)
             await Harvest!.ShutdownAsync();   // dừng runner Harvest + đẩy nốt outbox (chạy trên UI thread, có hạn)
